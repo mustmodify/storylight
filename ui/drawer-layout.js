@@ -46,15 +46,68 @@ function scheduleDrawerLayout() {
 // scrollable grid. DOM order is preserved (no reflow reorder) -> selection stays
 // intuitive. A trailing partial row is left-aligned at the target height, not
 // stretched. Runs only against the single open drawer.
-// `loupeSize` is an accessor over view.library.size (ui/state/page.js); the remembered size, else small
+// `loupeSize` is an accessor over view.library.size (ui/state/page.js): the size in use by the open stack. It starts at small; a stack opens at the
+// largest size that shows all its photos unless the user chose a size for that stack (#1036, below).
 loupeSize = "s";
-try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
-/// Set the open stack's photo size (S, M or L) and remember it: the View card's Size choice comes through here (#808).
+/// Where a size the user picked for one stack is kept (page-local), by the stack's key.
+const STACK_SIZE_KEY = "stackSize:";
+/// The size the user chose for the stack `key` (`"s"`, `"m"` or `"l"`), or `null` when they never did.
+function stackSizeChosen(key) {
+  try {
+    const v = localStorage.getItem(STACK_SIZE_KEY + key);
+    return v === "s" || v === "m" || v === "l" ? v : null;
+  } catch (e) {
+    return null;
+  }
+}
+/// Set the open stack's photo size (S, M or L) and remember it for that stack: the View card's Size choice comes through here (#808, #1036).
 function setLoupeSize(size) {
   loupeSize = size;
-  try { localStorage.setItem("loupeSize", loupeSize); } catch (e) {}
+  try { if (openGrouping) localStorage.setItem(STACK_SIZE_KEY + openGrouping, size); } catch (e) {}
   paintViewCard();
   layoutDrawer();
+}
+
+/// Do `count` photos of the shapes `ars` fit in the open drawer at `size` without scrolling? Counted as the default layout lays them out (a cell the
+/// shape of the median photo, `DRAWER_ACROSS[size]` across, fewer when a cell would be narrower than the stack card, never taller than what is visible):
+/// rows of cells, each with the line under its photo, one gap between rows, against the height the scroller shows under the header.
+function drawerSizeFits(grid, size, count, ars) {
+  const GAP = 8;
+  const cs = getComputedStyle(grid);
+  const W = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+  const scroll = grid.closest(".loupe-scroll");
+  if (!scroll || W <= 0 || !count) return false;
+  const visible = scroll.clientHeight - 40;
+  const availH = Math.max(160, visible - TILE_LINE);
+  const tileAt = (k) => (W - GAP * (k - 1)) / k;
+  const minW = stackColumnCardWidth();
+  let n = DRAWER_ACROSS[size] || DRAWER_ACROSS.s;
+  while (n > 1 && tileAt(n) < minW) n--;
+  const sorted = ars.slice().sort((a, b) => a - b);
+  const medAr = count % 2 ? sorted[(count - 1) / 2] : (sorted[count / 2 - 1] + sorted[count / 2]) / 2;
+  const cellH = Math.min(tileAt(n) / medAr, availH);
+  const rows = Math.ceil(count / n);
+  return rows * (cellH + TILE_LINE) + GAP * (rows - 1) <= visible + 0.5;
+}
+
+/// #1036 (JW 337): a stack the user never sized opens at the largest of L, M, S at which all its photos fit; one they sized opens at that size. Called
+/// when a stack opens and when the window is resized, never while they work in it: the count is the stack's whole (a flag that hides photos does not
+/// resize), and a size they pick is kept for that stack and wins from then on.
+function drawerAutoSize() {
+  const key = openGrouping;
+  if (!key || !stackOpen() || previewViewIsOpen() || winnowState.on) return;
+  const grid = document.querySelector(".stack-loupe .frame-grid");
+  if (!grid) return;
+  let want = stackSizeChosen(key);
+  if (!want) {
+    const figs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE");
+    const ars = figs.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
+    want = ["l", "m"].find((sz) => drawerSizeFits(grid, sz, figs.length, ars)) || "s";
+  }
+  if (want !== loupeSize) {
+    loupeSize = want;
+    paintViewCard();
+  }
 }
 
 /// Keep the View card's choices equal to the state: the drawer's size, and whether winnow-view is on (the W key moves the second).
@@ -491,7 +544,10 @@ function fitDrawerTiles(grid) {
 }
 
 window.addEventListener("resize", () => {
-  if (stackOpen()) scheduleDrawerLayout();
+  if (stackOpen()) {
+    drawerAutoSize();
+    scheduleDrawerLayout();
+  }
 });
 
 // (openLoupeG, the open stack, is the whole stack data.stacks[view.library.stack], not its best-of-stack winner: ui/state/page.js. It is
@@ -1081,6 +1137,7 @@ function expandStack(g0, stackEl, keep) {
   } // !synth
   wireFrameFigures(gd, panel);
   probeDrawerAspects(panel); // learn each frame's true aspect from its thumbnail
+  drawerAutoSize(); // #1036: the largest size at which all the photos fit, unless the user chose one for this stack
   layoutDrawer(); // initial justified layout (defaults until aspects load)
   if (entryFrom) flyFramesFrom(loupe, entryFrom); // the photos fly out of the clicked card to their tiles (#886)
   paintQualityBadges(); // show sharpness marks if the pass has already run

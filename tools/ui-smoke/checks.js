@@ -4418,7 +4418,9 @@
       tagGroupingFrames();
       const across = { s: 7, m: 5, l: 3 };
       for (const size of ["s", "m", "l"]) {
-        loupeSize = size;
+        // the size is the one the user chose for this stack (#1036: a stack nobody sized opens at the size that fits)
+        removeLoupe();
+        localStorage.setItem("stackSize:k1", size);
         expandStack(groupings[0], null);
         const loupe = document.querySelector(".stack-loupe");
         // no layoutDrawer() call of ours: what the open itself laid out is what JW sees first
@@ -4439,6 +4441,7 @@
       }
     } finally {
       removeLoupe();
+      try { localStorage.removeItem("stackSize:k1"); } catch (e) {}
       loupeSize = saved.size;
       body.innerHTML = saved.html;
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
@@ -7108,7 +7111,7 @@
         window.layoutDrawer = realLayout;
         const large = rowH();
         ok("Size sets the photo size and lays the drawer out again", loupeSize === "l" && laidOut >= 2, `${loupeSize} laid out ${laidOut} times`);
-        ok("...the card shows the choice, and it is remembered", vc.querySelector('[data-view-size="l"]').checked && !vc.querySelector('[data-view-size="s"]').checked && (() => { try { return localStorage.getItem("loupeSize") === "l"; } catch (e) { return true; } })());
+        ok("...the card shows the choice, and it is remembered for that stack", vc.querySelector('[data-view-size="l"]').checked && !vc.querySelector('[data-view-size="s"]').checked && (() => { try { return localStorage.getItem("stackSize:k1") === "l"; } catch (e) { return true; } })());
         removeLoupe();
         expandStack(groupings[0], null);
         document.querySelector(".stack-loupe").classList.remove("entering");
@@ -7204,6 +7207,93 @@
     } finally {
       removeLoupe();
       try { if (winnowOn()) winnowToggle(false); } catch (e) {}
+      loupeSize = saved.size;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
+      toggleScreen("library", saved.wasActive);
+    }
+  });
+
+  // --- #1036 (JW 337): a stack opens at the largest size at which all its photos fit, unless the user chose a size for that stack ---
+  section("an open stack's starting size (#1036)", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: onScreen("library") };
+    const keys = [];
+    // the test window is small: give the drawer's scroller a tall, fixed room so the counts below mean what they say
+    const room = document.createElement("style");
+    room.textContent = ".stack-loupe .loupe-scroll { height: 1400px !important; flex: none !important; }";
+    document.head.appendChild(room);
+    // ...and no minimum tile width from the stack column, so S, M and L come out as 7, 5 and 3 across in it
+    const cardWidthWas = window.stackColumnCardWidth;
+    window.stackColumnCardWidth = () => 60;
+    try {
+      setScreen("library");
+      openCollection = { path: "E:/x", name: "x" };
+      setFlags({});
+      setQuality({});
+      const mk = (key, n) => ({ key, uuid: "u-" + key, count: n, seed: 1, frames: Array.from({ length: n }, (_, i) => ({ filename: `p${i}.cr3`, path: `E:/x/${key}-p${i}.cr3` })) });
+      const open = (g) => {
+        keys.push(g.key);
+        groupings = [g];
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        removeLoupe();
+        expandStack(g, null);
+        document.querySelector(".stack-loupe").classList.remove("entering");
+        layoutDrawer();
+        return loupeSize;
+      };
+      const fits = (sz, n) => {
+        const grid = document.querySelector(".stack-loupe .frame-grid");
+        return drawerSizeFits(grid, sz, n, Array.from({ length: n }, () => 1.5));
+      };
+      loupeSize = "s";
+      ok("5 photos in a drawer with room: Large", open(mk("a1036", 5)) === "l" && fits("l", 5), loupeSize);
+      ok("...and the View card shows Large", document.querySelector('.stack-loupe [data-view-size="l"]').checked);
+      // a count so large that neither Large nor Medium shows them all
+      let many = 0;
+      open(mk("b1036", 1));
+      for (let n = 20; n <= 400 && !many; n += 5) if (!fits("l", n) && !fits("m", n)) many = n;
+      ok("many photos (more than Large or Medium show at once): Small", many > 0 && open(mk("b1036", many)) === "s", `${many} -> ${loupeSize}`);
+      // a count where Large does not fit but Medium does, found from the drawer's own room
+      let mid = 0;
+      open(mk("c1036", 1));
+      for (let n = 1; n <= 400 && !mid; n++) if (!fits("l", n) && fits("m", n)) mid = n;
+      ok("some count of photos fits at Medium but not at Large in this drawer", mid > 0, String(mid));
+      ok("...and a stack of that many opens at Medium", open(mk("d1036", mid)) === "m", loupeSize);
+      // a size picked on a stack is kept for that stack; another stack still fits itself
+      open(mk("e1036", 5));
+      setLoupeSize("s");
+      ok("picking Small on a stack keeps it for that stack", stackSizeChosen("e1036") === "s" && loupeSize === "s");
+      ok("...reopening it opens at Small, though Large fits", open(mk("e1036", 5)) === "s");
+      ok("...another stack still opens at the size that fits", open(mk("f1036", 5)) === "l");
+      ok("...and the size is not carried to the next stack from the global one: a stack never sized does not read another's", stackSizeChosen("f1036") === null);
+      // no re-pick under the user: hiding photos with the flag filter does not resize an auto-sized stack
+      open(mk("g1036", 5));
+      const before = loupeSize;
+      const filterWas = flagFilter;
+      try { flagFilter = "p"; applyFlagFilter(); drawerAutoSize(); } finally { flagFilter = filterWas; applyFlagFilter(); }
+      ok("a filter that hides photos does not resize the open stack", loupeSize === before, `${before} -> ${loupeSize}`);
+      // the window resized: an unsized stack fits itself again, a sized one does not move
+      open(mk("h1036", 12));
+      const sizeNow = loupeSize;
+      const scroll = document.querySelector(".stack-loupe .loupe-scroll");
+      scroll.style.setProperty("height", "260px", "important");
+      drawerAutoSize();
+      const squeezed = loupeSize;
+      scroll.style.removeProperty("height");
+      drawerAutoSize();
+      ok("resizing re-fits a stack the user never sized (a short drawer takes the size down, a tall one back up)", (sizeNow === "s" || squeezed === "s") && loupeSize === sizeNow, `${sizeNow} / ${squeezed} / ${loupeSize}`);
+      setLoupeSize("m");
+      scroll.style.setProperty("height", "260px", "important");
+      drawerAutoSize();
+      ok("...but not one the user sized", loupeSize === "m");
+      scroll.style.removeProperty("height");
+    } finally {
+      room.remove();
+      window.stackColumnCardWidth = cardWidthWas;
+      removeLoupe();
+      for (const k of keys) try { localStorage.removeItem("stackSize:" + k); } catch (e) {}
       loupeSize = saved.size;
       body.innerHTML = saved.html;
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
@@ -22648,7 +22738,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
