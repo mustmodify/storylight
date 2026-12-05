@@ -3040,6 +3040,10 @@ fn main() {
                 }
                 let catalog = std::sync::Arc::new(catalog);
                 let _ = CATALOG.set(catalog.clone());
+                // The catalog step is the OPEN (and what it set aside), nothing after it: its time is the catalog's own (#1029; the 18:13 splash
+                // said 5.5 s for 44 ms because the step ran to the end of this worker). The services are the next step.
+                splash::step_end("catalog", true);
+                splash::step_start("services");
                 // The whole-file integrity check no longer holds the open back (#949): it runs here, once the launch has settled, at low priority.
                 spawn_catalog_check(storylight_catalog::catalog_path());
                 // The caches key on a file's content (#50); the catalog remembers each file's key beside its stamp.
@@ -3139,6 +3143,8 @@ fn main() {
                 app.manage(CatalogState(catalog));
                 // A child window belongs to the thread that makes it and needs that thread's message loop: the window's own thread makes
                 // it, and this one waits for the answer.
+                splash::step_end("services", true);
+                splash::step_start("window"); // the wait for the window's thread, which grows when the machine is busy
                 let window = app.get_webview_window("main").expect("main window");
                 let parent = window.hwnd()?.0 as isize;
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -3150,6 +3156,7 @@ fn main() {
                 cutout::init(child);
                 app.manage(AppState { render: render::spawn_viewport(child, app.clone()) });
                 app.manage(decodes::init(decode_job));
+                splash::step_end("window", true);
                 Ok(())
             }))
             .unwrap_or_else(|_| Err("Storylight's startup failed (a panic; see the log).".into()));
@@ -3159,7 +3166,7 @@ fn main() {
                 let _ = STARTUP_ERROR.set(e.to_string());
             }
             applog::startup("startup worker done (catalog and services ready)");
-            splash::step_end("catalog", startup_ok);
+            splash::fail_running(); // a failure or a panic anywhere above: the step that was running failed (a step already ended stays as it ended)
             startup_done();
             })?;
             applog::startup("setup returns (the webview loads now)");

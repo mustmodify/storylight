@@ -232,6 +232,19 @@ pub fn step_end(id: &'static str, ok: bool) {
     }
 }
 
+/// Every step still running failed (the startup worker returned an error or panicked): each keeps the time it had. Steps that never began stay unlisted.
+pub fn fail_running() {
+    fail_in(&mut STEPS.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
+fn fail_in(s: &mut [StepRec]) {
+    let now = Instant::now();
+    for r in s.iter_mut().filter(|r| r.ended.is_none()) {
+        r.state = StepState::Failed;
+        r.ended = Some(now);
+    }
+}
+
 /// A notice for the splash's card, by id (the page has the words, ui/loading.js SL_NOTICE_WORDS) and any argument (a drive letter).
 #[derive(Clone, Debug, Serialize)]
 pub struct NoticeOut {
@@ -408,6 +421,22 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_ends_the_running_step_as_failed_with_its_time_and_leaves_the_rest() {
+        // on a list of its own: the global one is shared with the other tests
+        let t0 = Instant::now();
+        let mut s = vec![
+            StepRec { id: "a", state: StepState::Done, started: t0, ended: Some(t0) },
+            StepRec { id: "b", state: StepState::Running, started: t0 - Duration::from_millis(20), ended: None },
+        ];
+        fail_in(&mut s);
+        assert_eq!(s[0].state, StepState::Done, "a step that ended well stays done");
+        assert_eq!(s[1].state, StepState::Failed, "the running one failed");
+        let ms = s[1].ended.unwrap().saturating_duration_since(s[1].started).as_millis();
+        assert!(ms >= 20, "...with the time it had ({ms} ms)");
+        assert_eq!(s.len(), 2, "a step that never began is not listed");
+    }
+
+    #[test]
     fn the_progress_carries_the_loaded_flag_the_notices_and_whether_others_are_busy() {
         notice("test-notice", Some("M".into()));
         notice("test-notice", Some("M".into()));
@@ -453,6 +482,25 @@ mod tests {
         let main = src("main.rs");
         assert!(main.contains("splash::splash_done,") && main.contains("splash::splash_progress,") && !main.contains("splash::splash_loaded,"), "the page polls the launch's progress (one command, replacing splash_loaded) and says the splash has gone");
         assert!(main.contains("splash::step_start(\"catalog\")") && main.contains("splash::step_end(\"catalog\""), "the startup worker reports the catalog open as a step");
+        // #1029: three steps, each its own work, in order, each started once and ended once; the catalog's ends at the open, not at the end of the worker
+        let at = |s: &str| main.find(s).unwrap_or_else(|| panic!("main.rs has {s}"));
+        let order = [
+            at("splash::step_start(\"catalog\")"),
+            at("CATALOG.set(catalog.clone())"),
+            at("splash::step_end(\"catalog\", true)"),
+            at("splash::step_start(\"services\")"),
+            at("splash::step_end(\"services\", true)"),
+            at("splash::step_start(\"window\")"),
+            at("app.get_webview_window(\"main\").expect(\"main window\")"),
+            at("app.manage(decodes::init(decode_job))"),
+            at("splash::step_end(\"window\", true)"),
+            at("splash::fail_running()"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "the catalog step ends right after the open, then the services, then the window, then the failure sweep: {order:?}");
+        for id in ["catalog", "services", "window"] {
+            assert_eq!(main.matches(&format!("splash::step_start(\"{id}\")")).count(), 1, "{id} starts once");
+            assert_eq!(main.matches(&format!("splash::step_end(\"{id}\"")).count(), 1, "{id} ends once on the way through; fail_running ends a running one on every failure path");
+        }
         assert!(main.contains("splash::notice(\"catalog-rebuilt\""), "a catalog set aside at this open is a notice for the splash");
         let health = src("health.rs");
         assert!(health.contains("splash::set_others_busy(") && health.contains("cpu_shares()"), "the health sampler says whether OTHER programs are using the machine (its own share taken off)");
