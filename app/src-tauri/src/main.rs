@@ -3697,6 +3697,25 @@ mod mask_tests {
         assert_eq!(*asked.borrow(), vec!["gone".to_string()], "the one already on its layer is not read again");
     }
 
+    /// #861: an edit's rasters go to their tier by their own size: a precise one (2048 on its long side) to a hi slot, an old precise or any
+    /// other (1024) to the 1024 array as ever; no raster is re-made.
+    #[test]
+    fn applying_an_edit_puts_a_2048_raster_in_the_hi_tier_and_a_1024_one_where_it_always_went() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, storylight_pipeline::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let get = |id: &str| match id {
+            "old" => Some((1024u32, 683u32, vec![255u8; 1024 * 683])),
+            "new" | "new2" | "new3" => Some((2048u32, 1366u32, vec![255u8; 2048 * 1366])),
+            _ => None,
+        };
+        let layers: Vec<String> = ["old", "new", "new2", "new3"].iter().map(|s| s.to_string()).collect();
+        sync_mask_rasters_with(&mut vp, &layers, &get);
+        assert_eq!([0, 1, 2, 3].map(|l| vp.mask_raster_slot(l)), [None, Some(0), Some(1), None], "the old 1024 one stays in the 1024 array, two new ones are hi, a third falls back");
+        assert_eq!(vp.mask_raster_tag(3), "new3", "and is on its layer");
+    }
+
     /// #147: more masks than the shader holds are left out, not an error.
     #[test]
     fn masks_beyond_the_limit_are_left_out_when_the_edit_is_applied() {
