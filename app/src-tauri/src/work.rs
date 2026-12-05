@@ -833,13 +833,21 @@ fn queue_jobs(queue: &WorkQueue, run: &Arc<dyn Run>, files: &[PathBuf]) {
 /// total grows. The task of the pass, or `None` when there is no such pass (a user's action is never a chore's pass, so it never joins one).
 fn join_running(queue: &WorkQueue, kind: &str, collection: &str, files: &[PathBuf]) -> Option<u64> {
     let key = canon(collection);
-    let all = registry();
-    let run = all.iter().find(|r| r.kind() == kind && r.linger().is_some() && canon(r.collection()) == key)?.clone();
-    let new = run.absorb(files);
-    if !new.is_empty() {
-        if let Some(body) = run.body() {
-            body.resume();
+    let (run, new) = {
+        // The registry is held only to find the pass and take the photos into it (and to wake it, so the linger timer sees work and a pass that
+        // is ending is not joined). It is let go BEFORE the queue's lock is taken, as `launch` does: `reprioritise` holds the queue's lock and
+        // its rank closure takes the registry (`base_lane`), so holding the registry here while queueing could freeze the queue for good (#1037).
+        let all = registry();
+        let run = all.iter().find(|r| r.kind() == kind && r.linger().is_some() && canon(r.collection()) == key)?.clone();
+        let new = run.absorb(files);
+        if !new.is_empty() {
+            if let Some(body) = run.body() {
+                body.resume();
+            }
         }
+        (run, new)
+    };
+    if !new.is_empty() {
         queue_jobs(queue, &run, &new);
     }
     Some(run.task())
