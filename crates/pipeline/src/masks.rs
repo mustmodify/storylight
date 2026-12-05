@@ -175,6 +175,9 @@ pub struct Local {
     /// Smooth (#907), 0..1: how much of the mask's broad, low-frequency luminance (creases, ridges) is flattened. Not a per-pixel add like the rest: the
     /// smooth.rs field is built from every mask's alpha times this.
     pub smooth: f32,
+    /// Hue (#938), degrees -180..180: the selected pixels' hue turned by this much in OKLCH (lightness and chroma kept), times the mask's alpha, so a half-strength
+    /// mask turns half the angle. 0 is no rotation and no cost.
+    pub hue: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -562,6 +565,42 @@ pub fn range_value(linear_luma: f32, exposure_ev: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
+/// A linear sRGB colour as OKLab (the shader's `oklab_from_linear`, line for line).
+pub fn oklab_from_linear(c: [f32; 3]) -> [f32; 3] {
+    let l = (0.4122214708 * c[0] + 0.5363325363 * c[1] + 0.0514459929 * c[2]).max(0.0).powf(1.0 / 3.0);
+    let m = (0.2119034982 * c[0] + 0.6806995451 * c[1] + 0.1073969566 * c[2]).max(0.0).powf(1.0 / 3.0);
+    let s = (0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2]).max(0.0).powf(1.0 / 3.0);
+    [
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ]
+}
+
+/// OKLab as linear sRGB, not clamped (the shader's `linear_from_oklab`).
+pub fn linear_from_oklab(lab: [f32; 3]) -> [f32; 3] {
+    let l = lab[0] + 0.3963377774 * lab[1] + 0.2158037573 * lab[2];
+    let m = lab[0] - 0.1055613458 * lab[1] - 0.0638541728 * lab[2];
+    let s = lab[0] - 0.0894841775 * lab[1] - 1.2914855480 * lab[2];
+    let (l3, m3, s3) = (l * l * l, m * m * m, s * s * s);
+    [
+        4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+        -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+        -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3,
+    ]
+}
+
+/// A linear colour with its OKLCH hue turned by `degrees`, lightness and chroma kept; unclamped (the shader clamps at 0). The shader's `hue_rotate`.
+/// 0 degrees returns the colour untouched, bit for bit.
+pub fn rotate_hue(c: [f32; 3], degrees: f32) -> [f32; 3] {
+    if degrees == 0.0 {
+        return c;
+    }
+    let lab = oklab_from_linear(c);
+    let (s, k) = degrees.to_radians().sin_cos();
+    linear_from_oklab([lab[0], lab[1] * k - lab[2] * s, lab[1] * s + lab[2] * k])
+}
+
 /// The shader's uniform: [`MAX_MASKS`] blocks of [`BLOCK_VEC4S`] vec4s, the masks beyond
 /// [`MAX_MASKS`] (and the components beyond [`MAX_COMPONENTS`]) left out.
 ///
@@ -570,7 +609,7 @@ pub fn range_value(linear_luma: f32, exposure_ev: f32) -> f32 {
 /// component `(op, invert, kind, extra)` and four numbers: kind 0 luminance `(lo, lo_feather, hi,
 /// hi_feather)`; 1 hue `(centre, width, feather, min_sat)`; 2 linear `(x0, y0, x1, y1)`; 3 radial
 /// `(cx, cy, rx, ry)` with its feather in `extra`; 4 raster, its layer in `extra`; 5 another mask, its block in `extra`
-/// (255: none). The blocks are in [`eval_order`], so a reference's block is always an earlier one.
+/// (255: none); the tail vec4 is `(smooth, hue, 0, 0)`. The blocks are in [`eval_order`], so a reference's block is always an earlier one.
 pub fn pack(masks: &[Mask]) -> Vec<f32> {
     pack_tiered(masks, &[None; MAX_RASTERS])
 }
@@ -606,6 +645,7 @@ pub fn pack_tiered(masks: &[Mask], hi: &HiSlots) -> Vec<f32> {
         b[8..12].copy_from_slice(&[l.whites, l.blacks, l.temp, l.tint]);
         b[12..16].copy_from_slice(&[l.saturation, l.vibrance, l.texture, l.clarity]);
         b[BLOCK_TAIL] = l.smooth;
+        b[BLOCK_TAIL + 1] = l.hue;
         for (k, c) in comps.iter().enumerate() {
             let at = 16 + k * 8;
             let op = match c.op {
