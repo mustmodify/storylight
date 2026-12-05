@@ -15,7 +15,10 @@
 
 use std::path::PathBuf;
 
-use storylight_library::{stack_stats_probe, StackingParams, MAX_STACK};
+use storylight_library::{stack_stats_probe, StackingParams};
+
+/// The cap #580 put on a stack, removed by #1026: kept here only to count how many stacks are at or over the old size.
+const OLD_CAP: usize = 8;
 
 /// One stack as `stack_stats_probe` returns it: (files, first file, pictures as
 /// (path shown, distance to the stack's centroid, distance to the picture before)).
@@ -87,7 +90,7 @@ fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], 
                 PxScale::from(34.0),
                 &font,
                 &format!(
-                    "{name}: a frame joins a stack within {t} of its centroid or {nb} of the frame before; cap {MAX_STACK} pictures. Each row is the stack holding one of {} fixed moments",
+                    "{name}: a frame joins a stack within {t} of its centroid or {nb} of the frame before; no cap since #1026. Each row is the stack holding one of {} fixed moments",
                     rows.len()
                 ),
             );
@@ -105,7 +108,7 @@ fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], 
                     }
                 }
                 let n = reps.len();
-                let colour = if n >= MAX_STACK { Rgb([255, 90, 90]) } else { Rgb([120, 220, 140]) };
+                let colour = if n >= OLD_CAP { Rgb([255, 90, 90]) } else { Rgb([120, 220, 140]) };
                 let rows_here = n.min(PER_ROW * 2).div_ceil(PER_ROW) as u32;
                 draw_filled_rect_mut(&mut sheet, Rect::at(4, first_y as i32).of_size(6, rows_here * (TH + 6) - 6), colour);
                 draw_text_mut(&mut sheet, colour, 18, first_y as i32 + 8, PxScale::from(54.0), &font, &format!("{n}"));
@@ -157,7 +160,7 @@ fn main() -> anyhow::Result<()> {
     }
     let params = StackingParams { max_distance, ..StackingParams::default() };
     println!(
-        "join: within {} of the stack's centroid or {} of the frame before (the defaults: {} and 6), cap {MAX_STACK}, identical 4",
+        "join: within {} of the stack's centroid or {} of the frame before (the defaults: {} and 6), no cap (#1026); stacks are compared with the old cap of {OLD_CAP}",
         params.max_distance,
         neighbour.map_or("the default".to_string(), |n| n.to_string()),
         StackingParams::default().max_distance
@@ -175,18 +178,20 @@ fn main() -> anyhow::Result<()> {
         // Sizes are in pictures: a bracket (3 raws and a JPG) is one, as the cap counts it.
         let mut hist = [0usize; 14]; // 1..=12, 13+
         let (mut multi, mut at_cap, mut over_cap, mut largest, mut frames) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        let mut by_size: Vec<(usize, &str)> = vec![];
         for (files, first, reps) in &groupings {
             let n = reps.len();
+            by_size.push((n, first));
             frames += files;
             largest = largest.max(n);
             hist[(n.min(13)) - 1] += 1;
             if n >= 2 {
                 multi += 1;
             }
-            if n == MAX_STACK {
+            if n == OLD_CAP {
                 at_cap += 1;
             }
-            if n > MAX_STACK {
+            if n > OLD_CAP {
                 over_cap += 1;
             }
             if n >= 3 {
@@ -205,8 +210,15 @@ fn main() -> anyhow::Result<()> {
                 .join(" ")
         );
         println!(
-            "  at the cap ({MAX_STACK}): {at_cap} = {:.0}% of the stacks of 2 or more; above it (true duplicates): {over_cap}",
+            "  at the old cap ({OLD_CAP}): {at_cap} = {:.0}% of the stacks of 2 or more; above it: {over_cap}",
             100.0 * at_cap as f64 / multi.max(1) as f64
+        );
+        by_size.sort_by(|a, b| b.0.cmp(&a.0));
+        println!(
+            "  over 30 pictures: {}; over 100: {}; the largest five (pictures, first frame): {}",
+            by_size.iter().filter(|s| s.0 > 30).count(),
+            by_size.iter().filter(|s| s.0 > 100).count(),
+            by_size.iter().take(5).map(|(n, f)| format!("{n} {f}")).collect::<Vec<_>>().join("; ")
         );
     }
 
