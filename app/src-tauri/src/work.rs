@@ -550,6 +550,8 @@ fn kind_of(want: &Want) -> storylight_metrics::place::Kind {
 
 /// Jobs of tiles in view that the gates let run at red go in the `Open` lane behind the open stack's (#986 A3-2).
 const RED_VISIBLE_ORDER: u64 = 1 << 40;
+/// The open collection's own stacking at red (#1044): after every tile in view ([`RED_VISIBLE_ORDER`]), in the order it was queued.
+const RED_COLLECTION_ORDER: u64 = 1 << 44;
 
 /// Whether the work queue, the camera-data pass and the fill follow the place function this launch (#986 A3). ON unless
 /// `STORYLIGHT_RANKED_WORK` is `0`, `false` or `off` (the rollback, no rebuild). Read once at start.
@@ -2244,7 +2246,13 @@ mod tests {
         assert_eq!(r(&scan, &splash, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "the splash still holds it");
         let full = World { disk_nearly_full: true, ..red };
         assert_eq!(r(&scan, &full, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "a full disk still holds it");
-        assert_eq!(r(&scan, &red, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the rest of the collection waits at red (§11.4 rules for now)");
+        assert_eq!(r(&scan, &red, "c:/a3rank/a/9.cr3"), (Lane::Open, RED_COLLECTION_ORDER + 7), "#1044: the open collection's own stacking runs at red, after the tiles in view");
+        assert_eq!(r(&quality, &red, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the rest of its work (scoring) still waits at red");
+        assert_eq!(r(&scan, &splash, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the splash still holds it");
+        assert_eq!(r(&scan, &full, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "a full disk still holds it");
+        // another collection's stacking is background work: held at red as before
+        let other = |photo: &str| rank_in(Some(&f), photo, "c:/a3rank/b", Lane::Collection, 7, Some((&scan, &red)));
+        assert_eq!(other("c:/a3rank/b/1.cr3"), (Lane::Background, 7), "a background collection's stacking still waits");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/8.cr3"), (Lane::Open, 7), "place 1 runs at red whatever the kind");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/1.cr3"), (Lane::Open, 7), "the open stack too");
     }
