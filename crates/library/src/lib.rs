@@ -899,7 +899,7 @@ pub fn in_background_mode() -> bool {
     let read = unsafe {
         GetThreadInformation(GetCurrentThread(), ThreadMemoryPriority, &mut info as *mut _ as *mut core::ffi::c_void, std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32)
     };
-    read.is_ok() && info.MemoryPriority < MEMORY_PRIORITY_NORMAL.0
+    read.is_ok() && info.MemoryPriority.0 < MEMORY_PRIORITY_NORMAL.0
 }
 
 #[cfg(not(windows))]
