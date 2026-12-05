@@ -437,7 +437,7 @@ async function setProfile(name, fromHistory = false) {
     slog(`colour profile: ${name}`);
     // This open may have overtaken the photo's first one, which then skipped
     // its histogram and the neighbours' edit reads; do them here.
-    refreshHistogram();
+    refreshHistogram("profile");
     if (typeof prefetchNeighbors === "function") prefetchNeighbors();
   } catch (e) {
     if (e === OPEN_SUPERSEDED) return;
@@ -2929,11 +2929,13 @@ let histogramAgain = false;
 function scheduleHistogram() {
   clearTimeout(histogramTimer);
   histogramRetries = 0;
-  if (++histogramFrames % 3 === 0 && !histogramBusy) refreshHistogram();
-  histogramTimer = setTimeout(refreshHistogram, 150);
+  if (++histogramFrames % 3 === 0 && !histogramBusy) refreshHistogram("third", true); // a drag's frames read a sample (1/16 of the GPU work); the trailing read below is exact (#1024)
+  histogramTimer = setTimeout(() => refreshHistogram("trailing"), 150);
 }
 
-async function refreshHistogram() {
+// `why` says which of the page's own triggers asked (third, trailing, again, retry, ready, open, profile): it goes to the app with the
+// read and is counted there (#1024), so the log says who asks for the reads that hold the render thread.
+async function refreshHistogram(why = "other", sampled = false) {
   const canvas = $("histogram");
   if (!canvas || !currentDevelopPath) return;
   if (histogramBusy) {
@@ -2944,10 +2946,14 @@ async function refreshHistogram() {
   histogramBusy = true;
   let h;
   let refused = false;
+  let superseded = false;
   try {
-    h = await invoke("histogram");
-  } catch {
+    h = await invoke("histogram", { why, sampled });
+  } catch (e) {
     refused = true;
+    // The app dropped a read that was overtaken (the photo changed under it): not a failure, and nothing to retry on a timer: the
+    // trailing read after the next frame, or the open's own, follows (#1024).
+    superseded = String(e) === "superseded";
   } finally {
     histogramBusy = false;
   }
@@ -2957,16 +2963,16 @@ async function refreshHistogram() {
     // this request was out, it asked for another read: do it now. One slow retry covers a viewport that was not there at all.
     if (histogramAgain) {
       histogramAgain = false;
-      refreshHistogram();
-    } else if (histogramRetries++ < 1) {
-      histogramTimer = setTimeout(refreshHistogram, 5000);
+      refreshHistogram("again");
+    } else if (!superseded && histogramRetries++ < 1) {
+      histogramTimer = setTimeout(() => refreshHistogram("retry"), 5000);
     }
     return;
   }
   drawHistogram(canvas, h);
   if (histogramAgain) {
     histogramAgain = false;
-    refreshHistogram();
+    refreshHistogram("again");
   }
 }
 
@@ -2977,7 +2983,7 @@ if (window.Bus) {
     if (!currentDevelopPath) return;
     clearTimeout(histogramTimer);
     histogramRetries = 0;
-    refreshHistogram();
+    refreshHistogram("ready");
   });
 }
 

@@ -1166,6 +1166,11 @@
        full-view only. */
     .preview-view { position: fixed; z-index: calc(var(--z-drawer) - 10); background: #3a3a3e; }
     .preview-view[hidden] { display: none; }
+    /* #932: the frame column's right edge, a 6 px grab zone over the border with the photo pane */
+    #fc-handle { position: fixed; z-index: calc(var(--z-drawer) + 5); cursor: col-resize; touch-action: none; }
+    #fc-handle[hidden] { display: none; }
+    #fc-handle::after { content: ""; position: absolute; left: 2px; top: 0; bottom: 0; width: 2px; background: var(--accent, #5ec8c8); opacity: 0; transition: opacity .12s; }
+    #fc-handle:hover::after, #fc-handle.dragging::after { opacity: .35; }
     .preview-view .pv-photo { position: absolute; overflow: hidden; }
     /* #881: the full-view magnifier in the photo's top-right corner (#867's icon button, a 24 px outline glass, teal on hover); the head button's » replaces its ✕ while preview-view is open */
     .preview-view .pv-magnify { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 3; }

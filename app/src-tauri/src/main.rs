@@ -1978,10 +1978,13 @@ struct HistogramResult {
 /// which reads it only when nothing else is queued — rather than call it on
 /// every slider-drag tick the way `set_params` is. It is refused for the first seconds after the
 /// viewport is made, while the histogram shader compiles in the background (#598); the UI asks again.
+/// `sampled` (#1024 cut 2) takes a point sample of the picture, about 1/16 of the GPU work, for the frames of a drag; absent, or false, reads
+/// every texel, as every histogram at rest does. The read is sampled only when every ask waiting for it took one.
 #[tauri::command]
-async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
+async fn histogram(app: tauri::AppHandle, why: Option<String>, sampled: Option<bool>) -> Result<HistogramResult, String> {
+    frame_spans::spans().count_histogram_ask(why.as_deref().unwrap_or("other")); // #1024: who asked, counted in the roll-up
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.state::<AppState>().render.send(render::Msg::Histogram(tx));
+    app.state::<AppState>().render.send(render::Msg::Histogram { reply: tx, sampled: sampled.unwrap_or(false) });
     let h = render::await_reply("histogram", rx).await?;
     Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
 }
@@ -3692,6 +3695,25 @@ mod mask_tests {
         asked.borrow_mut().clear();
         sync_mask_rasters_with(&mut vp, &layers, &get);
         assert_eq!(*asked.borrow(), vec!["gone".to_string()], "the one already on its layer is not read again");
+    }
+
+    /// #861: an edit's rasters go to their tier by their own size: a precise one (2048 on its long side) to a hi slot, an old precise or any
+    /// other (1024) to the 1024 array as ever; no raster is re-made.
+    #[test]
+    fn applying_an_edit_puts_a_2048_raster_in_the_hi_tier_and_a_1024_one_where_it_always_went() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, storylight_pipeline::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let get = |id: &str| match id {
+            "old" => Some((1024u32, 683u32, vec![255u8; 1024 * 683])),
+            "new" | "new2" | "new3" => Some((2048u32, 1366u32, vec![255u8; 2048 * 1366])),
+            _ => None,
+        };
+        let layers: Vec<String> = ["old", "new", "new2", "new3"].iter().map(|s| s.to_string()).collect();
+        sync_mask_rasters_with(&mut vp, &layers, &get);
+        assert_eq!([0, 1, 2, 3].map(|l| vp.mask_raster_slot(l)), [None, Some(0), Some(1), None], "the old 1024 one stays in the 1024 array, two new ones are hi, a third falls back");
+        assert_eq!(vp.mask_raster_tag(3), "new3", "and is on its layer");
     }
 
     /// #147: more masks than the shader holds are left out, not an error.

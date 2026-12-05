@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use storylight_catalog::Catalog;
@@ -35,6 +35,149 @@ struct Parked {
 }
 
 static ENGINE: Mutex<Option<Parked>> = Mutex::new(None);
+/// How many offscreen engines this process has made (#996: the target is one a session).
+static ENGINES_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// #996: the ONE gate on the offscreen engine. At most one engine exists; whoever has it in hand is named here, and a second taker waits
+/// (on its own thread, never longer than [`GATE_WAIT_CAP`]) instead of making another device (0.7-2.3 s each, JW 12-13: five in 25 minutes).
+struct Gate {
+    /// Who has the engine in hand: the thread and what it is doing.
+    held: Option<(std::thread::ThreadId, &'static str)>,
+}
+static GATE: Mutex<Gate> = Mutex::new(Gate { held: None });
+static GATE_FREE: Condvar = Condvar::new();
+/// A taker that has waited this long gets a plain "busy" error, never an endless wait.
+const GATE_WAIT_CAP: Duration = Duration::from_secs(30);
+/// The shared command lane (every bus command is served by one thread, "lane:...") must not stall behind a long holder: flag presses and undo wait
+/// behind it. A lane taker (Auto on up to 3 photos, the WB eyedropper, a look match) waits this long, then gets an EXTRA engine that is dropped, not
+/// parked, when it is done, so the steady state stays one.
+#[cfg(not(test))]
+const LANE_PATIENCE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const LANE_PATIENCE: Duration = Duration::from_millis(400);
+/// What JW is waiting on in front of him (Develop's 1:1 window, Auto on the open photo: place 1) waits this long for the engine, then gets an extra one
+/// (#996 step 2c: "two only when JW is waiting"). Anything else waits for the gate up to [`GATE_WAIT_CAP`].
+#[cfg(not(test))]
+const PLACE1_PATIENCE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const PLACE1_PATIENCE: Duration = Duration::from_millis(300);
+/// A wait for the gate over this is a log line naming the waiter and the holder.
+const GATE_LOG_MS: u128 = 100;
+
+/// The offscreen engine in a taker's hands. It derefs to the [`Viewport`]; when it is dropped, whatever the way out (an error, a panic, a
+/// cancel), the engine is parked again and the gate opens, so a taker can never leave it shut.
+pub(crate) struct EngineGuard {
+    vp: Option<Viewport>,
+    /// Whether this guard holds the gate. A lane taker that ran out of patience holds an extra engine and not the gate.
+    owns: bool,
+}
+
+impl std::ops::Deref for EngineGuard {
+    type Target = Viewport;
+    fn deref(&self) -> &Viewport {
+        self.vp.as_ref().expect("an engine in hand")
+    }
+}
+impl std::ops::DerefMut for EngineGuard {
+    fn deref_mut(&mut self) -> &mut Viewport {
+        self.vp.as_mut().expect("an engine in hand")
+    }
+}
+impl Drop for EngineGuard {
+    fn drop(&mut self) {
+        match self.vp.take() {
+            Some(vp) if self.owns => park(vp),
+            Some(vp) => dropped("an extra engine made beside the held one, for a taker that could not wait", &vp),
+            None => {}
+        }
+        if self.owns {
+            open_gate();
+        }
+    }
+}
+impl EngineGuard {
+    /// Hand the engine, still holding the photo `key`, to the window's keeper (full-view's next window reuses it); then the gate opens.
+    fn keep_for_window(mut self, key: String) {
+        if let Some(vp) = self.vp.take() {
+            if self.owns {
+                keep_window_engine(key, vp);
+            } else {
+                dropped("an extra engine made beside the held one, for a taker that could not wait", &vp);
+            }
+        }
+    }
+}
+
+fn open_gate() {
+    GATE.lock().unwrap_or_else(|e| e.into_inner()).held = None;
+    GATE_FREE.notify_one();
+}
+
+/// Wait for the engine to be free, then be its holder. A taker that already holds it on this thread (Auto Texture inside Auto, an export inside a
+/// render) would wait on itself forever, so it is refused by name instead. A wait over [`GATE_LOG_MS`] is logged with both names.
+fn acquire(kind: &'static str) -> Result<bool, String> {
+    let me = std::thread::current().id();
+    let t = Instant::now();
+    let mut g = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut last_holder = "";
+    let lane = std::thread::current().name().is_some_and(|n| n.starts_with("lane:"));
+    // JW is waiting on place-1 work (the 1:1 window, Auto on the open photo) and the command lane serves everyone: neither waits long for a holder
+    let place1 = matches!(kind, "window" | "Auto");
+    let patience = if place1 { PLACE1_PATIENCE } else if lane { LANE_PATIENCE } else { GATE_WAIT_CAP };
+    let on_lane = lane;
+    let lane = lane || place1; // both fall back to an extra engine instead of an error
+    loop {
+        match g.held {
+            None => break,
+            Some((owner, held_kind)) => {
+                if owner == me {
+                    return Err(format!("the graphics engine is already held by {held_kind} on this thread; {kind} asked for it again (a nested take would wait on itself)"));
+                }
+                last_holder = held_kind;
+                let Some(left) = patience.checked_sub(t.elapsed()) else {
+                    if lane {
+                        crate::applog::sys(&format!("offscreen engine: {kind}{} waited {} ms for {held_kind} and makes an extra engine rather than make JW wait", if on_lane { " (on the command lane)" } else { "" }, t.elapsed().as_millis()));
+                        return Ok(false);
+                    }
+                    crate::applog::sys(&format!("offscreen engine: {kind} gave up after {} s waiting for {held_kind}", GATE_WAIT_CAP.as_secs()));
+                    return Err(format!("{NO_GRAPHICS}: the graphics engine is busy with {held_kind}"));
+                };
+                g = GATE_FREE.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
+    }
+    g.held = Some((me, kind));
+    drop(g);
+    let waited = t.elapsed();
+    if waited.as_millis() >= GATE_LOG_MS {
+        crate::applog::sys(&format!("offscreen engine: {kind} waited {} ms for {last_holder}", waited.as_millis()));
+    }
+    Ok(true)
+}
+
+/// MB the engine's device holds, for the log ("?" when the driver does not say).
+fn held_mb(vp: &Viewport) -> String {
+    vp.gpu_memory_bytes().map_or("?".to_string(), |b| format!("{}", b / (1024 * 1024)))
+}
+
+/// An engine goes: the reason and what it held, in the log (#996).
+fn dropped(why: &str, vp: &Viewport) {
+    crate::applog::sys(&format!("offscreen engine dropped: {why} (held {} MB)", held_mb(vp)));
+}
+
+/// The health tick says graphics memory is nearly full (Red): a parked or kept engine gives way (the next taker remakes one, once). An engine in
+/// a taker's hands is not touched. Logged with the MB it held.
+pub(crate) fn drop_engines_for_pressure() {
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut parked = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.take() {
+        KEPT_GEN.fetch_add(1, SeqCst);
+        dropped("graphics memory is nearly full; the window's engine and its photo go", &k.vp);
+    }
+    if let Some(p) = parked.take() {
+        dropped("graphics memory is nearly full", &p.vp);
+    }
+}
 static REAPER: AtomicBool = AtomicBool::new(false);
 
 /// How long full-view's window engine keeps its photo after the last window it drew.
@@ -91,7 +234,9 @@ pub fn release_window_engine() {
     #[cfg(test)]
     trace("release_window_engine");
     KEPT_GEN.fetch_add(1, SeqCst);
-    if let Some(k) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    // KEPT stays locked while the engine moves to the parked slot, so a taker never finds both empty and makes another (#996)
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.take() {
         park(k.vp);
     }
 }
@@ -110,8 +255,7 @@ fn keep_window_engine(key: String, vp: Viewport) {
                 Some(k) if k.since.elapsed() >= KEEP => {
                     let k = kept.take().expect("checked above");
                     KEPT_REAPER.store(false, SeqCst);
-                    drop(kept);
-                    park(k.vp);
+                    park(k.vp); // under the KEPT lock, as release_window_engine does
                     return;
                 }
                 Some(_) => {}
@@ -124,35 +268,65 @@ fn keep_window_engine(key: String, vp: Viewport) {
     }
 }
 
-/// The offscreen viewport: the parked one, else a new one. A failure is a plain message, never
-/// a panic, and never a fall back to Develop's device.
-fn take_engine() -> Result<Viewport, String> {
+/// The offscreen engine: the parked one, else a new one, once nobody else has it in hand (#996). `kind` names the taker in the log. A failure
+/// is a plain message, never a panic, and never a fall back to Develop's device. Give it back by dropping the guard.
+fn take_engine(kind: &'static str) -> Result<EngineGuard, String> {
+    take_for(kind, None).map(|(g, _)| g)
+}
+
+/// [`take_engine`] for a window of the photo `key`: when the window engine still holds that photo (same edit) it comes back untouched and the
+/// answer is true; else the engine comes back cleared.
+fn take_for(kind: &'static str, key: Option<&str>) -> Result<(EngineGuard, bool), String> {
     #[cfg(test)]
     assert_engine_lock_held();
     #[cfg(test)]
     trace("take_engine");
-    if let Some(p) = ENGINE.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        if p.vp.lost().is_none() {
-            return Ok(p.vp);
+    let owns = acquire(kind)?;
+    let mut guard = EngineGuard { vp: None, owns }; // opens the gate again on any way out below
+    // both slots under both locks (KEPT first, as everywhere): a move from one to the other cannot be seen half done
+    let (kept, parked) = if !owns {
+        (None, None) // an extra engine: the held one stays where it is
+    } else {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut parked = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        (kept.take(), parked.take())
+    };
+    let mut found: Option<(Viewport, bool)> = None;
+    if let Some(k) = kept {
+        if k.vp.lost().is_some() {
+            dropped("lost", &k.vp);
+        } else {
+            let same = key == Some(k.key.as_str());
+            let mut vp = k.vp;
+            if !same {
+                vp.clear(); // the window engine's device is reused rather than a second one made beside it: its photo goes
+            }
+            found = Some((vp, same));
         }
     }
-    // The window engine's device is reused rather than a second one made beside it: one 45 MP
-    // engine at a time. Its photo goes.
-    if let Some(k) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        if k.vp.lost().is_none() {
-            let mut vp = k.vp;
-            vp.clear();
-            return Ok(vp);
+    if let Some(p) = parked {
+        if found.is_some() {
+            dropped("a second engine existed (it should not)", &p.vp);
+        } else if p.vp.lost().is_some() {
+            dropped("lost", &p.vp);
+        } else {
+            found = Some((p.vp, false));
         }
+    }
+    if let Some((vp, same)) = found {
+        guard.vp = Some(vp);
+        return Ok((guard, same));
     }
     // A second graphics engine: its whole making is logged under its own name, so it is not mistaken for the window's viewport init (#996).
     let t = Instant::now();
     let made = std::panic::catch_unwind(|| Viewport::new_offscreen(TILE, TILE, wgpu_rgba8()));
     match made {
         Ok(Ok(vp)) => {
-            crate::applog::sys(&engine_made_line(&vp.init_stages, vp.init_total_ms));
+            let n = ENGINES_MADE.fetch_add(1, SeqCst) + 1;
+            crate::applog::sys(&format!("{} · made for {kind}, number {n} this session", engine_made_line(&vp.init_stages, vp.init_total_ms)));
             crate::applog::perf("offscreen engine (a second wgpu device)", t.elapsed().as_secs_f64() * 1000.0, ENGINE_INIT_BUDGET_MS);
-            Ok(vp)
+            guard.vp = Some(vp);
+            Ok((guard, false))
         }
         Ok(Err(e)) => Err(format!("{NO_GRAPHICS} ({e:#})")),
         Err(_) => Err(format!("{NO_GRAPHICS} (the graphics driver failed)")),
@@ -168,14 +342,17 @@ fn engine_made_line(stages: &[storylight_pipeline::InitStage], total_ms: f64) ->
     format!("offscreen engine · {}", line.strip_prefix("viewport init: ").unwrap_or(&line))
 }
 
-/// The deep-denoise task's engine (#933): the parked one or a new one, exactly as an export takes it. Give it back with [`park_engine`].
-pub(crate) fn engine_for_task() -> Result<Viewport, String> {
-    take_engine()
+/// The deep-denoise task's engine (#933): the parked one or a new one, exactly as an export takes it. Give it back by dropping the guard.
+pub(crate) fn engine_for_task() -> Result<EngineGuard, String> {
+    take_engine("trained denoise")
 }
 
-/// Give the task's engine back: it is parked with no photo in it (a few MB), as after an export.
-pub(crate) fn park_engine(vp: Viewport) {
-    park(vp)
+/// The demosaic of an export that is drawn at full size (every one over [`FIT_MAX`], and none under it): Settings > Image quality's
+/// choice for exports, whatever the size asked for (#1001). Until then (#711) a size under the frame's own was pinned to Malvar-He-Cutler so
+/// that it "came out as it always did", and that band kept MHC's green and cyan rims round small bright lights; JW's answer 238 moved it to
+/// RCD with the rest. `frame` is the full frame's size once the photo is loaded.
+fn full_draw_demosaic(rcd: bool, _long_edge: Option<u32>, _frame: Option<(u32, u32)>) -> storylight_pipeline::DemosaicMethod {
+    demosaic_for(rcd)
 }
 
 /// The demosaic a 100% window or a full-size export uses when its setting is `on` (#711).
@@ -203,14 +380,19 @@ fn park(mut vp: Viewport) {
     vp.show_mask(0);
     vp.mask_overlay_style = 0;
     vp.clear();
-    *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Parked { vp, since: Instant::now() });
+    crate::applog::sys(&format!("offscreen engine parked (holds {} MB)", held_mb(&vp)));
+    if let Some(old) = ENGINE.lock().unwrap_or_else(|e| e.into_inner()).replace(Parked { vp, since: Instant::now() }) {
+        dropped("overwritten by another engine being parked (it should not happen)", &old.vp);
+    }
     if !REAPER.swap(true, SeqCst) {
         let _ = crate::spawn::spawn_named("export-engine-idle", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, || loop {
             std::thread::sleep(Duration::from_secs(30));
             let mut engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
             match engine.as_ref() {
                 Some(p) if p.since.elapsed() >= IDLE => {
-                    *engine = None;
+                    if let Some(p) = engine.take() {
+                        dropped("idle for 10 minutes", &p.vp);
+                    }
                     REAPER.store(false, SeqCst);
                     return;
                 }
@@ -459,14 +641,7 @@ fn develop_photo_edit(
         match long_edge {
         Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
         _ => {
-            // RCD for an export at full size or larger only (#711): a smaller one is drawn at full size and shrunk, and
-            // that must come out as it always did
-            let full = match (long_edge, vp.export_frame_size()) {
-                (None, _) => true,
-                (Some(le), Some((fw, fh))) => le >= fw.max(fh),
-                (Some(_), None) => false,
-            };
-            vp.demosaic_method = demosaic_for(rcd && full);
+            vp.demosaic_method = full_draw_demosaic(rcd, long_edge, vp.export_frame_size());
             vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress)
         }
         }
@@ -511,42 +686,25 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
     let gen = KEPT_GEN.load(SeqCst);
     let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
     let key = format!("{}\n{}", storylight_ingest::pathkey::canon(src), serde_json::to_string(&edit).map_err(failed)?);
-    // What the last window left: this photo as it is now (draw on it), another (reuse its device),
-    // or nothing.
-    let (kept, reusable) = match KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        Some(k) if k.vp.lost().is_none() => {
-            let same = k.key == key;
-            (Some(k.vp), same)
-        }
-        _ => (None, false),
-    };
+    // What the last window left: this photo as it is now (draw on it, no decode), or not. The decode below runs BEFORE the engine is taken, so a
+    // window waiting for the engine has its pixels ready and the engine is held only for the draw.
+    let reusable_guess = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.key == key && k.vp.lost().is_none());
     let raw_photo = crate::decodes_as_raw(Path::new(src));
-    let decoded = if reusable {
-        None
-    } else {
+    let decode = || {
         let profile = edit.profile.clone().filter(|_| raw_photo);
-        match crate::decode_guarded(src, profile.as_deref(), cancel, true) {
-            Ok(d) => Some(d),
-            Err(e) => {
-                if let Some(vp) = kept {
-                    park(vp);
-                }
-                return Err(match e.downcast_ref::<Cancelled>() {
-                    Some(_) => Failure::Cancelled,
-                    None => failed(format!("{e:#}")),
-                });
-            }
-        }
+        crate::decode_guarded(src, profile.as_deref(), cancel, true).map_err(|e| match e.downcast_ref::<Cancelled>() {
+            Some(_) => Failure::Cancelled,
+            None => failed(format!("{e:#}")),
+        })
     };
-    let mut vp = match kept {
-        Some(mut vp) => {
-            if !reusable {
-                vp.clear();
-            }
-            vp
-        }
-        None => take_engine().map_err(Failure::Failed)?,
-    };
+    let mut decoded = if reusable_guess { None } else { Some(decode()?) };
+    let (mut vp, reusable) = take_for("window", Some(&key)).map_err(Failure::Failed)?;
+    if reusable && decoded.is_some() {
+        vp.clear(); // the photo was decoded after all (the kept one changed meanwhile): load it fresh
+    }
+    if !reusable && decoded.is_none() {
+        decoded = Some(decode()?); // the kept photo went while this waited: the guard parks the engine on this early return
+    }
     let drawn = (|| -> anyhow::Result<storylight_pipeline::ExportImage> {
         if let Some(decoded) = &decoded {
             #[cfg(test)]
@@ -566,14 +724,12 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
     let mut image = match drawn {
         Ok(image) => {
             if KEPT_GEN.load(SeqCst) == gen {
-                keep_window_engine(key, vp);
-            } else {
-                park(vp); // released while it drew
-            }
+                vp.keep_for_window(key);
+            } // else released while it drew: the guard parks it
             image
         }
         Err(e) => {
-            park(vp);
+            drop(vp);
             return Err(match e.downcast_ref::<Cancelled>() {
                 Some(_) => Failure::Cancelled,
                 None => failed(format!("{e:#}")),
@@ -936,7 +1092,7 @@ fn with_photo_as<T>(
         Some(_) => Failure::Cancelled,
         None => failed(format!("{e:#}")),
     })?;
-    let mut vp = take_engine().map_err(Failure::Failed)?;
+    let mut vp = take_engine(if who.is_some() { "Auto" } else { "photo" }).map_err(Failure::Failed)?;
     vp.demosaic_method = storylight_pipeline::DemosaicMethod::Mhc; // a crop or a patch is measured as it always was
     let done = (|| -> anyhow::Result<T> {
         match &decoded {
@@ -948,7 +1104,7 @@ fn with_photo_as<T>(
         crate::apply_edit(&mut vp, &edit);
         work(&mut vp, &edit)
     })();
-    park(vp);
+    drop(vp);
     done.map_err(|e| match e.downcast_ref::<Cancelled>() {
         Some(_) => Failure::Cancelled,
         None => failed(format!("{e:#}")),
@@ -1188,7 +1344,7 @@ pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Til
     })?;
     // 3. the profile tiles: each a decode of its own, last
     if raw_photo {
-        let mut vp = take_engine().map_err(Failure::Failed)?;
+        let mut vp = take_engine("look previews").map_err(Failure::Failed)?;
         vp.demosaic_method = storylight_pipeline::DemosaicMethod::Mhc;
         let done = (|| -> anyhow::Result<()> {
             for t in tiles {
@@ -1206,7 +1362,7 @@ pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Til
             }
             Ok(())
         })();
-        park(vp);
+        drop(vp);
         done.map_err(|e| match e.downcast_ref::<Cancelled>() {
             Some(_) => Failure::Cancelled,
             None => failed(format!("{e:#}")),
@@ -1365,9 +1521,9 @@ pub fn develop_photo_for_measurement(cat: &Catalog, src: &str, cancel: &CancelFl
 /// Whether an export can run here (a GPU device can be made); for tests that need one.
 #[cfg(test)]
 pub fn gpu_or_skip(what: &str) -> bool {
-    match take_engine() {
+    match take_engine("a test") {
         Ok(vp) => {
-            park(vp);
+            drop(vp);
             true
         }
         Err(e) => {
@@ -1573,6 +1729,137 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1001 (JW 238): a full-size draw uses RCD when the setting is on, in every size band: under the frame's own size (4097 to the frame:
+    /// MHC until now, which kept the green and cyan rims round small lights), at it, over it and with no size. Off means MHC everywhere.
+    #[test]
+    fn every_full_size_export_band_takes_the_rcd_setting() {
+        use storylight_pipeline::DemosaicMethod::{Mhc, Rcd};
+        let frame = Some((8192, 5464)); // a 45 MP R5 frame
+        for long_edge in [None, Some(4097), Some(6000), Some(8191), Some(8192), Some(12000)] {
+            assert_eq!(full_draw_demosaic(true, long_edge, frame), Rcd, "setting on, size {long_edge:?}");
+            assert_eq!(full_draw_demosaic(false, long_edge, frame), Mhc, "setting off, size {long_edge:?}");
+        }
+        assert_eq!(full_draw_demosaic(true, Some(5000), None), Rcd, "and before the frame's size is known");
+    }
+    /// #996: a taker that asks again while it holds the engine is refused by name (it would wait on itself), and the first still works.
+    #[test]
+    fn a_nested_take_is_refused_by_name_not_deadlocked() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a nested take") {
+            return;
+        }
+        let first = take_engine("outer taker").expect("an engine");
+        let err = take_engine("inner taker").err().expect("the nested take is refused");
+        assert!(err.contains("outer taker") && err.contains("inner taker") && err.contains("nested"), "{err}");
+        drop(first);
+        drop(take_engine("after").expect("the gate is open again"));
+    }
+
+    /// #996: a taker that panics or errors still gives the engine back: the gate opens and the engine is parked, not lost.
+    #[test]
+    fn a_taker_that_panics_still_parks_the_engine_and_opens_the_gate() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a panicking taker") {
+            return;
+        }
+        let made0 = ENGINES_MADE.load(SeqCst);
+        let t = std::thread::Builder::new().name("engine-panicker".into()).spawn(|| {
+            let _g = take_engine("panicker").expect("an engine");
+            panic!("a taker fails while it holds the engine");
+        }).unwrap();
+        assert!(t.join().is_err());
+        assert!(engine_parked(), "the engine was parked by the guard's drop");
+        drop(take_engine("next").expect("the gate is open"));
+        assert_eq!(ENGINES_MADE.load(SeqCst), made0, "and no engine was made again");
+    }
+
+    /// #996: under graphics-memory pressure the parked engine goes; the next taker remakes ONE (lazily).
+    #[test]
+    fn graphics_memory_pressure_drops_the_parked_engine_and_the_next_taker_remakes_one() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a pressure drop") {
+            return;
+        }
+        assert!(engine_parked());
+        drop_engines_for_pressure();
+        assert!(!engine_parked() && !window_engine_kept(), "nothing is kept under pressure");
+        let made0 = ENGINES_MADE.load(SeqCst);
+        drop(take_engine("after pressure").expect("remade"));
+        assert_eq!(ENGINES_MADE.load(SeqCst) - made0, 1, "one engine remade, once");
+        drop(take_engine("again").expect("reused"));
+        assert_eq!(ENGINES_MADE.load(SeqCst) - made0, 1, "and then reused");
+    }
+
+    /// #996: the shared command lane never stalls behind a long holder: after its patience it gets an EXTRA engine, which is dropped (not parked)
+    /// when it is done, so one engine is parked at the end and the holder is untouched.
+    #[test]
+    fn a_taker_on_the_command_lane_does_not_wait_forever_and_leaves_one_engine() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a lane taker") {
+            return;
+        }
+        let holder = take_engine("long holder").expect("an engine");
+        let lane = std::thread::Builder::new().name("lane:test".into()).spawn(|| {
+            let t = Instant::now();
+            let extra = take_engine("lane taker").expect("an extra engine, not an error");
+            let waited = t.elapsed();
+            drop(extra);
+            waited
+        }).unwrap();
+        let waited = lane.join().unwrap();
+        assert!(waited >= LANE_PATIENCE && waited < Duration::from_secs(10), "it waited its patience, not the 30 s: {waited:?}");
+        assert!(!engine_parked(), "the extra engine was not parked beside the held one");
+        drop(holder);
+        assert!(engine_parked(), "the holder's engine is the one parked");
+    }
+
+    /// #996 step 2c: a place-1 taker (Develop's 1:1 window, Auto) behind a long holder gets an engine after about a second, not after 30 s; the extra one is
+    /// dropped when it is done and the holder's is the one parked.
+    #[test]
+    fn a_place_1_taker_behind_a_long_holder_gets_an_engine_in_about_a_second() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a place-1 taker") {
+            return;
+        }
+        let holder = take_engine("export").expect("an engine");
+        for kind in ["window", "Auto"] {
+            let w = std::thread::Builder::new().name(format!("engine-{kind}")).spawn(move || {
+                let t = Instant::now();
+                let extra = take_engine(kind).expect("an extra engine, not an error");
+                let waited = t.elapsed();
+                drop(extra);
+                waited
+            }).unwrap();
+            let waited = w.join().unwrap();
+            assert!(waited >= PLACE1_PATIENCE && waited < Duration::from_secs(10), "{kind} waited its patience, not the 30 s: {waited:?}");
+        }
+        assert!(!engine_parked(), "the extra engines were dropped, not parked beside the held one");
+        drop(holder);
+        assert!(engine_parked(), "the holder's engine is the one parked");
+    }
+
+    /// #996: two takers at once make ONE engine; the second waits for the first to give it back and then reuses it.
+    #[test]
+    fn two_takers_at_once_make_one_engine_and_the_second_waits() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("two takers at once") {
+            return;
+        }
+        let made0 = ENGINES_MADE.load(SeqCst);
+        let first = take_engine("test first").expect("an engine");
+        let waiter = std::thread::Builder::new().name("engine-waiter".into()).spawn(|| {
+            let got = take_engine("test second").expect("an engine for the second taker");
+            drop(got);
+        }).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiter.is_finished(), "the second taker waits while the first holds the engine");
+        drop(first);
+        waiter.join().unwrap();
+        assert_eq!(ENGINES_MADE.load(SeqCst) - made0, 0, "no engine was made beside the parked one");
+        assert!(engine_parked(), "one engine is parked at the end");
+    }
+
 
     struct Fixture {
         dir: PathBuf,

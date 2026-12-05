@@ -1848,6 +1848,30 @@
       }
       ok("a real column width still gets several columns", frameColumnPlan({ room: 1900, over: 48, s: 269, card: 190, gap: 18, win: 2000 }).n >= 2);
       ok("and the count is capped, whatever the room", frameColumnPlan({ room: 1e9, over: 0, s: 100, card: 100, gap: 1, win: 2000 }).n === FRAME_COLUMNS_MAX);
+      // #932: a dragged width, kept as a share of the view's width per stack
+      {
+        const b = { room: 1500, over: 48, s: 269, card: 190, gap: 18, win: 2000 };
+        const dflt = frameColumnPlan(b).w;
+        ok("no dragged width: the plan is the share of the room as before", dflt === frameColumnPlan({ ...b, mine: 0 }).w);
+        const wide = frameColumnPlan({ ...b, mine: 0.3 });
+        ok("a dragged share sets the column's outer width (0.3 of 2000 = 600)", wide.w === 600, String(wide.w));
+        ok("a dragged width gives more tiles across when wide enough", wide.n >= frameColumnPlan({ ...b, mine: 0.16 }).n);
+        ok("a dragged width never goes under the one-column floor", frameColumnPlan({ ...b, mine: 0.01 }).w === Math.ceil(b.over + b.s));
+        ok("a dragged width leaves the picture at least 40% of the view", frameColumnPlan({ ...b, mine: 0.95 }).w <= b.room - 0.4 * b.win, String(frameColumnPlan({ ...b, mine: 0.95 }).w));
+        ok("the same share after a window resize scales with the window", frameColumnPlan({ ...b, win: 1000, room: 750, mine: 0.35 }).w === 350);
+        ok("the share of a width is that width over the view's", frameColumnShareOf(600, 2000) === 0.3 && frameColumnShareOf(5, 0) === 0);
+        // the store: per stack, newest kept, 0 forgets
+        const was = localStorage.getItem("frameColShares");
+        try {
+          localStorage.removeItem("frameColShares");
+          frameColumnShareSet("s-a", 0.31); frameColumnShareSet("s-b", 0.22);
+          ok("each stack remembers its own share", frameColumnShareGet("s-a") === 0.31 && frameColumnShareGet("s-b") === 0.22 && frameColumnShareGet("s-c") === 0);
+          frameColumnShareSet("s-a", 0);
+          ok("a share of 0 forgets it (the double-click reset)", frameColumnShareGet("s-a") === 0 && frameColumnShareGet("s-b") === 0.22);
+          for (let i = 0; i < FC_STORE_MAX + 20; i++) frameColumnShareSet("n" + i, 0.2);
+          ok("only the newest are kept", Object.keys(frameColumnSharesRead()).length === FC_STORE_MAX && frameColumnShareGet("n" + (FC_STORE_MAX + 19)) === 0.2 && frameColumnShareGet("n0") === 0);
+        } finally { if (was === null) localStorage.removeItem("frameColShares"); else localStorage.setItem("frameColShares", was); }
+      }
 
       // The column's variables survive the Library being hidden, and come back right.
       showView("library");
@@ -1961,7 +1985,7 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       ok("Masks is a group of Develop, with a dot only when the photo has masks", DEVELOP_TABS.some((t) => t.id === "masks") && !tabDirty("masks"));
-      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 14);
+      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 19);
 
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
@@ -2097,7 +2121,7 @@
       const host = document.getElementById("develop-controls");
       const tile = (id) => host.querySelector(`.mask-tile[data-tile="${id}"]`);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
-      ok("fourteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), six by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 14 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "luminance", "hue", "linear", "radial", "polygon", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
+      ok("nineteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), five face parts (#937), six by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 19 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "lips", "teeth", "eyes", "irises", "face_skin", "luminance", "hue", "linear", "radial", "polygon", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
       ok("every tile has an icon and a word", [...host.querySelectorAll(".mask-tile")].every((t) => !!t.querySelector("svg.mask-ico") && t.querySelector(".mask-tile-word").textContent.trim().length > 0));
       ok("the list is above the tiles (one constant says which)", MASKS_LIST_FIRST === (host.querySelector(".mask-list").compareDocumentPosition(host.querySelector(".mask-tiles-wrap")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       ok("Combine masks is off while the photo has no mask", tile("mask").disabled);
@@ -2523,7 +2547,7 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       const aiTile = (v) => host.querySelector(`.mask-tile[data-mask-ai="${v}"]`);
-      ok("the Masks tab has a tile for each of the seven AI groups, and the Smooth backdrop one (#908)", [...host.querySelectorAll(".mask-tile[data-mask-ai]")].map((t) => t.dataset.maskAi).join() === "sky,subject,person,plants,water,building,ground,backdrop");
+      ok("the Masks tab has a tile for each of the seven AI groups, and the Smooth backdrop one (#908)", [...host.querySelectorAll(".mask-tile[data-mask-ai]")].map((t) => t.dataset.maskAi).join() === "sky,subject,person,plants,water,building,ground,backdrop,lips,teeth,eyes,irises,face_skin");
       const b0 = sentTo("develop.backdrop.smooth.run").length, g0 = sentTo("develop.mask.add").length;
       aiTile("backdrop").click();
       const asked = sentTo("develop.backdrop.smooth.run").slice(b0);
@@ -2535,6 +2559,19 @@
       ok("a tile asks for that group of the open photo, once", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && sent[0].args.payload.group === "plants", JSON.stringify(sent));
       ok("...and the panel opens the new mask when it arrives", renderMasksPanel.pendingFrom === 0);
       renderMasksPanel.pendingFrom = null;
+      // #937: the face parts, under their own head, ask for their group of every face (no face number), once each
+      {
+        const heads = [...host.querySelectorAll(".mask-tiles-sub")].map((h) => h.textContent);
+        ok("#937: the face parts have a head of their own between the photo's groups and the hand-made ones", heads.join("|") === `${MASK_WORDS.tilesAi}|${MASK_WORDS.tilesFace}|${MASK_WORDS.tilesHand}`, heads.join("|"));
+        ok("...with the words from the one list that holds them (a ruling is a one-line change)", MASK_FACE_PARTS.map((f) => f.id).join() === "lips,teeth,eyes,irises,face_skin" && MASK_FACE_PARTS.every((f) => aiTile(f.id).querySelector(".mask-tile-word").textContent === f.label) && MASK_FACE_PARTS.map((f) => f.label).join() === "Lips,Teeth,Eyes,Iris and pupil,Face skin");
+        for (const f of MASK_FACE_PARTS) {
+          const k0 = sentTo("develop.mask.add").length;
+          aiTile(f.id).click();
+          const got = sentTo("develop.mask.add").slice(k0);
+          ok(`...${f.label} asks for that part of the open photo, once, for all its faces`, got.length === 1 && got[0].args.payload.path === "E:/x/a.cr3" && got[0].args.payload.group === f.id && got[0].args.payload.face === undefined, JSON.stringify(got));
+          renderMasksPanel.pendingFrom = null;
+        }
+      }
       currentDevelopPath = null;
       const n1 = sentTo("develop.mask.add").length;
       aiTile("sky").click();
@@ -3400,6 +3437,64 @@
         for (const f of grid().children) dimsMap[f.dataset.path.toLowerCase()] = [3000, 12000];
         layoutDrawer();
         ok("#885: a shape arriving late does not change the column", Math.abs(Math.round(loupe().getBoundingClientRect().width) - before) <= 1, `${before} vs ${loupe().getBoundingClientRect().width}`);
+      }
+      {
+        // #932: the frame column's right edge drags; the width is the stack's own, Esc cancels, a double click resets
+        const h = document.getElementById("fc-handle");
+        ok("#932: the frame column has a drag handle on its right edge", !!h && !h.hidden && Math.abs(h.getBoundingClientRect().left + 3 - loupe().getBoundingClientRect().right) <= 2, h ? `${h.getBoundingClientRect().left} vs ${loupe().getBoundingClientRect().right}` : "none");
+        if (h) {
+          const wid = () => Math.round(loupe().getBoundingClientRect().width);
+          const base = wid(), left = loupe().getBoundingClientRect().left, id = frameColumnStackId(), cur = openLoupeG; // cur: the stack open now (not the one the block began with)
+          const pe = (type, x, tgt = h) => tgt.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 7, clientX: x, clientY: 300 }));
+          frameColumnShareSet(id, 0);
+          pe("pointerdown", left + base);
+          pe("pointermove", left + 640);
+          layoutDrawer();
+          ok("#932: dragging the edge sets the column's width as it moves", Math.abs(wid() - 640) <= 2, `${wid()} vs 640`);
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          ok("#932: Esc during the drag puts the column back and remembers nothing", Math.abs(wid() - base) <= 2 && frameColumnShareGet(id) === 0, `${wid()} vs ${base}`);
+          pe("pointerdown", left + base);
+          pe("pointermove", left + 700);
+          pe("pointerup", left + 700);
+          layoutDrawer();
+          ok("#932: letting go keeps the width, remembered for this stack", Math.abs(wid() - 700) <= 2 && frameColumnShareGet(id) > 0, `${wid()}`);
+          ok("#932: a drag past the limits stays inside them (the picture keeps 40%)", (() => { pe("pointerdown", left + 700); pe("pointermove", left + 5000); layoutDrawer(); const w = wid(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); return w <= innerWidth * 0.6 && w >= base - 2; })());
+          layoutDrawer();
+          const other = { ...g, key: "pv-other932", uuid: "u-other932", frames: frames.map((f) => ({ ...f, path: f.path.replace("q", "o9") })) };
+          other.frames.forEach((f) => { dimsMap[f.path.toLowerCase()] = [4000, 6000]; });
+          previewViewClose(); removeLoupe(); expandStack(other, null);
+          loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish());
+          previewViewOpen(other.frames[2].path, other); layoutDrawer();
+          ok("#932: another stack keeps the default width", Math.abs(wid() - base) <= 2, `${wid()} vs ${base}`);
+          previewViewClose(); removeLoupe(); expandStack(cur, null);
+          loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish());
+          previewViewOpen(cur.frames[2].path, cur); layoutDrawer();
+          ok("#932: coming back to the stack finds its width", Math.abs(wid() - 700) <= 2, `${wid()}`);
+          document.getElementById("fc-handle").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+          // the share math (pure): clamps, and a window resize keeps the share
+          {
+            const sh = frameColumnShareOf(700, 2000);
+            ok("#932: a share is the width over the view, four decimals", sh === 0.35, String(sh));
+            ok("#932: the same share in a narrower window is the same share of it", frameColumnDragged(sh, 1000, 1000, 300) === 350 && frameColumnDragged(sh, 1600, 1600, 300) === 560, `${frameColumnDragged(sh, 1000, 1000, 300)} ${frameColumnDragged(sh, 1600, 1600, 300)}`);
+            ok("#932: too small a share stops at the floor", frameColumnDragged(0.01, 2000, 2000, 300) === 300);
+            ok("#932: too big a share leaves the picture 40% of the view", frameColumnDragged(0.95, 2000, 2000, 300) === 1200, String(frameColumnDragged(0.95, 2000, 2000, 300)));
+            ok("#932: a floor above the room still wins (a tiny window)", frameColumnDragged(0.5, 500, 500, 450) === 450);
+          }
+          // no layout thrash: 30 pointer moves in one task queue ONE frame, and none of them lays the drawer out
+          {
+            const realLayout = layoutDrawer, realRaf = window.requestAnimationFrame;
+            let lays = 0, rafs = 0;
+            layoutDrawer = () => { lays++; return realLayout(); };
+            window.requestAnimationFrame = (cb) => { rafs++; return realRaf.call(window, cb); };
+            try {
+              pe("pointerdown", left + base);
+              for (let i = 0; i < 30; i++) pe("pointermove", left + base + i * 3);
+              ok("#932: thirty pointer moves queue one frame and lay out nothing yet", rafs === 1 && lays === 0, `rafs ${rafs} lays ${lays}`);
+              document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+            } finally { layoutDrawer = realLayout; window.requestAnimationFrame = realRaf; }
+          }
+          ok("#932: a double click on the edge forgets it", Math.abs(wid() - base) <= 2 && frameColumnShareGet(id) === 0, `${wid()}`);
+        }
       }
       previewViewClose();
       layoutDrawer();
@@ -4940,6 +5035,30 @@
       panes = zoomPanes();
       ok("a pan stops at the frame's edge", near(panes[2].win.x + panes[2].win.w, 1), JSON.stringify(panes[2].win));
       ok("...and drags its parent along so the outline stays on it", inside(panes[2].win, panes[1].win), JSON.stringify([panes[1].win, panes[2].win]));
+
+      // #1027: with a place behind Develop in the history (#877) Back still steps out one zoom level first, from the page's button and from the native
+      // photo window's event, and only the whole photo goes back to the place. (navBack is stood in for: it says a place was there and counts the asks.)
+      {
+        const realNavBack = navBack;
+        let placeAsked = 0;
+        navBack = () => { placeAsked++; return true; };
+        try {
+          const levels = zoomCentres.length;
+          ok("(#1027: zoomed twice, a place behind Develop)", levels === 2 && onScreen("develop"), `${levels} levels`);
+          goBack();
+          ok("#1027: Back with a place behind steps out one zoom level and does not take the place", zoomCentres.length === 1 && placeAsked === 0, `levels ${zoomCentres.length}, places asked ${placeAsked}`);
+          window.__SL_EMIT("viewport://mouse-back", null);
+          ok("#1027: the native photo window's Back does the same: the whole photo, no place taken", zoomCentres.length === 0 && placeAsked === 0, `levels ${zoomCentres.length}, places asked ${placeAsked}`);
+          goBack();
+          ok("#1027: at the whole photo Back goes to the previous place", placeAsked === 1, `places asked ${placeAsked}`);
+        } finally {
+          navBack = realNavBack;
+        }
+        zoomPoppedAt = -Infinity;
+        ptr("dblclick", 750, 600);
+        ptr("dblclick", 750, 600);
+        ok("(#1027: zoomed twice again for the checks that follow)", zoomCentres.length === 2, `${zoomCentres.length} levels`);
+      }
 
       // Mouse Back while zoomed twice: one level out, not out of Develop.
       ok("Back zooms out one level", legacyBack() === undefined && zoomCentres.length === 1, `${zoomCentres.length} levels`);
@@ -13190,6 +13309,26 @@
       window.Bus.publish("histogram.ready", {});
       await wait(50);
       ok("...and histogram.ready asks for it once, which answers", count() - n0 === 2 && window.__SL_HISTOGRAM_FAIL === 0, `${count() - n0} requests`);
+      // #1024: every read says who asked, so the event log can count them by trigger
+      const asked = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.why);
+      ok("a read asked for by histogram.ready says so", asked[1] === "ready", asked.join(","));
+      const modeReady = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.sampled);
+      ok("a read at rest (histogram.ready) is exact", modeReady[1] === false, modeReady.join(","));
+      // #1024: a read the app dropped as overtaken is "superseded": not a refusal, so no 5 s retry is set; any other refusal still retries once
+      clearTimeout(histogramTimer);
+      histogramTimer = null;
+      histogramRetries = 0;
+      window.__SL_HISTOGRAM_FAIL_WITH = "superseded";
+      window.__SL_HISTOGRAM_FAIL = 1;
+      await refreshHistogram("other");
+      ok("a superseded histogram read sets no retry timer", histogramTimer === null, String(histogramTimer));
+      window.__SL_HISTOGRAM_FAIL_WITH = null;
+      window.__SL_HISTOGRAM_FAIL = 1;
+      await refreshHistogram("other");
+      ok("...while any other refusal still retries once", histogramTimer !== null);
+      clearTimeout(histogramTimer);
+      histogramTimer = null;
+      window.__SL_HISTOGRAM_FAIL = 0;
       // the fact arrives while the refused request is still out: it is read again at once, not lost
       window.__SL_HISTOGRAM_FAIL = 1;
       await wait(400);
@@ -13229,6 +13368,11 @@
       const after = count() - n0;
       ok("a drag reads the histogram on every third render, before it settles", during === 2, `${during} requests during six renders`);
       ok("...and once more after the 150 ms wait", after === 3, `${after} requests in all`);
+      const whys = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.why).join(",");
+      ok("each read of a drag says who asked: the every-third rule twice, then the trailing one", whys === "third,third,trailing", whys);
+      // #1024 cut 2: the frames of a drag read a sample; the one that follows the last frame, and every other read, is exact
+      const modes = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.sampled).join(",");
+      ok("a drag's reads are sampled and the read after the last frame is exact", modes === "true,true,false", modes);
       currentDevelopPath = pathWas;
     } catch (e) {
       results.push({ name: "histogram during a drag (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -22049,7 +22193,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];

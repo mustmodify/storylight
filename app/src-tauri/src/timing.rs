@@ -136,6 +136,9 @@ impl Collector {
     }
 
     pub fn report(&self, t: Timed) {
+        if let Some(line) = lane_line(&t) {
+            crate::applog::sys(&line);
+        }
         // the task list is the dev store's context: not looked at when nothing stores it
         let tasks = if self.on.load(Relaxed) { tasks_running() } else { String::new() };
         let _ = self.tx.lock().map(|tx| tx.send(Msg::Bus(t, tasks)));
@@ -564,8 +567,25 @@ fn timing_job(kind: &'static str, label: &str) -> crate::tasks::Spec {
     }
 }
 
+/// #1025: the one log line for a bus command that waited in its lane, or ran, for 100 ms or more (None below that): its name, how long it
+/// waited, how long it ran, how many were ahead of it. No photo names. One lane serves every bus command in order, so a long run holds up the
+/// ones behind it; this is how a JW log shows it.
+fn lane_line(t: &Timed) -> Option<String> {
+    (t.wait_ms >= 100 || t.run_ms >= 100).then(|| format!("lane: {} waited {} ms, ran {} ms ({} ahead, {})", t.command, t.wait_ms, t.run_ms, t.ahead, t.lane))
+}
+
 #[cfg(test)]
 mod tests {
+    /// #1025: a lane command that waited or ran over 100 ms is one log line with its name, wait and run; nothing below 100 ms.
+    #[test]
+    fn only_a_lane_command_over_100_ms_is_a_log_line() {
+        let t = |wait_ms, run_ms| Timed { id: "i".into(), command: "develop.auto.run".into(), origin: Origin::Frontend, ok: true, initiated_at: 0.0, size: None, lane: "lane:x".into(), ahead: 2, wait_ms, run_ms, log_events: vec![] };
+        assert_eq!(lane_line(&t(99, 99)), None, "under 100 ms: nothing");
+        let waited = lane_line(&t(240, 3)).expect("a wait over 100 ms");
+        assert!(waited.contains("develop.auto.run") && waited.contains("waited 240 ms") && waited.contains("ran 3 ms") && waited.contains("2 ahead"), "{waited}");
+        assert!(lane_line(&t(0, 2600)).is_some(), "a long run is a line too");
+    }
+
     use super::*;
 
     fn timed(id: &str, origin: Origin) -> Timed {
@@ -576,6 +596,8 @@ mod tests {
             origin,
             lane: "lane:stack.set".into(),
             ahead: 0,
+            wait_ms: 0,
+            run_ms: 0,
             ok: true,
             initiated_at: 100.0,
             size: Some(2),
