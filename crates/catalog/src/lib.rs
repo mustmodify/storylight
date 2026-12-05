@@ -2966,6 +2966,21 @@ impl Catalog {
         Ok(out)
     }
 
+    /// The stored display-oriented dimensions of exactly these photos (#1050: the Export screen's size estimate). A photo with none stored yet (the EXIF
+    /// pass has not reached it) is simply absent. One prepared read; the keys are the canonical paths.
+    pub fn dims_of(&self, paths: &[String]) -> Result<BTreeMap<String, (u32, u32)>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT width, height FROM photos WHERE path = ?1 AND width > 0 AND height > 0")?;
+        let mut out = BTreeMap::new();
+        for p in paths {
+            let key = pathkey::canon(p);
+            if let Some(wh) = st.query_row([key.as_str()], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?))).ok() {
+                out.insert(key, wh);
+            }
+        }
+        Ok(out)
+    }
+
     /// Is a collection mostly portrait? `(portrait, landscape)` counts from the
     /// stored display-oriented dimensions (#141).
     ///
@@ -5736,6 +5751,21 @@ mod tests {
         assert!(!skip.contains(&path(0)), "read before the fact existed: read again");
         assert!(skip.contains(&path(1)) && skip.contains(&path(2)), "the fact is stored either way: skipped");
         assert_eq!(cat.multi_exposure_paths().unwrap(), vec![path(2)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1050: the dimensions of exactly the asked photos, by canonical path; one with none stored is absent.
+    #[test]
+    fn dims_of_reads_the_stored_dimensions_of_the_asked_photos_only() {
+        let (cat, dir) = bulk_catalog("dimsof", 3);
+        let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
+        let row = |i: usize, w: Option<u32>, h: Option<u32>| super::ExifRow { path: path(i), model: Some("m".into()), exif_json: Some("{}".into()), captured_at: Some(1_700_000_000), width: w, height: h };
+        cat.set_exif_rows(&[row(0, Some(6000), Some(4000)), row(1, Some(4000), Some(6000)), row(2, None, None)]).unwrap();
+        let got = cat.dims_of(&[path(0), path(1), path(2), "c:/nowhere/x.cr3".into()]).unwrap();
+        assert_eq!(got.len(), 2, "the photo with no dimensions and the unknown path are absent: {got:?}");
+        assert_eq!(got[&path(0)], (6000, 4000));
+        assert_eq!(got[&path(1)], (4000, 6000), "display-oriented: a portrait stays a portrait");
+        assert!(cat.dims_of(&[]).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
