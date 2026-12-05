@@ -5602,8 +5602,18 @@
       // the Library list: the name row, then the actions row
       $("library-crumbs").innerHTML = "";
       body.innerHTML = libraryRootHeadHtml() + '<div class="collections"><div class="coll-card">x</div></div>';
-      ok("the Library list has a name row, then an actions row with Add collection, then the cards",
-        above(R(".screen-name"), R(".screen-head .actions")) && above(R(".screen-head .actions"), R(".collections")) && !!R("#add-collection", body.querySelector(".actions")), "");
+      ok("the Library list has a name row, then an actions row, then the cards",
+        above(R(".screen-name"), R(".screen-head .actions")) && above(R(".screen-head .actions"), R(".collections")), "");
+      // #1035 (JW 336): Add collection and Synchronize are not everyday actions: they sit in the Utilities card, not in the row
+      ok("#1035: the Library row has View on the left and Utilities at the right end, and no Add collection or Synchronize button",
+        !body.querySelector(".actions-main #add-collection") && !body.querySelector(".actions-main #sync-library") && !!body.querySelector(".actions-main #menu-library-view") && !!body.querySelector(".actions-more #menu-library-utilities"), "");
+      ok("#1035: the Utilities card holds Add collection and Synchronize above View Collections",
+        (() => {
+          const card = body.querySelector("#card-library-utilities");
+          const kids = [...card.children].map((c) => c.id || c.className);
+          return !!card && kids[0] === "add-collection" && kids[1] === "sync-library" && kids.indexOf("hrow-title") === 2 && /Add collection/.test(card.children[0].textContent);
+        })(), "");
+      ok("#1035: the root is marked by its own head, not by a button in a closed menu", !!$("library-root-head") && $("card-library-utilities").hidden, "");
       ok("...and no breadcrumbs above it", $("library-crumbs").textContent === "");
 
       // a collection: breadcrumbs, name, metadata, actions, content
@@ -8707,15 +8717,23 @@
         try {
           window.__SL_BUS_REPLY = { "library.sync.run": { task: 51, by: "req-51" }, "task.cancel": { cancelled: true } };
           const b = document.getElementById("sync-library");
-          ok("the Library has a visible Synchronize button", !!b && b.textContent === "Synchronize", b && b.textContent);
+          // the button is a row of the Utilities card (#1035): the card is opened to see it, and closes when the row is pressed
+          const openUtil = () => {
+            if ($("card-library-utilities").hidden) $("menu-library-utilities").click();
+          };
+          openUtil();
+          ok("the Library's Utilities card has a visible Synchronize row", !!b && b.textContent === "Synchronize" && b.getBoundingClientRect().width > 0, b && b.textContent);
           const syncIdle = around(b);
           b.click();
           await sleep(30);
           ok("it sends library.sync.run, and the button turns into Cancel", requests("library.sync.run").length === 1 && /^Cancel/.test(b.textContent), b.textContent);
+          ok("#1035: pressing the row closes the Utilities card", $("card-library-utilities").hidden, "");
+          openUtil();
           tasksList = [{ id: 51, kind: "sync", label: "Synchronize", state: "running", done: 2, total: 5 }];
           paintSyncButton();
           ok("...with the folder it is on", /folder 3 of 5/.test(b.textContent), b.textContent);
           ok("#973: the Synchronize button's neighbours stay put when it reads 'Cancel · folder 3 of 5'", b.getBoundingClientRect().width > 0 && around(b) === syncIdle, syncIdle + " vs " + around(b));
+          openUtil();
           b.click();
           await sleep(30);
           ok("a second press cancels that task", JSON.stringify(requests("task.cancel")) === JSON.stringify([{ task: 51 }]), JSON.stringify(requests("task.cancel")));
@@ -8727,6 +8745,20 @@
           ok("when it ends the toast says what was new", hint === "Synchronize: 41 new folders, 12,804 new photos", hint);
           ok("...and the button is Synchronize again", syncTask === null && document.getElementById("sync-library").textContent === "Synchronize");
           ok("the palette has the word synchronize for the command", PALETTE_WORDS.some((w) => w.words.includes("synchronize") && w.command === "library.sync.run"));
+          // #1035: the Add collection row asks for a folder, sends collection.add for it, and closes the card
+          {
+            const savedAnswer = window.__SL_OPEN_ANSWER;
+            window.__SL_OPENS = [];
+            window.__SL_OPEN_ANSWER = "E:/photos/new-shoot";
+            window.__SL_BUS_REPLY = { "collection.add": { ok: true } };
+            const before = requests("collection.add").length;
+            openUtil();
+            document.getElementById("add-collection").click();
+            await sleep(60);
+            ok("#1035: the Add collection row asks for a folder and adds it (collection.add), and the card closes",
+              window.__SL_OPENS.length === 1 && window.__SL_OPENS[0].directory === true && JSON.stringify(requests("collection.add").slice(before)) === JSON.stringify([{ path: "E:/photos/new-shoot", actor: "user" }]) && $("card-library-utilities").hidden, JSON.stringify(window.__SL_OPENS) + JSON.stringify(requests("collection.add")));
+            window.__SL_OPEN_ANSWER = savedAnswer;
+          }
         } finally {
           window.__SL_BUS_REPLY = savedReply;
           tasksList = savedTasks;
@@ -10294,7 +10326,7 @@
         await wait(60);
         tabs.library.onclick();
         await wait(300);
-        const onList = () => onScreen("library") && !openCollection && !stackOpen() && !previewViewIsOpen() && !fullViewIsOpen() && !!$("add-collection");
+        const onList = () => onScreen("library") && !openCollection && !stackOpen() && !previewViewIsOpen() && !fullViewIsOpen() && !!$("library-root-head");
         ok("#947: the Library tab from Develop shows the collections list (it used to return to the drawer)", onList(), `${SL.getState().view.screen} coll=${!!openCollection} stack=${stackOpen()} preview=${previewViewIsOpen()}`);
         // ...and Back from Develop still returns to the drawer (#850): the tab no longer does, Back keeps it
         openCollection = coll947; removeLoupe(); grid();
