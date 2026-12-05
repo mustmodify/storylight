@@ -2142,6 +2142,7 @@ function fillSettingsForm() {
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
   $("store-auto-training").checked = settings.store_auto_training !== false;
+  $("render-above-normal").checked = settings.render_above_normal !== false;
   paintAutoRuns();
   paintTrainedCache();
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
@@ -2671,6 +2672,7 @@ function settingsFromForm() {
     store_lightroom_sidecars: $("xmp-sidecars").checked,
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
     store_auto_training: $("store-auto-training").checked,
+    render_above_normal: $("render-above-normal").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
     processing_cover: $("processing-cover").checked,
     advance_on_flag: $("advance-on-flag").checked,
@@ -2729,7 +2731,7 @@ function saveSettings() {
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "show-flag-in-preview", "processing-cover", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "render-above-normal", "show-flag-in-preview", "processing-cover", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {

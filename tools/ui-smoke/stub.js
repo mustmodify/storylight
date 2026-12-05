@@ -135,6 +135,7 @@ const CANNED = {
     lens_correction_default: true,
     rcd_preview_view: true,
     rcd_develop: true,
+    render_above_normal: true,
     rcd_export: true,
     store_auto_training: true,
     show_flag_in_preview: true,

@@ -8367,7 +8367,7 @@
       // every setting that was in the dialog is in exactly one section, except the culling keys (Culling and Keyboard)
       const where = (id) => [...document.querySelectorAll(".settings-pane")].filter((p) => p.querySelector(`#${id}`)).map((p) => p.dataset.section);
       const homes = {
-        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop", "store-auto-training": "develop", "auto-runs-delete": "develop",
+        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop", "render-above-normal": "develop", "store-auto-training": "develop", "auto-runs-delete": "develop",
         "tech-order-editor": "develop", "rcd-preview-view": "quality", "rcd-develop": "quality", "rcd-export": "quality", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
         "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced", "processing-cover": "advanced",
       };
@@ -8385,6 +8385,16 @@
         ok("unchecking one is read from the form with the others kept", settingsFromForm().rcd_develop === false && settingsFromForm().rcd_export === true && settingsFromForm().rcd_preview_view === true);
         ok("#896: the form carries the folder list through as it is, so a save never resets it", JSON.stringify(settingsFromForm().folders.map((f) => [f.path, f.exclude, f.sensitive, !!f.read_only])) === JSON.stringify(settings.folders.map((f) => [f.path, f.exclude, f.sensitive, !!f.read_only])), JSON.stringify(settingsFromForm().folders));
         box("rcd-develop").checked = true;
+      }
+      // #1028: Develop's photo above normal priority: one box in Develop, on unless the setting says otherwise, read from the form and filled from it
+      {
+        const box = document.getElementById("render-above-normal");
+        fillSettingsForm();
+        ok("#1028: Develop has the 'above normal priority' box, checked by default", !!box && box.checked);
+        box.checked = false;
+        ok("#1028: unchecking it is read from the form", settingsFromForm().render_above_normal === false);
+        box.checked = true;
+        ok("#1028: and checking it", settingsFromForm().render_above_normal === true);
       }
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
       ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());

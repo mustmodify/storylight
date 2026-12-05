@@ -2885,6 +2885,10 @@ pub struct Settings {
     /// The same in a full-size export, and in exports larger than full size.
     #[serde(default = "yes")]
     pub rcd_export: bool,
+    /// Develop's photo view is drawn at a priority a step above normal, so it stays smooth while the machine is busy with other work
+    /// (#1028; JW 258: "Yes"). Off, it is drawn at normal like everything else. Applied at once, no restart.
+    #[serde(default = "yes")]
+    pub render_above_normal: bool,
     /// Photo border widths in pixels (Settings > Culling and the palette's `/border`, #773; JW: "does config allow me to specify border
     /// size for flagged / current photos? it should"): a photo that is only flagged (1..=4, default 1), a selected one (default 2),
     /// and the active one, the focus cursor (default 2: JW's word is "active", #719). They drive the CSS variables of #772.
@@ -3010,6 +3014,7 @@ impl Default for Settings {
             lens_correction_default: true,
             rcd_preview_view: true,
             rcd_develop: true,
+            render_above_normal: true,
             rcd_export: true,
             border_flagged: border_flagged(),
             border_selected: border_selected(),
@@ -3597,7 +3602,11 @@ mod settings_tests {
     fn the_three_rcd_settings_are_on_by_default_and_an_older_blob_reads_as_on() {
         let d = Settings::default();
         assert!(d.rcd_preview_view && d.rcd_develop && d.rcd_export, "RCD is on as JW decided (#711)");
+        assert!(d.render_above_normal, "Develop's picture is drawn above normal priority as JW said yes (#1028)");
         let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.render_above_normal, "a blob from before reads as on (#1028)");
+        let off = Settings { render_above_normal: false, ..Settings::default() };
+        assert!(!serde_json::from_str::<Settings>(&serde_json::to_string(&off).unwrap()).unwrap().render_above_normal, "and off is kept (#1028)");
         assert!(old.rcd_preview_view && old.rcd_develop && old.rcd_export, "a blob from before reads as on");
         let off = Settings { rcd_develop: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
