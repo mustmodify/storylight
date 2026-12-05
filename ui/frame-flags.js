@@ -128,8 +128,17 @@ function startEmptyFilter() {
   }, 1000);
 }
 
+/// Each collection's own last filter (#1044), by path key, for the session: opening another collection shows ITS filter, or none, so a shortlist
+/// filter set on one shoot never carries into the next and shows "0 of 21".
+function rememberCollectionFilter(v) {
+  if (openCollection) SL.dispatch({ type: "library.filterOf.set", key: pathKey(openCollection.path), filter: v });
+}
+/// The filter `c` was last left with, "all" when it had none.
+const filterOfCollection = (c) => SL.getState().view.library.filters[pathKey(c.path)] || "all";
+
 function setFlagFilter(v) {
   flagFilter = v;
+  rememberCollectionFilter(v);
   if (emptyFlagFilter(v)) startEmptyFilter();
   else stopEmptyFilter();
   // The grid is drawn from the stacks that pass; so is an open drawer (#591).
@@ -153,6 +162,7 @@ function applyFlagFilter() {
   if (empty) {
     const anyVisible = !!empty.querySelector(".grouping");
     empty.classList.toggle("all-filtered", !anyVisible && filterOn());
+    paintShowAll(empty, !anyVisible && filterOn() && !emptyFlagFilter(flagFilter));
     empty.classList.toggle("no-flags", emptyFlagFilter(flagFilter)); // nothing chosen: the empty state says so (index.html)
   }
   paintFilterCounts(flagCounts()); // a flag changed (or a stack arrived): the card's counts follow
@@ -162,6 +172,27 @@ function applyFlagFilter() {
     const letters = FILTER_LETTERS[flagFilter] || flagFilter;
     slCard.querySelectorAll("input[data-flag]").forEach((i) => (i.checked = String(letters).includes(i.dataset.flag)));
   }
+}
+
+/// The empty state of a filter that leaves nothing shown (#1044): says so and offers one button, "Show all N photos", which clears the
+/// filter. `want` is whether it is up.
+function paintShowAll(body, want) {
+  let box = body.querySelector(":scope > .filter-empty");
+  const total = groupings.reduce((n, g) => n + g.frames.length, 0);
+  if (!want || !total) {
+    if (box) box.remove();
+    return;
+  }
+  const label = `Show all ${total} photo${total === 1 ? "" : "s"}`;
+  if (!box) {
+    box = document.createElement("div");
+    box.className = "filter-empty";
+    box.innerHTML = `<div class="filter-empty-msg">0 of ${total} photos shown: nothing matches this filter.</div><button type="button" class="filter-empty-btn"></button>`;
+    box.querySelector("button").onclick = () => setFlagFilter("all");
+    body.appendChild(box);
+  }
+  box.querySelector(".filter-empty-msg").textContent = `0 of ${total} photos shown: nothing matches this filter.`;
+  box.querySelector("button").textContent = label;
 }
 
 /// The collection header's photo count: "312 of 1797 photos shown" while a filter is
