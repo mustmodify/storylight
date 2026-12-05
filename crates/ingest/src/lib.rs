@@ -15,6 +15,7 @@ pub mod localdata;
 pub mod multiexp;
 pub mod password;
 pub mod pathkey;
+pub mod rawwhite;
 pub mod rendered;
 
 use std::collections::{BTreeMap, BTreeSet};
