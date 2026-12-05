@@ -137,6 +137,33 @@ pub fn restore_current_thread_priority() {
 #[cfg(not(windows))]
 pub fn restore_current_thread_priority() {}
 
+/// Raise the calling thread one step above normal OS priority (the render thread, #1028). [`restore_current_thread_priority`] brings it
+/// back. Non-fatal if it fails.
+#[cfg(windows)]
+pub fn raise_current_thread_priority() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    // SAFETY: as in lower_current_thread_priority.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn raise_current_thread_priority() {}
+
+/// Whether the calling thread is above normal OS priority now, read back from the OS (so a caller can show the change took).
+#[cfg(windows)]
+pub fn current_thread_is_above_normal() -> bool {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    // SAFETY: as in lower_current_thread_priority.
+    unsafe { GetThreadPriority(GetCurrentThread()) >= THREAD_PRIORITY_ABOVE_NORMAL.0 }
+}
+
+#[cfg(not(windows))]
+pub fn current_thread_is_above_normal() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +186,24 @@ mod tests {
     fn the_places_keep_their_order_and_names() {
         assert!(Place::Now < Place::OnScreen && Place::ThisCollection < Place::Upkeep);
         assert_eq!((Place::Now.number(), Place::Upkeep.number(), Place::Upkeep.name()), (1, 7, "upkeep"));
+    }
+
+    /// #1028: a thread raised above normal reads back as above normal, and as not after it is restored (Windows only: elsewhere both are no-ops).
+    #[test]
+    #[cfg(windows)]
+    fn a_raised_thread_reads_back_above_normal_and_restores() {
+        spawn_named("raise-test", Kind::Infrastructure, Prio::Normal, || {
+            assert!(!current_thread_is_above_normal(), "a new thread is at normal");
+            raise_current_thread_priority();
+            assert!(current_thread_is_above_normal(), "raised");
+            restore_current_thread_priority();
+            assert!(!current_thread_is_above_normal(), "restored");
+            lower_current_thread_priority();
+            assert!(!current_thread_is_above_normal(), "below normal is not above");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
     }
 
     /// A lowered thread comes back to normal: the functions are the one copy and do not panic on any platform.
