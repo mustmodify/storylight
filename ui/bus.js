@@ -194,6 +194,10 @@
   });
 
   window.Bus = {
+    /// The requests still waiting for an answer, read only: [{ topic, sent }] (#970, the waiting card).
+    pendingSnapshot() {
+      return [...pending.values()].map((p) => ({ topic: p.topic, sent: p.sent }));
+    },
     /// Subscribe to every message whose topic starts with `prefix`. `cb` is
     /// called `(payload, message)`. Returns an unsubscribe function.
     on(prefix, cb) {
@@ -274,6 +278,7 @@
         }, REPLY_GIVE_UP_MS);
         pending.set(id, {
           topic: t,
+          sent,
           finish(ok, value) {
             clearTimeout(slow);
             clearTimeout(giveUp);

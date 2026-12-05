@@ -1990,7 +1990,8 @@
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
         developState.masks.length === 1 && developState.masks[0].components[0].kind === "luminance" && developState.masks[0].components[0].lo === 50 && developState.masks[0].amount === 100 && Object.values(developState.masks[0].local).every((v) => v === 0), JSON.stringify(developState.masks));
-      ok("...drawn as a card with its range and local sliders, and the tab's dot is on", host.querySelectorAll(".mask-card").length === 1 && host.querySelectorAll("[data-lk]").length === 13 && !!host.querySelector("[data-lk=smooth]") && host.querySelector("[data-lk=smooth]").min === "0" && host.querySelectorAll("[data-ck]").length >= 4 && tabDirty("masks"));
+      ok("...drawn as a card with its range and local sliders, and the tab's dot is on", host.querySelectorAll(".mask-card").length === 1 && host.querySelectorAll("[data-lk]").length === 14 && !!host.querySelector("[data-lk=smooth]") && host.querySelector("[data-lk=smooth]").min === "0" && host.querySelectorAll("[data-ck]").length >= 4 && tabDirty("masks"));
+      ok("#938: a mask has a Hue slider of -180 to 180 degrees, among the colour sliders", (() => { const hue = host.querySelector("[data-lk=hue]"), ks = [...host.querySelectorAll("[data-lk]")].map((e) => e.dataset.lk); return !!hue && hue.min === "-180" && hue.max === "180" && ks.indexOf("hue") > ks.indexOf("saturation") && ks.indexOf("hue") < ks.indexOf("texture"); })());
 
       const first = developState.masks;
       const slider = (attr, key) => host.querySelector(`[data-${attr}="${key}"]`);
@@ -18589,6 +18590,130 @@
     } finally {
       tasksList = wasTasks;
       renderTasksButton();
+    }
+  }
+
+  // --- #970: the waiting card: what the screen is waiting for, from 5 s, an overlay that moves nothing ----------------------------------------------
+  { // (a block, not section(): section() does not await an async body)
+    if (typeof WaitCard === "undefined") {
+      ok("#970: the waiting card module exists", false, "WaitCard is not defined");
+    } else {
+      const fake = { now: 1_000_000 };
+      const was = { clock: waitCardClock(() => fake.now), snap: Bus.pendingSnapshot, chip: fullViewChipState, settings: typeof settings !== "undefined" ? settings : undefined, calls: window.__SL_CALLS.length, scan: scanActive };
+      const card = () => document.getElementById("wait-card");
+      const on = () => !!card() && card().classList.contains("on");
+      const rowsText = () => (card() ? [...card().querySelectorAll(".wc-row")].map((e) => e.textContent).join(" | ") : "");
+      let pend = [];
+      Bus.pendingSnapshot = () => pend;
+      fullViewChipState = () => null;
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:0;top:0;width:400px;height:200px";
+      document.body.appendChild(box);
+      const spin = { made: 0, cleared: 0 };
+      const realSet = window.setInterval, realClear = window.clearInterval;
+      window.setInterval = (fn, ms) => { spin.made++; return realSet(fn, ms); };
+      window.clearInterval = (id) => { spin.cleared++; return realClear(id); };
+      try {
+        WaitCard.check();
+        ok("#970: with nothing waiting there is no card and no timer", !on() && spin.made === 0 && WaitCard.state().shown === false);
+        pend = [{ topic: "stacking.ensure", sent: fake.now - 4900 }];
+        WaitCard.check();
+        ok("...a request pending 4.9 s shows no card", !on());
+        fake.now += 200;
+        WaitCard.check();
+        ok("...at 5.1 s the card is up, with the row in plain words, its state and its time", on() && /grouping photos/.test(rowsText()) && /working/.test(rowsText()) && /5 s/.test(rowsText()), rowsText());
+        ok("...and it is an overlay: fixed, so it is not in the layout flow", getComputedStyle(card()).position === "fixed");
+        ok("...with one timer, once", spin.made === 1, String(spin.made));
+        const before = [...document.body.children].filter((c) => c.id !== "wait-card").map((c) => { const b = c.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|");
+        const mo = new MutationObserver(() => {});
+        mo.observe(card(), { childList: true, characterData: true, subtree: true, attributes: true });
+        WaitCard.check();
+        const idle = mo.takeRecords().length;
+        ok("...a check with nothing changed touches nothing in the card (only changed text is patched)", idle === 0, String(idle));
+        fake.now += 1000;
+        WaitCard.check();
+        ok("...the time moves on: 6 s", /6 s/.test(rowsText()), rowsText());
+        ok("...and nothing else on the page moved when it came", [...document.body.children].filter((c) => c.id !== "wait-card").map((c) => { const b = c.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|") === before);
+        mo.disconnect();
+        // a second source in the same card: tiles without pictures, a number of them on screen
+        const imgs = [0, 1, 2].map(() => { const i = document.createElement("img"); i.className = "thumb ph"; i.style.cssText = "width:20px;height:20px;display:block"; box.appendChild(i); return i; });
+        WaitCard.check();
+        ok("...tiles still without pictures join it, as a count", /Pictures for 3 photos on screen/.test(rowsText()), rowsText());
+        imgs.forEach((i) => i.remove());
+        // the grouping progress joins too
+        const label = document.createElement("div");
+        label.id = "scan-label"; label.dataset.count = "48"; label.innerHTML = 'Stacking <b id="scan-num">12</b> / 48';
+        box.appendChild(label);
+        scanActive = true;
+        WaitCard.check();
+        ok("...and the grouping n of N", /Grouping 12 of 48/.test(rowsText()), rowsText());
+        label.remove(); scanActive = was.scan;
+        fullViewChipState = () => ({ cur: "thumb", target: "rendered", failed: false });
+        WaitCard.check();
+        ok("...and a picture still on its way to the next level of detail", /Sharper picture for this photo/.test(rowsText()), rowsText());
+        fullViewChipState = () => null;
+        // the machine's line
+        const wasTick = lastHealthTick;
+        lastHealthTick = { score: 62, waitLine: "Waiting: the computer is busy (processor at 95%)." };
+        WaitCard.check();
+        ok("...with the computer's own line and the score under it", /computer is busy/.test(card().querySelector(".wc-health").textContent) && /health score 62/.test(card().querySelector(".wc-health").textContent), card().querySelector(".wc-health").textContent);
+        lastHealthTick = wasTick;
+        // it goes 2 s after the last piece clears
+        pend = [];
+        WaitCard.check();
+        fake.now += 1900;
+        WaitCard.check();
+        ok("...it stays 1.9 s after the last wait ends", on());
+        fake.now += 200;
+        WaitCard.check();
+        ok("...and goes at 2.1 s, and its timer with it", !on() && spin.cleared === 1, "cleared " + spin.cleared);
+        // Wait longer: this wait only, not saved
+        pend = [{ topic: "photo.delete.run", sent: fake.now - 5100 }, { topic: "photo.delete.run", sent: fake.now - 5000 }];
+        WaitCard.check();
+        ok("...two of one kind are one row, with the count", on() && /deleting photos/.test(rowsText()) && /2/.test(rowsText()), rowsText());
+        const saves0 = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.settings.set").length;
+        card().querySelector('[data-wc="more"]').click();
+        ok("#970: Wait longer hides the card for this wait and saves nothing", !on() && window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.settings.set").length === saves0);
+        pend = [{ topic: "photo.delete.run", sent: fake.now - 14900 }];
+        WaitCard.check();
+        ok("...it comes back 10 s later than it would have: not at 14.9 s", !on());
+        fake.now += 200;
+        WaitCard.check();
+        ok("...but at 15.1 s", on());
+        // Don't show this: the setting, through the settings form
+        if (typeof fillSettingsForm === "function") {
+          card().querySelector('[data-wc="off"]').click();
+          await wait(40);
+          ok("#970: Don't show this hides the card and unticks Show the waiting card in Settings, which saves it", !on() && $("wait-card-on").checked === false && window.__SL_CALLS.some((c) => c.cmd === "bus_request" && c.args.topic === "ingest.settings.set" && JSON.stringify(c.args).includes('"wait_card":false')));
+          WaitCard.check();
+          ok("...and it does not come back while the wait goes on", !on());
+        }
+        // the Settings controls
+        const sf = settingsFromForm();
+        ok("#970: Settings > Advanced has the checkbox and the seconds, and the form sends them", typeof sf.wait_card === "boolean" && typeof sf.wait_card_secs === "number" && !!$("wait-card-secs"), JSON.stringify([sf.wait_card, sf.wait_card_secs]));
+        // a notice (the banners' later home) shows at once, with its own OK
+        $("wait-card-on").checked = true;
+        pend = [];
+        WaitCard.check();
+        fake.now += 3000;
+        WaitCard.check();
+        WaitCard.notice({ id: "t970", level: "warn", text: "Lightroom is open: its catalog waits", ack: true });
+        ok("#970: a notice shows at once, whatever the delay, with its OK", on() && /Lightroom is open/.test(card().textContent) && !!card().querySelector(".wc-ok"), rowsText());
+        card().querySelector(".wc-ok").click();
+        fake.now += 2500;
+        WaitCard.check();
+        ok("...and OK takes it away", !on());
+      } finally {
+        window.setInterval = realSet;
+        window.clearInterval = realClear;
+        waitCardClock(was.clock);
+        Bus.pendingSnapshot = was.snap;
+        fullViewChipState = was.chip;
+        scanActive = was.scan;
+        box.remove();
+        WaitCard.reset();
+      }
+      ok("#970: the card made no request to the backend (it reads what the page already knows)", window.__SL_CALLS.slice(was.calls).filter((c) => c.cmd === "bus_request" && !/ingest\.settings\.set/.test(JSON.stringify(c.args))).length === 0);
     }
   }
 
