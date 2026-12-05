@@ -628,12 +628,7 @@ function moveFocus(delta, extend = false) {
 /// A short note near the bottom of the window for a key that had nothing to act on;
 /// it goes away by itself.
 function showKeyHint(text) {
-  document.querySelectorAll(".key-hint").forEach((n) => n.remove());
-  const el = document.createElement("div");
-  el.className = "key-hint";
-  el.textContent = text;
-  document.body.appendChild(el);
-  setTimeout(() => el.remove(), 2500);
+  StatusModel.news(text); // a producer of news: the toast renderer (ui/status-card.js) draws it, one at a time, for 2.5 s
 }
 
 /// Pin the collection's tile to show this frame (KEYMAP action "cover",
