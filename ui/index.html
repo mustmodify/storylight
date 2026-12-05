@@ -1423,8 +1423,10 @@
     .loupe-head .hmenu .hbtn { padding: 3px 9px; font-size: 12px; }
     .loupe-head .hmenu .hcard { left: auto; right: 0; }
     .filtered-out { display: none !important; }
-    #library-body.all-filtered::after { content: "Nothing matches this filter."; display: block;
-      padding: 40px 0; text-align: center; color: var(--dim); }
+    #library-body.all-filtered:not(.no-flags)::after { content: none; }
+    #library-body.all-filtered.no-flags::after { display: block; padding: 40px 0; text-align: center; color: var(--dim); }
+    .filter-empty { padding: 40px 0; text-align: center; color: var(--dim); }
+    .filter-empty-btn { margin-top: 12px; }
     #library-body.all-filtered.no-flags::after { content: "No flags chosen: showing everything in " var(--empty-secs, "7") " s. Tick Picked, Unflagged or Rejected in Filter to choose."; }
     /* Condensed collection header, shown once the real one scrolls away.
        Fixed rather than sticky: a sticky bar stays in flow, so revealing it

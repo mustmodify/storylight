@@ -106,6 +106,7 @@ async function enterCollection(c, focusFrame) {
   removeLoupe(); // the old collection's drawer, preview and stack column go at once, whether or not the new one's stacks are cached (#849)
   openCollection = c;
   openGrouping = null;
+  if (flagFilter !== filterOfCollection(c)) setFlagFilter(filterOfCollection(c)); // the filter is the collection's own, not the last one's (#1044)
   armRememberedView(c); // a collection left in the Grid view opens in it again, once its shortlist and stacks are read (#839)
   sortKeys.collection = SORT_DEFAULTS.collection; // a collection opens by shoot time
   selectedGroupings.clear();

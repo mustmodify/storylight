@@ -9617,6 +9617,52 @@
       results.push({ name: "stack tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the filter is the collection's own (#1044) ---------------------------------------------
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { coll: openCollection, groupings, scan: scanActive, filter: flagFilter, canned: { ...window.__SL_CANNED }, filters: SL.getState().view.library.filters };
+      try {
+        const g = { key: "k-f1", uuid: "u-f1", count: 3, seed: 1, name: "S", frames: [1, 2, 3].map((i) => ({ filename: `f${i}.cr3`, path: `E:/Photography/FilterA/f${i}.cr3` })) };
+        window.__SL_CANNED.library_open = [g];
+        window.__SL_CANNED["stacking.ensure"] = [g];
+        flagFilter = "all";
+        for (const k of Object.keys(SL.getState().view.library.filters)) SL.dispatch({ type: "library.filterOf.set", key: k, filter: "all" });
+        const A = { path: "E:/Photography/FilterA", name: "FilterA", count: 3 };
+        const B = { path: "E:/Photography/FilterB", name: "FilterB", count: 3 };
+        await enterCollection(A);
+        await wait(50);
+        setFlagFilter("ps"); // the shortlist filter, on A
+        await wait(30);
+        const box = document.querySelector("#library-body .filter-empty");
+        const btn = box && box.querySelector("button");
+        ok("a filter that shows 0 of N says so and offers one button", !!btn && /Show all 3 photos/.test(btn.textContent) && /0 of 3/.test(box.textContent), box ? box.textContent : "no box");
+        if (btn) btn.click();
+        await wait(30);
+        ok("...which clears the filter", flagFilter === "all" && !document.querySelector("#library-body .filter-empty"), `filter=${flagFilter}`);
+        setFlagFilter("ps");
+        await enterCollection(B);
+        await wait(50);
+        ok("another collection opens with none of A's filter", flagFilter === "all", `filter=${flagFilter}`);
+        ok("...and shows no empty-filter box", !document.querySelector("#library-body .filter-empty"));
+        await enterCollection(A);
+        await wait(50);
+        ok("coming back to A restores the filter it was left with", flagFilter === "ps", `filter=${flagFilter}`);
+      } finally {
+        for (const k of ["library_open", "stacking.ensure"]) {
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
+        }
+        for (const k of Object.keys(SL.getState().view.library.filters)) SL.dispatch({ type: "library.filterOf.set", key: k, filter: saved.filters[k] || "all" });
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        flagFilter = saved.filter;
+        removeLoupe();
+        openGrouping = null;
+      }
+    } catch (e) {
+      results.push({ name: "per-collection filter (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Ctrl+C copies the current photo to the clipboard (#682) ------------------------------
     try {
       {
