@@ -43,6 +43,7 @@
 use serde::Serialize;
 
 pub mod gpu;
+pub mod idle_class;
 pub mod load;
 pub mod place;
 pub use gpu::{GpuProbe, GpuReading};
