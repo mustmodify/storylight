@@ -13,12 +13,12 @@
 // It never blocks: the element takes no clicks except the x, and Esc is the cover's only while it is shown (it is one of the floating things
 // `closeTopOverlay` in main.js closes first, by the page's one rule for Esc, #847).
 //
-// The words are a placeholder until JW picks them (question store): the label, the setting's name, and the x's name. They are here and nowhere else.
+// The words (settled by the Tech Lead, 2026-11-29, after JW 282): the label, the setting's name, and the x's name. They are here and nowhere else.
 
 const PROCESSING_WORDS = {
-  label: "Storylight is working on this photo", // PLACEHOLDER (JW to confirm)
-  setting: "Show a cover while an agent works on a photo", // PLACEHOLDER (JW to confirm); Settings > Advanced
-  close: "Close", // PLACEHOLDER (JW to confirm); the x's name
+  label: "Storylight is working on this photo",
+  setting: "Show a cover while an agent works on a photo", // Settings > Advanced
+  close: "Close", // the x's name
 };
 
 // The cover's state is private to this closure (bookkeeping of one fact stream, not page state: nothing else reads or writes it).
