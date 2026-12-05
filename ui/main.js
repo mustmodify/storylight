@@ -726,7 +726,13 @@ function renderHealthDropdown() {
     const pts = sub && sub.score && typeof sub.score.points === "number" ? sub.score.points : null;
     const color = pts == null ? "var(--dim)" : window.SLScore.color(pts);
     const val = pts == null ? "—" : formatScore(pts);
-    const detail = sub && sub.detail ? sub.detail : "unavailable";
+    let detail = sub && sub.detail ? sub.detail : "unavailable";
+    // #1008 (JW 291a): how much of the processor is Storylight's and how much is other programs'; the machine's own line goes to the hover
+    const cpu = key === "processor" && m && m.cpu;
+    if (cpu && typeof cpu.busy === "number" && typeof cpu.own === "number") {
+      const page = typeof cpu.own_page === "number" ? cpu.own_page : 0; // the exe plus its page: the holds read the exe only
+      detail = `Storylight ${Math.round(cpu.own + page)}%, other programs ${Math.round(Math.max(0, cpu.busy - cpu.own - page))}%`;
+    }
     const row = document.createElement("div");
     row.className = "hd-row";
     row.innerHTML =
@@ -736,6 +742,7 @@ function renderHealthDropdown() {
     row.querySelector(".hd-name").textContent = name;
     row.querySelector(".hd-score").textContent = val;
     row.querySelector(".hd-detail").textContent = detail;
+    if (cpu && sub && sub.detail) row.title = `The whole machine: ${sub.detail}`;
     dd.append(row);
   }
   if (buildInfo) {
