@@ -10654,6 +10654,12 @@
         selectedGroupings.add("e1");
         flagFilter = "all"; render();
         ok("#1042: selected under the filter, then widened: only the photo that was shown is selected", names() === "a.CR3", names());
+        // #1044: the collection's own filter being set (setFlagFilter) never changes who is picked; opening a collection empties the selection
+        selectedGroupings.clear(); setFlagFilter("purs"); selectedGroupings.add("e1"); setFlagFilter("all");
+        ok("#1042/#1044: setFlagFilter after selecting leaves the picked photos alone (only a)", names() === "a.CR3", names());
+        selectedGroupings.clear();
+        ok("...and clearing the selection (what opening another collection does) leaves nothing picked", names() === "" && SL.getState().view.library.selection.picked.length === 0, names());
+        selectedGroupings.clear(); flagFilter = "purs"; render(); selectedGroupings.add("e1"); flagFilter = "all"; render();
         paintGroupingSelection();
         ok("...the card looks selected (a photo of it that is shown is picked)", document.querySelector('.grouping[data-key="e1"]').classList.contains("selected"));
         selectedGroupings.add("e2"); paintGroupingSelection();
