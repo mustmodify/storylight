@@ -2168,7 +2168,9 @@ impl Catalog {
 
     /// Every meta entry whose key starts with `prefix`: `(key, value)`, by key.
     pub fn meta_prefixed(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        let conn = self.writer();
+        // A read: on a reader connection, never the writer (#1014 1b: it held the writer 311 ms at startup, and an early flag press waited behind it).
+        // It sees what `meta_set` committed; nothing here reads a write of its own that is still open.
+        let conn = self.reader();
         let mut st = conn.prepare("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
         let rows = st.query_map([prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -6313,6 +6315,42 @@ mod slow_write_tests {
         assert_eq!(mine.len(), 1, "one slow hold, reported once: {held:?}");
         assert!(mine[0].held_ms >= 200.0 && mine[0].site == last.site, "{:?} vs {last:?}", mine[0]);
         assert!(held.iter().all(|h| h.thread != "waiter-1014"), "the waiter's own hold was short: {held:?}");
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1014 step 1b: a plain read of the meta table does not take the writer. JW's log showed `holder=startup site=lib.rs:2171` holding it 311 ms for
+    /// `meta_prefixed`, which an early flag press would have waited behind. With the writer held by another thread the read returns at once; it
+    /// reads a committed row (`meta_set` is durable before it returns, so the reader pool sees it); and a note written and taken again is gone.
+    #[test]
+    fn meta_prefixed_does_not_wait_for_the_writer() {
+        let (cat, dir) = open_tmp("meta-read");
+        cat.meta_set("pending-reset:a", "one").unwrap();
+        cat.meta_set("pending-reset:b", "two").unwrap();
+        cat.meta_set("other", "x").unwrap();
+        let c1 = cat.clone();
+        let (taken, has_it) = std::sync::mpsc::channel();
+        let (go, let_go) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::Builder::new()
+            .name("holder-1014b".into())
+            .spawn(move || {
+                let _g = c1.writer();
+                taken.send(()).unwrap();
+                let_go.recv().unwrap();
+            })
+            .unwrap();
+        has_it.recv().unwrap();
+        let (done, answered) = std::sync::mpsc::channel();
+        let c2 = cat.clone();
+        let reader = std::thread::Builder::new().name("reader-1014b".into()).spawn(move || done.send(c2.meta_prefixed("pending-reset:").unwrap()).unwrap()).unwrap();
+        let got = answered.recv_timeout(std::time::Duration::from_secs(2));
+        go.send(()).unwrap(); // let the writer go either way, so the threads end
+        holder.join().unwrap();
+        reader.join().unwrap();
+        let rows = got.expect("meta_prefixed answered while another thread held the writer");
+        assert_eq!(rows, vec![("pending-reset:a".to_string(), "one".to_string()), ("pending-reset:b".to_string(), "two".to_string())]);
+        assert_eq!(cat.meta_take("pending-reset:a").unwrap().as_deref(), Some("one"));
+        assert_eq!(cat.meta_prefixed("pending-reset:").unwrap(), vec![("pending-reset:b".to_string(), "two".to_string())], "a taken note is gone");
         drop(cat);
         let _ = std::fs::remove_dir_all(&dir);
     }
