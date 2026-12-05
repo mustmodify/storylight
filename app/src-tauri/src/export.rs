@@ -683,9 +683,37 @@ fn source_thumbnail_is_black(src: &str) -> bool {
 /// The engine keeps the photo between windows ([`Kept`]): a window of the photo the last one drew,
 /// with the same stored edit, skips the raw decode and the upload.
 pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, cancel: &CancelFlag) -> Result<storylight_pipeline::ExportImage, Failure> {
+    let ready = crate::stored_edit(cat, src).map_err(failed)?.is_some_and(|e| e.trained_denoise) && crate::decodes_as_raw(Path::new(src)) && crate::deep_export::is_ready(src);
+    develop_window_with(
+        cat,
+        src,
+        win,
+        max_edge,
+        cancel,
+        ready,
+        // a window never MAKES the denoise (a 1:1 peek must not start a model run): a result that is there, else the picture as before
+        &mut |s, on, cancel| crate::deep_export::prepare(s, on, crate::deep_export::Use::IfReady, cancel, &mut |_, _| true),
+        &mut |s, removals, vp| crate::fills_job::apply_to_export(s, removals, vp),
+    )
+}
+
+/// [`develop_window`] with its two steps handed in (the app's own, or a test's stand-ins): `deep_ready` says the photo's Trained-denoise frame is in
+/// the cache (it is part of what the kept engine's key says), `deep_of` fetches it, `fills` puts the photo's Remove fills on the engine. A window
+/// has what the full render has (#1039): the denoised frame first, then the fills made from and drawn on it, as [`develop_with_deep`] orders them.
+pub(crate) fn develop_window_with(
+    cat: &Catalog,
+    src: &str,
+    win: [f32; 4],
+    max_edge: u32,
+    cancel: &CancelFlag,
+    deep_ready: bool,
+    deep_of: &mut dyn FnMut(&str, bool, &CancelFlag) -> Result<Option<Arc<dyn storylight_pipeline::deep::DeepSource>>, Failure>,
+    fills: &mut dyn FnMut(&str, &[serde_json::Value], &mut storylight_pipeline::Viewport) -> anyhow::Result<()>,
+) -> Result<storylight_pipeline::ExportImage, Failure> {
     let gen = KEPT_GEN.load(SeqCst);
     let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
-    let key = format!("{}\n{}", storylight_ingest::pathkey::canon(src), serde_json::to_string(&edit).map_err(failed)?);
+    // the denoised frame being there or not is part of what is on the engine: a window drawn before it existed is not the one after
+    let key = format!("{}\n{}|deep={}", storylight_ingest::pathkey::canon(src), serde_json::to_string(&edit).map_err(failed)?, if deep_ready { "ready" } else { "none" });
     // What the last window left: this photo as it is now (draw on it, no decode), or not. The decode below runs BEFORE the engine is taken, so a
     // window waiting for the engine has its pixels ready and the engine is held only for the draw.
     let reusable_guess = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.key == key && k.vp.lost().is_none());
@@ -716,6 +744,28 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
             // As Develop shows it: a raw's lens correction goes on too.
             vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for_choice(cat, src, edit.lens_correction)).flatten());
             crate::apply_edit(&mut vp, &edit);
+            // The denoised frame first (the fills are made from it), then the fills. Neither may take the 100% view away: a frame that cannot come in
+            // or a fill that cannot be made is logged and the window is drawn without it (an export keeps its hard error).
+            if deep_ready {
+                match deep_of(src, edit.trained_denoise, cancel) {
+                    Ok(Some(source)) => {
+                        vp.set_deep_source(Some(source));
+                        let settled = vp.settle_deep().and_then(|_| if vp.deep_base_applied() { Ok(()) } else { Err(anyhow::anyhow!("the denoised picture is not this photo's (its size differs)")) });
+                        if let Err(e) = settled {
+                            vp.set_deep_source(None);
+                            crate::applog::warn("export", &format!("{src}: the 100% window is drawn without the Trained denoise: {e:#}"));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(Failure::Cancelled) => return Err(anyhow::Error::new(Cancelled)),
+                    Err(Failure::Failed(why)) => crate::applog::warn("export", &format!("{src}: the 100% window is drawn without the Trained denoise: {why}")),
+                }
+            }
+            if !edit.removals.is_empty() {
+                if let Err(e) = fills(src, &edit.removals, &mut vp) {
+                    crate::applog::warn("export", &format!("{src}: the 100% window is drawn without the Remove fills: {e:#}"));
+                }
+            }
         }
         // the 100% window of preview-view and full-view (#711): RCD when Settings > Image quality says so
         vp.demosaic_method = demosaic_for(cat.settings().rcd_preview_view);

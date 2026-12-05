@@ -421,6 +421,142 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A flat green fill, 40 x 40 px, at the middle of a 400 x 200 picture: what a stand-in model hands the engine.
+    fn green_fill() -> storylight_pipeline::fills::FillPatch {
+        storylight_pipeline::fills::FillPatch { rect: [0.45, 0.4, 0.55, 0.6], w: 40, h: 40, rgb: (0..40 * 40).flat_map(|_| [0.0, 1.0, 0.0]).collect(), alpha: vec![1.0; 40 * 40], seed: 7 }
+    }
+
+    const ONE_SPOT: &str = r#"{"removals":[{"kind":"circle","cx":0.5,"cy":0.5,"r":0.05,"feather":20.0}]}"#;
+
+    /// #1039: the 100% window has the photo's Remove fills, as the full render does. (A stand-in model hands the engine a green patch; the real model
+    /// is the same call with its own patches.) Without the fills the spot shows as the photo has it.
+    #[test]
+    fn a_window_has_the_remove_fills_of_the_photo() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("a_window_has_the_remove_fills") {
+            return;
+        }
+        let (root, cat, coll) = fixture("window-fills");
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        cat.develop_set(&pathkey::canon(&a), ONE_SPOT).unwrap();
+        let cancel = CancelFlag::default();
+        crate::export::release_window_engine();
+        let mut asked = 0;
+        let with = crate::export::develop_window_with(&cat, &a, [0.0, 0.0, 1.0, 1.0], WINDOW_MAX_EDGE, &cancel, false, &mut |_, _, _| Ok(None), &mut |_, removals, vp| {
+            asked += 1;
+            assert_eq!(removals.len(), 1, "the photo's one spot");
+            vp.set_fills(11, vec![green_fill()]);
+            Ok(())
+        })
+        .expect("a window");
+        assert_eq!(asked, 1, "the window asked for the fills");
+        let at = |img: &storylight_pipeline::ExportImage, x: usize, y: usize| -> [u8; 3] {
+            let i = (y * img.w as usize + x) * 3;
+            [img.rgb[i], img.rgb[i + 1], img.rgb[i + 2]]
+        };
+        let mid = at(&with, 200, 100);
+        assert!(mid[1] > 200 && mid[0] < 80 && mid[2] < 80, "the spot shows the fill (green), not the photo: {mid:?}");
+        assert_eq!(at(&with, 20, 20), [20, 20, 90], "the rest of the photo is as it was");
+        // the window never takes the fills away from a view when they cannot be made: it is drawn without them, and the photo shows
+        crate::export::release_window_engine();
+        let without = crate::export::develop_window_with(&cat, &a, [0.0, 0.0, 1.0, 1.0], WINDOW_MAX_EDGE, &cancel, false, &mut |_, _, _| Ok(None), &mut |_, _, _| Err(anyhow::anyhow!("the removal model is not installed")))
+            .expect("a window all the same");
+        assert_eq!(at(&without, 200, 100), [200, 100, 90], "no fills: the photo as it is");
+        crate::export::release_window_engine();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1039: a photo with no spots and no denoise asks for neither (nothing on the hot path), and a kept window engine is not reused once the
+    /// denoised frame is there: it was drawn without it.
+    #[test]
+    fn a_plain_window_asks_for_nothing_and_a_denoise_that_arrived_is_not_forgotten() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("a_plain_window_asks_for_nothing") {
+            return;
+        }
+        let (root, cat, coll) = fixture("window-ready");
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        let cancel = CancelFlag::default();
+        let loads = || crate::export::WINDOW_LOADS.load(SeqCst);
+        crate::export::release_window_engine();
+        let start = loads();
+        let (mut fills_asked, mut deep_asked) = (0, 0);
+        let mut win = |ready: bool, fills_asked: &mut i32, deep_asked: &mut i32| {
+            crate::export::develop_window_with(&cat, &a, [0.0, 0.0, 0.5, 0.5], WINDOW_MAX_EDGE, &cancel, ready, &mut |_, _, _| { *deep_asked += 1; Ok(None) }, &mut |_, _, _| { *fills_asked += 1; Ok(()) }).expect("a window")
+        };
+        let plain = win(false, &mut fills_asked, &mut deep_asked);
+        assert_eq!((fills_asked, deep_asked), (0, 0), "a photo with no spots and no frame ready asks for neither");
+        assert_eq!(plain.rgb, crate::export::develop_window(&cat, &a, [0.0, 0.0, 0.5, 0.5], WINDOW_MAX_EDGE, &cancel).unwrap().rgb, "...and is what the app's window draws");
+        win(false, &mut fills_asked, &mut deep_asked);
+        assert_eq!(loads() - start, 1, "the app's window and the stand-in one are the same photo and key: one load");
+        let before = loads();
+        win(true, &mut fills_asked, &mut deep_asked);
+        assert_eq!(loads() - before, 1, "the frame became ready: the kept engine drawn without it is loaded again");
+        assert_eq!(deep_asked, 1, "...and the frame was asked for once");
+        win(true, &mut fills_asked, &mut deep_asked);
+        assert_eq!(deep_asked, 1, "the next window of the same photo keeps what is on the engine");
+        crate::export::release_window_engine();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1039, the guard: a photo with no spots and no Trained denoise draws the window it drew before the fills and the denoise were routed through it
+    /// (these fingerprints were recorded by running this test on the code before the change, with the new steps switched off).
+    #[test]
+    fn a_window_with_no_spots_and_no_denoise_is_the_picture_it_was_before() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("a_window_with_no_spots") {
+            return;
+        }
+        let (root, cat, coll) = fixture("window-pin");
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        let fnv = |b: &[u8]| b.iter().fold(0xcbf29ce484222325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x100000001b3));
+        crate::export::release_window_engine();
+        let plain = crate::export::develop_window(&cat, &a, [0.25, 0.0, 0.5, 0.5], WINDOW_MAX_EDGE, &CancelFlag::default()).unwrap();
+        cat.develop_set(&pathkey::canon(&a), r#"{"exposure": 1.0, "contrast": 20}"#).unwrap();
+        let edited = crate::export::develop_window(&cat, &a, [0.0, 0.0, 1.0, 1.0], WINDOW_MAX_EDGE, &CancelFlag::default()).unwrap();
+        assert_eq!((fnv(&plain.rgb), fnv(&edited.rgb)), (0x722ac44117ef7e1d, 0xfe7e2c9f5333e5b1), "the window of a photo with no spots and no denoise changed");
+        crate::export::release_window_engine();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1039, measured, not a check: the 100% window of a photo with a spot that was never filled runs the real Remove model inside the draw. Prints the
+    /// window's time with the spots' fills not yet in the disk cache (the model runs) and again with them (a read). Needs the removal model installed.
+    /// `SL_REAL_PHOTO=<a photo> cargo test -p storylight --bin storylight window_with_a_never_filled_spot -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn window_with_a_never_filled_spot_on_the_real_model() {
+        let Ok(photo) = std::env::var("SL_REAL_PHOTO") else { return };
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("window_with_a_never_filled_spot") {
+            return;
+        }
+        if let Err(why) = crate::fills_job::availability() {
+            eprintln!("#1039 timing: the removal model is not installed ({why}); nothing measured");
+            return;
+        }
+        let (root, cat, _coll) = fixture("window-real-model");
+        let src = pathkey::canon(&photo);
+        // a spot at a place the user never filled: the position is made from the photo's own path so another run asks another spot
+        let h = src.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        let (cx, cy) = (0.3 + (h % 40) as f64 / 100.0, 0.3 + ((h / 40) % 40) as f64 / 100.0);
+        cat.develop_set(&src, &format!(r#"{{"removals":[{{"kind":"circle","cx":{cx},"cy":{cy},"r":0.01,"feather":20.0}}]}}"#)).unwrap();
+        let cancel = CancelFlag::default();
+        for (what, release) in [("first window (the model runs)", true), ("same spot again, fresh engine (a disk-cache read)", true)] {
+            if release {
+                crate::export::release_window_engine();
+            }
+            let t = std::time::Instant::now();
+            let img = crate::export::develop_window(&cat, &src, [0.4, 0.4, 0.2, 0.2], WINDOW_MAX_EDGE, &cancel);
+            eprintln!("#1039 timing: {what}: {:.0} ms ({})", t.elapsed().as_secs_f64() * 1e3, img.map(|i| format!("{}x{}", i.w, i.h)).unwrap_or_else(|e| e.message()));
+        }
+        crate::export::release_window_engine();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #636, measured: how long a full-resolution window of a real raw takes, the part of
     /// "click to sharp" that is ours (the page adds its 180 ms rest and the image decode).
     /// `SL_REAL_RAW=<a .CR3> cargo test -p storylight --bin storylight window_timing -- --ignored --nocapture`
