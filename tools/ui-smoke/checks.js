@@ -1709,6 +1709,30 @@
       fullView.cx = 0.25;
       fullView.level = 2;
       ok("...a write to the object's index, level or centre is a write to the store", SL.getState().view.library.full.cx === 0.25 && SL.getState().view.library.full.level === 2 && fullView.cx === 0.25);
+      // the "processing" cover over the photo shown in full-view (#939): over the photo's box, Esc closes it first and leaves full-view alone
+      try {
+        const emitP = (payload) => window.__SL_EMIT("bus://message", { topic: "processing.changed", payload, origin: "backend" });
+        const cov = () => document.getElementById("processing-cover-layer");
+        const showing = () => !!cov() && !cov().hidden;
+        emitP({ path: "E:/x/a.cr3", label: null, gen: 1, ttl_ms: 120000 });
+        paintProcessing();
+        ok("a cover on another photo is not over this one", !showing());
+        emitP({ path: "e:\\x\\B.CR3", label: "Fixing the sky", gen: 2, ttl_ms: 120000 });
+        paintProcessing();
+        ok("a cover on the photo shown (spelled another way) is over full-view, with the agent's label", showing() && processingShown() === "full" && cov().querySelector(".pc-label").textContent === "Fixing the sky", cov() && cov().outerHTML.slice(0, 200));
+        const fvr = document.getElementById("fullview").getBoundingClientRect(), cr = cov().getBoundingClientRect();
+        ok("...laid over the sheet's whole box", Math.abs(cr.width - fvr.width) < 1 && Math.abs(cr.height - fvr.height) < 1);
+        ok("...it takes no clicks but its x", getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto");
+        press("Escape");
+        ok("Esc closes the cover and does not leave full-view", !showing() && !processingUp() && fullViewIsOpen(), JSON.stringify({ showing: showing(), up: processingUp(), fv: fullViewIsOpen(), shown: processingShown() }));
+        ok("...and the backend is told, so the agent's next call hears of it", window.__SL_CALLS.some((c) => c.cmd === "processing_close"));
+        const lv0 = fullView.level;
+        press("Escape");
+        ok("...and the next Esc is full-view's own again (it zooms out first, then leaves)", !fullViewIsOpen() || fullView.level !== lv0, `${fullViewIsOpen()} ${lv0} -> ${fullViewIsOpen() ? fullView.level : "-"}`);
+        fullViewOpen("E:/x/b.cr3", g);
+      } catch (e) {
+        results.push({ name: "processing cover in full-view (threw)", pass: false, detail: String((e && e.stack) || e) });
+      }
       press("Enter");
       ok("closing it clears the store's full-view", SL.getState().view.library.full === null, JSON.stringify(SL.getState().view.library.full));
       fullViewOpen("E:/x/b.cr3", g);
@@ -8241,7 +8265,7 @@
       const homes = {
         "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop", "store-auto-training": "develop", "auto-runs-delete": "develop",
         "tech-order-editor": "develop", "rcd-preview-view": "quality", "rcd-develop": "quality", "rcd-export": "quality", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
-        "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
+        "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced", "processing-cover": "advanced",
       };
       const wrong = Object.entries(homes).filter(([id, sec]) => where(id).join() !== sec).map(([id]) => `${id}: ${where(id)}`);
       ok("every setting is in exactly one section, the one it was given", wrong.length === 0, wrong.join("; "));
@@ -12377,6 +12401,14 @@
         const names = [...document.querySelectorAll("#health-dropdown .hd-name")].map((e) => e.textContent.trim());
         ok("#993: the health menu's graphics row is 'Graphics memory', not 'GPU'", names.includes("Graphics memory") && !names.includes("GPU"), JSON.stringify(names));
         ok("#993: ...and the hover text says Graphics memory", /Graphics memory \u2014/.test($("health-label").title) && !/GPU/.test($("health-label").title), $("health-label").title);
+        // #1008 (JW 291a): the CPU row says how much of the processor is Storylight's and how much is other programs'
+        const sub8 = (p, d) => ({ score: { points: p }, detail: d });
+        updateHealthPill({ score: 1.0, health: { processor: sub8(1.0, "80% busy across 12 cores"), memory: sub8(3.4, "ok"), disk_free: sub8(3.9, "ok"), vram_pressure: sub8(3.5, "ok"), cpu: { busy: 80, own: 30, own_page: 8, holds_read_others: true } } });
+        const cpuRow = [...document.querySelectorAll("#health-dropdown .hd-row")].find((r) => r.querySelector(".hd-name").textContent.trim() === "CPU");
+        ok("#1008: the CPU row reads 'Storylight N%, other programs M%'", cpuRow && cpuRow.querySelector(".hd-detail").textContent === "Storylight 38%, other programs 42%", cpuRow && cpuRow.querySelector(".hd-detail").textContent);
+        updateHealthPill({ score: 1.0, health: { processor: sub8(1.0, "80% busy across 12 cores"), memory: sub8(3.4, "ok"), disk_free: sub8(3.9, "ok"), vram_pressure: sub8(3.5, "ok") } });
+        const cpuRow0 = [...document.querySelectorAll("#health-dropdown .hd-row")].find((r) => r.querySelector(".hd-name").textContent.trim() === "CPU");
+        ok("#1008: ...and a tick without the split keeps the old detail", cpuRow0 && cpuRow0.querySelector(".hd-detail").textContent === "80% busy across 12 cores", cpuRow0 && cpuRow0.querySelector(".hd-detail").textContent);
       } finally {
         $("health-dropdown").hidden = ddHiddenWas;
         lastHealthTick = tickWas;
@@ -22752,6 +22784,108 @@
       }
     } catch (e) {
       results.push({ name: "overlay over the photo (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the "processing" cover in Develop (#939): the native photo steps aside, a blurred thumbnail stands in, and every way out gives it back ---
+    try {
+      const wasDevelop = onScreen("develop");
+      const prev = activeViewName();
+      const savedPath = currentDevelopPath;
+      showView("develop");
+      viewportOverlays.clear();
+      currentDevelopPath = "E:/x/a.cr3";
+      const emitP = (payload) => window.__SL_EMIT("bus://message", { topic: "processing.changed", payload, origin: "backend" });
+      const rect = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").slice(-1)[0]?.args;
+      const stills = () => window.__SL_CALLS.filter((c) => c.cmd === "develop_still").length;
+      const cov = () => document.getElementById("processing-cover-layer");
+      const showing = () => !!cov() && !cov().hidden;
+      const sameAsPlaceholder = () => { const v = viewportEl.getBoundingClientRect(); const r = rect(); return !!r && r.w === v.width && r.h === v.height && r.x === v.x && r.y === v.y; };
+      const closes = () => window.__SL_CALLS.filter((c) => c.cmd === "processing_close").length;
+      const fact = (extra = {}) => ({ path: "E:/x/a.cr3", label: null, gen: 1, ttl_ms: 120000, ...extra });
+      const keep = { w: viewportEl.style.width };
+      const s0 = stills();
+      const words = PROCESSING_WORDS;
+      ok("(placeholder words, in one place: the label, the setting and the x)", /working on this photo/.test(words.label) && /cover while an agent/.test(words.setting) && !!words.close && document.getElementById("processing-cover-label").textContent === words.setting);
+      try {
+        emitP(fact());
+        paintProcessing();
+        await wait(60);
+        ok("the cover is over Develop's photo with the default label, and the native photo has stepped aside", showing() && processingShown() === "develop" && cov().querySelector(".pc-label").textContent === words.label && rect().w === 0 && rect().h === 0, JSON.stringify(rect()));
+        ok("...no still is asked of the renderer: the cover brings its own picture", stills() === s0 && $("viewport-still").hidden);
+        const v = viewportEl.getBoundingClientRect(), cr = cov().getBoundingClientRect();
+        ok("...it lies over the photo's own box", Math.abs(cr.left - v.left) < 1 && Math.abs(cr.top - v.top) < 1 && Math.abs(cr.width - v.width) < 1 && Math.abs(cr.height - v.height) < 1);
+        ok("...it shows the blurred copy of the thumbnail, and takes no clicks but its x", /blur=1/.test(cov().querySelector(".pc-img").src) && getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto" && cov().querySelector(".pc-close").title === words.close);
+        cov().querySelector(".pc-img").dispatchEvent(new Event("error"));
+        ok("a thumbnail that does not come leaves a plain dark cover with the label, never a blank", showing() && cov().querySelector(".pc-img").hidden && cov().querySelector(".pc-label").textContent.length > 0);
+        // the placeholder resized while covered: the photo comes back at the NEW size, not the remembered one
+        viewportEl.style.width = `${Math.floor(v.width / 2)}px`;
+        await wait(450); // the cover follows the box within a tick (400 ms) at the latest
+        const v2 = viewportEl.getBoundingClientRect();
+        ok("(the placeholder really was resized)", Math.abs(v2.width - v.width) > 20, `${v.width} -> ${v2.width}`);
+        ok("a placeholder resized under the cover keeps the photo aside, and the cover follows its box", rect().w === 0 && Math.abs(cov().getBoundingClientRect().width - v2.width) < 1, JSON.stringify(rect()));
+        emitP({ path: null, label: null, gen: 2, ttl_ms: 120000 });
+        await wait(60);
+        ok("the agent's end hides the cover and gives the photo back at the new size, the placeholder's own rectangle", !showing() && sameAsPlaceholder() && rect().w === v2.width, JSON.stringify(rect()));
+        viewportEl.style.width = keep.w;
+        await wait(60);
+        // each other way out gives the window back through the same function
+        const ways = {
+          "the x": () => cov().querySelector(".pc-close").click(),
+          "Esc": () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })),
+        };
+        for (const [name, go] of Object.entries(ways)) {
+          emitP(fact());
+          paintProcessing();
+          await wait(40);
+          const c0 = closes();
+          ok(`(${name}: the cover is up and the photo aside)`, showing() && rect().w === 0);
+          go();
+          await wait(60);
+          ok(`${name} closes the cover, gives the photo back at the placeholder's rectangle, and tells the backend`, !showing() && !processingUp() && sameAsPlaceholder() && closes() === c0 + 1, JSON.stringify(rect()));
+        }
+        emitP(fact());
+        paintProcessing();
+        await wait(40);
+        currentDevelopPath = "E:/x/other.cr3"; // another photo is open now
+        paintProcessing();
+        await wait(40);
+        ok("switching to another photo hides the cover and gives the photo back, with the cover still wanted", !showing() && processingUp() && sameAsPlaceholder(), JSON.stringify(rect()));
+        currentDevelopPath = "E:/x/a.cr3";
+        paintProcessing();
+        await wait(40);
+        ok("...and it is over the photo again when that photo is back", showing() && rect().w === 0);
+        showView("library");
+        paintProcessing();
+        await wait(40);
+        ok("leaving Develop hides the cover (the photo window stays hidden with the screen)", !showing() && rect().w === 0 && viewportOverlays.size === 0, JSON.stringify([...viewportOverlays.keys()]));
+        showView("develop");
+        paintProcessing();
+        await wait(40);
+        ok("...and coming back, the cover is over the photo again", showing());
+        // the setting off hides it at the next look, and the page's own clock ends one the backend never ended
+        settings = { ...(settings || {}), processing_cover: false };
+        paintProcessing();
+        await wait(40);
+        ok("turning the setting off hides the cover and gives the photo back", !showing() && sameAsPlaceholder(), JSON.stringify(rect()));
+        settings = { ...settings, processing_cover: true };
+        paintProcessing();
+        ok("...and on again, it is back while the agent still wants it", showing());
+        // the page's fallback: no end and no further fact
+        emitP(fact({ ttl_ms: 50 }));
+        await wait(5200); // ttl + the page's 5 s
+        ok("a cover the backend never ended clears itself, five seconds after the backend's own limit, and the photo is back", !showing() && !processingUp() && sameAsPlaceholder(), JSON.stringify(rect()));
+      } finally {
+        emitP({ path: null, label: null, gen: 99, ttl_ms: 120000 });
+        viewportEl.style.width = keep.w;
+        settings = { ...(settings || {}), processing_cover: true };
+        currentDevelopPath = savedPath;
+        viewportOverlays.clear();
+        syncViewportRect();
+        if (prev && prev !== "develop") showView(prev);
+        if (!wasDevelop) clearScreen("develop");
+      }
+    } catch (e) {
+      results.push({ name: "processing cover in Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Develop's Utilities card is an overlay over the photo (#681) ---
