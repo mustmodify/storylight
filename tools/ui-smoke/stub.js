@@ -149,6 +149,8 @@ const CANNED = {
     allow_sensitive: true,
     allow_locked: false,
     unlock_minutes: 10,
+    wait_card: true,
+    wait_card_secs: 5,
   },
   mask_overlay_coverage: { max: 1, share: 0.5 }, // #855: what the shown mask selects
   look_previews_start: 7, // #791: a run's id; a check sends the pictures as look://preview events

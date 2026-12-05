@@ -1106,6 +1106,17 @@
     .processing-cover .pc-label { position: relative; max-width: 80%; padding: 8px 18px; border-radius: 10px; font-size: 15px; text-align: center; color: #f3f1f7; background: rgba(5, 4, 8, 0.62); }
     .processing-cover .pc-close { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 14px; font-size: 18px; line-height: 28px; color: #f3f1f7; background: rgba(5, 4, 8, 0.62); cursor: pointer; pointer-events: auto; }
     .processing-cover .pc-close:hover { background: rgba(5, 4, 8, 0.85); }
+    /* #970: the waiting card, a corner overlay: fixed, so it moves nothing; it slides in on transform and opacity only. Clear of the key hint (centre) and the Auto-pending line (centre). */
+    .wait-card { position: fixed; right: 16px; bottom: 16px; width: 280px; z-index: calc(var(--z-popover) + 1); background: var(--panel, #1c1c22); color: var(--text, #e8e8e8); border: 1px solid var(--line, #3a3a44); border-radius: 8px; padding: 10px 12px; box-shadow: 0 8px 24px #0009; font-size: 12px; opacity: 0; transform: translateY(10px); transition: opacity .25s, transform .25s; pointer-events: none; }
+    .wait-card.on { opacity: 1; transform: none; pointer-events: auto; }
+    .wait-card[hidden] { display: none; }
+    .wait-card .wc-row { display: flex; gap: 8px; align-items: baseline; margin: 3px 0; }
+    .wait-card .wc-what { flex: 1 1 auto; }
+    .wait-card .wc-state, .wait-card .wc-time { color: var(--muted, #9aa); font-variant-numeric: tabular-nums; }
+    .wait-card .wc-row.warn .wc-what { color: #f0b060; }
+    .wait-card .wc-health { margin-top: 6px; color: var(--muted, #9aa); min-height: 1lh; }
+    .wait-card .wc-actions { display: flex; gap: 6px; margin-top: 8px; }
+    @media (prefers-reduced-motion: reduce) { .wait-card { transition: opacity .25s; transform: none; } }
     /* The flag glow (#614): around the picture itself, not the window. A drop-shadow follows the
        drawn pixels, so the letterbox is left alone and the photo's own pixels are untouched.
        Both full-view and preview-view, when the setting is on (flagGlowPaint). */
@@ -2857,6 +2868,17 @@
             </div>
             <div class="field">
               <div class="checkline">
+                <input type="checkbox" id="wait-card-on" />
+                <label for="wait-card-on" style="margin:0">Show the waiting card
+                  <small>A small card in the corner that says what the screen is waiting for, once something has waited a while.</small>
+                </label>
+              </div>
+              <div class="border-setting"><label for="wait-card-secs">Show it after</label>
+                <input type="number" id="wait-card-secs" min="1" max="60" step="1" /> <span class="unit">seconds</span></div>
+              <p class="field-error" data-error="wait_card_secs" hidden></p>
+            </div>
+            <div class="field">
+              <div class="checkline">
                 <input type="checkbox" id="dev-mode" />
                 <label for="dev-mode" style="margin:0">Developer mode
                   <small>For building Storylight itself. Shows the <code>&lt;dev&gt;</code> tab: the repo's todo list,
@@ -2929,6 +2951,7 @@
   <script src="./marks.js"></script>
   <script src="./auto-pending.js"></script>
   <script src="./processing.js"></script>
+  <script src="./waitcard.js"></script>
   <script src="./hdr.js"></script>
   <script src="./export.js"></script>
   <script src="./gantt.js"></script>
