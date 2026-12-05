@@ -1654,6 +1654,19 @@ pub struct HomeData {
     pub versions: std::collections::BTreeMap<String, i64>,
     /// How the tiles drawn from split by how recently their collections were shot (#919).
     pub mix: HomeMix,
+    /// A few more of each kind, drawn after the plan's own lists from the same mix, for the page to put in the place of a tile that goes (#1041):
+    /// a collection that is archived, made sensitive, locked, removed or emptied during the run leaves Welcome at once, and ITS slot takes the next
+    /// of its kind from here, so no other tile changes and nothing is asked of the catalog.
+    pub reserve: HomeReserve,
+}
+
+/// What stands ready to take the place of a tile that goes (#1041). Never a hidden (Archived, Sensitive, Locked) collection or a photo of one; not a
+/// tile of the plan.
+#[derive(serde::Serialize, Default)]
+pub struct HomeReserve {
+    pub collections: Vec<CollCard>,
+    pub stacks: Vec<StackCard>,
+    pub photos: Vec<PhotoCard>,
 }
 
 /// The mix of what Welcome was given to draw (#919), for Claude's `screen_get` and the tests: how many tiles came from a RECENT collection (one of
@@ -1714,6 +1727,8 @@ fn spread_indices(n: usize, k: usize) -> Vec<usize> {
 const HOME_COLLECTIONS: usize = 10;
 const HOME_STACKS: usize = 10;
 const HOME_PHOTOS: usize = 48;
+/// How many more of each kind are drawn after the plan, for the places of tiles that go (#1041).
+const HOME_RESERVE: usize = 3;
 
 /// What Welcome shows: a mix of collections shot recently, less recently and long ago (#919), by the date of each collection's newest photo,
 /// not by what was opened last. Read-only; missing files/folders are skipped so the home screen never shows dead tiles. `seed` is the visit's:
@@ -1857,7 +1872,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     let mut recent_collections: Vec<CollCard> = Vec::new();
     let mut tiled: std::collections::HashSet<usize> = std::collections::HashSet::new(); // a collection has one tile of its own
     mixer.new_list();
-    for k in 0..HOME_COLLECTIONS {
+    for k in 0..HOME_COLLECTIONS + HOME_RESERVE {
         let Some((i, tier)) = mixer.pick(home_mix::slot_tier(k), |i| !tiled.contains(&i) && listing(i, &mut listings) > 0) else { break };
         tiled.insert(i);
         let p = &dirs[i];
@@ -1892,6 +1907,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         recent_collections.push(card);
     }
 
+    let reserve_collections = recent_collections.split_off(recent_collections.len().min(HOME_COLLECTIONS));
     // Kept stacks (the user's own, not the scan's draft suggestions: those are always the newest and would crowd them out, #300) of the
     // collections Welcome draws from, a stack of more than one photo. Each collection gives its stacks in this visit's random order.
     let all_stacks = cat.0.kept_stacks_all().unwrap_or_default();
@@ -1902,7 +1918,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     let mut stack_left: std::collections::HashMap<usize, Vec<(&ing::GroupingStack, Vec<String>)>> = std::collections::HashMap::new();
     let mut random_stacks: Vec<StackCard> = Vec::new();
     mixer.new_list();
-    for k in 0..HOME_STACKS {
+    for k in 0..HOME_STACKS + HOME_RESERVE {
         let wanted = home_mix::slot_tier(k);
         let picked = mixer.pick(wanted, |i| {
             let left = stack_left.entry(i).or_insert_with(|| {
@@ -1943,13 +1959,15 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample, tier: tier.name() });
     }
 
+    let reserve_stacks = random_stacks.split_off(random_stacks.len().min(HOME_STACKS));
+
     // The filler photos (the grid fills with them after the collections and the stacks): from each chosen collection its best, never a reject.
     // The photos viewed recently still come, but only from a RECENT collection and under the same cap (#919).
     let viewed: Vec<String> = cat.0.recents("photo", 60).unwrap_or_default();
     let mut left: std::collections::HashMap<usize, std::collections::VecDeque<String>> = std::collections::HashMap::new();
     let mut recent_photos: Vec<PhotoCard> = Vec::new();
     mixer.new_list();
-    for k in 0..HOME_PHOTOS {
+    for k in 0..HOME_PHOTOS + HOME_RESERVE {
         let wanted = home_mix::slot_tier(k);
         let picked = mixer.pick(wanted, |i| {
             if !left.contains_key(&i) {
@@ -1973,6 +1991,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         });
     }
 
+    let reserve_photos = recent_photos.split_off(recent_photos.len().min(HOME_PHOTOS));
     let count = |t: &str| recent_collections.iter().map(|c| c.tier).chain(random_stacks.iter().map(|s| s.tier)).chain(recent_photos.iter().map(|p| p.tier)).filter(|x| *x == t).count();
     let mix = HomeMix {
         recent: count("recent"),
@@ -1983,7 +2002,8 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     };
     let has_any = !known.is_empty();
     let unfinished_imports = crate::resume::unfinished_imports(&cat.0).len();
-    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix }
+    let reserve = HomeReserve { collections: reserve_collections, stacks: reserve_stacks, photos: reserve_photos };
+    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix, reserve }
 }
 
 /// Image count per collection for the whole catalog, counted **on disk** — the
@@ -4462,6 +4482,50 @@ mod home_mix_tests {
             }
             // the picks come first inside a collection: a pick is drawn before any other photo of its shoot
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1041: the reserve holds up to 3 of each kind after the plan's own, none of them in the plan, none from an Archived, Sensitive or Locked collection, and
+    /// the plan itself is what it was without a reserve (the first 10, 10 and 48 are unchanged).
+    #[test]
+    fn the_reserve_is_three_more_of_each_kind_never_hidden_and_never_in_the_plan() {
+        let (cat, root, dirs) = world("reserve", 30, 12);
+        cat.0.set_collection_privacy(&dirs[0], false, true).unwrap(); // Sensitive
+        cat.0.set_collection_privacy(&dirs[1], true, false).unwrap(); // Archived
+        let hidden = [ing::pathkey::canon(&dirs[0]), ing::pathkey::canon(&dirs[1])];
+        for seed in 0..5 {
+            let d = home_data_now(&cat, seed);
+            assert_eq!(d.recent_collections.len(), HOME_COLLECTIONS, "seed {seed}: the plan keeps its 10");
+            assert_eq!(d.reserve.collections.len(), HOME_RESERVE, "seed {seed}: three collections in reserve");
+            assert_eq!(d.reserve.photos.len(), HOME_RESERVE, "seed {seed}: three photos in reserve");
+            assert!(d.random_stacks.len() <= HOME_STACKS && d.reserve.stacks.len() <= HOME_RESERVE);
+            let plan: std::collections::HashSet<String> = d.recent_collections.iter().map(|c| ing::pathkey::canon(&c.path)).collect();
+            assert!(d.reserve.collections.iter().all(|c| !plan.contains(&ing::pathkey::canon(&c.path))), "seed {seed}: a reserve collection is already a tile");
+            let plan_photos: std::collections::HashSet<String> = d.recent_photos.iter().map(|p| ing::pathkey::canon(&p.path)).collect();
+            assert!(d.reserve.photos.iter().all(|p| !plan_photos.contains(&ing::pathkey::canon(&p.path))), "seed {seed}: a reserve photo is already a tile");
+            for c in &d.reserve.collections {
+                assert!(!hidden.contains(&ing::pathkey::canon(&c.path)), "seed {seed}: a hidden collection is in the reserve");
+            }
+            for p in &d.reserve.photos {
+                assert!(!hidden.contains(&ing::pathkey::canon(&p.collection)) && !hidden.iter().any(|h| ing::pathkey::canon(&p.path).starts_with(h.as_str())), "seed {seed}: a photo of a hidden collection is in the reserve");
+            }
+            for s in &d.reserve.stacks {
+                assert!(!hidden.contains(&ing::pathkey::canon(&s.collection)), "seed {seed}: a stack of a hidden collection is in the reserve");
+            }
+            // each reserve photo and strip is covered by a version, as every drawn photo is
+            for p in &d.reserve.photos {
+                assert!(d.versions.contains_key(&ing::pathkey::canon(&p.path)), "a reserve photo has its version");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_small_catalog_has_no_reserve_and_loses_nothing() {
+        let (cat, root, _) = world("noreserve", 3, 12);
+        let d = home_data_now(&cat, 3);
+        assert_eq!((d.reserve.collections.len(), d.reserve.stacks.len(), d.reserve.photos.len()), (0, 0, 0), "everything is already drawn: nothing is left over");
+        assert_eq!((d.recent_collections.len(), d.random_stacks.len(), d.recent_photos.len()), (3, 3, 36));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -12169,7 +12169,9 @@
         const callsOf = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
         const wasRun = { ...homeRun }, wasCanned = { home_data: window.__SL_CANNED.home_data, home_gone: window.__SL_CANNED.home_gone };
         try {
-          const planned = { ...data, recent_collections: [mk(1, "recent"), mk(3, "recent")], recent_photos: [] };
+          const reserveColls = [mk(7, "recent"), mk(8, "older")];
+          for (const c of reserveColls) c.sample.forEach((x) => thumbStatus.set(x, "ok"));
+          const planned = { ...data, recent_collections: [mk(1, "recent"), mk(3, "recent")], recent_photos: [], reserve: { collections: reserveColls, stacks: [], photos: [] } };
           const moved = { ...data, recent_collections: [mk(4, "older"), mk(2, "less_recent"), mk(1, "recent")], recent_photos: [] };
           const names = () => (homeNow().data.recent_collections || []).map((c) => c.path.split("/").pop()).join();
           const tiles = () => [...document.querySelectorAll("#home-body .home-tile[data-t=coll]")];
@@ -12190,16 +12192,74 @@
           ok("a later visit asks for no new draw, and shows the plan: the same tiles in the same order", callsOf("home_data").length === h0 + 1 && names() === "recent1,recent3" && homeRun.seed === seed, `${callsOf("home_data").length - h0} draws; ${names()}`);
           ok("...and asks only what is gone, naming the plan's own collections and photos", callsOf("home_gone").length >= g0 + 1 && callsOf("home_gone").slice(-1)[0].args.collections.join() === "E:/Photography/Mix/recent1,E:/Photography/Mix/recent3" && callsOf("home_gone").slice(-1)[0].args.photos.length === 4, JSON.stringify(callsOf("home_gone").slice(-1)[0] && callsOf("home_gone").slice(-1)[0].args));
           ok("...with nothing gone nothing is drawn again: the very same tile elements are still on the page", tiles().length === 2 && tiles().every((t, i) => t === firstTiles[i]));
-          // something is gone: one new plan, drawn once
+          // #1041: something is gone: ONLY its tile changes, in place, from the reserve; and it is the FACT that asks, whenever it comes
+          const hasPatch = typeof homeApplyGone === "function" && typeof homePatchPlan === "function";
+          const rectOf = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(","); };
+          const capOf = (e) => (e.querySelector(".cap") || {}).textContent;
+          const before = { other: tiles()[0], otherRect: tiles()[0] && rectOf(tiles()[0]), goneTile: tiles()[1], goneStyle: tiles()[1] && tiles()[1].getAttribute("style"), goneRect: tiles()[1] && rectOf(tiles()[1]) };
+          let muts = -1;
+          const mo = new MutationObserver(() => {});
+          if (before.other) mo.observe(before.other, { subtree: true, childList: true, attributes: true, characterData: true });
+          // the archive lands 1.5 s after the visit: the fact asks, not the visit
+          await wait(1500);
           window.__SL_CANNED.home_gone = ["E:/Photography/Mix/recent3"];
+          const g1 = callsOf("home_gone").length;
+          window.__SL_FACT("collection.privacy.changed", { path: "E:/Photography/Mix/recent3", archived: true, sensitive: false });
+          await wait(400);
+          muts = mo.takeRecords().length;
+          mo.disconnect();
+          ok("#1041: an archive fact 1.5 s after the visit asks again, and the tile goes at once", hasPatch && callsOf("home_gone").length === g1 + 1 && names() === "recent1,recent7", names());
+          ok("...its place takes the next reserve collection, in the same box (the same grid span), and the old tile is out of the page", hasPatch && tiles().length === 2 && !!tiles()[1] && tiles()[1] !== before.goneTile && !before.goneTile.isConnected && /recent 7/.test(capOf(tiles()[1]) || "") && tiles()[1].getAttribute("style") === before.goneStyle && rectOf(tiles()[1]) === before.goneRect, tiles().map(capOf).join("|"));
+          ok("...every other tile is the very same element, in the same box, and nothing in it was touched", hasPatch && tiles()[0] === before.other && rectOf(tiles()[0]) === before.otherRect && muts === 0, "mutations: " + muts);
+          ok("...no new draw was asked, and the reserve is one shorter", hasPatch && callsOf("home_data").length === h0 + 1 && homeRun.plan.reserve.collections.length === 1);
+          // a gone photo in a strip rebuilds only that tile
+          const second = tiles()[1];
+          const first1 = tiles()[0];
+          const photoGone = "E:/Photography/Mix/recent1/b.jpg";
+          window.__SL_CANNED.home_gone = [photoGone];
+          const rect1 = rectOf(second);
           await showHome();
-          await wait(60);
-          ok("a visit that finds a collection gone draws the plan anew, once", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1", `${callsOf("home_data").length - h0} draws; ${names()}`);
-          window.__SL_CANNED.home_gone = [];
+          await wait(80);
+          ok("#1041: a photo gone from one collection's strip takes only that tile to be drawn again, without it", hasPatch && !(homeRun.plan.recent_collections[0].sample || []).includes(photoGone) && tiles()[1] === second && rectOf(second) === rect1 && tiles()[0] !== first1, JSON.stringify(homeRun.plan.recent_collections[0].sample));
+          // the facts arrive while Welcome is not showing: the next visit asks (the dirty flag)
+          window.__SL_CANNED.home_gone = ["E:/Photography/Mix/recent7"];
+          clearScreen("home");
+          const g2 = callsOf("home_gone").length;
+          window.__SL_FACT("collection.changed", { path: "E:/Photography/Mix/recent7", removed: true });
+          await wait(400);
+          ok("#1041: a fact while Welcome is not showing asks nothing, and leaves the dirty flag", hasPatch && callsOf("home_gone").length === g2 && homeRun.dirty === true);
           await showHome();
-          await showHome();
-          await wait(40);
-          ok("...and that draw is the plan from then on", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1");
+          await wait(80);
+          ok("...and the next visit asks and puts the last reserve collection in its place", hasPatch && callsOf("home_gone").length > g2 && names() === "recent1,older8" && homeRun.dirty === false, names());
+          // the reserve is empty now: a blank, in the same box
+          window.__SL_CANNED.home_gone = ["E:/Photography/Mix/older8"];
+          const rect8 = rectOf(tiles()[1]);
+          const tiles0 = tiles()[0];
+          window.__SL_FACT("collection.privacy.changed", { path: "E:/Photography/Mix/older8", archived: false, sensitive: true });
+          await wait(400);
+          ok("#1041: with the reserve empty the slot stays, empty, in the same box, and the other tile is unchanged", hasPatch && !!document.querySelector("#home-body .home-blank[data-t=coll]") && rectOf(document.querySelector("#home-body .home-blank[data-t=coll]")) === rect8 && tiles()[0] === tiles0, String(document.querySelector("#home-body .home-blank") && rectOf(document.querySelector("#home-body .home-blank"))));
+          ok("#1041: a full draw of the patched plan gives the same tiles (a re-render after a thumbnail check does not undo it)", hasPatch && (renderHome(), names() === "recent1,older8" && !!document.querySelector("#home-body .home-blank[data-t=coll]") && document.querySelectorAll("#home-body .home-coll").length === 1), names());
+          // the patch, as a pure function: stacks, fillers and the reserve's own gone entries
+          if (hasPatch) {
+            const C = (n) => ({ path: "E:/P/" + n, name: n, sample: ["E:/P/" + n + "/1.jpg", "E:/P/" + n + "/2.jpg"], stacks: [], tier: "recent" });
+            const S = (n) => ({ collection: "E:/P/" + n, collection_name: n, name: n, count: 3, sample: ["E:/P/" + n + "/s1.jpg"], tier: "recent" });
+            const Ph = (n, f) => ({ path: "E:/P/" + n + "/" + f + ".jpg", filename: f + ".jpg", collection: "E:/P/" + n, tier: "recent" });
+            const plan = { recent_collections: [C("a"), C("b")], random_stacks: [S("a"), S("c")], recent_photos: [Ph("a", "x"), Ph("c", "y")], reserve: { collections: [C("gone1"), C("r1")], stacks: [S("r2")], photos: [Ph("r3", "z"), Ph("r4", "w")] } };
+            const size = () => ({ tier: "small" });
+            const out = homePatchPlan(plan, ["E:/P/a", "E:/P/a/x.jpg", "E:/P/gone1", "E:/P/a/s1.jpg", "E:/P/c/y.jpg"].concat(["E:/P/a/1.jpg", "E:/P/a/2.jpg", "E:/P/a/s1.jpg"]), ["E:/P/a/x.jpg", "E:/P/c/y.jpg", "E:/P/b/1.jpg"], size);
+            ok("#1041: a gone collection's tile takes the next reserve collection that is not itself gone, and keeps its size", out.plan.recent_collections.map((c) => c.name).join() === "r1,b" && out.slotSize.get(0).tier === "small" && !out.slotSize.has(1));
+            ok("...every stack that came from it is replaced from the stack reserve, and the next with none left is blank", out.plan.random_stacks[0].name === "r2" && out.plan.random_stacks[1].name === "c" && out.changes.filter((c) => c.kind === "stack").length === 1);
+            ok("...each gone filler's place takes the next reserve photo, and a filler that is not gone stays where it is", out.fillers.join() === "E:/P/r3/z.jpg,E:/P/r4/w.jpg,E:/P/b/1.jpg", out.fillers.join());
+            ok("...a photo is never put on screen twice", new Set(out.fillers.filter(Boolean)).size === out.fillers.filter(Boolean).length);
+            const C4 = (n) => ({ ...C(n), sample: [1, 2, 3, 4].map((k) => "E:/P/" + n + "/" + k + ".jpg") });
+            const empty = { collections: [], stacks: [], photos: [] };
+            const none = homePatchPlan({ ...plan, recent_collections: [C4("a"), C4("b")], reserve: empty }, ["E:/P/a/x.jpg"], ["E:/P/a/x.jpg", "E:/P/b/1.jpg"], size);
+            ok("...with no reserve a filler takes a photo of a shown collection that is not on screen", none.fillers[0] === "E:/P/a/3.jpg" && none.fillers[1] === "E:/P/b/1.jpg", none.fillers.join());
+            const blank = homePatchPlan({ ...plan, reserve: empty }, ["E:/P/a/x.jpg"], ["E:/P/a/x.jpg", "E:/P/b/1.jpg"], size);
+            ok("...and with none, the place stays, empty", blank.fillers[0] === "" && blank.fillers[1] === "E:/P/b/1.jpg", blank.fillers.join());
+          } else {
+            ok("#1041: the plan is patched by a pure function (homePatchPlan) that replaces collections, stacks and fillers from the reserve", false, "homePatchPlan is not defined");
+          }
           // a check that fails leaves the plan
           window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}) };
           const keepPlan = homeRun.plan;
@@ -12207,7 +12267,7 @@
           window.__SL_CANNED.home_gone = null;
           await showHome();
           await wait(40);
-          ok("a gone check that comes back with nothing usable leaves the plan alone", homeRun.plan === keepPlan && callsOf("home_data").length === h0 + 2);
+          ok("a gone check that comes back with nothing usable leaves the plan alone", homeRun.plan === keepPlan && callsOf("home_data").length === h0 + 1);
         } finally {
           Object.assign(homeRun, wasRun);
           window.__SL_CANNED.home_data = wasCanned.home_data;
