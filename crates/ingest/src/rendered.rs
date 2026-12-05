@@ -27,7 +27,39 @@ pub const RENDER_VERSION: u32 = 2;
 /// as [`look_hash`] makes it). A picture that changes with no change to this table is a look change that did not raise [`RENDER_VERSION`]. Update the
 /// table, and raise the version, in the same commit as the change that moves a pixel; a change that moves none (a refactor, a comment) leaves it alone.
 /// The `table:` rows hash the DATA of the camera-keyed tables the render path reads (what they answer), not their source text.
-pub const LOOK_TABLE: &[(&str, &str)] = &[];
+pub const LOOK_TABLE: &[(&str, &str)] = &[
+    ("raw/chart/defaults/fit", "0cc9b652f960b2cb"),
+    ("raw/chart/exposure+1/fit", "ca67fb63f732dd2b"),
+    ("raw/chart/hsl/fit", "eff0dc65c1f0dcec"),
+    ("raw/chart/tone/fit", "92ee23379f02388d"),
+    ("raw/chart/defaults/full-mhc", "d205f23dbc86236b"),
+    ("raw/chart/defaults/full-rcd", "d8a147bd61080787"),
+    ("raw/ramp/defaults/fit", "c6e8ffc33028121f"),
+    ("raw/ramp/exposure+1/fit", "051a893ba0e9cc69"),
+    ("raw/ramp/hsl/fit", "935c739bc257257d"),
+    ("raw/ramp/tone/fit", "39b91a48282caf3e"),
+    ("raw/ramp/defaults/full-mhc", "1b871af41bfb22b2"),
+    ("raw/ramp/defaults/full-rcd", "53c795f0f1ceca07"),
+    ("raw/r5-14888-highlights/defaults/fit", "f875b8a71f4261aa"),
+    ("raw/r5-14888-highlights/exposure+1/fit", "9bfda82c5d93ecd6"),
+    ("raw/r5-14888-highlights/hsl/fit", "7c11726b8b7a4ef5"),
+    ("raw/r5-14888-highlights/tone/fit", "b0e0fece56cdc546"),
+    ("raw/r5-14888-highlights/defaults/full-mhc", "8b86310ff229453e"),
+    ("raw/r5-14888-highlights/defaults/full-rcd", "a91865f097ad247c"),
+    ("raw/r5-14008-highlights/defaults/fit", "71f25348c9b5eb1f"),
+    ("raw/r5-14008-highlights/exposure+1/fit", "9b994c4696220678"),
+    ("raw/r5-14008-highlights/hsl/fit", "4ee1d9839940b138"),
+    ("raw/r5-14008-highlights/tone/fit", "156f4cea8bc3d1c4"),
+    ("raw/r5-14008-highlights/defaults/full-mhc", "2cbd3b701a5e7911"),
+    ("raw/r5-14008-highlights/defaults/full-rcd", "1fd384f0a6c753f2"),
+    ("raw/other-14888-highlights/defaults/fit", "b9148a0b71444c40"),
+    ("raw/other-14888-highlights/exposure+1/fit", "15068047f46a18aa"),
+    ("raw/other-14888-highlights/hsl/fit", "1251369e920bd373"),
+    ("raw/other-14888-highlights/tone/fit", "fe0d5aa28f215583"),
+    ("raw/other-14888-highlights/defaults/full-mhc", "703af5f6336996a1"),
+    ("raw/other-14888-highlights/defaults/full-rcd", "b1916bd096f2e723"),
+    ("table:rawwhite", "a9119e6319d1c2f8"),
+];
 
 /// The hash of a drawn picture: its size and 8-bit pixels, the first 16 hex digits of a blake3.
 pub fn look_hash(w: u32, h: u32, rgb: &[u8]) -> String {
