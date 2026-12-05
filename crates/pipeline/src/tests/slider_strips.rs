@@ -491,3 +491,65 @@ fn encrisp_scan() {
     }
     std::fs::write(dir.join("scan.tsv"), tsv).unwrap();
 }
+
+/// #924 step 1b (measure only): per region of a raw, how far does Encrisp and Dehaze open the spread? `STORYLIGHT_ENC_REGIONS` is a text file, one line a
+/// photo: `raw path|label=x0,y0,x1,y1|label=...` (fractions of the upright picture). Each is drawn through the real display shader (as `slider_strips`)
+/// with Encrisp 0, +50, +100 and Dehaze +50, +100; per region the display-luma p10, p90 and their spread, the spread ratio against the untouched render,
+/// the mean, and the median of the source's own darkest channel. Numbers to `halves.txt`, a 600 px tile of each render beside it, in `STORYLIGHT_ENC_DIR`.
+#[test]
+fn encrisp_halves() {
+    let (Some(spec), Some(dir)) = (std::env::var_os("STORYLIGHT_ENC_REGIONS"), std::env::var_os("STORYLIGHT_ENC_DIR")) else { return };
+    let (device, queue) = gpu_device().expect("no DX12 adapter");
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(dir.join("tiles")).unwrap();
+    let mut out = String::new();
+    let runs: [(&str, usize, f32); 5] = [("base", P_ENCRISP, 0.0), ("encrisp+50", P_ENCRISP, 0.5), ("encrisp+100", P_ENCRISP, 1.0), ("dehaze+50", P_DEHAZE, 0.5), ("dehaze+100", P_DEHAZE, 1.0)];
+    for (n, line) in std::fs::read_to_string(spec).unwrap().lines().map(str::trim).filter(|l| !l.is_empty()).enumerate() {
+        let mut parts = line.split('|');
+        let path = parts.next().unwrap();
+        let regions: Vec<(String, [f32; 4])> = parts
+            .map(|r| {
+                let (label, v) = r.split_once('=').unwrap();
+                let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect();
+                (label.to_string(), [v[0], v[1], v[2], v[3]])
+            })
+            .collect();
+        let src = load_source(Path::new(path), 1200).expect("load");
+        let (w, h) = (src.w as usize, src.h as usize);
+        let enc = |v: f32| base_tone::srgb_encode(v.max(0.0));
+        let rect = |r: [f32; 4]| ((r[0] * w as f32) as usize, (r[1] * h as f32) as usize, ((r[2] * w as f32) as usize).min(w), ((r[3] * h as f32) as usize).min(h));
+        let pct = |v: &mut Vec<f32>, q: f32| {
+            v.sort_by(|a, b| a.total_cmp(b));
+            v[((v.len() - 1) as f32 * q) as usize]
+        };
+        out += &format!("# {n:02} {}\n", Path::new(path).file_stem().unwrap().to_string_lossy());
+        for (label, r) in &regions {
+            let (x0, y0, x1, y1) = rect(*r);
+            let mut dk: Vec<f32> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| enc(src.rgb[y * w + x].iter().cloned().fold(f32::MAX, f32::min))).collect();
+            out += &format!("{label}: source darkest channel median {:.3}\n", pct(&mut dk, 0.5));
+        }
+        let mut base: Vec<f32> = vec![0.0; regions.len()];
+        for (rn, (name, idx, value)) in runs.iter().enumerate() {
+            let levels = mip_count_for(src.w, src.h);
+            let linear = render_rgb_shown(&device, &queue, &src.rgb, src.w, src.h, (src.w, src.h), levels, [0.0; 4], 1 << 5, &[(*idx, *value)]);
+            let luma: Vec<f32> = linear.iter().map(|p| enc(0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])).collect();
+            for (ri, (label, r)) in regions.iter().enumerate() {
+                let (x0, y0, x1, y1) = rect(*r);
+                let lumas = &luma;
+                let mut v: Vec<f32> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| lumas[y * w + x])).collect();
+                let mean = v.iter().sum::<f32>() / v.len() as f32;
+                let (p10, p90) = (pct(&mut v, 0.1), pct(&mut v, 0.9));
+                let spread = p90 - p10;
+                if rn == 0 {
+                    base[ri] = spread;
+                }
+                out += &format!("{n:02} {label:>8} {name:>12}: p10 {p10:.3} p90 {p90:.3} spread {spread:.3} x{:.2} mean {mean:.3}\n", spread / base[ri].max(1e-6));
+            }
+            let rgb8: Vec<u8> = linear.iter().flat_map(|p| p.map(|c| (enc(c) * 255.0).round() as u8)).collect();
+            let tile = image::RgbImage::from_raw(src.w, src.h, rgb8).unwrap();
+            let small = image::imageops::resize(&tile, 600, (600.0 * h as f32 / w as f32) as u32, image::imageops::FilterType::Triangle);
+            small.save(dir.join("tiles").join(format!("{n:02}_{name}.jpg"))).unwrap();
+        }
+    }
+    std::fs::write(dir.join("halves.txt"), out).unwrap();
+}
