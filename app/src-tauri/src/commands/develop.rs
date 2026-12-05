@@ -821,6 +821,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// #1048 step 1 (FPA's hypothesis): the page stores an edit by two lanes. A gesture's end goes to the command lane (develop.set: the edit and
+    /// its history step); the debounced save of the NEXT drag goes to the ui-writes lane (develop.edit.set). With the command lane busy, the older
+    /// gesture's edit can arrive after the newer drag's save, and the stored edit is then the OLD one. This runs the two lanes on two threads
+    /// (the command lane held up 300 ms by a slow row ahead of the gesture) and asks for the newest edit to be the stored one.
+    #[test]
+    fn a_busy_command_lane_cannot_put_an_older_edit_over_a_newer_save() {
+        let d = std::env::temp_dir().join(format!("sl-develop-two-lanes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let path = "c:/shoot/a.cr3";
+        let edit = |x: f64| json!({ "exposure": x });
+        let save = |cat: &Catalog, x: f64| cat.develop_set(path, &serde_json::to_string(&edit(x)).unwrap()).unwrap(); // develop.edit.set's write
+        save(&cat, 0.0);
+        let exposure_of = |cat: &Catalog| -> f64 {
+            let j = cat.develop_get(path).unwrap().unwrap().0;
+            serde_json::from_str::<Value>(&j).unwrap()["exposure"].as_f64().unwrap()
+        };
+        // the command lane: a slow row ahead of the gesture's develop.set (before 0.0, after 0.5)
+        let lane_cmd = {
+            let cat = cat.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                handle(&cat, &Message::backend(TOPIC, json!({"path": path, "before": {"exposure": 0.0}, "after": {"exposure": 0.5}}))).unwrap();
+            })
+        };
+        // the ui-writes lane: the next drag (to 0.9) saves 100 ms in, while the gesture is still queued
+        let lane_ui = {
+            let cat = cat.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                cat.develop_set(path, &serde_json::to_string(&edit(0.9)).unwrap()).unwrap();
+            })
+        };
+        lane_ui.join().unwrap();
+        lane_cmd.join().unwrap();
+        let stored = exposure_of(&cat);
+        let _ = std::fs::remove_dir_all(&d);
+        assert!((stored - 0.9).abs() < 1e-6, "the older gesture's 0.5 replaced the newer save's 0.9: stored {stored}");
+    }
+
     /// A stored row with grain_amount / grain_size keys (no setting has them)
     /// loads with its other settings: the grain keys are no edit, and
     /// `normalize` leaves them out of what is saved and recorded.
