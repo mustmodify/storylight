@@ -64,6 +64,12 @@ pub enum Obtained {
     CantRun(String),
 }
 
+/// Whether the photo's denoised frame is in the cache now (a probe of the key, no read of the entry): what a kept window engine's key says, so a window
+/// drawn before the result existed is not reused after it does (#1039).
+pub fn is_ready(src: &str) -> bool {
+    deep_worker::key_for(Path::new(src)).map(|k| deep_worker::cache().has(&k)).unwrap_or(false)
+}
+
 /// The photo's denoised frame for an export, or `None` when it is not wanted (the edit does not say so, it is not a raw, `Use::Off`) or
 /// `IfReady` and not there. An Err only for a stop and for a denoise that cannot run under [`WHEN_IT_CANT_RUN`].
 pub fn prepare(src: &str, on: bool, how: Use, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Option<Arc<dyn DeepSource>>, Failure> {
