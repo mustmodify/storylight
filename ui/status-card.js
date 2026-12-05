@@ -21,8 +21,10 @@ const StatusCard = (() => {
   let shown = false;
   let outTimer = 0;
   let buttons = []; // the owner's buttons: [{ key, label, onclick }]
+  let where = "corner"; // "corner" (bottom-right, the warning on top) or "splash" (centred under the wordmark, top-anchored, the warning at the bottom)
 
-  const seconds = (ms) => `${Math.max(0, Math.floor(ms / 1000))} s`;
+  /// A step's time: milliseconds under a second (the catalog opened in 44 ms), whole seconds after.
+  const seconds = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${Math.floor(ms / 1000)} s`);
   /// Set a text node's text only when it differs: nothing in the card is touched on a repaint that changes nothing.
   const put = (node, text) => {
     if (node.textContent !== text) node.textContent = text;
@@ -37,6 +39,7 @@ const StatusCard = (() => {
     el.setAttribute("role", "status");
     el.setAttribute("aria-live", "polite");
     el.hidden = true;
+    el.classList.toggle("in-splash", where === "splash");
     el.innerHTML = `<div class="wc-warning" hidden></div><strong class="wc-title"></strong><div class="wc-rows"></div><div class="wc-health"></div><div class="wc-actions"></div>`;
     document.body.appendChild(el);
     drawButtons();
@@ -92,6 +95,7 @@ const StatusCard = (() => {
       },
       patch(li) {
         put(li.querySelector(".wc-warn-text"), e.text);
+        if (li.title !== (e.hint || "")) li.title = e.hint || "";
         let ok = li.querySelector(".wc-ok");
         if (e.ack && !ok) {
           ok = document.createElement("button");
@@ -118,6 +122,7 @@ const StatusCard = (() => {
         li.classList.toggle("slow", e.flag === "slow");
         put(li.querySelector(".wc-icon"), e.state === "done" ? "✓" : e.state === "failed" ? "!" : "○");
         put(li.querySelector(".wc-what"), e.text);
+        if (li.title !== (e.hint || "")) li.title = e.hint || ""; // what the step is doing and why it can be slow
         const ms = StatusModel.time(e);
         put(li.querySelector(".wc-time"), ms == null ? "" : seconds(ms));
       },
@@ -141,7 +146,13 @@ const StatusCard = (() => {
     if (el) {
       el.classList.remove("on");
       const gone = el;
-      outTimer = setTimeout(() => { if (!shown) gone.hidden = true; }, OUT_MS);
+      outTimer = setTimeout(() => {
+        if (shown) return;
+        gone.hidden = true;
+        gone.querySelector(".wc-warning").textContent = ""; // what it held goes with it
+        gone.querySelector(".wc-warning").hidden = true;
+        gone.querySelector(".wc-rows").textContent = "";
+      }, OUT_MS);
     }
   }
 
@@ -175,6 +186,12 @@ const StatusCard = (() => {
       if (el) put(el.querySelector(".wc-health"), text);
       else if (text) { build(); put(el.querySelector(".wc-health"), text); }
     },
+    /// Where the card is drawn: "splash" while the splash is up, "corner" otherwise.
+    place(mode) {
+      where = mode === "splash" ? "splash" : "corner";
+      if (el) el.classList.toggle("in-splash", where === "splash");
+    },
+    where: () => where,
     state: () => ({ shown }),
     /// A test's clean slate for the card element.
     reset() {
