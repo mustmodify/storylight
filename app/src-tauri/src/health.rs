@@ -211,6 +211,8 @@ struct SampleKey {
     /// This program's own share of the machine's processor (#985), in tens of percent, so the log can tell Storylight's load from the other
     /// programs'. Written with every line but NOT part of the key: it swings with every decode, and a line for each swing would be log volume.
     own_cpu: NotKeyed,
+    /// The other programs' share of the processor (#1008), the machine's busy percent less ours, in tens of percent; not part of the key, like `own_cpu`.
+    others_cpu: NotKeyed,
     /// The assistant's calls outstanding now (#985, §11.2 place 4), at most 99: the shadow step's input for the place of work an assistant waits on.
     mcp_calls: i32,
 }
@@ -219,7 +221,7 @@ fn sample_key(h: &Health, load: storylight_metrics::load::LoadReading, page_sile
     let tenth = |m: &storylight_metrics::Metric| m.score.points().map(|p| (p * 10.0).round() as i32);
     SampleKey { cpu: tenth(&h.processor), mem: tenth(&h.memory), disk: tenth(&h.disk_free), gpu: tenth(&h.vram_pressure), mem_free_dgb: (h.available_memory as f64 / 1e8).round() as i64,
         disk_busy: load.disk_busy.map(|v| (v / 10.0).round() as i32), disk_queue: load.disk_queue.map(|v| (v * 2.0).round() as i32), gpu_busy: load.gpu_busy.map(|v| (v / 10.0).round() as i32),
-        page_stalled_s: stalled_secs(page_silent_ms).map(|v| v as i32), own_cpu: NotKeyed((own_cpu_share / 10.0).round() as i32), mcp_calls: 0 }
+        page_stalled_s: stalled_secs(page_silent_ms).map(|v| v as i32), own_cpu: NotKeyed((own_cpu_share / 10.0).round() as i32), others_cpu: NotKeyed((h.cpu.others_shown() / 10.0).round() as i32), mcp_calls: 0 }
 }
 
 /// Whether to write this sample: the first, any that differs from the last written at the tenth, and one after the heartbeat of quiet.
@@ -240,8 +242,26 @@ fn sample_event(k: SampleKey, band: Band) -> serde_json::Value {
         "page_stalled_s": k.page_stalled_s,
         // this program's own share of the machine's processor, percent to the nearest ten (#985)
         "own_cpu": k.own_cpu.0 * 10,
+        // other programs' share of the processor, percent to the nearest ten (#1008)
+        "others_cpu": k.others_cpu.0 * 10,
         // the assistant's calls outstanding now, none counted past 30 s (#985)
         "mcp_calls": k.mcp_calls })
+}
+
+/// Whether the background holds read the processor load less Storylight's own share (#1008, JW 291a). On unless STORYLIGHT_HOLDS_OTHERS_ONLY
+/// is 0/off/false: off is the whole machine, as before.
+fn holds_read_others() -> bool {
+    holds_read_others_from(std::env::var("STORYLIGHT_HOLDS_OTHERS_ONLY").ok().as_deref())
+}
+
+fn holds_read_others_from(v: Option<&str>) -> bool {
+    !matches!(v.map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("0" | "off" | "false" | "no"))
+}
+
+/// The band the holds read for the processor and the band of the whole machine, when they differ: the line to log (#1008), else `None`.
+fn holds_band_note(h: &Health) -> Option<String> {
+    let (holds, machine) = (h.holds_processor_score().band(), h.processor.score.band());
+    (holds != machine).then(|| format!("health: the holds read the processor as {holds:?}, the machine as {machine:?} (Storylight's exe {:.0}%, its page {:.0}%, other programs {:.0}%)", h.cpu.own, h.cpu.own_page, h.cpu.others_shown()))
 }
 
 fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
@@ -257,6 +277,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     let mut last_red_notice: Option<crate::tasks::RedNotice> = None;
     let mut last_logged: Option<(SampleKey, Instant)> = None;
     let mut others = crate::splash::BusyWindow::new();
+    let mut last_holds_note: Option<String> = None; // #1008: the last disagreement line's bands, so only a change is logged
     loop {
         // The bus's own health rides the same tick: a drop or a slow delivery
         // since the last look is logged and announced once, not every tick.
@@ -292,7 +313,8 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         lines.push(storylight_bus::QueueDepth { name: "catalog writer".into(), depth: waiting, peak });
         crate::timing::queues(storylight_bus::timing::now(), lines);
 
-        let health = mon.sample();
+        let mut health = mon.sample();
+        health.cpu.holds_read_others = holds_read_others(); // #1008: the holds read the machine less our own share (the pill keeps the whole machine)
         let load = mon.read_load(); // #975: this thread only; a counter that fails reads None
         crate::sched_wait::flush_if_due(); // #976: the waits' roll-up, at most once a second
         crate::frame_spans::flush_if_due(); // #920: the Develop frames' roll-up, likewise
@@ -318,6 +340,15 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         }
         if let Ok(mut cell) = latest_cell().lock() {
             *cell = Some(health.clone());
+        }
+        // #1008: one line each time the two bands start or stop disagreeing, so the log shows how often our own load alone would have held the work
+        let note = holds_band_note(&health).map(|n| n.split(" (").next().unwrap_or("").to_string());
+        if note != last_holds_note {
+            match holds_band_note(&health) {
+                Some(line) => crate::applog::sys(&line),
+                None => crate::applog::sys("health: the holds and the machine read the processor alike again"),
+            }
+            last_holds_note = note;
         }
         // The work queue holds its chores back at red (work.rs): tell it, once per sample.
         crate::tasks::observe_health(&health);
@@ -395,6 +426,36 @@ mod event_log_tests {
     use super::*;
     use storylight_metrics::{Metric, Score};
 
+    #[test]
+    fn the_holds_switch_is_on_unless_turned_off() {
+        assert!(holds_read_others_from(None));
+        assert!(holds_read_others_from(Some("1")));
+        for off in ["0", "off", "false", " OFF "] {
+            assert!(!holds_read_others_from(Some(off)), "{off}");
+        }
+    }
+
+    #[test]
+    fn a_line_is_written_only_when_the_holds_and_the_machine_read_different_bands() {
+        let mut h = health(0.0, 3.0, 4 << 30); // the machine is red
+        h.cpu = storylight_metrics::CpuShares { busy: 90.0, own: 40.0, own_page: 0.0, holds_read_others: true };
+        let line = holds_band_note(&h).expect("they disagree");
+        assert!(line.contains("exe 40%") && line.contains("page 0%") && line.contains("other programs 50%") && line.contains("Red"), "{line}");
+        h.cpu.holds_read_others = false;
+        assert_eq!(holds_band_note(&h), None, "switch off: the same reading");
+        h.cpu = storylight_metrics::CpuShares { busy: 90.0, own: 0.0, own_page: 0.0, holds_read_others: true };
+        assert_eq!(holds_band_note(&h), None, "none of it ours: the same reading");
+    }
+
+    #[test]
+    fn the_sample_event_carries_other_programs_share() {
+        let mut h = health(0.0, 3.0, 4 << 30);
+        h.cpu = storylight_metrics::CpuShares { busy: 87.0, own: 38.0, own_page: 0.0, holds_read_others: true };
+        let ev = sample_event(sample_key(&h, storylight_metrics::load::LoadReading::default(), None, 38.0), h.low_score().band());
+        assert_eq!(ev["others_cpu"], 50, "87 less 38 is 49%, to the nearest ten");
+        assert_eq!(ev["own_cpu"], 40);
+    }
+
     fn sample_key_idle(h: &Health) -> SampleKey {
         sample_key(h, storylight_metrics::load::LoadReading::default(), None, 0.0)
     }
@@ -428,7 +489,7 @@ mod event_log_tests {
 
     fn health(cpu: f32, mem: f32, free_bytes: u64) -> Health {
         let m = |kind, p: f32| Metric { kind, score: Score::from_points(p), detail: String::new() };
-        Health { processor: m("processor", cpu), memory: m("memory", mem), disk_free: m("disk_free", 4.0), vram_pressure: m("vram_pressure", 4.0), available_memory: free_bytes }
+        Health { processor: m("processor", cpu), memory: m("memory", mem), disk_free: m("disk_free", 4.0), vram_pressure: m("vram_pressure", 4.0), available_memory: free_bytes, cpu: Default::default() }
     }
 
     /// #818/#821: a sample is written when it is the first, when any reading moved by a tenth, and after the heartbeat of quiet; not
