@@ -2168,7 +2168,9 @@ impl Catalog {
 
     /// Every meta entry whose key starts with `prefix`: `(key, value)`, by key.
     pub fn meta_prefixed(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        let conn = self.writer();
+        // A read: on a reader connection, never the writer (#1014 1b: it held the writer 311 ms at startup, and an early flag press waited behind it).
+        // It sees what `meta_set` committed; nothing here reads a write of its own that is still open.
+        let conn = self.reader();
         let mut st = conn.prepare("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
         let rows = st.query_map([prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
