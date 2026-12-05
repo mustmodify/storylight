@@ -902,6 +902,24 @@ mod tests {
         eprintln!("#1048 save delay: idle lane {idle_ms} ms; behind a 600 ms slow row, written {busy_ms} ms after it was sent");
     }
 
+    /// #1050: a free-space read that hangs (a network drive that went away) holds up the Export screen's line, never JW's Develop saves: the room check is
+    /// not a command-lane row, so a save sent while it hangs is stored at once.
+    #[test]
+    fn a_held_up_export_room_does_not_delay_a_develop_save() {
+        let (bus, cat, _lanes) = both_lanes("room");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
+        let hung = std::thread::spawn(|| {
+            crate::export_room::read_with_cap(std::path::Path::new("E:/gone"), |_| { std::thread::sleep(std::time::Duration::from_millis(1500)); None }, crate::export_room::READ_CAP)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100)); // the read is under way
+        let t = std::time::Instant::now();
+        bus.call(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.4}})), std::time::Duration::from_secs(10)).unwrap();
+        let ms = t.elapsed().as_millis();
+        assert!(ms < 500, "the save took {ms} ms while a free-space read hung");
+        assert!((exposure_stored(&cat) - 0.4).abs() < 1e-6, "the save was stored");
+        assert!(hung.join().unwrap().is_none());
+    }
+
     /// A stored row with grain_amount / grain_size keys (no setting has them)
     /// loads with its other settings: the grain keys are no edit, and
     /// `normalize` leaves them out of what is saved and recorded.

@@ -1590,6 +1590,13 @@ pub const EXPORT_LONG_EDGE_MAX: u32 = 20_000;
 /// when it is unset or relative ("Choose a folder to export into.": the UI asks for one first)
 /// or inside the photo library (an export never lands among the originals).
 fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> {
+    let dest = export_dest_path(cat, out_dir)?;
+    std::fs::create_dir_all(&dest).map_err(|e| format!("Could not create the folder {}: {e}", dest.display()))?;
+    Ok(dest)
+}
+
+/// [`export_dest`]'s checks without making the folder (the room check reads the volume before anything is made, #1050).
+pub(crate) fn export_dest_path(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> {
     let dest = PathBuf::from(out_dir.map(str::trim).filter(|d| !d.is_empty()).unwrap_or(cat.settings().export_folder.trim()));
     if !dest.is_absolute() {
         return Err("Choose a folder to export into.".into());
@@ -1597,7 +1604,6 @@ fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> 
     crate::mcp::refuse_library_dir(cat, &dest).map_err(|_| {
         format!("The export folder {} is inside the photo library. Choose a folder outside it: an export could replace an original.", dest.display())
     })?;
-    std::fs::create_dir_all(&dest).map_err(|e| format!("Could not create the folder {}: {e}", dest.display()))?;
     Ok(dest)
 }
 
@@ -1653,6 +1659,8 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
     if paths.is_empty() {
         return Err("Choose at least one photo to export.".into());
     }
+    // Is there room? Asked before the folder is made or a task started, by the user's Export and Claude's alike (#1050): the same sentence both ways.
+    crate::export_room::refuse_if_no_room(&cat, &paths, &export_dest_path(&cat, out_dir)?, long_edge)?;
     let dest_dir = export_dest(&cat, out_dir)?;
     let label = match paths.as_slice() {
         [one] => format!("Export {}", crate::applog::base(one)),
@@ -1939,6 +1947,35 @@ mod tests {
         let b = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &cancel, &mut no_progress()).expect("exported again");
         assert_eq!(b.path.file_name().unwrap(), "IMG_0001-2.jpg", "the first file is left alone");
         assert_eq!(std::fs::read(&a.path).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// #1050's measurement, not a check: `STORYLIGHT_1050_PHOTOS` names copies (a ";"-separated list of files, from E:\random), `STORYLIGHT_1050_OUT` a folder for the
+    /// CSV. Each photo is exported with its default edit at the original size, 2048 and 1024; one line per export: name, kind, width, height, bytes. Run it with
+    /// `--ignored`; it needs the GPU and writes only into the temp folder and the CSV.
+    #[test]
+    #[ignore]
+    fn measure_export_bytes_per_pixel_1050() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let (Ok(list), Ok(out)) = (std::env::var("STORYLIGHT_1050_PHOTOS"), std::env::var("STORYLIGHT_1050_OUT")) else { return };
+        let f = fixture("measure1050");
+        let mut csv = String::from("photo,edge,width,height,bytes\n");
+        for p in list.split(';').filter(|p| !p.is_empty()) {
+            let src = storylight_ingest::pathkey::canon(p);
+            for edge in [None, Some(2048u32), Some(1024u32)] {
+                let _ = std::fs::remove_dir_all(&f.dest);
+                std::fs::create_dir_all(&f.dest).unwrap();
+                let name = Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+                match export_photo(&f.cat, &src, &f.dest, JPEG_QUALITY, edge, &CancelFlag::default(), &mut no_progress()) {
+                    Ok(e) => csv.push_str(&format!("{name},{},{},{},{}\n", edge.map_or("original".to_string(), |e| e.to_string()), e.width, e.height, e.bytes)),
+                    Err(_) => csv.push_str(&format!("{name},{},failed,,\n", edge.map_or("original".to_string(), |e| e.to_string()))),
+                }
+            }
+        }
+        std::fs::write(Path::new(&out).join("bytes-per-pixel.csv"), csv).unwrap();
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

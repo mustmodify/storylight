@@ -10716,6 +10716,62 @@
       }
     }
 
+    // --- #1050 (JW 335): the Export screen says what the export needs and whether the folder's drive has room; Export is off when it does not -------------
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { screen: SL.getState().view.screen, lists: exportScreen.lists, source: exportScreen.source, size: exportScreen.size, dir: exportScreen.dir, run: exportScreen.run, status: exportScreen.status, room: exportScreen.room, hook: window.__SL_EXPORT_ROOM, settings: SL.getState().data.settings };
+      try {
+        const list = (n) => Array.from({ length: n }, (_, i) => `E:/x/R${i}.cr2`);
+        Object.assign(exportScreen, { lists: { selected: [], shortlist: list(30), picks: [], unrejected: [] }, source: "shortlist", size: "original", dir: "E:/out/room", run: null, status: null, clashes: 0, error: "", room: null });
+        const asked = [];
+        let reply = (a) => ({ need: 1.4e9, avail: 62e9, fits: true, line: "About 1.4 GB · 62 GB free on E:" });
+        window.__SL_EXPORT_ROOM = (a) => { asked.push(a); return reply(a); };
+        showView("export");
+        renderExport();
+        exportCheckRoom();
+        await wait(220);
+        ok("#1050: the Export screen asks for the room with the photos, the folder and the size", asked.length === 1 && asked[0].paths.length === 30 && asked[0].outDir === "E:/out/room" && asked[0].longEdge === null, JSON.stringify(asked[0]));
+        ok("...a fit shows a quiet line under the folder and Export stays on", $("export-room") && $("export-room").className === "export-line" && $("export-room").textContent === "About 1.4 GB · 62 GB free on E:" && !$("export-run").disabled);
+        reply = (a) => (a.longEdge === 1024 ? { need: 2e8, avail: 62e9, fits: true, line: "About 190 MB · 62 GB free on E:" } : { need: 90e9, avail: 62e9, fits: false, line: "Not enough room on E:. This export needs about 84 GB and 58 GB is free. Pick another folder or free up space." });
+        exportScreen.size = "original"; exportCheckRoom();
+        await wait(220);
+        ok("...no room: the line is a warning with the sentence, and Export is off", $("export-room").className === "export-warn" && /^Not enough room on E:\. This export needs about 84 GB and 58 GB is free\. Pick another folder or free up space\.$/.test($("export-room").textContent) && $("export-run").disabled);
+        $("export-body").querySelector('[data-export-size="small"]').click();
+        ok("choosing another size clears the old line at once (it describes a choice that is gone)", !$("export-room").textContent && !$("export-run").disabled);
+        await wait(220);
+        ok("...and asks again with the new long edge: the line changes and Export is back on", asked[asked.length - 1].longEdge === 1024 && $("export-room").className === "export-line" && /190 MB/.test($("export-room").textContent) && !$("export-run").disabled, JSON.stringify(asked[asked.length - 1]));
+        const before = asked.length;
+        const dir = $("export-dir");
+        dir.value = "F:/other"; dir.oninput(); dir.onchange();
+        await wait(220);
+        ok("changing the folder asks again with that folder", asked.length > before && asked[asked.length - 1].outDir === "F:/other", JSON.stringify(asked[asked.length - 1]));
+        // an answer for a choice that has since changed is dropped
+        let release;
+        reply = (a) => (a.outDir === "F:/other" ? new Promise((r) => { release = () => r({ need: 9e11, avail: 1e9, fits: false, line: "Not enough room on F:. LATE" }); }) : { need: 1e6, avail: 5e10, fits: true, line: "About 1 MB · 50 GB free on E:" });
+        dir.value = "F:/other"; dir.onchange();
+        await wait(220); // the F: question is in the air
+        dir.value = "E:/out/room"; dir.oninput(); dir.onchange();
+        await wait(220);
+        release();
+        await wait(50);
+        ok("an answer that arrives late for an older choice is dropped", $("export-room") && /About 1 MB/.test($("export-room").textContent) && !$("export-run").disabled, $("export-room") && $("export-room").textContent);
+        // a disk that cannot be read: no line, nothing refused
+        reply = () => null;
+        exportCheckRoom();
+        await wait(220);
+        ok("a disk that cannot be read says nothing and does not stop Export", (!$("export-room") || $("export-room").hidden || !$("export-room").textContent) && !$("export-run").disabled);
+        // the run's own refusal is shown as the error line
+        exportScreen.error = "Not enough room on E:. This export needs about 84 GB and 58 GB is free. Pick another folder or free up space.";
+        renderExport();
+        ok("the run's refusal (the same sentence) shows as the export error", /Not enough room on E:/.test($("export-error").textContent) && !$("export-error").hidden);
+      } finally {
+        window.__SL_EXPORT_ROOM = saved.hook;
+        Object.assign(exportScreen, { lists: saved.lists, source: saved.source, size: saved.size, dir: saved.dir, run: saved.run, status: saved.status, room: saved.room, error: "" });
+        clearTimeout(exportScreen.roomTimer);
+        showView(saved.screen);
+      }
+    }
+
     // --- #859 slice 2: Remove from Storylight: the menu group, the confirmation dialog, the request ------------------------------------------
     {
       const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML, sel: frameSelection, gsel: new Set(selectedGroupings) };
