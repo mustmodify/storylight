@@ -6137,6 +6137,7 @@ mod tests {
 
     mod lens_correction;
     mod float_raw;
+    mod look_fingerprint;
     mod non_raw_open;
     mod raw_reads;
     mod slider_strips;
