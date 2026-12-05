@@ -6620,6 +6620,7 @@
       // the two words are registry commands the agent has as tools: the topics are rows of the registry the page loaded
       ok("#1049: both words are in the palette's table", ["collection.remove", "develop.look.run"].every((id) => PALETTE_WORDS.some((w) => w.command === id)));
       ok("#1049: the labels say Remove collection… and Match look…", PALETTE_WORDS.some((w) => w.command === "collection.remove" && w.label === "Remove collection…") && PALETTE_WORDS.some((w) => w.command === "develop.look.run" && w.label === "Match look…"));
+      ok("#1049: Clear spots is in the table, for Develop", PALETTE_WORDS.some((w) => w.command === "develop.remove.run" && w.label === "Clear spots" && w.needs === "develop"));
       ok("/remove still means the photos' word", paletteRankCommands("remove").some((e) => e.view === "removeFiles"));
       // Match look: Develop only, names the photo to look like, the open photo takes it
       ok("Match look is not offered outside Develop", !paletteEntries().some((e) => e.command === "develop.look.run"));
@@ -6637,7 +6638,10 @@
       const l1 = sent("develop.look.run").length;
       r.open("match");
       r.key("Enter");
-      ok("with no photo named it asks which, and sends nothing", sent("develop.look.run").length === l1 && /what\?/.test(r.status()), r.status());
+      ok("with no photo named it opens the pick step (Pick the photo to match) and sends nothing", sent("develop.look.run").length === l1 && /Pick the photo to match/.test(r.status()), r.status());
+      r.open("match .");
+      r.key("Enter");
+      ok("...and 'match .' names nothing, the same", sent("develop.look.run").length === l1 && /Pick the photo to match/.test(r.status()), r.status());
       r.open("match _T1A5811");
       r.key("Enter");
       ok("matching the open photo to itself is refused", sent("develop.look.run").length === l1 && /open photo/.test(r.status()), r.status());
@@ -8808,6 +8812,41 @@
             ok("#1035: the Add collection row asks for a folder and adds it (collection.add), and the card closes",
               window.__SL_OPENS.length === 1 && window.__SL_OPENS[0].directory === true && JSON.stringify(requests("collection.add").slice(before)) === JSON.stringify([{ path: "E:/photos/new-shoot", actor: "user" }]) && $("card-library-utilities").hidden, JSON.stringify(window.__SL_OPENS) + JSON.stringify(requests("collection.add")));
             window.__SL_OPEN_ANSWER = savedAnswer;
+          }
+          // #1049: Clear spots takes every spot off the open photo: the row with an empty list, then says how many; with none it says so and sends nothing
+          {
+            const savedPeek = window.__SL_PEEK, savedPath = currentDevelopPath, savedReply2 = window.__SL_BUS_REPLY;
+            const sentRows = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+            const hintNow = () => (document.querySelector(".key-hint") || {}).textContent || "";
+            try {
+              currentDevelopPath = "E:/x/_T1A5811.CR3";
+              window.__SL_BUS_REPLY = { "develop.remove.run": { ok: true } };
+              window.__SL_PEEK = () => ({ removals: [{ kind: "circle" }, { kind: "circle" }, { kind: "circle" }] });
+              dropPeek(currentDevelopPath);
+              const d0 = sentRows("develop.remove.run").length;
+              await clearOpenSpots();
+              const got = sentRows("develop.remove.run").slice(d0);
+              ok("#1049: clear spots sends develop.remove.run with an empty list in set mode, as the person", got.length === 1 && JSON.stringify(got[0]) === '{"path":"E:/x/_T1A5811.CR3","spots":[],"mode":"set","actor":"user"}', JSON.stringify(got));
+              await new Promise((res) => setTimeout(res, 30));
+              ok("...and says how many went and that Ctrl+Z brings them back", /^Cleared 3 spots/.test(hintNow()) && /Ctrl\+Z/.test(hintNow()), hintNow());
+              window.__SL_PEEK = () => ({ removals: [] });
+              dropPeek(currentDevelopPath);
+              await peekEdit(currentDevelopPath);
+              await clearOpenSpots();
+              await new Promise((res) => setTimeout(res, 30));
+              ok("with no spots it says so and sends nothing", sentRows("develop.remove.run").length === d0 + 1 && hintNow() === "This photo has no spots removed", hintNow());
+              const was = SL.getState().view.screen;
+              setScreen("develop");
+              try {
+                const c = paletteCompute("clear spots");
+                ok("the word is refused with that help line while the photo is known to have none", !!c.plan && c.plan.error === "This photo has no spots removed", JSON.stringify(c.plan));
+              } finally { setScreen(was); }
+            } finally {
+              window.__SL_PEEK = savedPeek;
+              currentDevelopPath = savedPath;
+              window.__SL_BUS_REPLY = savedReply2;
+              dropPeek("E:/x/_T1A5811.CR3");
+            }
           }
           // #1049: the palette's "remove collection" asks first (its photos stay on disk), then sends collection.remove for the open collection
           {
