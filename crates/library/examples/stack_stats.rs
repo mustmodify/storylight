@@ -10,7 +10,7 @@
 //!
 //! `cargo run -p storylight-library --example stack_stats -- [--max-distance N] [--neighbour N] [--sample 20] FOLDER...`
 //! (before #580 stacks were `--max-distance 22 --neighbour 22`), and with
-//! `--sheets OUT [--settings 22:22,12:6] [--anchors 12]` contact sheets of the same
+//! `--sheets OUT [--settings 22:22,12:6] [--anchors 12 | --anchor-file NAME ...]` contact sheets of the same
 //! stacks under each setting.
 
 use std::path::PathBuf;
@@ -52,7 +52,7 @@ fn load_font() -> anyhow::Result<ab_glyph::FontVec> {
 /// drawn once, at random, from the stacks of 4 or more pictures under the first
 /// setting, so the sheets of one folder show the same moments and how each setting
 /// cuts them.
-fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], anchors: usize) -> anyhow::Result<()> {
+fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], anchors: usize, anchor_files: &[String]) -> anyhow::Result<()> {
     use ab_glyph::PxScale;
     use image::{imageops, Rgb, RgbImage};
     use imageproc::drawing::{draw_filled_rect_mut, draw_text_mut};
@@ -72,8 +72,17 @@ fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], 
         let mut cands: Vec<String> = runs[0].iter().filter(|(_, _, r)| r.len() >= 4).map(|(_, _, r)| r[0].0.clone()).collect();
         let mut rng = Lcg(580);
         let mut picked = vec![];
-        while picked.len() < anchors && !cands.is_empty() {
-            picked.push(cands.swap_remove(rng.next() as usize % cands.len()));
+        if anchor_files.is_empty() {
+            while picked.len() < anchors && !cands.is_empty() {
+                picked.push(cands.swap_remove(rng.next() as usize % cands.len()));
+            }
+        } else {
+            // `--anchor-file NAME`: the stacks holding these named pictures (#1026: look at one stack), not random ones.
+            for (_, _, reps) in &runs[0] {
+                if let Some(r) = reps.iter().find(|r| anchor_files.iter().any(|f| r.0.to_lowercase().ends_with(&f.to_lowercase()))) {
+                    picked.push(r.0.clone());
+                }
+            }
         }
         picked.sort();
         for ((t, nb), groupings) in thresholds.iter().zip(&runs) {
@@ -136,6 +145,7 @@ fn main() -> anyhow::Result<()> {
     let mut thresholds: Vec<(u32, f32)> = vec![(22, 22.0), (12, 6.0)];
     let mut neighbour: Option<f32> = None;
     let mut anchors = 12usize;
+    let mut anchor_files: Vec<String> = vec![];
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -155,6 +165,7 @@ fn main() -> anyhow::Result<()> {
                     .collect()
             }
             "--anchors" => anchors = args.next().expect("a number").parse()?,
+            "--anchor-file" => anchor_files.push(args.next().expect("a file name")),
             _ => folders.push(a),
         }
     }
@@ -166,7 +177,7 @@ fn main() -> anyhow::Result<()> {
         StackingParams::default().max_distance
     );
     if let Some(out) = sheets_out {
-        return sheets(&folders, &out, &thresholds, anchors);
+        return sheets(&folders, &out, &thresholds, anchors, &anchor_files);
     }
 
     // (folder, size, per-frame (to centroid, to previous), first frame)
