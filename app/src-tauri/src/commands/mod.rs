@@ -542,14 +542,14 @@ mod tests {
     fn the_export_the_recycle_and_the_shot_info_say_what_they_do() {
         let row = find("photo.export.run").expect("the agent's export row");
         let handler = |name: &str| handlers::HANDLERS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("handler {name}")).1;
-        let (export, recycle) = (handler("photo_export_run"), handler("library_recycle_file"));
+        let export = handler("photo_export_run");
+        assert!(handlers::HANDLERS.iter().all(|(n, _)| *n != "library_recycle_file"), "an undecodable file is deleted through photo.delete.run: no handler of its own (#1048 4b)");
         // the agent's row (Actor::Assistant) records one history step; the Export screen's handler (Actor::User) records none (export.rs, FPA 4061)
         let e = row.effects;
         assert_eq!((e.undo, e.kept), (Undo::Undoable, Kept::Decision), "the agent's export records a history step the user can undo");
         assert!(e.writes.contains(&Store::Catalog) && e.writes.contains(&Store::PhotoFiles), "it writes the files and the history step");
         assert_eq!((export.undo, export.kept), (Undo::Not, Kept::Recomputable), "the Export screen's own call records no history step");
         assert!(export.writes.contains(&Store::PhotoFiles) && !export.writes.contains(&Store::Catalog), "it writes files, not the catalog");
-        assert!(recycle.writes.contains(&Store::PhotoFiles) && recycle.writes.contains(&Store::Catalog), "a recycle drops the photo from the catalog too");
     }
 
     /// #988: a row that reaches a catalog call that dirties a sidecar (the flag, a develop edit, a label, a label's name, a caption, moved files:
