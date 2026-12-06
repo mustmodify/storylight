@@ -3225,7 +3225,6 @@ fn main() {
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
             library_cmds::library_verify_failures,
-            library_cmds::library_recycle_file,
             export::photo_export_run,
             export_room::export_room,
             export::export_status,

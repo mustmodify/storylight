@@ -10244,6 +10244,12 @@
         await afterRecycle("E:/Photography/OpenSeed/zzz.cr3");
         ok("the reloads after a stack fact and a recycle read the stacks", calls("library_open", n1) >= 2);
         ok("...and seed nothing", calls("library_seed_sidecars", n1) === 0);
+        // #1048 4b: an undecodable file is deleted through the row every photo's delete is (held, undoable), not by a command of its own
+        const n2 = window.__SL_CALLS.length;
+        await deleteUndecodable("E:/Photography/OpenSeed/sub dir/bad.cr3");
+        const del = window.__SL_CALLS.slice(n2).find((c) => c.cmd === "bus_request" && c.args.topic === "photo.delete.run");
+        ok("deleting an undecodable file sends photo.delete.run with its folder and its name", !!del && del.args.payload.collection === "E:/Photography/OpenSeed/sub dir" && del.args.payload.files.join() === "bad.cr3", JSON.stringify(del && del.args.payload));
+        ok("...and the old command library_recycle_file is not called", !window.__SL_CALLS.slice(n2).some((c) => c.cmd === "library_recycle_file"));
       } finally {
         document.getElementById("library-body").innerHTML = saved.html;
         for (const k of ["library_open", "stacking.ensure", "library_seed_sidecars"]) {
