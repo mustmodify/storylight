@@ -653,6 +653,7 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
             let cancel = CancelFlag::default();
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
+            let snapshot = develop::snapshot_of(cat, &list); // what the photos hold now: a photo the user changes meanwhile is left alone (#977)
             let solves = solve_all(cat, &vibe, &looks, &list, strength, pooled, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
@@ -661,9 +662,15 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
             if solves.per.is_empty() {
                 return Ok(format!("Nothing applied: {} left all {n} photos unchanged ({line})", vibe.name));
             }
-            let payload = apply_payload(&vibe, &list, solves.per, strength, actor.as_ref(), seq.as_ref());
-            storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
-            Ok(format!("Applied {} to {n} photos: {line}", vibe.name))
+            let mut payload = apply_payload(&vibe, &list, solves.per, strength, actor.as_ref(), seq.as_ref());
+            payload["read"] = snapshot;
+            let reply = storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+            let skipped = develop::skipped_of(&reply);
+            for path in &skipped {
+                crate::applog::warn("vibe-977", &format!("{path}: changed while the vibe was applied, left as it is"));
+            }
+            let said = format!("Applied {} to {} photos: {line}", vibe.name, n.saturating_sub(skipped.len()));
+            Ok(if skipped.is_empty() { said } else { format!("{said}.{}", develop::left_alone(skipped.len())) })
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "matched_look": true, "strength": strength * 100.0 })));
     }
