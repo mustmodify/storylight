@@ -10,6 +10,9 @@
 //! Pure: it is given the folder's frames in capture order (their stack, capture second, subject boxes if measured, distance to the frame before) and says which stacks
 //! join and which frame pairs still wait for a measurement. Who measures, when it runs and what is written are the caller's (app `stacking.rs`).
 
+/// The version of the rule as a whole (the constants below and how boxes are read). A collection the later pass has been run on is marked with it; a change to any
+/// constant that can change what joins raises it, and every collection is looked at once more on its next open.
+pub const RULE_VERSION: u32 = 1;
 /// Two boundary frames are neighbours when at most this many seconds apart.
 pub const SECS: i64 = 1;
 /// Both frames' subject boxes together must cover at least this share of the frame (0..1). 2% still let pieces of a flight row join; 10% broke the walkers.
