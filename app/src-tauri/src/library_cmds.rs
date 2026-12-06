@@ -1434,7 +1434,7 @@ pub fn collection_statuses_get(cat: tauri::State<'_, CatalogState>) -> Result<St
 #[tauri::command(async)]
 pub fn collection_statuses_set(cat: tauri::State<'_, CatalogState>, edits: Vec<storylight_catalog::StatusEdit>, on_removed: Option<i64>) -> Result<(), String> {
     cat.0.collection_statuses_replace(&edits, on_removed).map_err(err)?;
-    crate::mutations::collection_status::publish_list_changed();
+    crate::commands::collection_status::publish_list_changed();
     Ok(())
 }
 

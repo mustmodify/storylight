@@ -3238,7 +3238,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 Some(Value::String(s)) => json!(s),
                 Some(_) => return Err("status is a status's name, or null.".into()),
             };
-            let reply = bus_request(crate::mutations::collection_status::TOPIC, json!({ "path": dir, "status": status, "actor": Actor::Assistant }))?;
+            let reply = bus_request(crate::commands::collection_status::TOPIC, json!({ "path": dir, "status": status, "actor": Actor::Assistant }))?;
             let said = match &status {
                 Value::String(s) if !s.trim().is_empty() => format!("Set {} to {}", pathkey::display(&dir), s.trim()),
                 _ => format!("Cleared the status of {}", pathkey::display(&dir)),
@@ -5197,9 +5197,9 @@ mod tests {
         let (t, e) = call(&ctx, "collection_list", json!({}));
         assert!(!e);
         let secret_row = t.lines().find(|l| l.contains("| Secret |")).unwrap();
-        assert!(secret_row.ends_with("| - | - | - | - | - | locked"), "{secret_row}");
+        assert!(secret_row.ends_with("| - | - | - | - | - | locked | -"), "{secret_row}"); // access, then the status column (#922): none shown for a shut collection
         assert!(!secret_row.contains("a.png") && !secret_row.contains("Secret/"), "no count, date or folder: {secret_row}");
-        assert!(t.lines().find(|l| l.contains("| Open |")).unwrap().ends_with("| sensitive"), "{t}");
+        assert!(t.lines().find(|l| l.contains("| Open |")).unwrap().ends_with("| sensitive | -"), "{t}");
 
         // every tool that names it is refused with the one sentence, by id, by path and by stack id
         for (tool, args) in [
