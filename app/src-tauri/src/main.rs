@@ -1811,6 +1811,28 @@ fn set_mask_overlay(state: tauri::State<'_, AppState>, which: u32) {
     state.render.send(render::Msg::MaskOverlay(which));
 }
 
+/// Draw the Remove tool's spots' outlines over the photo (#913): `spots` as the edit stores them (circle `{kind, cx, cy, r}` or brush `{kind, points, size}`,
+/// fractions of the upright picture), `selected` the chosen one (an index); an empty list takes the outlines away. View state like `set_mask_overlay`: sent
+/// to the render thread in order, the command never waits on it, and only the live draw ever shows them (never an export or a thumbnail).
+#[tauri::command]
+fn set_spot_guides(state: tauri::State<'_, AppState>, spots: Vec<serde_json::Value>, selected: Option<usize>) {
+    use storylight_pipeline::spot_guides::Guide;
+    let num = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_f64).map(|f| f as f32);
+    let guides: Vec<Guide> = spots
+        .iter()
+        .take(storylight_pipeline::spot_guides::MAX_SPOTS)
+        .filter_map(|s| match s.get("kind").and_then(serde_json::Value::as_str) {
+            Some("circle") => Some(Guide::Circle { cx: num(s, "cx")?, cy: num(s, "cy")?, r: num(s, "r")? }),
+            Some("brush") => {
+                let points = s.get("points")?.as_array()?.iter().filter_map(|p| Some([p.get(0)?.as_f64()? as f32, p.get(1)?.as_f64()? as f32])).collect();
+                Some(Guide::Brush { points, size: num(s, "size")? })
+            }
+            _ => None,
+        })
+        .collect();
+    state.render.send(render::Msg::SpotGuides(guides, selected));
+}
+
 /// How the shown mask is drawn (#855): bit 1 the heat map instead of red, bit 2 the photo under it greyer and darker; 0 = plain red.
 /// View state like the overlay itself, sent to the render thread in order.
 #[tauri::command]
@@ -3196,6 +3218,7 @@ fn main() {
             trained_denoise_cache_clear,
             set_crop_tool,
             set_mask_overlay,
+            set_spot_guides,
             set_mask_overlay_style,
             mask_overlay_coverage,
             mask_thumbs,

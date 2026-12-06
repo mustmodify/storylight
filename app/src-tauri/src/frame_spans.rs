@@ -45,8 +45,8 @@ pub const PAGE: usize = 12;
 pub const STAGES: [&str; 13] = ["input", "pre", "queue", "apply", "acquire", "encode", "submit", "present", "wake", "ipc", "thread", "handler", "page"];
 
 /// The render thread's messages, by kind: how long each held the thread (#1006: which of them are short enough to run above normal).
-pub const MSG_KINDS: [&str; 19] = [
-    "rect", "redraw", "blank", "preview", "load", "params", "fills", "crop", "frame", "lens", "crop_tool", "panes", "mask_overlay",
+pub const MSG_KINDS: [&str; 20] = [
+    "rect", "redraw", "blank", "preview", "load", "params", "fills", "crop", "frame", "lens", "crop_tool", "panes", "mask_overlay", "spot_guides",
     "mask_overlay_style", "deep_source", "tile", "mask_coverage", "mask_thumbs", "histogram",
 ];
 

@@ -738,6 +738,8 @@ struct MaskSet {
     blocks: array<MaskBlock, 16>,
     // the polygon components' points (#936), two to a vec4, all polygons one after another (masks.rs POLY_POOL_POINTS = 2048)
     pts: array<vec4<f32>, 1024>,
+    // the Remove tool's guides (#913, spot_guides.rs): [0] (count, selected, 0, 0); then two vec4s a spot; then the brush strokes' points, two to a vec4
+    spots: array<vec4<f32>, 385>,
 }
 @group(0) @binding(6) var<uniform> mask_set: MaskSet;
 // The AI masks' rasters (masks.rs `Kind::Raster`): one 1024 x 1024 layer each over the picture's own space.
@@ -1079,6 +1081,76 @@ fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         return vec3<f32>(1.0, 0.86, 0.25);
     }
     if (line_d < 2.2 || dot_d < 8.0) {
+        return c * 0.25;
+    }
+    return c;
+}
+
+fn spot_point(i: u32) -> vec2<f32> {
+    let v = mask_set.spots[129u + (i >> 1u)];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+
+// The Remove tool's guides (#913), drawn over the photo while its tab is open (display only, never an export): each spot's outline, a circle's ring or a
+// brush stroke's two edges, light with a dark edge like the gradient handles; the selected one is yellow with a dot at its centre. A spot's size is a
+// fraction of the LONG edge, a circle's a radius and a brush's the stroke's diameter. `uv` is the picture's own space.
+fn spot_guides(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let n = min(u32(mask_set.spots[0].x + 0.5), 64u);
+    if (n == 0u) {
+        return c;
+    }
+    let sel = i32(mask_set.spots[0].y + 0.5) - 1;
+    let aspect = max(params.masks.w, 1e-6);
+    let px = max(max(fwidth(uv.x) * aspect, fwidth(uv.y)), 1e-7);
+    let p = vec2<f32>(uv.x * aspect, uv.y) / px;
+    let long = max(aspect, 1.0) / px;
+    var line_d = 1e9;
+    var sel_d = 1e9;
+    var dot_d = 1e9;
+    for (var i = 0u; i < n; i = i + 1u) {
+        let a = mask_set.spots[1u + 2u * i];
+        let b = mask_set.spots[2u + 2u * i];
+        var d = 1e9;
+        if (a.x < 0.5) {
+            let ctr = vec2<f32>(a.y * aspect, a.z) / px;
+            d = abs(length(p - ctr) - a.w * long);
+            if (i32(i) == sel) {
+                dot_d = min(dot_d, length(p - ctr));
+                dot_d = min(dot_d, length(p - (ctr + vec2<f32>(a.w * long, 0.0))));
+            }
+        } else {
+            let first = u32(a.y + 0.5);
+            let cnt = max(u32(a.z + 0.5), 1u);
+            var best = 1e9;
+            var q = spot_point(first);
+            for (var k = 0u; k < cnt; k = k + 1u) {
+                let r = spot_point(first + k);
+                let pa = vec2<f32>(q.x * aspect, q.y) / px;
+                let pb = vec2<f32>(r.x * aspect, r.y) / px;
+                let ab = pb - pa;
+                let t = clamp(dot(p - pa, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+                best = min(best, length(p - (pa + ab * t)));
+                q = r;
+            }
+            d = abs(best - 0.5 * a.w * long);
+            if (i32(i) == sel) {
+                let s0 = spot_point(first);
+                dot_d = min(dot_d, length(p - vec2<f32>(s0.x * aspect, s0.y) / px));
+            }
+        }
+        if (i32(i) == sel) {
+            sel_d = min(sel_d, d);
+        } else {
+            line_d = min(line_d, d);
+        }
+    }
+    if (sel_d < 1.2 || dot_d < 5.0) {
+        return vec3<f32>(1.0, 0.86, 0.25);
+    }
+    if (line_d < 1.0) {
+        return vec3<f32>(1.0, 1.0, 1.0);
+    }
+    if (sel_d < 2.6 || line_d < 2.2 || dot_d < 7.0) {
         return c * 0.25;
     }
     return c;
