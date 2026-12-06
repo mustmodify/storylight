@@ -270,6 +270,14 @@ pub struct NewDraftStack {
     pub files: Vec<String>,
 }
 
+/// Draft stacks to join into one (#1031): the stacks as the caller saw them (uuid and files, in the caller's order of the earlier stack first) and the files of the
+/// joined stack in capture order. The first stack's uuid survives.
+#[derive(Debug, Clone)]
+pub struct DraftMerge {
+    pub stacks: Vec<(String, Vec<String>)>,
+    pub files: Vec<String>,
+}
+
 /// One image's stored metadata, for showing a collection without a fresh pass.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StoredImage {
@@ -3259,6 +3267,38 @@ impl Catalog {
         self.in_chunks(stacks, ADD_CHUNK, |tx, stack| tx.insert_draft_stacks(coll, std::slice::from_ref(stack)))
     }
 
+    /// Join draft stacks (the subject merge, #1031), one short transaction for each merge, so a press waits behind one join and never behind all of them. Each merge is
+    /// re-checked inside its own transaction: every stack must still be there, still a draft, unnamed, and hold the same files as when the merge was worked out; if
+    /// anything changed (the user kept, named, split or dragged from one) that merge is dropped whole and nothing of it is written. Returns how many merges were made.
+    pub fn merge_draft_stacks(&self, merges: &[DraftMerge]) -> Result<usize> {
+        let mut made = 0;
+        for m in merges {
+            let Some((first, _)) = m.stacks.first() else { continue };
+            let same = |now: &[String], then: &[String]| {
+                let key = |v: &[String]| -> std::collections::BTreeSet<String> { v.iter().map(|f| f.to_ascii_lowercase()).collect() };
+                key(now) == key(then)
+            };
+            made += self.transaction(|tx| {
+                let mut intact = m.stacks.len() >= 2;
+                for (uuid, then) in &m.stacks {
+                    match tx.stack_snap(uuid)? {
+                        Some(now) if now.draft && now.name.is_none() && same(&now.files, then) => {}
+                        _ => {
+                            intact = false;
+                            break;
+                        }
+                    }
+                }
+                if !intact {
+                    return Ok(0);
+                }
+                tx.update_stack(Some(first), Some(&m.files), Actor::Algorithm, None)?;
+                Ok(1)
+            })?;
+        }
+        Ok(made)
+    }
+
     /// Record photos the grouping scan handled but left out of every stack as
     /// loose photos of the collection, so they count as grouped. A photo that
     /// already has an entry keeps it. A chunk of files a transaction (#387).
@@ -5841,6 +5881,64 @@ mod tests {
             "1 stays in the kept stack, and b (both members placed) is not made"
         );
         assert!(stacks.iter().any(|p| !p.draft && p.files.len() == 3), "the kept stack is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1031: the subject merge joins draft stacks and re-checks inside its write: a stack the user kept, named or changed between working the merge out and writing it
+    /// makes that merge drop whole (nothing of it written), the others still go.
+    #[test]
+    fn merge_draft_stacks_joins_and_never_overwrites_a_hand_edit() {
+        let (cat, dir) = bulk_catalog("merge-drafts", 12);
+        let c = "c:/bench/shoot";
+        let f = |i: usize| format!("img_{i:05}.cr3");
+        let mk = |files: &[usize]| super::NewDraftStack { name: None, files: files.iter().map(|i| f(*i)).collect() };
+        cat.replace_draft_stacks(c, &[mk(&[0, 1]), mk(&[2, 3]), mk(&[4, 5]), mk(&[6, 7]), mk(&[8, 9])]).unwrap();
+        let st = cat.stacks_of(c).unwrap();
+        let pair = |a: usize, b: usize| super::DraftMerge {
+            stacks: vec![(st[a].uuid.clone(), st[a].files.clone()), (st[b].uuid.clone(), st[b].files.clone())],
+            files: st[a].files.iter().chain(st[b].files.iter()).cloned().collect(),
+        };
+        let plan = [pair(0, 1), pair(2, 3)];
+        // between the work and the write: the user names stack 2 and drags a photo out of stack 3 into a kept stack
+        cat.transaction(|tx| tx.stack_set_name(&st[2].uuid, Some("my birds"))).unwrap();
+        cat.update_stack(None, Some(&[f(7)]), super::Actor::User, Some(c)).unwrap();
+        assert_eq!(cat.merge_draft_stacks(&plan).unwrap(), 1, "only the untouched merge is made");
+        let now = cat.stacks_of(c).unwrap();
+        assert!(now.iter().any(|s| s.uuid == st[0].uuid && s.files == vec![f(0), f(1), f(2), f(3)]), "0 and 1 joined under the earlier uuid");
+        assert!(!now.iter().any(|s| s.uuid == st[1].uuid), "the later one is gone");
+        let named = now.iter().find(|s| s.uuid == st[2].uuid).unwrap();
+        assert_eq!((named.name.as_deref(), named.files.clone()), (Some("my birds"), vec![f(4), f(5)]), "the named stack is as the user left it");
+        assert!(now.iter().any(|s| s.uuid == st[3].uuid && s.files == vec![f(6)]), "the stack the user took a photo from is as it is now");
+        assert!(now.iter().any(|s| !s.draft && s.files == vec![f(7)]), "and the kept one stands");
+        assert!(now.iter().all(|s| s.draft || s.files == vec![f(7)]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1031: how long the writer is held by one join of the subject merge in a 300-stack collection (Alderbrook has 290 stacks and 7 joins; here 100 joins): the
+    /// number is printed (run with --nocapture) and bounded.
+    #[test]
+    fn merge_draft_stacks_holds_the_writer_for_a_few_milliseconds() {
+        let (cat, dir) = bulk_catalog("merge-hold", 600);
+        let c = "c:/bench/shoot";
+        let f = |i: usize| format!("img_{i:05}.cr3");
+        let drafts: Vec<super::NewDraftStack> = (0..300).map(|k| super::NewDraftStack { name: None, files: vec![f(2 * k), f(2 * k + 1)] }).collect();
+        cat.replace_draft_stacks(c, &drafts).unwrap();
+        let st = cat.stacks_of(c).unwrap();
+        let plan: Vec<super::DraftMerge> = (0..100)
+            .map(|k| {
+                let (a, b) = (&st[3 * k], &st[3 * k + 1]);
+                super::DraftMerge { stacks: vec![(a.uuid.clone(), a.files.clone()), (b.uuid.clone(), b.files.clone())], files: a.files.iter().chain(b.files.iter()).cloned().collect() }
+            })
+            .collect();
+        let mut longest = 0.0f64;
+        let t = std::time::Instant::now();
+        for m in &plan {
+            let one = std::time::Instant::now();
+            assert_eq!(cat.merge_draft_stacks(std::slice::from_ref(m)).unwrap(), 1);
+            longest = longest.max(one.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("merge_draft_stacks: 100 joins of 300 stacks: {:.1} ms in all, the longest single hold of the writer {longest:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        assert!(longest < 100.0, "{longest} ms");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

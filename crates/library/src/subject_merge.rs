@@ -159,40 +159,38 @@ pub fn stored_boxes(path: &str) -> Option<Vec<SubjectBox>> {
     Some(v)
 }
 
-/// What [`merge`] did.
+/// What [`find`] found.
 #[derive(Debug, Default)]
-pub struct Merged {
-    /// How many stacks joined another (stacks before minus stacks after).
-    pub joined: usize,
+pub struct Found {
+    /// Indexes into the groupings given: sets that become one stack each (earliest first).
+    pub joins: Vec<Vec<usize>>,
     /// Frames, in capture order, whose subject boxes are not stored yet and that a pair still waiting on them needs measured.
     pub to_measure: Vec<String>,
 }
 
-/// Apply the rule to the clustering's groupings: the joins are made with `merge_groupings` (the earliest stack's key survives), nothing else changes. `sigs` are the
-/// frames' signatures by path (a frame without one never pairs), `mergeable` says which groupings the clustering alone made (not named, kept, manual or touched by
-/// a user merge or split), `boxes` gives a frame's boxes ([`stored_boxes`] in the app; called only for frames of pairs that pass the cheap tests).
-pub fn merge(
-    dir: &str,
-    groupings: Vec<crate::Grouping>,
+/// Run the rule over the clustering's groupings. `sigs` are the frames' signatures by path (a frame without one never pairs), `mergeable` says which groupings the
+/// clustering alone made (not named, kept, manual or touched by a user merge or split), `boxes` gives a frame's boxes ([`stored_boxes`] in the app; called only for
+/// frames of pairs that pass the cheap tests).
+pub fn find(
+    groupings: &[crate::Grouping],
     sigs: &std::collections::HashMap<String, crate::Signature>,
     mergeable: impl Fn(&crate::Grouping) -> bool,
     boxes: impl Fn(&str) -> Option<Vec<SubjectBox>>,
-) -> (Vec<crate::Grouping>, Merged) {
+) -> Found {
     // the frames of all stacks in capture order, each with its grouping's index
     let mut order: Vec<(usize, &crate::Frame)> = groupings.iter().enumerate().flat_map(|(k, g)| g.frames.iter().map(move |f| (k, f))).collect();
     order.sort_by(|a, b| (a.1.epoch, &a.1.filename).cmp(&(b.1.epoch, &b.1.filename)));
     let ok: Vec<bool> = groupings.iter().map(&mergeable).collect();
-    // boxes are asked for lazily and once
-    let cache: std::cell::RefCell<std::collections::HashMap<usize, Option<Vec<SubjectBox>>>> = Default::default();
-    let boxes_at = |i: usize| -> Option<Vec<SubjectBox>> { cache.borrow_mut().entry(i).or_insert_with(|| boxes(&order[i].1.path)).clone() };
-    // Only pairs that pass the cheap tests need boxes, so build the facts with the boxes of those frames only.
     let n = order.len();
     let near = |i: usize| i > 0 && order[i - 1].0 != order[i].0 && ok[order[i - 1].0] && ok[order[i].0] && order[i].1.epoch - order[i - 1].1.epoch <= SECS;
     let dist = |i: usize| match (sigs.get(&order[i - 1].1.path), sigs.get(&order[i].1.path)) {
         (Some(a), Some(b)) => crate::distance(a, b),
         _ => f32::MAX,
     };
-    let held: Vec<Option<Vec<SubjectBox>>> = (0..n).map(|i| if (near(i) && dist(i) <= MAX_DISTANCE) || (i + 1 < n && near(i + 1) && dist(i + 1) <= MAX_DISTANCE) { boxes_at(i) } else { None }).collect();
+    // Only a pair that passes the cheap tests needs boxes: the facts carry the boxes of those frames only.
+    let held: Vec<Option<Vec<SubjectBox>>> = (0..n)
+        .map(|i| if (near(i) && dist(i) <= MAX_DISTANCE) || (i + 1 < n && near(i + 1) && dist(i + 1) <= MAX_DISTANCE) { boxes(&order[i].1.path) } else { None })
+        .collect();
     let facts: Vec<FrameFacts> = (0..n)
         .map(|i| FrameFacts { stack: order[i].0, mergeable: ok[order[i].0], epoch: order[i].1.epoch, boxes: held[i].as_deref(), dist_prev: if i == 0 { 0.0 } else { dist(i) } })
         .collect();
@@ -205,17 +203,41 @@ pub fn merge(
             }
         }
     }
-    if p.joins.is_empty() {
-        return (groupings, Merged { joined: 0, to_measure });
+    let mut joins = p.joins;
+    for j in &mut joins {
+        j.sort_by_key(|&k| groupings[k].frames.iter().map(|f| f.epoch).min());
     }
-    let keys: Vec<Vec<String>> = p.joins.iter().map(|j| j.iter().map(|&k| groupings[k].key.clone()).collect()).collect();
+    Found { joins, to_measure }
+}
+
+/// What [`merge`] did.
+#[derive(Debug, Default)]
+pub struct Merged {
+    /// How many stacks joined another (stacks before minus stacks after).
+    pub joined: usize,
+    pub to_measure: Vec<String>,
+}
+
+/// [`find`], and the joins made with `merge_groupings` (the earliest stack's key survives); nothing else changes.
+pub fn merge(
+    dir: &str,
+    groupings: Vec<crate::Grouping>,
+    sigs: &std::collections::HashMap<String, crate::Signature>,
+    mergeable: impl Fn(&crate::Grouping) -> bool,
+    boxes: impl Fn(&str) -> Option<Vec<SubjectBox>>,
+) -> (Vec<crate::Grouping>, Merged) {
+    let found = find(&groupings, sigs, mergeable, boxes);
+    if found.joins.is_empty() {
+        return (groupings, Merged { joined: 0, to_measure: found.to_measure });
+    }
+    let keys: Vec<Vec<String>> = found.joins.iter().map(|j| j.iter().map(|&k| groupings[k].key.clone()).collect()).collect();
     let before = groupings.len();
     let mut out = groupings;
     for k in &keys {
         out = crate::merge_groupings(out, k, dir);
     }
     let joined = before - out.len();
-    (out, Merged { joined, to_measure })
+    (out, Merged { joined, to_measure: found.to_measure })
 }
 
 #[cfg(test)]

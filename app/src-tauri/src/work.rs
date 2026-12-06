@@ -1323,6 +1323,59 @@ fn begin_stats_batched(
     launch(queue, run, &files)
 }
 
+// ---- the subject merge's later pass (#1031)
+
+/// Jobs of the subject merge sort below everything else of their lane: a frame measured only so two stacks can be compared waits for every photo anyone is looking at.
+const BOUNDARY_ORDER: u64 = 1 << 48;
+
+/// The frames the subject merge still needs boxes for: measured like any chore's frame (the record keeps what is measured), and when the last is in the merge is
+/// worked out again (`then`, off the queue's thread of the window: a worker).
+struct BoundaryRun {
+    body: Body,
+    total: usize,
+    then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Run for BoundaryRun {
+    fn kind(&self) -> &'static str {
+        "subject-merge"
+    }
+    fn collection(&self) -> &str {
+        &self.body.collection
+    }
+    fn task(&self) -> u64 {
+        self.body.task
+    }
+    fn lane(&self) -> Lane {
+        Lane::Collection
+    }
+    fn order_base(&self) -> u64 {
+        BOUNDARY_ORDER
+    }
+    fn joins_the_running_one(&self) -> bool {
+        false
+    }
+    fn record(&self, photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
+        let (was, over) = self.body.take(photo);
+        tasks::progress(self.body.task, self.body.done_count(self.total));
+        (was, was && over)
+    }
+    fn complete(&self, _env: &Env) {
+        if !self.body.end() {
+            return;
+        }
+        if let Some(then) = lock(&self.then).take() {
+            then();
+        }
+    }
+}
+
+/// Measure `files` of `collection` at the lowest priority and run `then` when the last is in.
+pub fn start_subject_merge(collection: &str, files: &[PathBuf], then: Box<dyn FnOnce() + Send>) -> u64 {
+    let run = Arc::new(BoundaryRun { body: Body::new("subject-merge", "Joining stacks of", collection, files), total: files.len(), then: Mutex::new(Some(then)) });
+    launch(&runtime().queue, run, files)
+}
+
 // ---- the post-import analysis
 
 struct AnalysisRun {

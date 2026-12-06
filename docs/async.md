@@ -240,6 +240,18 @@ tasks. Capping threads would not have fixed that; isolation does.
   newest `stacking/partial` and `stacking/progress` of a folder in a batch for the
   window, which is safe only because a partial is a whole snapshot of the stacks so
   far, never a delta; `phase`, `done`, `failed` and `alive` are never dropped.
+  **Subject continuity (#1031).** After the clustering, neighbouring stacks that hold the
+  same subject join (`library::subject_merge`: at most 1 s apart, whole-frame distance
+  at most 29, both frames' subject boxes at least 5% of the frame, a shared class, boxes
+  over the same 6x5 cells). When every box is stored the merge is made in the scan,
+  before the stacks are saved and `done` goes out. Frames whose boxes are not stored are
+  measured at the lowest queue order (`BoundaryRun`, task "Joining stacks of"), and when
+  the last is in the merge is worked out again over the stored stacks and written by
+  `Catalog::merge_draft_stacks`, which re-checks inside its transaction that each stack
+  is still an unnamed draft with the same files (a hand edit drops that merge whole).
+  The result is announced as `stacking/merged {path, merged, groupings}`: a whole
+  snapshot, newest-only per folder in the bridge. The page holds it while a stack is
+  open or a drag is going and draws it when the grid is drawn again. No history step.
 - **Partial delivery** (`ScanBuffer` + `cluster_items`): fingerprinting streams
   completed frames into a shared buffer; every ~1.2s the command's ticker
   clusters the snapshot (pure distance math, cheap) and publishes

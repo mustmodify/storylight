@@ -448,6 +448,7 @@ function noteDroppedScan(what, path) {
 Bus.on("stacking/", (p, m) => {
   const path = p && p.path;
   if (!path) return;
+  if (m.topic === "stacking/merged") return applyStackingMerged(p); // a later pass joined stacks (#1031): not a job's own fact
   const w = stackingWaits.get(path);
   const last = stackingEnded.get(path) || 0;
   const late = (p.job || 0) <= last;

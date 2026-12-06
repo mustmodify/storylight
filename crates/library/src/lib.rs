@@ -1098,6 +1098,21 @@ fn read_exif_paths(
     (rows, done.load(std::sync::atomic::Ordering::Relaxed) == todo.len())
 }
 
+/// The signatures of the frames at `paths`, from the signature cache (a frame the scan has fingerprinted is a cache hit; one not cached is decoded): by path.
+/// For the subject merge's later pass (#1031), on a background thread.
+pub fn signatures_of(paths: &[String]) -> std::collections::HashMap<String, Signature> {
+    use rayon::prelude::*;
+    index_pool().install(|| {
+        paths
+            .par_iter()
+            .filter_map(|p| {
+                let (f, s) = fingerprint_one(&PathBuf::from(p))?;
+                Some((f.path, s))
+            })
+            .collect()
+    })
+}
+
 /// Fingerprint a single frame: identity from fs metadata, signature from the
 /// on-disk cache (decoding the preview only on a cache miss).
 ///
