@@ -45,6 +45,7 @@ pub mod photo_remove;
 pub mod photo_export;
 pub mod handlers;
 pub mod saves;
+pub mod event_edits;
 pub mod mcp_tools;
 pub mod queries;
 pub mod vibe;

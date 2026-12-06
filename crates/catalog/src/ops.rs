@@ -173,6 +173,9 @@ pub enum Op {
     /// collection. The catalog holds nothing about them, so applying changes nothing and returns the same record with `held` flipped;
     /// the app moves the files before or after the history steps, as it does for a move.
     SetHeld { collection: String, dir: String, files: Vec<FileGuard>, held: bool },
+    /// The Import screen's manual merges and splits of events (#1048 4d), as a scope holds them: the whole list of merge sets and of splits, in their order. Applying
+    /// stores these and returns the same op holding what was there, so an undo restores the earlier lists exactly (content and order).
+    SetEventEdits { scope: String, merges: Vec<Vec<String>>, splits: Vec<(String, String)> },
     /// Put back what a [`Op::RemoveFiles`] took, exactly as it was. The inverse is the removal again.
     RestoreFiles { collection: String, removed: Box<crate::Removed> },
     /// Files Claude exported (#55): `files` (`name` is the full path; size and time as written) are on disk (`present`), or an
@@ -560,6 +563,14 @@ impl Op {
                 };
                 Ok(Op::MoveFiles { from: to.clone(), to: from.clone(), files: files.clone(), to_name: hidden, hide_from: created, guard: guard.clone() })
             }
+            Op::SetEventEdits { scope, merges, splits } => {
+                let (before_merges, before_splits) = (tx.event_merges(scope)?, tx.event_splits(scope)?);
+                if before_merges == *merges && before_splits == *splits {
+                    return Ok(Op::none());
+                }
+                tx.set_event_edits(scope, merges, splits)?;
+                Ok(Op::SetEventEdits { scope: scope.clone(), merges: before_merges, splits: before_splits })
+            }
             Op::SetHeld { collection, dir, files, held } => {
                 Ok(Op::SetHeld { collection: collection.clone(), dir: dir.clone(), files: files.clone(), held: !held })
             }
@@ -685,7 +696,7 @@ impl Op {
                 Op::SetOrder { collection, .. } => add((order_key(collection), ORDER)),
                 Op::SetDevelop { path, .. } => add((path.clone(), DEVELOP)),
                 // Not tracked by `last_change`: the photos' rows follow the move, and the app checks the files.
-                Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetHeld { .. } | Op::SetExported { .. } | Op::Batch { .. } => {}
+                Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetHeld { .. } | Op::SetExported { .. } | Op::SetEventEdits { .. } | Op::Batch { .. } => {}
             }
         }
         out
@@ -734,6 +745,7 @@ impl Op {
             }
             (Op::SetScore { path: p, score: a }, Op::SetScore { path: q, score: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::SetShortlist { path: p, on: a }, Op::SetShortlist { path: q, on: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
+            (Op::SetEventEdits { scope: s, merges: m, splits: p }, Op::SetEventEdits { scope: t, merges: n, splits: q }) => s == t && m == n && p == q,
             (Op::AddCollection { path: p, name: a, .. }, Op::AddCollection { path: q, name: b, .. }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::RenameCollection { path: p, name: a }, Op::RenameCollection { path: q, name: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::SetCollectionRemoved { path: p, removed: a }, Op::SetCollectionRemoved { path: q, removed: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
@@ -884,7 +896,7 @@ impl Op {
                         out.push(Fact::Cover { collection: pathkey::canon(c), cover: tx.cover_of(c)? });
                     }
                 }
-                Op::SetHeld { .. } => {}
+                Op::SetHeld { .. } | Op::SetEventEdits { .. } => {}
                 Op::RemoveFiles { collection, files, .. } => {
                     out.push(Fact::Removed { collection: pathkey::canon(collection), files: files.clone(), back: false });
                 }

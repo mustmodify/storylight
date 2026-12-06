@@ -16571,7 +16571,7 @@
 
     // --- the import-action-view (#794): "Add to Import" builds a basket in a panel; everything in it is ONE import ---
     try {
-      const saved = { groups, settings, merge: CANNED.ingest_merge, name: CANNED.ingest_name_set, view: activeViewName(), device, devs: devices };
+      const saved = { groups, settings, merge: window.__SL_READS.ingest_merge, name: CANNED.ingest_name_set, view: activeViewName(), device, devs: devices };
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
       try {
         settings = { ...(settings || {}), library_root: "E:/Photography" };
@@ -16626,7 +16626,7 @@
         // the whole import is one: merge, name, one ingest_import
         row(c.key).querySelector('[data-act="basket-add"]').click();
         const merged = { ...mk(b.key, null, "14", 2), count: 3, total_bytes: 30, shots: [...b.shots, ...c.shots] };
-        CANNED.ingest_merge = [a, merged];
+        window.__SL_READS.ingest_merge = [a, merged];
         const bus0 = window.__SL_CALLS.length;
         Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Zoo day" }) });
         const entered = enterCollection;
@@ -16673,7 +16673,7 @@
         if (saved.scan === undefined) delete CANNED.ingest_scan; else CANNED.ingest_scan = saved.scan;
         if (saved.devices === undefined) delete CANNED.ingest_devices; else CANNED.ingest_devices = saved.devices;
         if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
-        if (saved.merge === undefined) delete CANNED.ingest_merge; else CANNED.ingest_merge = saved.merge;
+        if (saved.merge === undefined) delete window.__SL_READS.ingest_merge; else window.__SL_READS.ingest_merge = saved.merge;
         groups = saved.groups;
         settings = saved.settings;
         window.render();
@@ -16684,7 +16684,7 @@
 
     // --- the import-action-view's Options (#794 S2): delete from the card once verified, the folder, and a merge that cannot be left behind ---
     try {
-      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, merge: CANNED.ingest_merge, forget: CANNED.ingest_forget_edits, del: CANNED.ingest_delete_from_card, alert: window.alert, enter: enterCollection };
+      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, merge: window.__SL_READS.ingest_merge, forget: window.__SL_READS.ingest_forget_edits, del: CANNED.ingest_delete_from_card, alert: window.alert, enter: enterCollection };
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
       try {
         settings = { ...(settings || {}), library_root: "E:/Photography" };
@@ -16777,8 +16777,8 @@
         told.length = 0;
         Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => Promise.reject("the folder could not be made") });
         const merged = { ...mk(a.key, null, "09", 2), count: 3, total_bytes: 30, shots: [...a.shots, ...b.shots] };
-        CANNED.ingest_merge = [merged];
-        CANNED.ingest_forget_edits = [a, b];
+        window.__SL_READS.ingest_merge = [merged];
+        window.__SL_READS.ingest_forget_edits = [a, b];
         groups = [a, b];
         window.render();
         basketClear();
@@ -16796,8 +16796,11 @@
         window.alert = saved.alert;
         enterCollection = saved.enter;
         if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
-        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan], ["ingest_merge", saved.merge], ["ingest_forget_edits", saved.forget], ["ingest_delete_from_card", saved.del]]) {
+        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan], ["ingest_delete_from_card", saved.del]]) {
           if (v === undefined) delete CANNED[k]; else CANNED[k] = v;
+        }
+        for (const [k, v] of [["ingest_merge", saved.merge], ["ingest_forget_edits", saved.forget]]) {
+          if (v === undefined) delete window.__SL_READS[k]; else window.__SL_READS[k] = v;
         }
         deleteAfter.clear();
         groups = saved.groups;
@@ -24504,10 +24507,10 @@
     WRITE_SETTLE_MS = settleWas;
     // #1048 4a: the page asks for what it reads through the bus (rows off the lane); its old direct commands are gone from the backend, so none is called
     {
-      const gone = ["photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes"];
+      const gone = ["ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes"];
       const direct = window.__SL_CALLS.filter((c) => gone.includes(c.cmd) && c.via !== "bus").map((c) => c.cmd);
-      ok("the page called none of the nine retired read commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
-      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list"];
+      ok("the page called none of the retired read and event commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
+      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset"];
       const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
       ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
     }

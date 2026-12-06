@@ -370,7 +370,7 @@ async function importBasket() {
   let merged = false;
   if (gs.length > 1) {
     try {
-      groups = await invoke("ingest_merge", { root: device.root, volumeId: device.volume_id, keys });
+      groups = (await Bus.request("ingest.event.merge.run", { root: device.root, volume_id: device.volume_id, keys })).groups;
     } catch (e) {
       alert(`Could not merge these events: ${e}`);
       return;
@@ -420,7 +420,7 @@ async function importBasket() {
 /// first one back its own name, and put the basket back as it was.
 async function basketUndoMerge(key, ownName, snap) {
   try {
-    groups = await invoke("ingest_forget_edits", { root: device.root, volumeId: device.volume_id, key });
+    groups = (await Bus.request("ingest.event.edits.reset", { root: device.root, volume_id: device.volume_id, key })).groups;
     await Bus.request("ingest.name.set", { key, name: ownName });
   } catch (e) {
     slog(`could not undo the merge of ${key}: ${e}`, "error");

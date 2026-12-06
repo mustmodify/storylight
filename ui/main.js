@@ -1376,11 +1376,7 @@ function wireGroup(g) {
   if (forget)
     forget.onclick = async () => {
       try {
-        groups = await invoke("ingest_forget_edits", {
-          root: device.root,
-          volumeId: device.volume_id,
-          key: g.key,
-        });
+        groups = (await Bus.request("ingest.event.edits.reset", { root: device.root, volume_id: device.volume_id, key: g.key })).groups;
       } catch (e) {
         alert(`Could not reset this event: ${e}`);
         return;
@@ -1419,7 +1415,7 @@ Has this collection moved? Choose its new folder to relink it.`,
       const dir = await open({ directory: true, title: "Locate this collection" });
       if (!dir) return;
       try {
-        await invoke("ingest_relink", { key: g.key, newPath: dir });
+        await Bus.request("ingest.event.folder.set", { key: g.key, new_path: dir });
         await scan();
       } catch (e2) {
         alert(e2);
@@ -1438,12 +1434,7 @@ Has this collection moved? Choose its new folder to relink it.`,
       img.onclick = async (ev) => {
         if (!ev.shiftKey) return;
         try {
-          groups = await invoke("ingest_split", {
-            root: device.root,
-            volumeId: device.volume_id,
-            key: g.key,
-            filename: img.dataset.file,
-          });
+          groups = (await Bus.request("ingest.event.split.run", { root: device.root, volume_id: device.volume_id, key: g.key, filename: img.dataset.file })).groups;
         } catch (e) {
           alert(`Could not split this event: ${e}`);
           return;
