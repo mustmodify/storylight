@@ -556,11 +556,17 @@ const ASSISTANT_ORDER: u64 = 1 << 28;
 /// Read on hover only. The kinds are the queue's wants and the render fill's picture; `held` says why the queued part waits: "health" while a lane
 /// limit of the machine's state holds it, "place" while photos better placed (on screen) are served first.
 pub fn pending_for(path: &str) -> serde_json::Value {
-    pending_json(RUNTIME.get().and_then(|rt| rt.queue.pending_for(&canon(path))), crate::fill::queued(path))
+    let p = RUNTIME.get().and_then(|rt| rt.queue.pending_for(&canon(path)));
+    // The search embedding is made by the photo's analysis pass (the `subjects` want measures the whole record): it is outstanding while that pass
+    // is, and only if the Words model is installed and the stored record has no current embedding. The record is read only then (one small file).
+    let analysing = p.is_some_and(|p| p.queued.is_some_and(|w| w.subjects) || p.running.is_some_and(|w| w.subjects));
+    let embedding_needed = analysing && lib::clip_embedding_needed(std::path::Path::new(path));
+    pending_json(p, crate::fill::queued(path), embedding_needed, crate::auto_pending::is_pending(path))
 }
 
-/// The answer's JSON from what the queue holds for the photo and whether the render fill has its picture to draw (pure, for the tests).
-fn pending_json(p: Option<lib::work::Pending>, picture_queued: bool) -> serde_json::Value {
+/// The answer's JSON from what the queue holds for the photo, whether the render fill has its picture to draw, whether its search embedding is still
+/// to be made by its analysis pass, and whether an Auto-on-import task still has Auto settings coming for it (pure, for the tests).
+fn pending_json(p: Option<lib::work::Pending>, picture_queued: bool, embedding_needed: bool, auto_coming: bool) -> serde_json::Value {
     let mut items = Vec::new();
     let mut item = |kind: &str, state: &str| items.push(serde_json::json!({ "kind": kind, "state": state }));
     if picture_queued {
@@ -575,7 +581,15 @@ fn pending_json(p: Option<lib::work::Pending>, picture_queued: bool) -> serde_js
             } else if q[i].1 {
                 item(q[i].0, "queued");
             }
+            // the embedding is made by the same pass as the faces and people: it has that pass's state
+            if q[i].0 == "subjects" && embedding_needed && (r[i].1 || q[i].1) {
+                item("embedding", if r[i].1 { "running" } else { "queued" });
+            }
         }
+    }
+    // Auto settings are put on every photo as one change at the end of the import's pass: until then it is waiting, never running
+    if auto_coming {
+        item("auto", "queued");
     }
     let waiting = items.iter().any(|i| i["state"] == "queued");
     let held = match p {
@@ -2804,17 +2818,35 @@ mod tests {
         let want = Want { exif: true, sharp: true, stats: true, raw_blown: true, ..Default::default() };
         let running = Want { sharp: true, ..Default::default() };
         let p = lib::work::Pending { queued: Some(want), running: Some(running), held: Some("health"), behind: true };
-        let a = pending_json(Some(p), true);
+        let a = pending_json(Some(p), true, false, false);
         let kinds: Vec<(String, String)> = a["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap().into(), i["state"].as_str().unwrap().into())).collect();
         let want_kinds: Vec<(String, String)> = [("picture", "queued"), ("exif", "queued"), ("sharp", "running"), ("stats", "queued"), ("clipping", "queued")].iter().map(|(k, s)| (k.to_string(), s.to_string())).collect();
         assert_eq!(kinds, want_kinds);
         assert_eq!(a["held"], "health", "a limit of the machine's state wins over being behind others");
-        let b = pending_json(Some(lib::work::Pending { queued: Some(want), running: None, held: None, behind: true }), false);
+        let b = pending_json(Some(lib::work::Pending { queued: Some(want), running: None, held: None, behind: true }), false, false, false);
         assert_eq!(b["held"], "place", "behind photos on screen");
-        let c = pending_json(Some(lib::work::Pending { queued: None, running: Some(running), held: None, behind: false }), false);
+        let c = pending_json(Some(lib::work::Pending { queued: None, running: Some(running), held: None, behind: false }), false, false, false);
         assert_eq!(c["held"], serde_json::Value::Null, "only running: nothing waits, so nothing is held");
-        let d = pending_json(None, false);
+        let d = pending_json(None, false, false, false);
         assert_eq!((d["items"].as_array().unwrap().len(), d["held"].clone()), (0, serde_json::Value::Null), "nothing left");
+    }
+
+    /// #1032 slice 2: the search embedding rides the analysis pass (the faces and people want) and has its state; Auto settings wait for the import's
+    /// one change; an embedding nobody needs (model missing, or already stored) is not listed; Auto alone still makes the photo "not done".
+    #[test]
+    fn the_hover_answer_adds_the_embedding_with_the_analysis_pass_and_auto_while_it_is_coming() {
+        let analysis = Want { subjects: true, signature: true, ..Default::default() };
+        let queued = |w| Some(lib::work::Pending { queued: Some(w), running: None, held: None, behind: false });
+        let kinds = |a: &serde_json::Value| -> Vec<String> { a["items"].as_array().unwrap().iter().map(|i| format!("{}:{}", i["kind"].as_str().unwrap(), i["state"].as_str().unwrap())).collect() };
+        assert_eq!(kinds(&pending_json(queued(analysis), false, true, true)), ["subjects:queued", "embedding:queued", "signature:queued", "auto:queued"]);
+        let running = Some(lib::work::Pending { queued: None, running: Some(analysis), held: None, behind: false });
+        assert_eq!(kinds(&pending_json(running, false, true, false)), ["subjects:running", "embedding:running", "signature:running"]);
+        assert_eq!(kinds(&pending_json(queued(analysis), false, false, false)), ["subjects:queued", "signature:queued"], "no embedding needed: not listed");
+        assert_eq!(kinds(&pending_json(None, false, false, true)), ["auto:queued"], "Auto alone, nothing in the queue");
+        assert_eq!(kinds(&pending_json(queued(Want { sharp: true, ..Default::default() }), false, true, false)), ["sharp:queued"], "an embedding is made only by an analysis pass");
+        assert!(crate::commands::list::OFF_LANE.contains(&"photo.pending.list"), "it reads the stored record of the photo, so it runs off the lane (#1048)");
+        let held = pending_json(None, false, false, true);
+        assert_eq!(held["held"], serde_json::Value::Null, "Auto waits for the import, not for the queue: no reason is given");
     }
 
     /// #382: a nearly-full disk keeps the queue's chores back exactly as red does (every pass writes the catalog or the caches), with the
