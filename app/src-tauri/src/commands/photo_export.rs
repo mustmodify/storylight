@@ -56,9 +56,7 @@ pub fn record(cat: &Catalog, task: u64, files: &[PathBuf]) -> Result<(), String>
     let msg_id = format!("export-{task}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
     let label = format!("Claude: Export {} photo(s)", guards.len());
     let (forward, inverse) = (Op::SetExported { files: guards.clone(), present: true }, Op::SetExported { files: guards, present: false });
-    cat.transaction(|tx| {
-        history::record(tx, &history::Entry { scope: history::LIBRARY, msg_id: &msg_id, topic: TOPIC, actor: Actor::Assistant, label }, &forward, &inverse)
-    })
+    super::record_change(cat, TOPIC, &msg_id, history::LIBRARY, Actor::Assistant, |_tx| Ok(((), Some(super::Recorded { forward, inverse, label }))))
     .map_err(|e| {
         crate::applog::warn("export", &format!("could not record the export for undo: {e}"));
         e.to_string()

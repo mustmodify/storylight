@@ -23,7 +23,7 @@
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Conflict, Fact, NewHistory, Op, PrevMsg, SeqId};
+use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Conflict, Fact, Op, SeqId};
 
 use super::{develop, flag};
 
@@ -224,45 +224,6 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
             "why": "these were changed since, so undoing would overwrite the newer change; the step was dropped"
         })),
     }
-}
-
-/// What a command tells the history about the change it just made.
-pub struct Entry<'a> {
-    pub scope: &'a str,
-    pub msg_id: &'a str,
-    /// The command (`photo.flag.set`); for filtering and display.
-    pub topic: &'a str,
-    pub actor: Actor,
-    pub label: String,
-}
-
-/// Record a change in the history: its Op and the Op that reverses it. Each
-/// target takes the message id as its last change, and the id it had before is
-/// kept in the entry so an undo can put it back. Call it inside the same
-/// transaction that made the change.
-pub fn record(tx: &CatalogTx, e: &Entry, forward: &Op, inverse: &Op) -> anyhow::Result<()> {
-    let mut targets = forward.targets();
-    for t in inverse.targets() {
-        if !targets.contains(&t) {
-            targets.push(t);
-        }
-    }
-    let mut prev = Vec::with_capacity(targets.len());
-    for (key, field) in targets {
-        prev.push(PrevMsg { key: key.clone(), field: field.to_string(), msg: tx.last_change(&key, field)? });
-        tx.set_last_change(&key, field, e.msg_id)?;
-    }
-    tx.history_push(&NewHistory {
-        scope: e.scope.into(),
-        msg_id: e.msg_id.into(),
-        topic: e.topic.into(),
-        actor: super::actor_name(e.actor),
-        label: e.label.clone(),
-        op: serde_json::to_string(forward)?,
-        inverse: serde_json::to_string(inverse)?,
-        prev: serde_json::to_string(&prev)?,
-    })?;
-    Ok(())
 }
 
 /// An entry that can never apply again: rolled back, then removed.

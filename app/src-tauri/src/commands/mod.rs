@@ -33,6 +33,7 @@ pub mod hdr_mosaic;
 pub mod hdr_orient;
 pub mod hdr_region;
 pub mod history;
+mod change;
 pub mod look_match;
 pub mod mask;
 pub mod models;
@@ -53,11 +54,12 @@ pub mod score;
 pub mod shortlist;
 pub mod tag;
 pub mod timeline;
+pub use change::{apply_change, record_change, Recorded};
 pub use list::{find, for_tool, init, init_on, list, tool_name, COMMANDS};
 
 use serde_json::{json, Value};
 use storylight_bus::{timing, Message};
-use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
+use storylight_catalog::{Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -191,49 +193,6 @@ pub struct Change {
 pub struct Done {
     pub facts: Vec<Fact>,
     pub reply: Value,
-}
-
-/// Make a change: apply its Ops in one transaction, record only what changed
-/// (nothing, if nothing did: pressing P on a pick records no step), publish the
-/// facts after the commit, and build the reply. `topic` and `msg_id` are the
-/// command's id and the request's id.
-pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) -> Result<Done, String> {
-    let t0 = std::time::Instant::now();
-    let Change { build, scope, actor, seq, cause, label, reply } = change;
-    let facts = cat
-        .transaction(|tx| {
-            let op = Op::batch(build(tx)?);
-            let (forward, inverse) = op.apply_recorded(tx, &By { actor, seq })?;
-            if inverse.is_empty() {
-                return Ok(Vec::new());
-            }
-            let facts = forward.facts(&inverse, tx)?;
-            let label = label(&Done { facts: facts.clone(), reply: Value::Null });
-            history::record(
-                tx,
-                &history::Entry { scope: &scope, msg_id, topic, actor, label },
-                &forward,
-                &inverse,
-            )?;
-            Ok(facts)
-        })
-        .map_err(|e| e.to_string())?;
-    // The change is committed; reading the result back is the next piece (command
-    // timing, docs/design/command-timing.md section 3.2).
-    timing::log_event("applied");
-    publish_facts(&facts, msg_id, actor, cause);
-    let mut done = Done { facts, reply: Value::Null };
-    timing::log_event("readback_started");
-    let replied = reply(cat, &done);
-    timing::log_event("readback_done");
-    done.reply = replied?;
-    // A keystroke-rate command must stay single-digit ms; the log stays quiet
-    // unless it doesn't.
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    if ms > 20.0 {
-        crate::applog::perf(topic, ms, 20.0);
-    }
-    Ok(done)
 }
 
 /// Publish what a change made true, each fact on its own topic. `by` is the
@@ -657,6 +616,39 @@ mod tests {
             }
         }
         assert_eq!(seen, 21, "pick, reject, unflag, the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
+    }
+
+    /// #1048 step 2: no file but `change.rs` can record a history step. Every catalog change goes through `apply_change` (an Op list) or
+    /// `record_change` (a writer that states its own forward and inverse Op), which share one tail: the entry only if something changed, the facts
+    /// after the commit, the timing and the 20 ms line. A writer that called the history itself would skip that tail.
+    #[test]
+    fn only_change_rs_records_a_history_step() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let (record, entry) = (concat!("history::", "record"), concat!("history::", "Entry"));
+        let mut offenders = Vec::new();
+        for f in files {
+            if f.file_name().is_some_and(|n| n == "change.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            for (i, line) in text.lines().enumerate() {
+                if !line.trim_start().starts_with("//") && (line.contains(record) || line.contains(entry)) {
+                    offenders.push(format!("{}:{}", f.file_name().unwrap().to_string_lossy(), i + 1));
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "these record a step themselves, not through apply_change or record_change: {offenders:?}");
     }
 
     /// A flag and the undo sent right after it are served in that order, every
