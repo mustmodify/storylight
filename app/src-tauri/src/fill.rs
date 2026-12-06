@@ -104,6 +104,12 @@ pub fn start(cat: &Arc<Catalog>, collection: &str, paths: &[String]) -> usize {
     n
 }
 
+/// Whether the render fill has `photo` waiting to be drawn (the gold dot's hover card, #1032).
+pub fn queued(photo: &str) -> bool {
+    let key = storylight_ingest::pathkey::canon(photo);
+    lock().todo.iter().any(|i| storylight_ingest::pathkey::canon(&i.photo) == key)
+}
+
 /// An edit settled on these photos: draw them now (their old render stays on the tile until it
 /// lands).
 pub fn refresh(cat: &Arc<Catalog>, paths: &[String]) {

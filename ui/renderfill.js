@@ -43,12 +43,16 @@ function paintStandins(root = document) {
   if (!renderKnown) return;
   root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => {
     fig.classList.toggle("standin", thumbKind(fig.dataset.path) === "thumb-embedded");
+    PhotoPending.syncHit(fig, fig.dataset.path); // the dot's hover target (#1032)
   });
   // A stack's cover is its top sheet.
   root.querySelectorAll("#library-body .grouping .stack").forEach((stack) => {
     const imgs = stack.querySelectorAll("img.thumb[data-path]");
     const top = imgs[imgs.length - 1];
-    if (top) stack.classList.toggle("standin", thumbKind(top.dataset.path) === "thumb-embedded");
+    if (top) {
+      stack.classList.toggle("standin", thumbKind(top.dataset.path) === "thumb-embedded");
+      PhotoPending.syncHit(stack, top.dataset.path); // the dot's hover target (#1032)
+    }
   });
 }
 
