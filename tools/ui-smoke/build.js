@@ -51,6 +51,17 @@ const registered = [
   ),
 ].sort();
 
+// Every field of the Rust `DevelopEdit` (the edit the catalog stores; serde writes each one, none skipped), scraped from main.rs: the page's `develop.edit.set`
+// payload has to carry all of them or a save writes the field's default over what is stored (#913: `removals`, the agent's spots, were wiped that way).
+const developEditKeys = (() => {
+  const at = mainRs.indexOf("pub(crate) struct DevelopEdit {");
+  if (at < 0) { console.error("could not find `struct DevelopEdit` in main.rs: the develop-edit key scrape needs updating"); process.exit(1); }
+  const body = mainRs.slice(mainRs.indexOf("{", at) + 1);
+  let depth = 1, end = 0;
+  for (; end < body.length && depth > 0; end++) { if (body[end] === "{") depth++; else if (body[end] === "}") depth--; }
+  return body.slice(0, end - 1).split("\n").map((l) => l.replace(/\/\/.*$/, "")).map((l) => /^\s{4}(?:pub(?:\([a-z]+\))?\s+)?([a-z_][a-z0-9_]*):/.exec(l)).filter(Boolean).map((m) => m[1]);
+})();
+
 const uiFiles = [...fs.readdirSync(path.join(root, "ui")), ...fs.readdirSync(path.join(root, "ui/state")).map((f) => `state/${f}`)].filter((f) => f.endsWith(".js"));
 const uiSource = uiFiles.map((f) => fs.readFileSync(path.join(root, "ui", f), "utf8")).join("\n");
 // (`inv(...)` too: loading.js reads the page's invoke into `inv`, and a `log_ui` that was no longer a command slipped past this scrape, 2026-11-21)
@@ -190,7 +201,8 @@ const preamble =
   `window.__SL_REGISTERED = ${JSON.stringify(registered)};\n` +
   `window.__SL_INVOKED = ${JSON.stringify(invoked)};\n` +
   `window.__SL_RECEIVERS = ${JSON.stringify(receivers)};\n` +
-  `window.__SL_REQUESTED = ${JSON.stringify(requested)};\n</script>\n`;
+  `window.__SL_REQUESTED = ${JSON.stringify(requested)};\n` +
+  `window.__SL_DEVELOP_EDIT_KEYS = ${JSON.stringify(developEditKeys)};\n</script>\n`;
 const splashAt = inlined.indexOf('<div id="sl-loading"');
 inlined = splashAt >= 0 && splashAt < inlined.indexOf("<script data-from=")
   ? inlined.slice(0, splashAt) + preamble + inlined.slice(splashAt)

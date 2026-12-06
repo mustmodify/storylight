@@ -27,6 +27,7 @@ pub mod lensfun;
 pub mod look;
 pub mod masks;
 pub mod noise;
+pub mod spot_guides;
 pub mod rcd;
 pub mod smooth;
 mod cancel;
@@ -2755,6 +2756,8 @@ pub struct Viewport {
     /// The masks, packed ([`masks::pack`]); a uniform of its own, binding 6 of the display and
     /// histogram groups.
     masks_buf: wgpu::Buffer,
+    /// The Remove tool's guides packed (`spot_guides::pack`), empty for none: written into the mask buffer's tail for the live draw only (#913).
+    spot_guides: Vec<f32>,
     /// The masks' rasters: [`masks::MAX_RASTERS`] layers of [`masks::RASTER_SIZE`] square, one byte each.
     rasters_tex: wgpu::Texture,
     rasters_view: wgpu::TextureView,
@@ -3163,6 +3166,7 @@ impl Viewport {
             mask_overlay: 0,
             mask_overlay_style: 0,
             masks_buf,
+            spot_guides: Vec::new(),
             rasters_tex,
             rasters_view,
             rasters_hi_tex,
@@ -3381,6 +3385,13 @@ impl Viewport {
     /// on an Err). Whether an entirely black result is believable is the caller's call ([`ExportImage::ensure_drawn`]): a lens-cap
     /// frame is black.
     pub fn export_rgb8(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
+        let held = std::mem::take(&mut self.spot_guides); // an export draws with `render`: the Remove tool's guides are for the live window only (#913)
+        let out = self.export_rgb8_held(tile, margin, progress);
+        self.spot_guides = held;
+        out
+    }
+
+    fn export_rgb8_held(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
         self.gpu_ok()?;
         let device = self.device.clone();
         let img = guarded(&device, || self.export_rgb8_unchecked(tile, margin, progress)).map_err(|e| anyhow!("the GPU failed while exporting: {e}"))??;
@@ -3474,6 +3485,13 @@ impl Viewport {
     /// (full-view, #636). For an offscreen 8-bit viewport; refused when the window is larger than
     /// the GPU's texture side.
     pub fn export_window_rgb8(&mut self, win: [f32; 4]) -> Result<ExportImage> {
+        let held = std::mem::take(&mut self.spot_guides); // never in the 100% window either (#913)
+        let out = self.export_window_rgb8_held(win);
+        self.spot_guides = held;
+        out
+    }
+
+    fn export_window_rgb8_held(&mut self, win: [f32; 4]) -> Result<ExportImage> {
         let (fw, fh) = self.export_frame_size().ok_or_else(|| anyhow!("no image is loaded"))?;
         let (exact_w, exact_h) = self.export_frame_exact().ok_or_else(|| anyhow!("no image is loaded"))?;
         anyhow::ensure!(self.offscreen.is_some(), "an export needs an offscreen viewport");
@@ -3529,6 +3547,13 @@ impl Viewport {
     ///
     /// Checked like [`Viewport::export_rgb8`] (#858): a GPU error during it or a lost device is an Err.
     pub fn export_fit_rgb8(&mut self, long_edge: u32) -> Result<ExportImage> {
+        let held = std::mem::take(&mut self.spot_guides); // nor in a thumbnail or a fit render (#913)
+        let out = self.export_fit_rgb8_held(long_edge);
+        self.spot_guides = held;
+        out
+    }
+
+    fn export_fit_rgb8_held(&mut self, long_edge: u32) -> Result<ExportImage> {
         self.gpu_ok()?;
         let device = self.device.clone();
         let img = guarded(&device, || self.export_fit_rgb8_inner(long_edge)).map_err(|e| anyhow!("the GPU failed while drawing the fit picture: {e}"))??;
@@ -3585,6 +3610,29 @@ impl Viewport {
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
         let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
         Ok(ExportImage { w, h, rgb, times })
+    }
+
+    /// The Remove tool's guides (#913): draw these spots' outlines over the live picture (`selected` as the chosen one); an empty list takes them away. View state
+    /// like [`Viewport::show_mask`], and never in an export: the guides are written into the mask buffer only for a live draw and cleared again after it.
+    pub fn set_spot_guides(&mut self, guides: &[spot_guides::Guide], selected: Option<usize>) {
+        self.spot_guides = if guides.is_empty() { Vec::new() } else { spot_guides::pack(guides, selected) };
+    }
+
+    /// Whether any guide is to be drawn (a render is wanted when this changes).
+    pub fn has_spot_guides(&self) -> bool {
+        !self.spot_guides.is_empty()
+    }
+
+    fn write_spot_guides(&self, previewing: bool) {
+        if !self.spot_guides.is_empty() && !previewing {
+            self.queue.write_buffer(&self.masks_buf, (masks::SPOT_GUIDES_AT * 4) as u64, bytemuck::cast_slice(&self.spot_guides));
+        }
+    }
+
+    fn clear_spot_guides(&self) {
+        if !self.spot_guides.is_empty() {
+            self.queue.write_buffer(&self.masks_buf, (masks::SPOT_GUIDES_AT * 4) as u64, bytemuck::cast_slice(&[0.0f32; 4]));
+        }
     }
 
     /// Show mask `which` (counting from 1, 0 = none). A different mask starts with no fade until its own coverage is measured, so one
@@ -4931,6 +4979,7 @@ impl Viewport {
         for ([px, py, pw, ph], (sx, sy), u) in &draws {
             let (px, py, pw, ph, sx, sy) = (*px, *py, *pw, *ph, *sx, *sy);
             self.write_params(orient, sx, sy, previewing, img_aspect, u);
+            self.write_spot_guides(previewing);
             self.update_smooth();
 
             let mut encoder = self
@@ -4970,6 +5019,7 @@ impl Viewport {
             submit_ms += submit_start.elapsed().as_secs_f32() * 1000.0;
             cleared = true;
         }
+        self.clear_spot_guides(); // queue-ordered after the draws above: nothing else (an export, a thumbnail, the 100% window) ever sees them
         let present_start = Instant::now();
         if let Some(frame) = frame {
             frame.present();
@@ -10590,6 +10640,61 @@ mod tests {
         }
         assert!(SAID.load(std::sync::atomic::Ordering::SeqCst) >= 1, "the hook was called once the shader had compiled");
         assert!(pass.pipeline.get().is_some(), "...and the pipeline is there by then, so a read is no longer refused");
+    }
+
+    /// #913: the Remove tool's guides are drawn over the live picture (a circle's ring, the chosen spot yellow with a dot at its centre), change nothing
+    /// away from the spots, and go with an empty list.
+    #[test]
+    fn the_spot_guides_are_drawn_over_the_photo_and_go_when_the_list_is_empty() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        drawn(&mut vp);
+        let plain = vp.read_offscreen().expect("the photo alone");
+        let at = |buf: &[u8], x: usize, y: usize| {
+            let i = (y * 256 + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2]]
+        };
+        let ring = |buf: &[u8], cx: usize, cy: usize| (cx - 2..=cx + 2).any(|x| (cy - 2..=cy + 2).any(|y| at(buf, x, y).iter().all(|c| *c > 245)));
+        let yellow = |buf: &[u8], cx: usize, cy: usize| (cx - 2..=cx + 2).any(|x| (cy - 2..=cy + 2).any(|y| { let p = at(buf, x, y); p[0] > 240 && p[1] > 190 && p[2] < 110 }));
+        // a circle at the middle, radius 0.1 of the long edge: 25.6 px on a 256 px picture; a second one, not chosen, at the upper left; chosen: the first
+        let spots = [spot_guides::Guide::Circle { cx: 0.5, cy: 0.5, r: 0.1 }, spot_guides::Guide::Circle { cx: 0.2, cy: 0.2, r: 0.05 }];
+        vp.set_spot_guides(&spots, Some(0));
+        drawn(&mut vp);
+        let with = vp.read_offscreen().expect("the photo with guides");
+        assert!(yellow(&with, 128, 128), "the chosen spot has its dot at the centre");
+        assert!(yellow(&with, 128 + 26, 128) || yellow(&with, 128, 128 - 26), "and its ring is the chosen colour");
+        assert!(ring(&with, 51 + 13, 51), "the other spot has a white ring (radius 12.8 px at 51, 51)");
+        assert!(!ring(&with, 230, 230) && at(&with, 240, 20) == at(&plain, 240, 20), "and nothing is drawn away from the spots");
+        vp.set_spot_guides(&[], None);
+        drawn(&mut vp);
+        assert_eq!(vp.read_offscreen().unwrap(), plain, "an empty list draws nothing");
+    }
+
+    /// #913: the guides never reach an export, whatever was drawn before it: the same viewport exports the same bytes with the guides set and drawn
+    /// as without.
+    #[test]
+    fn the_spot_guides_never_reach_an_export() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        busy_params(&mut vp);
+        drawn(&mut vp);
+        let plain = vp.export_rgb8(256, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+        let fit_plain = vp.export_fit_rgb8(128).expect("fit");
+        drawn(&mut vp);
+        let again = vp.export_rgb8(256, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export again");
+        let diff = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+        assert_eq!(diff(&again.rgb, &plain.rgb), 0, "control: a second draw with no guides changes nothing");
+        vp.set_spot_guides(&[spot_guides::Guide::Circle { cx: 0.5, cy: 0.5, r: 0.2 }, spot_guides::Guide::Brush { points: vec![[0.1, 0.1], [0.9, 0.9]], size: 0.05 }], Some(1));
+        drawn(&mut vp);
+        let with = vp.export_rgb8(256, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export with guides set");
+        assert_eq!(with.rgb, plain.rgb, "an export with the guides on is byte-identical to one with them off");
+        assert_eq!(vp.export_fit_rgb8(128).expect("fit").rgb, fit_plain.rgb, "and so is the fit render (a thumbnail)");
     }
 
     /// #624: the zoom percentage is drawn over the photo, in the pane's bottom-right corner, and only there: the pixels outside its rectangle

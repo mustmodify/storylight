@@ -32,8 +32,10 @@ pub const MAX_POLYGON_POINTS: usize = 256;
 pub const POLY_POOL_POINTS: usize = 2048;
 /// Floats in the polygon pool, after the mask blocks.
 pub const POOL_FLOATS: usize = POLY_POOL_POINTS * 2;
-/// Floats in the whole mask buffer: the blocks, then the polygon points' pool.
-pub const BUFFER_FLOATS: usize = MAX_MASKS * BLOCK_FLOATS + POOL_FLOATS;
+/// Where the Remove tool's guides start in the mask buffer (floats), after the polygon pool (#913, `spot_guides`).
+pub const SPOT_GUIDES_AT: usize = MAX_MASKS * BLOCK_FLOATS + POOL_FLOATS;
+/// Floats in the whole mask buffer: the blocks, the polygon points' pool, then the spot guides' region (all zero here: [`pack`] never draws a guide).
+pub const BUFFER_FLOATS: usize = SPOT_GUIDES_AT + crate::spot_guides::FLOATS;
 
 /// How a component joins what the mask has so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

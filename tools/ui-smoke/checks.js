@@ -14196,6 +14196,11 @@
         await wait(450);
         const savedZ = devSaves().filter((c) => c.args.path === Z).pop();
         ok("moving a slider saves the photo's spots with it", !!savedZ && JSON.stringify(savedZ.args.edit.removals) === JSON.stringify(spots), JSON.stringify(savedZ && savedZ.args.edit.removals));
+        // The page's save carries every field the Rust DevelopEdit has (build.js scrapes them from main.rs): a field the page leaves out is stored as its default
+        // by every save, which is how the spots were wiped. A new field fails here until the page carries it.
+        const sentKeys = savedZ ? Object.keys(savedZ.args.edit) : [];
+        const missingKeys = window.__SL_DEVELOP_EDIT_KEYS.filter((k) => !sentKeys.includes(k));
+        ok("the page's develop.edit.set carries every field of the Rust DevelopEdit [" + missingKeys.join(",") + "]", window.__SL_DEVELOP_EDIT_KEYS.length > 50 && window.__SL_DEVELOP_EDIT_KEYS.includes("removals") && missingKeys.length === 0, "missing: " + missingKeys.join(", "));
         const renderedZ = calls("set_params").slice(nSet).pop();
         ok("...and the render carries them (the fills job is not told there are none)", !!renderedZ && renderedZ.args.edit.removals.length === 3, JSON.stringify(renderedZ && renderedZ.args.edit.removals));
         // Reset of the sliders (the Shape group's, the only one that clears non-slider keys) leaves the spots, as it leaves the masks.
