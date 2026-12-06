@@ -423,7 +423,7 @@ pub fn models_dir() -> Result<PathBuf, String> {
 /// The folder the app downloads models into: next to the catalog, where the user's own data lives and the
 /// program's install folder (which may not be writable) does not matter (`%APPDATA%\Storylight\models`).
 pub fn user_models_dir() -> PathBuf {
-    PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("Storylight").join("models")
+    storylight_ingest::localdata::roaming_dir().join("Storylight").join("models")
 }
 
 /// Every folder the model lookups search, in order (#371): `STORYLIGHT_MODELS` alone if it is set; else the `models`

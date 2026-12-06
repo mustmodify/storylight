@@ -2111,7 +2111,7 @@ struct UiScreen(uistate::Shared);
 /// Where Claude Code keeps its user-level config. Not under %APPDATA%, so it
 /// is not subject to the MSIX redirection described in docs/app.md.
 fn claude_config_path() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude.json"))
+    storylight_ingest::localdata::profile_dir().map(|h| h.join(".claude.json"))
 }
 
 /// The Claude Code skills Storylight installs alongside the MCP registration
@@ -2132,7 +2132,7 @@ const CLAUDE_SKILLS: &[(&str, &str)] = &[
 /// `~/.claude/skills` — Claude Code's user-level skills folder. Like
 /// ~/.claude.json, outside %APPDATA%, so not MSIX-redirected.
 fn claude_skills_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude").join("skills"))
+    storylight_ingest::localdata::profile_dir().map(|h| h.join(".claude").join("skills"))
 }
 
 /// Every Storylight skill is installed and byte-identical to this build's copy.

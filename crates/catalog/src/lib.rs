@@ -97,9 +97,15 @@ pub fn color_word_slot(word: &str) -> Option<u8> {
 /// The most characters a colour label's name may have (#665).
 pub const LABEL_NAME_MAX: usize = 40;
 
+/// The catalog's folder: `%APPDATA%\Storylight`. Under a test it is a temp folder of the test's own (#1053 part 2), so a test that reaches the default catalog opens
+/// a scratch one, never the person's.
 pub fn appdata_dir() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight")
+    storylight_ingest::localdata::roaming_dir().join("Storylight")
+}
+
+/// The person's own catalog folder even under a test: for `Catalog::open_default_real` alone.
+fn real_appdata_dir() -> PathBuf {
+    storylight_ingest::localdata::roaming_dir_for_real_catalog().join("Storylight")
 }
 
 /// How deep a library walk goes below its start folder.
@@ -1669,6 +1675,14 @@ impl Catalog {
         let dir = appdata_dir();
         std::fs::create_dir_all(&dir).ok();
         Self::open_at(&catalog_path(), Some(&dir.join("label-defaults.json")))
+    }
+
+    /// The person's real catalog, even from a test or an example: the two catalog examples that act on it on purpose (`add_collection`, `decode_errors`) call this.
+    /// A source scan (`localdata` tests in storylight-ingest) pins the name to them.
+    pub fn open_default_real() -> Result<(Self, Option<String>)> {
+        let dir = real_appdata_dir();
+        std::fs::create_dir_all(&dir).ok();
+        Self::open_at(&dir.join("catalog.slcat"), Some(&dir.join("label-defaults.json")))
     }
 
     /// Open a COPY of a catalog for a tool or a probe: refuses the live catalog (`catalog_path()`), because opening migrates
@@ -5512,6 +5526,18 @@ pub(crate) mod seed_hook {
 #[cfg(test)]
 mod open_copy_tests {
     use super::*;
+
+    /// #1053 part 2 (incident 4152, the 11-21 case): under a test the default catalog is a scratch one in the test's own temp folder, never the person's
+    /// `%APPDATA%\Storylight\catalog.slcat`; the real one is reached only by `open_default_real`.
+    #[test]
+    fn under_test_the_default_catalog_is_a_scratch_one() {
+        let temp = std::env::temp_dir();
+        assert!(appdata_dir().starts_with(&temp), "{}", appdata_dir().display());
+        assert!(catalog_path().starts_with(&temp), "{}", catalog_path().display());
+        let (cat, _) = Catalog::open_default().unwrap();
+        drop(cat);
+        assert!(catalog_path().is_file(), "the scratch catalog was made where the test can see it");
+    }
 
     /// A tool opens a copy of a catalog, never the live one (#756). The "live" path here is a stand-in file in a
     /// temp folder, so the test cannot touch the real catalog whatever it does.

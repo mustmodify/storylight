@@ -2581,8 +2581,8 @@ fn default_render_dir(collection_name: &str) -> std::path::PathBuf {
         .take(60)
         .collect();
     let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
-    let base = std::env::var_os("USERPROFILE")
-        .map(|p| std::path::PathBuf::from(p).join("Pictures").join("Storylight renders"))
+    let base = storylight_ingest::localdata::profile_dir()
+        .map(|p| p.join("Pictures").join("Storylight renders"))
         .unwrap_or_else(|| std::env::temp_dir().join("storylight-mcp-exports"));
     base.join(if name.is_empty() { "render" } else { &name })
 }
@@ -6443,7 +6443,12 @@ mod tests {
             other => panic!("tags: {other:?}"),
         };
         // "sky" is the region model's (#789): the test picture is mostly one smooth tone, which it calls sky (it measures when the model is there).
-        assert_eq!(shown, ["underexposed", "person", "people", "flat", "sky"], "problems, people, look; no EXIF stored, so no camera chips");
+        // Under a test the user's own models folder is not searched (#1053 part 2), so the region model is found only where the repo's own `models` folder is (a worktree has none).
+        let mut want = vec!["underexposed", "person", "people", "flat"];
+        if storylight_library::subjects::models_dir_for("efficientvit_seg_b1_ade20k_512x768.onnx").is_ok() {
+            want.push("sky");
+        }
+        assert_eq!(shown, want, "problems, people, look; no EXIF stored, so no camera chips");
 
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
         let edits = cat.tag_edits_under(&coll.to_string_lossy()).unwrap();
