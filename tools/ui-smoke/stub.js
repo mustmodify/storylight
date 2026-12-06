@@ -165,7 +165,6 @@ const CANNED = {
   library_words_available: false, // #790 step 2: whether the image-text model's text side is installed; a check sets __SL_CANNED.library_words_available
   library_words_search: [], // the photos that look like the typed words (the fake encoder: what a check says it found)
   describe_words_get: { available: false, words: [], defaults: [] }, // the editable tag-word list
-  describe_words_set: [], // what a save answers: the list as kept
   folder_states: [], // #884, #896: [{path, online, writable}] for each listed folder of the settings; a check sets __SL_CANNED.folder_states
   ingest_duplicates: [], // the card files already in the library (#795)
   collection_privacy_get: { archived: false, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: null, sensitive_from: null, lock_owner: null, unlocked_secs: null }, // #707
@@ -196,7 +195,6 @@ const CANNED = {
   ingest_skipped: [],
   ingest_importing: [],
   library_verify_failures: {},
-  library_verify_dismiss: null,
   tasks_list: [],
   keymap_get: null,
   // The command registry's reply (commands::list): bindings only, same keys as
@@ -264,7 +262,6 @@ CANNED.dev_queues = {
 CANNED.catalog_damage_get = null;
 // The page's batched events for the event log (#818): the backend writes them; the stub just takes them (checks read window.__SL_CALLS).
 CANNED.log_events = null;
-CANNED.catalog_damage_dismiss = null;
 // The Efficiency tab's Traces list (the flight recorder, #763).
 CANNED.flight_traces_list = {
   on: true,

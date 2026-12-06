@@ -54,7 +54,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("build_info", Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("log_events", Effects { reads: &[], writes: &[Store::Logs], kept: Kept::Recomputable, undo: Undo::Not }),
     ("catalog_damage_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("catalog_damage_dismiss", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
     ("lightroom_running", Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("ui_screen_report", Effects::WINDOW_ONLY),
     ("claude_code_status", Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
@@ -62,7 +61,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("command_list", Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("keymap_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("dev_settings_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("dev_settings_save", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
     ("dev_overview", Effects { reads: &[Store::Logs], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("ui_location_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("tasks_list", Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
@@ -102,7 +100,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("folder_states", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_words_available", Effects { reads: &[Store::Models], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("describe_words_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("describe_words_set", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
     ("library_words_search", Effects { reads: &[Store::Catalog, Store::Models], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_grid", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("collection_privacy_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
@@ -142,7 +139,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("photo_analysis", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_undecodable", Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_verify_failures", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("library_verify_dismiss", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
     ("library_recycle_file", Effects { reads: &[Store::PhotoFiles], writes: &[Store::PhotoFiles, Store::Catalog], kept: Kept::Decision, undo: Undo::Not }), // the Recycle Bin restores the file; the catalog forgets the photo (#1047)
     ("photo_export_run", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }), // the Export screen calls as Actor::User, which records no history step; the agent's row does (#1047, FPA 4061)
     ("export_room", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),

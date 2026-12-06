@@ -9493,12 +9493,15 @@
       }
       document.getElementById("dev-mode").checked = true;
       document.getElementById("dev-max-builds").value = "7";
-      const saved = calls("dev_settings_save").length;
+      // the save is the row dev.settings.set (#1048): a request, answered with the view as kept
+      const devSaves = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "dev.settings.set");
+      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "dev.settings.set": { settings: { dev_mode: false, max_builds: 3 }, server: null } };
+      const saved = devSaves().length;
       document.getElementById("dev-max-builds").dispatchEvent(new Event("change", { bubbles: true }));
-      for (let i = 0; i < 50 && calls("dev_settings_save").length === saved; i++) await wait(10);
-      const sent = calls("dev_settings_save").slice(-1)[0];
-      ok("changing a developer setting saves it, with developer mode on", sent && sent.args.settings.dev_mode === true, JSON.stringify(sent));
-      ok("...capping builds at once at 3", sent && sent.args.settings.max_builds === 3, JSON.stringify(sent));
+      for (let i = 0; i < 50 && devSaves().length === saved; i++) await wait(10);
+      const sent = devSaves().slice(-1)[0];
+      ok("changing a developer setting saves it, with developer mode on", sent && sent.args.payload.settings.dev_mode === true, JSON.stringify(sent));
+      ok("...capping builds at once at 3", sent && sent.args.payload.settings.max_builds === 3, JSON.stringify(sent));
       if (viewBefore && viewBefore !== "settings") showView(viewBefore);
     } catch (e) {
       results.push({ name: "developer mode settings (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -14838,7 +14841,7 @@
       const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
       const btn = (label) => [...(row() ? row().querySelectorAll(".wc-acts button") : [])].find((b) => b.textContent === label);
       const reveals = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_reveal");
-      const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "catalog_damage_dismiss");
+      const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "catalog.damage.close");
       ok("(#87) a sound catalog shows no catalog notice", !entry());
       const path = "C:/Users/jw/AppData/Local/Storylight/catalog.slcat.corrupt-20261110-080000";
       CANNED.catalog_damage_get = { text: `Storylight's catalog was damaged, so it was set aside and rebuilt from your photos and their sidecars. Flags, ratings and edits saved in sidecars are back. Stacks you made by hand, names and anything only in the catalog may be missing. The damaged copy is kept: ${path}.`, path, at: "20261110-080000" };
@@ -15582,7 +15585,7 @@
       window.__SL_CALLS.length = 0;
       menu.querySelector('[data-act="dismiss"]').click();
       await wait(20);
-      ok("Dismiss asks the backend and forgets the mark", window.__SL_CALLS.some((c) => c.cmd === "library_verify_dismiss") && verifyFailedOf(path) === "", JSON.stringify(window.__SL_CALLS));
+      ok("Dismiss asks the backend and forgets the mark", window.__SL_CALLS.some((c) => c.cmd === "bus_request" && c.args.topic === "library.verify.remove") && verifyFailedOf(path) === "", JSON.stringify(window.__SL_CALLS));
       // The Info card names it too.
       verifyFailed[pathKey(path)] = "differs";
       renderInfoCard({ collection: { name: "Shoot", path: "E:/Photos/Shoot" }, title: "t", frames: [{ path, filename: "IMG_0001.CR3" }], index: 0 });
@@ -20607,36 +20610,36 @@
       ok("...shown where it is, filled one word a line: word | cut | other phrasings", section().hidden === false && $("describe-words").value === "waterfall | 2 |\nbutterfly | 3.5 | monarch", JSON.stringify($("describe-words").value));
       ok("the editor's text reads back as the list (a word with no cut keeps none)", JSON.stringify(describeWordsParse(describeWordsText(starting)).words) === JSON.stringify(starting), JSON.stringify(describeWordsParse(describeWordsText(starting))));
       ok("...a bad cut and a line with too many parts are named by line", /line 2.*number/.test(describeWordsParse("a | 1 |\nb | x |").error) && /line 1/.test(describeWordsParse("a | 1 | b | c").error));
-      const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "describe_words_set");
+      const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "describe.words.set");
       const s0 = setCalls().length;
       $("describe-words").value = "waterfall | 2 |\nfog | 4 | thick fog; mist\n\n";
-      window.__SL_CANNED.describe_words_set = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }];
+      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "describe.words.set": [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }] };
       const dwPane = $("describe-words-note").closest(".settings-pane");
       if (dwPane) showSettingsSection(dwPane.dataset.section); // (the box is on its own Settings page)
       const dwBefore = inView($("describe-words-note"), () => around($("describe-words-note")));
       $("describe-words-save").click();
       await wait(60);
       ok("#973: the describe-words buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && around($("describe-words-note")) === dwBefore), dwBefore + " vs " + inView($("describe-words-note"), () => around($("describe-words-note"))));
-      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
+      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
       $("describe-words").value = "oops | many";
       $("describe-words-save").click();
       await wait(40);
       const err = document.querySelector('.field-error[data-error="describe_words"]');
       ok("a line that cannot be read is said under the editor and nothing is sent", !err.hidden && /line 1/.test(err.textContent) && setCalls().length === s0 + 1, err.textContent);
-      window.__SL_INVOKE_FAIL = { describe_words_set: "fog: the cut must be a number from 0 to 20" };
+      window.__SL_BUS_FAIL = { "describe.words.set": "fog: the cut must be a number from 0 to 20" };
       $("describe-words").value = "fog | 5 |";
       $("describe-words-save").click();
       await wait(40);
-      window.__SL_INVOKE_FAIL = null;
+      window.__SL_BUS_FAIL = null;
       ok("...and a list the backend refuses says why, under the editor", !err.hidden && /cut must be a number/.test(err.textContent), err.textContent);
       $("describe-words-reset").click();
       ok("'Back to the starting list' puts the starting list in the box, to save", $("describe-words").value === describeWordsText(starting), $("describe-words").value);
     } catch (e) {
-      window.__SL_INVOKE_FAIL = null;
+      window.__SL_BUS_FAIL = null;
       results.push({ name: "photos that look like the words (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
-      window.__SL_CANNED.describe_words_set = [];
+      if (window.__SL_BUS_REPLY) delete window.__SL_BUS_REPLY["describe.words.set"];
       fillSettingsForm();
     }
 
