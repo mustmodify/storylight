@@ -1963,7 +1963,7 @@ async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<s
     tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
 }
 
-// Flatten (#934) is the row `develop.mask.set` (commands/mask.rs, #1048 3c): off the command lane for the draw, one lane step for the raster's write.
+// Flatten (#934) is the row `develop.mask.flatten.run` (commands/mask.rs, #1048 3c): off the command lane for the draw, one lane step for the raster's write.
 
 fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
     use base64::Engine;

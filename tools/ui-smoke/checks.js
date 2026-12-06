@@ -2396,21 +2396,21 @@
       ok("a mask that is read by another cannot read it back: no menu, a word, nothing changed", hint() === MASK_WORDS.noOther && developState.masks[0].components[0].kind === "luminance", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
 
-      // Flatten (#1048 3c): the menu's Flatten is the bus request develop.mask.set (the draw runs off the command lane), answered with the edit's masks
+      // Flatten (#1048 3c): the menu's Flatten is the bus request develop.mask.flatten.run (the draw runs off the command lane), answered with the edit's masks
       {
         const silentBefore = window.__SL_BUS_SILENT;
-        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.mask.set": true }; // no answer: the check reads the request, and the masks stay as they are
+        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.mask.flatten.run": true }; // no answer: the check reads the request, and the masks stay as they are
         const savedPath = currentDevelopPath;
         currentDevelopPath = "E:/shoot/a.cr3";
         const before = window.__SL_CALLS.length;
         maskMenuAct("flatten", 0, false, host);
         const made = window.__SL_CALLS.slice(before);
-        const flatCall = made.find((c) => c.cmd === "bus_request" && c.args.topic === "develop.mask.set");
-        ok("Flatten sends the request develop.mask.set with the photo, the masks and the mask's id", flatCall && flatCall.args.payload.path === "E:/shoot/a.cr3" && flatCall.args.payload.id === "a" && Array.isArray(flatCall.args.payload.masks) && flatCall.args.payload.masks.length === 2, JSON.stringify(flatCall && flatCall.args));
+        const flatCall = made.find((c) => c.cmd === "bus_request" && c.args.topic === "develop.mask.flatten.run");
+        ok("Flatten sends the request develop.mask.flatten.run with the photo, the masks and the mask's id", flatCall && flatCall.args.payload.path === "E:/shoot/a.cr3" && flatCall.args.payload.id === "a" && Array.isArray(flatCall.args.payload.masks) && flatCall.args.payload.masks.length === 2, JSON.stringify(flatCall && flatCall.args));
         ok("...the old command mask_flatten is not called", !made.some((c) => c.cmd === "mask_flatten"));
         currentDevelopPath = savedPath;
         window.__SL_BUS_SILENT = silentBefore;
-        if (flatCall) window.__SL_EMIT("bus://message", { topic: "develop.mask.set/failed", reply_to: flatCall.args.id, payload: "Not flattened: stand-in", origin: "backend" }); // settle it so nothing waits on it
+        if (flatCall) window.__SL_EMIT("bus://message", { topic: "develop.mask.flatten.run/failed", reply_to: flatCall.args.id, payload: "Not flattened: stand-in", origin: "backend" }); // settle it so nothing waits on it
       }
 
       // a rename changes the names shown and nothing stored

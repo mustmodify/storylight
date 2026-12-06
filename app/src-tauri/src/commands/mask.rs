@@ -137,16 +137,16 @@ pub(crate) fn flatten_plan(cat: &storylight_catalog::Catalog, path: &str, masks:
     Ok((out, FlatRaster { row, raster }))
 }
 
-/// `develop.mask.set` (#1048 3c): the page's Flatten, the person's "bake this mask into one raster". `{path, masks, id, aspect}`; answers the edit's masks with that one replaced (the
+/// `develop.mask.flatten.run` (#1048 3c): the page's Flatten, the person's "bake this mask into one raster". `{path, masks, id, aspect}`; answers the edit's masks with that one replaced (the
 /// Develop screen puts them in as ONE undo step, as before). No history step of its own, no tool of its own (`develop_set`'s `flatten` is the agent's way). It runs OFF the command lane: the
 /// draw is a CPU pass over the stored rasters (seconds on a large mask). The one catalog write, the raster's row, is a step on the lane ([`WRITE`]).
-pub const SET: &str = "develop.mask.set";
+pub const FLATTEN: &str = "develop.mask.flatten.run";
 /// The lane step that stores the raster a flatten drew; not a command.
 pub const WRITE: &str = "develop.mask.write";
 
 static HANDOFF: std::sync::Mutex<Vec<(String, FlatRaster)>> = std::sync::Mutex::new(Vec::new());
 
-pub fn set(c: &Ctx) -> Result<Value, String> {
+pub fn flatten_row(c: &Ctx) -> Result<Value, String> {
     let p = &c.msg.payload;
     let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("path is required (the photo)")?;
     let id = p.get("id").and_then(Value::as_str).ok_or("id is required (the mask to flatten)")?;
@@ -437,10 +437,10 @@ mod tests {
     /// #1048 3c: Flatten is a row, off the command lane for the draw, with no history step and no tool of its own; its one write is a lane step.
     #[test]
     fn flatten_is_a_row_that_draws_off_the_lane_and_writes_in_one_lane_step() {
-        let spec = crate::commands::list::find(SET).expect("develop.mask.set is a row");
+        let spec = crate::commands::list::find(FLATTEN).expect("develop.mask.flatten.run is a row");
         assert_eq!(spec.effects.undo, crate::commands::Undo::Not);
         assert!(spec.mcp.is_none(), "develop_set's flatten is the agent's way");
-        assert!(crate::commands::list::OFF_LANE.contains(&SET), "the draw is off the lane");
+        assert!(crate::commands::list::OFF_LANE.contains(&FLATTEN), "the draw is off the lane");
         assert!(!crate::commands::list::OFF_LANE.contains(&WRITE) && crate::commands::list::find(WRITE).is_none(), "the write is a lane step, not a command");
     }
 
@@ -450,7 +450,7 @@ mod tests {
         let (bus, cat, _rx) = flat_world("row");
         let wait = std::time::Duration::from_secs(60);
         let reply = bus
-            .call(storylight_bus::Message::backend(SET, json!({"path": "c:/shoot/a.cr3", "masks": [disc()], "id": "m1", "aspect": 1.5})), wait)
+            .call(storylight_bus::Message::backend(FLATTEN, json!({"path": "c:/shoot/a.cr3", "masks": [disc()], "id": "m1", "aspect": 1.5})), wait)
             .unwrap();
         let comp = &reply[0]["components"][0];
         assert_eq!(comp["kind"], "raster", "{reply}");
@@ -460,10 +460,10 @@ mod tests {
         let (inside, corner) = (row.alpha[(341 * 1024 + 512) as usize], row.alpha[8]);
         assert!(inside > 200 && corner == 0, "selected in the disc, not in the corner: {inside} vs {corner}");
         assert!(HANDOFF.lock().unwrap().is_empty(), "nothing is left waiting");
-        let e = bus.call(storylight_bus::Message::backend(SET, json!({"path": "c:/shoot/a.cr3", "masks": [disc()], "id": "nope", "aspect": 1.5})), wait).err().expect("no such mask");
+        let e = bus.call(storylight_bus::Message::backend(FLATTEN, json!({"path": "c:/shoot/a.cr3", "masks": [disc()], "id": "nope", "aspect": 1.5})), wait).err().expect("no such mask");
         assert!(e.contains("no mask with the id"), "{e}");
         let colour = json!({"id": "c1", "name": "Skin", "components": [{"op": "add", "kind": "hue", "hue": 10.0, "width": 20.0, "min_sat": 10.0}]});
-        let e = bus.call(storylight_bus::Message::backend(SET, json!({"path": "c:/shoot/a.cr3", "masks": [colour], "id": "c1", "aspect": 1.5})), wait).err().expect("a colour range");
+        let e = bus.call(storylight_bus::Message::backend(FLATTEN, json!({"path": "c:/shoot/a.cr3", "masks": [colour], "id": "c1", "aspect": 1.5})), wait).err().expect("a colour range");
         assert!(e.contains("reads the photo's colours"), "{e}");
     }
 

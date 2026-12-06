@@ -810,12 +810,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::Window], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
-        id: "develop.mask.set",
+        id: "develop.mask.flatten.run",
         label: "Flatten a mask",
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"masks":{"type":"array","description":"The photo's masks as the Develop screen has them."},"id":{"type":"string","description":"The mask to bake into one raster."},"aspect":{"type":"number","description":"The picture's width over its height (oriented, uncropped)."}},"required":["path","masks","id"]}"#,
         enabled: always,
-        run: |c| mask::set(c).map(Run::Done),
+        run: |c| mask::flatten_row(c).map(Run::Done),
         mcp: None,
         effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
     },
@@ -1118,7 +1118,7 @@ pub fn init(cat: Arc<Catalog>) {
 
 /// The commands that run OFF the lane, each on its own thread (its requests in the order sent): they read the disk or take seconds, and a read never runs on the
 /// lane (#1048). Each sends the lane the quick steps that write the catalog.
-pub const OFF_LANE: &[&str] = &["stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.set"];
+pub const OFF_LANE: &[&str] = &["stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run"];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
 /// thread): they change the user's data and undo steps through the same history,

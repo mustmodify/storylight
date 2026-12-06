@@ -3725,7 +3725,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
                     let path = file.to_string_lossy().into_owned();
                     let masks = crate::commands::mask::masks_of(&ctx.catalog, &path)?;
-                    let flat = crate::commands::mask::flatten(&ctx.catalog, &path, &masks, mask_id, None)?;
+                    // the same row the Develop screen's Flatten sends (#1048 3c): the draw off the command lane, the raster's write one lane step
+                    let flat = match bus_request(crate::commands::mask::FLATTEN, json!({ "path": path, "masks": masks, "id": mask_id }))? {
+                        Value::Array(a) => a,
+                        other => return Err(format!("Not flattened: unexpected answer {other}")),
+                    };
                     let mut m = serde_json::Map::new();
                     m.insert("masks".into(), Value::Array(flat));
                     Some(m)
@@ -6969,6 +6973,8 @@ mod tests {
             assert!(t.contains("size is not known"), "the only way a flatten of places fails here: {t}");
         } else {
             assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 1, "flattened through develop_set: {t}");
+            // #1048 3c: the agent's flatten is the same row the page sends, so it stores the same raster the page's Flatten would (the id is the content's)
+            assert_eq!(masks_of("c.jpg")[0]["components"][0]["raster"], flat[0]["components"][0]["raster"], "the same raster as the row gives the page");
         }
         let colour = json!({"id": "c1", "name": "Skin", "components": [{"op": "add", "kind": "hue", "hue": 10.0, "width": 20.0, "min_sat": 10.0}]});
         let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [colour]}}));
