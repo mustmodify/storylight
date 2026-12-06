@@ -190,7 +190,7 @@ function analysisTagSet(change) {
 // loose: a cache of backend answers, rebuilt when asked: not view or data
 let analysisTagWords = null;
 function analysisTagVocabulary() {
-  if (!analysisTagWords) analysisTagWords = invoke("tag_vocabulary").catch(() => []);
+  if (!analysisTagWords) analysisTagWords = Bus.request("tag.vocabulary.list", {}).then((r) => r.words).catch(() => []);
   return analysisTagWords;
 }
 

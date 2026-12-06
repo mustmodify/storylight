@@ -150,3 +150,17 @@ fn a_catalog_from_before_the_flags_opens_with_none() {
     let (cat, _) = Catalog::open_at(&path, None).unwrap();
     assert_eq!(cat.collection_privacy(PARENT).unwrap(), Default::default());
 }
+
+/// FPA 4182 (3): a collection that already owns a lock is not given another hash (no new password without the old one being taken off first).
+#[test]
+fn a_lock_is_not_overwritten_by_another_hash() {
+    let cat = seeded("overwrite");
+    let first = password::hash_with("first", 1_000).unwrap();
+    let second = password::hash_with("second", 1_000).unwrap();
+    cat.set_collection_lock(PARENT, Some(&first)).unwrap();
+    let e = cat.set_collection_lock(PARENT, Some(&second)).unwrap_err().to_string();
+    assert!(e.contains("already locked"), "{e}");
+    assert_eq!(cat.collection_lock(PARENT).unwrap().unwrap().1, first, "the stored hash is the first");
+    cat.set_collection_lock(PARENT, None).unwrap();
+    cat.set_collection_lock(PARENT, Some(&second)).unwrap();
+}

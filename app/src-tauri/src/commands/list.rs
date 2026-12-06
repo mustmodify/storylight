@@ -747,6 +747,121 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
+        id: crate::ui_writes::DEVELOP_EDIT_SET,
+        label: "Save the Develop edit",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"edit":{"type":"object","description":"The photo's whole Develop edit, as the sliders hold it."}},"required":["path","edit"]}"#,
+        enabled: always,
+        // the page's debounced save of the sliders: the whole edit, no history step (the gesture's own step is develop.set's), answered by the fact develop.saved
+        run: |c| crate::ui_writes::develop_edit_set(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: crate::ui_writes::KEYMAP_SET,
+        label: "Save the key bindings",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"json":{"type":"string","description":"The key bindings, as the page keeps them (JSON text)."}},"required":["json"]}"#,
+        enabled: always,
+        run: |c| crate::ui_writes::keymap_set(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: crate::ui_writes::INGEST_SETTINGS_SET,
+        label: "Save the settings",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"settings":{"type":"object","description":"The settings. A value that is out of range is refused by field name and the settings in force stay."}},"required":["settings"]}"#,
+        enabled: always,
+        // runs OFF the command lane like stack.reset: it checks the folders (disk reads, an offline drive can take the OS timeout), then sends the lane the write
+        // (ingest.settings.write); a new library root is walked in the background (a task)
+        run: |c| crate::ui_writes::ingest_settings_set(c.cat, c.bus, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: crate::ui_writes::INGEST_NAME_SET,
+        label: "Name an event",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"key":{"type":"string","description":"The event's key."},"name":{"type":"string","description":"Its name; empty clears it."}},"required":["key","name"]}"#,
+        enabled: always,
+        run: |c| crate::ui_writes::ingest_name_set(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "collection.lock.set",
+        label: "Lock a collection",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"token":{"type":"string","description":"The one-use token the lock step answered."}},"required":["path","token"]}"#,
+        enabled: always,
+        run: |c| crate::privacy::lock_set_run(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::Window], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "collection.lock.remove",
+        label: "Take the lock off a collection",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"token":{"type":"string","description":"The one-use token the unlock step answered."}},"required":["path","token"]}"#,
+        enabled: always,
+        run: |c| crate::privacy::lock_remove_run(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::Window], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "develop.mask.flatten.run",
+        label: "Flatten a mask",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"masks":{"type":"array","description":"The photo's masks as the Develop screen has them."},"id":{"type":"string","description":"The mask to bake into one raster."},"aspect":{"type":"number","description":"The picture's width over its height (oriented, uncropped)."}},"required":["path","masks","id"]}"#,
+        enabled: always,
+        run: |c| mask::flatten_row(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "catalog.damage.close",
+        label: "Dismiss the damaged catalog notice",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: |c| super::saves::damage_dismiss(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "library.verify.remove",
+        label: "Dismiss a failed-copy badge",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."}},"required":["path"]}"#,
+        enabled: always,
+        run: |c| super::saves::verify_dismiss(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "dev.settings.set",
+        label: "Save the dev settings",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"settings":{"type":"object","description":"Dev mode's settings."}},"required":["settings"]}"#,
+        enabled: always,
+        // OFF the command lane: it looks the repository up (git) and writes the dev store's file; the catalog write goes to the lane as one step
+        run: |c| super::saves::dev_settings_save(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::Logs], writes: &[Store::Catalog, Store::Logs], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "describe.words.set",
+        label: "Save the tag words",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"words":{"type":"array","description":"The tag-word list, each {word, cut, phrases}."}},"required":["words"]}"#,
+        enabled: always,
+        // OFF the command lane: it checks the model's files and writes the list's file; the tags are written again in a background task
+        run: |c| super::saves::describe_words_set(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Models], writes: &[Store::Logs, Store::Tasks, Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "history.undo",
         label: "Undo",
         bindings: &[],
@@ -954,6 +1069,26 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
+        id: "photo.export.clashes.get",
+        label: "Export names already taken",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"dir":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}},"required":["dir","paths"]}"#,
+        enabled: always,
+        run: queries::export_clashes_get,
+        mcp: None,
+        effects: Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "develop.wb.eyedropper.get",
+        label: "White balance of a spot",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}},"required":["path","x","y"]}"#,
+        enabled: always,
+        run: queries::wb_eyedropper_get,
+        mcp: None,
+        effects: Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "camera.profiles.list",
         label: "Colour profiles of a camera",
         bindings: &[],
@@ -1001,6 +1136,15 @@ pub fn init(cat: Arc<Catalog>) {
     let _ = RECEIVERS.set(init_on(bus(), cat));
 }
 
+/// The commands that run OFF the lane, each on its own thread (its requests in the order sent): they read the disk or take seconds, and a read never runs on the
+/// lane (#1048): the gold dot's `photo.pending.list` reads the photo's stored record. Each sends the lane the quick steps that write the catalog.
+pub const OFF_LANE: &[&str] = &[
+    "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list",
+    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
+    "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
+    "photo.export.clashes.get", "develop.wb.eyedropper.get",
+];
+
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
 /// thread): they change the user's data and undo steps through the same history,
 /// so they must be served in the order they were sent. With a receiver each, an
@@ -1012,10 +1156,12 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // `stack.reset` is the one command off the lane: its re-cluster takes
     // seconds. It sends the lane its two quick steps (stack::RESET_BEGIN and
     // RESET_FINISH, which are not commands) and runs the scan on its own thread.
-    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset").collect();
-    // `develop.edit.set` (the page's debounced save, no history step) is served here too and not on the ui-writes lane: it and `develop.set` store the
-    // same whole edit, so they must be served in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::DEVELOP_EDIT_SET]);
+    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| !OFF_LANE.contains(id)).collect();
+    // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
+    // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
+    // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, mask::WRITE]);
+    super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
     sync::init(cat.clone());
@@ -1028,15 +1174,20 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),
         stack::RESET_FINISH => stack::reset_finish(&lane_cat, m),
         hdr::FINISH => hdr::finish(&lane_cat, m),
-        crate::ui_writes::DEVELOP_EDIT_SET => crate::ui_writes::develop_edit_set(&lane_cat, m),
+        crate::ui_writes::INGEST_SETTINGS_WRITE => crate::ui_writes::ingest_settings_write(&lane_cat, m),
+        super::saves::DEV_SETTINGS_WRITE => super::saves::dev_settings_write(&lane_cat, m),
+        mask::WRITE => mask::write(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),
         },
     });
-    let reset = find("stack.reset").expect("stack.reset is a command");
     receivers.push(crate::stacking::init(bus, cat.clone()));
-    receivers.push(bus.receive(reset.id, move |m| execute(reset, &cat, bus, m)));
+    for id in OFF_LANE {
+        let spec = find(id).unwrap_or_else(|| panic!("{id} is a command"));
+        let off_cat = cat.clone();
+        receivers.push(bus.receive(spec.id, move |m| execute(spec, &off_cat, bus, m)));
+    }
     receivers
 }
 

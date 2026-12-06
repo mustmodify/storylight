@@ -563,27 +563,6 @@ struct OpenResult {
     lens_on: bool,
 }
 
-/// The Info tab's Technical card: how the shot was taken (aperture, shutter,
-/// ISO, lens, metering…), as (label, value) rows — only the ones the file has.
-/// Read live from the raw's header on a blocking-pool thread (milliseconds, no
-/// pixel decode); empty for a non-raw or an unreadable file.
-#[tauri::command]
-async fn photo_shot_info(path: String) -> Result<Vec<(String, String)>, String> {
-    tauri::async_runtime::spawn_blocking(move || commands::queries::shot_rows(&path))
-    .await
-    .map_err(|e| e.to_string())
-}
-
-/// Every colour profile for a camera, for the picker. Waits for the DCP index
-/// if the startup scan has not finished — on a blocking-pool thread, so the
-/// wait holds up nothing but the dropdown's contents.
-#[tauri::command]
-async fn list_profiles(model: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || commands::queries::profiles_of(&model))
-    .await
-    .map_err(|e| e.to_string())
-}
-
 #[derive(Serialize)]
 struct RenderResult {
     latency_ms: f32,
@@ -700,16 +679,6 @@ fn winnow_release() {
     previews::release();
 }
 
-/// The white balance eyedropper (#648): the Temp and Tint (Develop's units) that make the spot at
-/// (`x`, `y`), fractions of the developed frame, neutral. Reads only; the page sets the two sliders
-/// as one gesture, so the click is one undo step like moving them. An error is the reason the spot
-/// cannot be judged.
-#[tauri::command(async)]
-fn wb_sample(cat: tauri::State<'_, CatalogState>, path: String, x: f32, y: f32) -> Result<serde_json::Value, String> {
-    let (temp, tint) = commands::develop::wb_eyedropper(&cat.0, &path, x, y)?;
-    Ok(serde_json::json!({ "temp": temp, "tint": tint }))
-}
-
 /// Full-view closed or moved to another photo: let go of the photo its full-resolution windows
 /// were drawn from (#636), 400 MB of the graphics memory for a 45 MP raw.
 #[tauri::command(async)]
@@ -723,42 +692,6 @@ fn fullview_release() {
 #[tauri::command(async)]
 fn winnow_points(held: String, x: f32, y: f32, paths: Vec<String>) -> Vec<previews::Point> {
     previews::points(&held, x, y, &paths)
-}
-
-/// A photo's stored edit, alone: one catalog read, so Develop can put it on the
-/// sliders before the picture's decode is done, and read it ahead for a frame
-/// under the pointer or one or two arrows away (#251). `None` for a photo
-/// without one; an error when the read failed (the UI then leaves saving off
-/// rather than take it for "no edit", #341). Writes nothing.
-#[tauri::command(async)]
-fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<DevelopEdit>, String> {
-    stored_edit(&cat.0, &path)
-}
-
-/// The tags (hand corrections included) of some photos, by canonical path: what the palette's search of the open
-/// collection or stack matches besides filenames (#691). Photos with no tag are left out.
-#[tauri::command(async)]
-fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::collections::HashMap<String, Vec<String>> {
-    commands::queries::tags_of(&cat.0, &paths)
-}
-
-/// Where the eyes, faces and heads are in some photos, from the detections already stored (#758), by canonical path: what
-/// a cropped thumbnail keeps inside. Photos with nothing stored are left out (nothing is decoded or detected here).
-#[tauri::command(async)]
-fn crop_hints(paths: Vec<String>) -> std::collections::HashMap<String, storylight_library::CropHints> {
-    commands::queries::hints_of(paths)
-}
-
-/// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
-#[tauri::command(async)]
-fn tag_vocabulary() -> Vec<String> {
-    storylight_library::tags::vocabulary()
-}
-
-/// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
-#[tauri::command(async)]
-fn photo_caption_get(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<String>, String> {
-    commands::queries::caption_of(&cat.0, &path)
 }
 
 /// An open's decode, in two steps: the stored edit (it settles which profile to
@@ -1963,18 +1896,7 @@ async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<s
     tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
 }
 
-/// Flatten (#934): mask `id` of the photo's `masks` baked into one stored raster (see `commands::mask::flatten`). Returns the edit's masks with
-/// that one replaced; the Develop screen puts them in as ONE undo step. `aspect` is the picture's width over its height (oriented, uncropped).
-#[tauri::command]
-async fn mask_flatten(path: String, masks: Vec<serde_json::Value>, id: String, aspect: f32) -> Result<Vec<serde_json::Value>, String> {
-    // a CPU pass over the stored rasters and a catalog write: off the window thread (CONTRIBUTING 6b)
-    tauri::async_runtime::spawn_blocking(move || {
-        let cat = CATALOG.get().ok_or("the catalog is not ready")?;
-        commands::mask::flatten(cat, &path, &masks, &id, Some(aspect))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
+// Flatten (#934) is the row `develop.mask.flatten.run` (commands/mask.rs, #1048 3c): off the command lane for the draw, one lane step for the raster's write.
 
 fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
     use base64::Engine;
@@ -2111,7 +2033,7 @@ struct UiScreen(uistate::Shared);
 /// Where Claude Code keeps its user-level config. Not under %APPDATA%, so it
 /// is not subject to the MSIX redirection described in docs/app.md.
 fn claude_config_path() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude.json"))
+    storylight_ingest::localdata::profile_dir().map(|h| h.join(".claude.json"))
 }
 
 /// The Claude Code skills Storylight installs alongside the MCP registration
@@ -2132,7 +2054,7 @@ const CLAUDE_SKILLS: &[(&str, &str)] = &[
 /// `~/.claude/skills` — Claude Code's user-level skills folder. Like
 /// ~/.claude.json, outside %APPDATA%, so not MSIX-redirected.
 fn claude_skills_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude").join("skills"))
+    storylight_ingest::localdata::profile_dir().map(|h| h.join(".claude").join("skills"))
 }
 
 /// Every Storylight skill is installed and byte-identical to this build's copy.
@@ -2281,16 +2203,8 @@ fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> Result<devtools::Set
     devtools::view(&cat.0)
 }
 
-/// Save dev mode's settings and return the new view. `max_builds` is clamped
-/// to 1..=3. MCP sessions see the change on their next tools/list or call.
-#[tauri::command(async)]
-fn dev_settings_save(
-    cat: tauri::State<'_, CatalogState>,
-    settings: devtools::DevSettings,
-) -> Result<devtools::SettingsView, String> {
-    devtools::save_settings(&cat.0, &settings)?;
-    devtools::view(&cat.0)
-}
+// Saving dev mode's settings is the row `dev.settings.set` (commands/saves.rs): `max_builds` is clamped to 1..=3, and MCP sessions see the change on their next
+// tools/list or call.
 
 /// The dev tab's read of the dev store (see `devtools::overview`): read-only,
 /// refused while dev mode is off, and run as a task so the SQLite open and read
@@ -2597,12 +2511,6 @@ fn catalog_damage_get(cat: tauri::State<'_, CatalogState>) -> Option<serde_json:
         // a check after this launch found damage (#949): nothing is set aside yet, so no copy to show
         CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|text| serde_json::json!({ "text": text, "path": null, "pending": true }))
     })
-}
-
-/// Dismiss the damage note for good. The damaged copy is never touched.
-#[tauri::command(async)]
-fn catalog_damage_dismiss(cat: tauri::State<'_, CatalogState>) -> Result<(), String> {
-    cat.0.dismiss_damage_note().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3204,13 +3112,7 @@ fn main() {
             winnow_page,
             winnow_release,
             fullview_release,
-            photo_caption_get,
-            tag_vocabulary,
-            frames_tags,
-            crop_hints,
-            wb_sample,
             winnow_points,
-            develop_peek,
             open_image,
             set_params,
             set_lens_correction,
@@ -3226,10 +3128,7 @@ fn main() {
             look_previews_start,
             look_previews_stop,
             mask_thumb,
-            mask_flatten,
             set_zoom_panes,
-            list_profiles,
-            photo_shot_info,
             set_window_title,
             set_viewport_cursor,
             histogram,
@@ -3242,7 +3141,6 @@ fn main() {
             build_info,
             log_events,
             catalog_damage_get,
-            catalog_damage_dismiss,
             lightroom_running,
             ui_screen_report,
             claude_code_status,
@@ -3250,7 +3148,6 @@ fn main() {
             command_list,
             keymap_get,
             dev_settings_get,
-            dev_settings_save,
             dev_overview,
             ui_location_get,
             tasks_list,
@@ -3290,14 +3187,13 @@ fn main() {
             library_cmds::folder_states,
             library_cmds::library_words_available,
             library_cmds::describe_words_get,
-            library_cmds::describe_words_set,
             library_cmds::library_words_search,
             library_cmds::library_grid,
             privacy::collection_privacy_get,
-            privacy::collection_lock_set,
+            privacy::collection_lock_prepare,
             privacy::collection_unlock,
             privacy::collection_relock,
-            privacy::collection_lock_clear,
+            privacy::collection_lock_remove_prepare,
             library_cmds::library_child_collections,
             library_cmds::library_describe,
             library_cmds::library_scan,
@@ -3330,10 +3226,7 @@ fn main() {
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
             library_cmds::library_verify_failures,
-            library_cmds::library_verify_dismiss,
-            library_cmds::library_recycle_file,
             export::photo_export_run,
-            export::export_name_clashes,
             export_room::export_room,
             export::export_status,
         ])

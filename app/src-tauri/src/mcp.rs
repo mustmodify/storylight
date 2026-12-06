@@ -2581,8 +2581,8 @@ fn default_render_dir(collection_name: &str) -> std::path::PathBuf {
         .take(60)
         .collect();
     let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
-    let base = std::env::var_os("USERPROFILE")
-        .map(|p| std::path::PathBuf::from(p).join("Pictures").join("Storylight renders"))
+    let base = storylight_ingest::localdata::profile_dir()
+        .map(|p| p.join("Pictures").join("Storylight renders"))
         .unwrap_or_else(|| std::env::temp_dir().join("storylight-mcp-exports"));
     base.join(if name.is_empty() { "render" } else { &name })
 }
@@ -3725,7 +3725,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
                     let path = file.to_string_lossy().into_owned();
                     let masks = crate::commands::mask::masks_of(&ctx.catalog, &path)?;
-                    let flat = crate::commands::mask::flatten(&ctx.catalog, &path, &masks, mask_id, None)?;
+                    // the same row the Develop screen's Flatten sends (#1048 3c): the draw off the command lane, the raster's write one lane step
+                    let flat = match bus_request(crate::commands::mask::FLATTEN, json!({ "path": path, "masks": masks, "id": mask_id }))? {
+                        Value::Array(a) => a,
+                        other => return Err(format!("Not flattened: unexpected answer {other}")),
+                    };
                     let mut m = serde_json::Map::new();
                     m.insert("masks".into(), Value::Array(flat));
                     Some(m)
@@ -6443,7 +6447,12 @@ mod tests {
             other => panic!("tags: {other:?}"),
         };
         // "sky" is the region model's (#789): the test picture is mostly one smooth tone, which it calls sky (it measures when the model is there).
-        assert_eq!(shown, ["underexposed", "person", "people", "flat", "sky"], "problems, people, look; no EXIF stored, so no camera chips");
+        // Under a test the user's own models folder is not searched (#1053 part 2), so the region model is found only where the repo's own `models` folder is (a worktree has none).
+        let mut want = vec!["underexposed", "person", "people", "flat"];
+        if storylight_library::subjects::models_dir_for("efficientvit_seg_b1_ade20k_512x768.onnx").is_ok() {
+            want.push("sky");
+        }
+        assert_eq!(shown, want, "problems, people, look; no EXIF stored, so no camera chips");
 
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
         let edits = cat.tag_edits_under(&coll.to_string_lossy()).unwrap();
@@ -6964,6 +6973,17 @@ mod tests {
             assert!(t.contains("size is not known"), "the only way a flatten of places fails here: {t}");
         } else {
             assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 1, "flattened through develop_set: {t}");
+            // #1048 3c: the agent's flatten is the same row the page sends, so it stores the same raster the page's Flatten would (the id is the content's)
+            assert_eq!(masks_of("c.jpg")[0]["components"][0]["raster"], flat[0]["components"][0]["raster"], "the same raster as the row gives the page");
+            // ...and the history entry is the page's kind: ONE develop step whose changed keys are the masks alone, holding that raster
+            let top = cat.history_list(&crate::commands::develop::scope(&p), 1).unwrap();
+            match top.first().map(|h| &h.op) {
+                Some(storylight_catalog::Op::SetDevelop { keys, .. }) => {
+                    assert_eq!(keys.keys().collect::<Vec<_>>(), ["masks"], "a flatten changes the masks and nothing else: {keys:?}");
+                    assert_eq!(keys["masks"][0]["components"][0]["raster"], flat[0]["components"][0]["raster"]);
+                }
+                other => panic!("the newest develop step is a SetDevelop of the masks, got {other:?}"),
+            }
         }
         let colour = json!({"id": "c1", "name": "Skin", "components": [{"op": "add", "kind": "hue", "hue": 10.0, "width": 20.0, "min_sat": 10.0}]});
         let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [colour]}}));

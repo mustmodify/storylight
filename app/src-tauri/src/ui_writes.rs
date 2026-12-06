@@ -1,18 +1,12 @@
-//! The UI's small catalog writes, as requests on one lane (audit MSG-43, #166(d)).
+//! The UI's view-state saves, as requests on their own lane (audit MSG-43, #166(d)): the closed exempt group "view state" (#1048).
 //!
-//! Eight Tauri commands wrote the catalog (or the log) on the window's thread
-//! because their order matters: the last edit must win. Written there, one that
-//! waits for the catalog's writer (a background job holds it for seconds) freezes
-//! the window. Here each is a request to a receiver (CONTRIBUTING §6b, "direct
-//! message and forget"): the UI sends it with `Bus.request`, the one hand-off
-//! command `bus_request` queues it in the order sent, and this lane serves the
-//! requests in that order on its own thread. `<topic>/done` or `/failed` is the
-//! reply, as for every request.
+//! The log line (`ui.log.add`), the two recent lists (`recent.*.add`) and where the UI was (`ui.location.set`) are the shell remembering
+//! where it was: no undo, nothing for an agent to press. They are written here on their own thread, in the order sent, so a wait for the
+//! catalog's writer never freezes the window (CONTRIBUTING §6b, "direct message and forget"); `<topic>/done` or `/failed` is the reply.
 //!
-//! The ids follow the rule in docs/design/commands-and-ops.md §3.3a. They are not
-//! rows of [`crate::commands::COMMANDS`]: those are things a user or an agent asks
-//! for, with labels, keys and a history entry; these are the shell saving its own
-//! state, with no undo and nothing to offer over MCP.
+//! The other saves the page used to send here (`keymap.set`, `ingest.settings.set`, `ingest.name.set`, `develop.edit.set`) are rows of
+//! [`crate::commands::COMMANDS`] since #1048: they change what the person chose, so they go through `execute` on the command lane, and an agent
+//! can run them. Their functions stay here (`keymap_set`, `ingest_settings_set`, `ingest_name_set`, `develop_edit_set`) for the rows to call.
 
 use std::sync::{Arc, OnceLock};
 
@@ -28,24 +22,24 @@ pub const RECENT_COLLECTION_ADD: &str = "recent.collection.add";
 pub const RECENT_PHOTO_ADD: &str = "recent.photo.add";
 /// Where the UI was when it closed: `{json}`.
 pub const LOCATION_SET: &str = "ui.location.set";
-/// The user's key bindings: `{json}`.
+/// The user's key bindings: `{json}`. A command row (#1048).
 pub const KEYMAP_SET: &str = "keymap.set";
 /// A photo's whole Develop edit, as the sliders hold it: `{path, edit}`. Served on the COMMAND lane, not this one (#1048): the gesture's
 /// `develop.set` and the next drag's save have to reach the catalog in the order the page sent them, and two lanes do not keep that.
 pub const DEVELOP_EDIT_SET: &str = "develop.edit.set";
-/// The import settings: `{settings}`.
+/// The import settings: `{settings}`. A command row (#1048).
 pub const INGEST_SETTINGS_SET: &str = "ingest.settings.set";
-/// An event's name at import: `{key, name}`.
+/// An event's name at import: `{key, name}`. A command row (#1048).
 pub const INGEST_NAME_SET: &str = "ingest.name.set";
+
+/// The write half of `ingest.settings.set`, served on the command lane (not a command: the row's own thread sends it once the settings are checked).
+pub const INGEST_SETTINGS_WRITE: &str = "ingest.settings.write";
 
 pub const TOPICS: &[&str] = &[
     LOG_ADD,
     RECENT_COLLECTION_ADD,
     RECENT_PHOTO_ADD,
     LOCATION_SET,
-    KEYMAP_SET,
-    INGEST_SETTINGS_SET,
-    INGEST_NAME_SET,
 ];
 
 static RECEIVERS: OnceLock<Vec<Receiver>> = OnceLock::new();
@@ -130,6 +124,82 @@ pub fn develop_edit_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+/// `keymap.set`: store the user's key bindings. A command row, no history step.
+pub fn keymap_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
+    cat.meta_set("keymap", text(m, "json")?).map_err(|e| e.to_string())?;
+    Ok(Value::Null)
+}
+
+/// `ingest.name.set`: name an event at import, or clear its name. A command row, no history step.
+pub fn ingest_name_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
+    crate::ingest_cmds::set_event_name(cat, text(m, "key")?, text(m, "name")?)?;
+    Ok(Value::Null)
+}
+
+/// The settings as the screen sent them, with the parts a caller that does not name them left as they are (#896, #870).
+fn settings_as_sent(cat: &Catalog, m: &Message) -> Result<storylight_ingest::Settings, String> {
+    let mut settings: storylight_ingest::Settings =
+        serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+    // The Settings screen sends the folder list and NOT the library root or the Overflow places (#896); a caller that names the library root (a tool, a
+    // test, an older screen: the Settings it read, edited) is editing those two as ever, and its copy of the list is ignored. Such a caller that does not
+    // name the Overflow places leaves them as they are, not empty (#870).
+    let named = |k: &str| m.payload.get("settings").and_then(|s| s.get(k)).is_some();
+    if named("library_root") || !named("folders") {
+        settings.folders = None;
+        if !named("overflow") {
+            settings.overflow = cat.settings().overflow;
+        }
+        if !named("import_destination") {
+            settings.import_destination = cat.settings().import_destination;
+        }
+    }
+    Ok(settings)
+}
+
+/// `ingest.settings.set`, the part that reads the disk: refuse what cannot be saved (a folder that is not there, a pattern that cannot be a folder name, a number out
+/// of range) by field name. It runs on the row's own thread and not on the command lane (#1048): a folder on an offline network drive can take the OS's timeout to
+/// answer, and nothing queued behind it should wait for that.
+pub fn ingest_settings_check(cat: &Catalog, m: &Message) -> Result<(), String> {
+    let settings = settings_as_sent(cat, m)?;
+    #[cfg(test)]
+    if settings.folder_template == "SLOW-CHECK" {
+        let _held = SLOW_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    // the screen's folder list (with the import destination) becomes the library root and the read-in-place places before anything is checked or saved (#896)
+    storylight_catalog::validate_folders(&settings)?; // on the list as the screen sent it: the import folder has to be inside a listed folder
+    validate_settings(&settings.from_folder_list())
+}
+
+/// A test holds this to make a settings check slow (a settings whose folder template is `SLOW-CHECK`).
+#[cfg(test)]
+pub static SLOW_CHECK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `ingest.settings.write` (a step on the command lane, not a command): the transaction alone. The settings were checked by [`ingest_settings_check`]; save them, tell the
+/// renderer, and walk a new library root in the background.
+pub fn ingest_settings_write(cat: &Catalog, m: &Message) -> Result<Value, String> {
+    let err = |e: anyhow::Error| e.to_string();
+    let settings = settings_as_sent(cat, m)?.from_folder_list();
+    let before = root_key(&cat.settings().library_root);
+    cat.save_settings(&settings).map_err(err)?;
+    crate::render::note_settings(&settings);
+    // A new library root is walked at once, in the background: every folder under it that holds photos becomes a
+    // collection, with no prompt (#324).
+    let now = root_key(&settings.library_root);
+    if !now.is_empty() && now != before {
+        if let Some(arc) = crate::commands::arc_of(cat) {
+            crate::library_cmds::start_walk(arc, settings.library_root.trim().to_string());
+        }
+    }
+    Ok(Value::Null)
+}
+
+/// `ingest.settings.set`: check the settings off the lane, then send the lane the write. A command row that runs on its own thread, like `stack.reset`; no history step.
+/// A refused setting sends nothing.
+pub fn ingest_settings_set(cat: &Catalog, bus: &storylight_bus::Bus, m: &Message) -> Result<Value, String> {
+    ingest_settings_check(cat, m)?;
+    bus.call(Message::backend(INGEST_SETTINGS_WRITE, m.payload.clone()), std::time::Duration::from_secs(300))
+}
+
 fn handle(cat: &Arc<Catalog>, m: &Message) -> Result<Value, String> {
     let err = |e: anyhow::Error| e.to_string();
     match m.topic.as_str() {
@@ -144,38 +214,6 @@ fn handle(cat: &Arc<Catalog>, m: &Message) -> Result<Value, String> {
             let _ = cat.record_recent("photo", text(m, "path")?, 60);
         }
         LOCATION_SET => cat.meta_set("ui_location", text(m, "json")?).map_err(err)?,
-        KEYMAP_SET => cat.meta_set("keymap", text(m, "json")?).map_err(err)?,
-        INGEST_SETTINGS_SET => {
-            let mut settings: storylight_ingest::Settings =
-                serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
-            // The Settings screen sends the folder list and NOT the library root or the Overflow places (#896); a caller that names the library root (a tool, a
-            // test, an older screen: the Settings it read, edited) is editing those two as ever, and its copy of the list is ignored. Such a caller that does not
-            // name the Overflow places leaves them as they are, not empty (#870).
-            let named = |k: &str| m.payload.get("settings").and_then(|s| s.get(k)).is_some();
-            if named("library_root") || !named("folders") {
-                settings.folders = None;
-                if !named("overflow") {
-                    settings.overflow = cat.settings().overflow;
-                }
-                if !named("import_destination") {
-                    settings.import_destination = cat.settings().import_destination;
-                }
-            }
-            // the screen's folder list (with the import destination) becomes the library root and the read-in-place places before anything is checked or saved (#896)
-            storylight_catalog::validate_folders(&settings)?; // on the list as the screen sent it: the import folder has to be inside a listed folder
-            let settings = settings.from_folder_list();
-            validate_settings(&settings)?;
-            let before = root_key(&cat.settings().library_root);
-            cat.save_settings(&settings).map_err(err)?;
-            crate::render::note_settings(&settings);
-            // A new library root is walked at once, in the background: every folder under it that holds photos becomes a
-            // collection, with no prompt (#324).
-            let now = root_key(&settings.library_root);
-            if !now.is_empty() && now != before {
-                crate::library_cmds::start_walk(cat.clone(), settings.library_root.trim().to_string());
-            }
-        }
-        INGEST_NAME_SET => crate::ingest_cmds::set_event_name(cat, text(m, "key")?, text(m, "name")?)?,
         other => return Err(format!("{other} is not a UI write")),
     }
     Ok(Value::Null)
@@ -192,7 +230,16 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
         let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
-        let receivers = init_on(bus, cat.clone());
+        let mut receivers = init_on(bus, cat.clone());
+        // the saves of what the person chose are rows of the command lane (#1048): served here by the same `execute`, in a lane of their own for the test
+        crate::commands::remember_arc(&cat);
+        let c = cat.clone();
+        receivers.extend(bus.receive_lane(&[KEYMAP_SET, INGEST_NAME_SET, INGEST_SETTINGS_WRITE], move |m| match m.topic.as_str() {
+            INGEST_SETTINGS_WRITE => ingest_settings_write(&c, m),
+            topic => crate::commands::execute(crate::commands::find(topic).expect("a row"), &c, bus, m),
+        }));
+        let c = cat.clone();
+        receivers.push(bus.receive(INGEST_SETTINGS_SET, move |m| crate::commands::execute(crate::commands::find(INGEST_SETTINGS_SET).expect("a row"), &c, bus, m)));
         (bus, cat, receivers)
     }
 
@@ -283,6 +330,66 @@ mod tests {
 
     /// Writes sent one after another are applied in that order: the last one wins,
     /// whichever topic carries it, and each is answered.
+    /// #1048 3a: what the person chose is saved through a command row, on the command lane, with no history step; this lane keeps only the view state
+    /// (the log line, the two recent lists, where the UI was).
+    #[test]
+    fn the_saves_of_what_the_person_chose_are_command_rows_and_this_lane_keeps_only_view_state() {
+        assert_eq!(TOPICS, &[LOG_ADD, RECENT_COLLECTION_ADD, RECENT_PHOTO_ADD, LOCATION_SET], "the closed group \"view state\"");
+        for id in [KEYMAP_SET, INGEST_SETTINGS_SET, INGEST_NAME_SET, DEVELOP_EDIT_SET] {
+            let spec = crate::commands::find(id).unwrap_or_else(|| panic!("{id} is a command row"));
+            assert!(spec.effects.writes.contains(&crate::commands::Store::Catalog), "{id} writes the catalog");
+            assert_eq!(spec.effects.undo, crate::commands::Undo::Not, "{id} is no history step");
+            assert!(spec.mcp.is_none(), "{id} is the page\x27s save, not an agent tool of its own");
+        }
+    }
+
+    /// A row save writes the catalog and records no history step.
+    #[test]
+    fn a_keymap_save_through_its_row_writes_and_records_no_step() {
+        let (_bus, cat, _lane) = lane("row-keymap");
+        let spec = crate::commands::find(KEYMAP_SET).expect("a row");
+        crate::commands::execute(spec, &cat, _bus, &Message::backend(KEYMAP_SET, json!({ "json": "bindings" }))).unwrap();
+        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("bindings"));
+        assert!(cat.history_list("library", 10).unwrap().is_empty(), "no history step");
+    }
+
+    /// #1048: a settings save checks its folders off the command lane. While one check is slow (an offline network drive), a row on the lane is served at once, and the
+    /// slow save is written when its check ends; the lane's step for the write is the transaction alone (its time is printed).
+    #[test]
+    fn a_slow_folder_check_does_not_hold_the_command_lane() {
+        let d = std::env::temp_dir().join(format!("sl-ui-writes-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
+        let _lanes = crate::commands::init_on(bus, cat.clone());
+        let mut slow = cat.settings();
+        slow.folder_template = "SLOW-CHECK".into();
+        let held = SLOW_CHECK.lock().unwrap();
+        bus.request(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": slow }))).unwrap();
+        // the check is blocked now; the lane serves another row at once
+        let t = std::time::Instant::now();
+        bus.call(Message::backend(KEYMAP_SET, json!({ "json": "while the check waits" })), WAIT).unwrap();
+        let waited = t.elapsed();
+        assert!(waited < Duration::from_millis(500), "the lane waited for the folder check: {waited:?}");
+        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("while the check waits"));
+        assert_ne!(cat.settings().folder_template, "SLOW-CHECK", "not written while the check runs");
+        drop(held);
+        // the check ends and the write follows
+        let until = std::time::Instant::now() + WAIT;
+        while cat.settings().folder_template != "SLOW-CHECK" && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(cat.settings().folder_template, "SLOW-CHECK");
+        // the lane step alone: the write of already-checked settings
+        let write = Message::backend(INGEST_SETTINGS_WRITE, json!({ "settings": cat.settings() }));
+        let t = std::time::Instant::now();
+        bus.call(write, WAIT).unwrap();
+        let held_for = t.elapsed();
+        eprintln!("ingest.settings.write holds the command lane for {held_for:?} (a keymap row while the check waited: {waited:?})");
+        assert!(held_for < Duration::from_millis(50), "the write step holds the lane too long: {held_for:?}");
+    }
+
     #[test]
     fn the_last_write_sent_wins() {
         let (bus, cat, _lane) = lane("order");

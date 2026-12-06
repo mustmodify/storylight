@@ -947,6 +947,10 @@ impl ScanBuffer {
             v.push(item);
         }
     }
+    /// The signatures of what has been fingerprinted, by frame path.
+    pub fn signatures(&self) -> std::collections::HashMap<String, Signature> {
+        self.inner.lock().map(|v| v.iter().map(|(f, s)| (f.path.clone(), *s)).collect()).unwrap_or_default()
+    }
     fn take(&self) -> Vec<(Frame, Signature)> {
         self.inner.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
     }
@@ -1092,6 +1096,21 @@ fn read_exif_paths(
             .collect()
     });
     (rows, done.load(std::sync::atomic::Ordering::Relaxed) == todo.len())
+}
+
+/// The signatures of the frames at `paths`, from the signature cache (a frame the scan has fingerprinted is a cache hit; one not cached is decoded): by path.
+/// For the subject merge's later pass (#1031), on a background thread.
+pub fn signatures_of(paths: &[String]) -> std::collections::HashMap<String, Signature> {
+    use rayon::prelude::*;
+    index_pool().install(|| {
+        paths
+            .par_iter()
+            .filter_map(|p| {
+                let (f, s) = fingerprint_one(&PathBuf::from(p))?;
+                Some((f.path, s))
+            })
+            .collect()
+    })
 }
 
 /// Fingerprint a single frame: identity from fs metadata, signature from the

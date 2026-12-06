@@ -17,6 +17,9 @@ const SETTINGS_GROUPS = [
   { id: "geometry", name: "Geometry", on: false, keys: ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"] },
   // The masks of the photo (#147): whole, as a list; off unless ticked, like the crop.
   { id: "masks", name: "Masks", on: false, keys: ["masks"] },
+  // The spots Remove has filled (#913): off unless ticked, like the masks. They carry as fractions of the picture; the fill is made again on each photo. A photo of another
+  // shape is given none (the backend says which: skipped_spots). A vibe never carries them (a vibe is a look).
+  { id: "remove", name: "Remove spots", on: false, keys: ["removals"] },
   // Trained denoise (#933): off unless ticked, like the crop and the masks.
   { id: "trained_denoise", name: "Trained denoise", on: false, keys: ["trained_denoise"] },
 ];
@@ -40,6 +43,8 @@ const PASTE_WORDS = {
   none: "Copy settings first (in Develop).",
   copyInDevelop: "Open a photo in Develop to copy its settings.",
   nowhere: "Select a stack or some photos to paste onto, or open a photo in Develop.",
+  spots: (n) => (n ? `Remove spots (${n})` : "Remove spots"),
+  spotsSkipped: (n) => `${n === 1 ? "1 photo was" : `${n} photos were`} not given the spots: ${n === 1 ? "it is" : "they are"} the other way round, or the size is not known yet`,
 };
 
 function settingsGroupsOn() {
@@ -118,7 +123,7 @@ function openCopyCard() {
   card.setAttribute("role", "dialog");
   card.innerHTML =
     `<h3>${esc(PASTE_WORDS.copyTitle)}</h3><p>${esc(PASTE_WORDS.copyHelp)}</p>` +
-    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("") +
+    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.id === "remove" ? PASTE_WORDS.spots((developState.removals || []).length) : g.name)}</label>`).join("") +
     `<div class="copy-actions"><button type="button" class="btn" id="copy-do">${esc(PASTE_WORDS.copy)}</button><button type="button" class="link" id="copy-cancel">${esc(PASTE_WORDS.cancel)}</button></div>`;
   document.body.appendChild(card);
   cardOverlay(card, "copy-card", closeCopyCard);
@@ -158,8 +163,12 @@ async function pasteSettings(paths) {
   const targets = [...new Set(paths)].filter(Boolean);
   if (!targets.length) return false;
   try {
-    await Bus.request("develop.set", { paths: targets, settings: settingsClipboard.values });
-    showKeyHint(PASTE_WORDS.pasted(settingsGroupNames(settingsClipboard.groups), targets.length));
+    // spots go only to photos of the shape of the one they were made on: the backend needs to know which photo that was (#913)
+    const payload = { paths: targets, settings: settingsClipboard.values };
+    if (settingsClipboard.values.removals !== undefined && settingsClipboard.path) payload.spots_from = settingsClipboard.path;
+    const reply = await Bus.request("develop.set", payload);
+    const left = reply && Array.isArray(reply.skipped_spots) ? reply.skipped_spots.length : 0;
+    showKeyHint(PASTE_WORDS.pasted(settingsGroupNames(settingsClipboard.groups), targets.length) + (left ? `. ${PASTE_WORDS.spotsSkipped(left)}` : ""));
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));

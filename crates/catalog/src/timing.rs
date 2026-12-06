@@ -71,6 +71,17 @@ pub struct SlowHold {
     pub held_ms: f64,
     pub thread: String,
     pub site: String,
+    /// Where a transaction's time went (#1051): the wait at BEGIN IMMEDIATE for another connection's write lock, the closure, and the commit (where
+    /// SQLite runs the WAL autocheckpoint). All zero for a hold that was not a [`Catalog::transaction`].
+    pub phases: Phases,
+}
+
+/// The three phases of one transaction, in milliseconds (#1051).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Phases {
+    pub begin_ms: f64,
+    pub body_ms: f64,
+    pub commit_ms: f64,
 }
 
 static SLOW_WRITE_HOOK: std::sync::OnceLock<Box<dyn Fn(&SlowWrite) + Send + Sync>> = std::sync::OnceLock::new();
@@ -86,6 +97,20 @@ pub fn set_slow_write_hook(hook: impl Fn(&SlowWrite) + Send + Sync + 'static) {
 /// let go of the writer, and should only queue a log line.
 pub fn set_slow_hold_hook(hook: impl Fn(&SlowHold) + Send + Sync + 'static) {
     let _ = SLOW_HOLD_HOOK.set(Box::new(hook));
+}
+
+thread_local! {
+    /// The phases of the transaction this thread just ran, left for the writer guard that lets go right after it ([`Hold::release`] takes them, which
+    /// clears the slot, so a bare hold on the same thread never reports an earlier transaction's phases).
+    static PHASES: Cell<Option<Phases>> = const { Cell::new(None) };
+    /// The phases of the last hold THIS thread let go (tests read their own thread's).
+    #[cfg(test)]
+    pub(crate) static MY_LAST_PHASES: Cell<Option<Phases>> = const { Cell::new(None) };
+}
+
+/// A transaction leaves its phases for the hold that ends right after it.
+pub(crate) fn set_phases(p: Phases) {
+    PHASES.with(|c| c.set(Some(p)));
 }
 
 /// The last hold to end, kept as it is taken (a thread handle and a static location: no allocation); formatted into a [`Holder`] only for a line.
@@ -137,7 +162,10 @@ impl Hold {
         #[cfg(test)]
         MY_LAST_SITE.with(|c| c.set(Some(self.site)));
         *LAST.lock().unwrap_or_else(|p| p.into_inner()) = Some(Released { thread: self.thread.clone(), site: self.site, held });
-        HoldReport { thread: self.thread.clone(), site: self.site, held }
+        let phases = PHASES.with(|c| c.take()).unwrap_or_default();
+        #[cfg(test)]
+        MY_LAST_PHASES.with(|c| c.set(Some(phases)));
+        HoldReport { thread: self.thread.clone(), site: self.site, held, phases }
     }
 }
 
@@ -146,23 +174,24 @@ pub(crate) struct HoldReport {
     thread: std::thread::Thread,
     site: &'static std::panic::Location<'static>,
     held: std::time::Duration,
+    phases: Phases,
 }
 
 impl HoldReport {
     pub(crate) fn none(site: &'static std::panic::Location<'static>) -> HoldReport {
-        HoldReport { thread: std::thread::current(), site, held: std::time::Duration::ZERO }
+        HoldReport { thread: std::thread::current(), site, held: std::time::Duration::ZERO, phases: Phases::default() }
     }
 }
 
 /// The report for a hold of `held`, when it is over [`SLOW_WRITE_MS`].
-pub(crate) fn slow_hold(held: std::time::Duration, thread: &std::thread::Thread, site: &std::panic::Location<'_>) -> Option<SlowHold> {
+pub(crate) fn slow_hold(held: std::time::Duration, thread: &std::thread::Thread, site: &std::panic::Location<'_>, phases: Phases) -> Option<SlowHold> {
     let held_ms = held.as_secs_f64() * 1000.0;
-    (held_ms > SLOW_WRITE_MS).then(|| SlowHold { held_ms, thread: thread_name(thread), site: format_site(site) })
+    (held_ms > SLOW_WRITE_MS).then(|| SlowHold { held_ms, thread: thread_name(thread), site: format_site(site), phases })
 }
 
 impl Drop for HoldReport {
     fn drop(&mut self) {
-        if let Some(s) = slow_hold(self.held, &self.thread, self.site) {
+        if let Some(s) = slow_hold(self.held, &self.thread, self.site, self.phases) {
             if let Some(h) = SLOW_HOLD_HOOK.get() {
                 h(&s);
             }

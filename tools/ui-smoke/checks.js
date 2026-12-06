@@ -2396,6 +2396,23 @@
       ok("a mask that is read by another cannot read it back: no menu, a word, nothing changed", hint() === MASK_WORDS.noOther && developState.masks[0].components[0].kind === "luminance", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
 
+      // Flatten (#1048 3c): the menu's Flatten is the bus request develop.mask.flatten.run (the draw runs off the command lane), answered with the edit's masks
+      {
+        const silentBefore = window.__SL_BUS_SILENT;
+        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.mask.flatten.run": true }; // no answer: the check reads the request, and the masks stay as they are
+        const savedPath = currentDevelopPath;
+        currentDevelopPath = "E:/shoot/a.cr3";
+        const before = window.__SL_CALLS.length;
+        maskMenuAct("flatten", 0, false, host);
+        const made = window.__SL_CALLS.slice(before);
+        const flatCall = made.find((c) => c.cmd === "bus_request" && c.args.topic === "develop.mask.flatten.run");
+        ok("Flatten sends the request develop.mask.flatten.run with the photo, the masks and the mask's id", flatCall && flatCall.args.payload.path === "E:/shoot/a.cr3" && flatCall.args.payload.id === "a" && Array.isArray(flatCall.args.payload.masks) && flatCall.args.payload.masks.length === 2, JSON.stringify(flatCall && flatCall.args));
+        ok("...the old command mask_flatten is not called", !made.some((c) => c.cmd === "mask_flatten"));
+        currentDevelopPath = savedPath;
+        window.__SL_BUS_SILENT = silentBefore;
+        if (flatCall) window.__SL_EMIT("bus://message", { topic: "develop.mask.flatten.run/failed", reply_to: flatCall.args.id, payload: "Not flattened: stand-in", origin: "backend" }); // settle it so nothing waits on it
+      }
+
       // a rename changes the names shown and nothing stored
       pick(cardOf(0).querySelector("[data-mk=name]"), "Blue sky");
       ok("renaming the mask that is read leaves the reference on its id and updates the name shown", developState.masks[1].components[0].mask === "a" && /\+ Blue sky/.test(cardOf(1).querySelector(".mask-tree").textContent) && [...cardOf(1).querySelectorAll("select[data-ck=mask] option")][0].textContent === "Blue sky");
@@ -2881,7 +2898,7 @@
       ok("the Vibes rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-vibe") && !!document.getElementById("util-apply-vibe") && !document.getElementById("settings-vibes") && !document.getElementById("settings-row"));
       vibeList = [];
       openVibeCard();
-      ok("with none saved the card says so and offers the groups to keep", /None yet/.test(document.getElementById("vibe-list").textContent) && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
+      ok("with none saved the card says so and offers the groups to keep", /None yet/.test(document.getElementById("vibe-list").textContent) && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length - 1);
       vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }, { name: "Moody", groups: ["light", "colour"], settings: { exposure: -0.3 } }];
       paintVibeCard();
       ok("each vibe is a row with Apply and Delete", document.querySelectorAll("#vibe-list .vibe-row:has([data-apply])").length === 2 && /Warm/.test(document.getElementById("vibe-list").textContent) && !!document.querySelector("#vibe-list [data-apply='1']") && !!document.querySelector("#vibe-list [data-del='0']"));
@@ -3001,7 +3018,7 @@
       renderGroupActions();
       ok("...and on with one", !document.getElementById("util-apply-vibe").disabled);
       document.getElementById("util-save-vibe").click();
-      ok("Copy vibe opens the name field and the groups, with no list", !!document.getElementById("vibe-name") && !document.getElementById("vibe-list") && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
+      ok("Copy vibe opens the name field and the groups, with no list", !!document.getElementById("vibe-name") && !document.getElementById("vibe-list") && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length - 1);
       closeVibeCard();
       document.getElementById("util-apply-vibe").click();
       ok("Apply vibe opens the short list, with no form", !!document.getElementById("vibe-list") && !document.getElementById("vibe-name") && /Warm/.test(document.getElementById("vibe-list").textContent));
@@ -9493,12 +9510,15 @@
       }
       document.getElementById("dev-mode").checked = true;
       document.getElementById("dev-max-builds").value = "7";
-      const saved = calls("dev_settings_save").length;
+      // the save is the row dev.settings.set (#1048): a request, answered with the view as kept
+      const devSaves = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "dev.settings.set");
+      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "dev.settings.set": { settings: { dev_mode: false, max_builds: 3 }, server: null } };
+      const saved = devSaves().length;
       document.getElementById("dev-max-builds").dispatchEvent(new Event("change", { bubbles: true }));
-      for (let i = 0; i < 50 && calls("dev_settings_save").length === saved; i++) await wait(10);
-      const sent = calls("dev_settings_save").slice(-1)[0];
-      ok("changing a developer setting saves it, with developer mode on", sent && sent.args.settings.dev_mode === true, JSON.stringify(sent));
-      ok("...capping builds at once at 3", sent && sent.args.settings.max_builds === 3, JSON.stringify(sent));
+      for (let i = 0; i < 50 && devSaves().length === saved; i++) await wait(10);
+      const sent = devSaves().slice(-1)[0];
+      ok("changing a developer setting saves it, with developer mode on", sent && sent.args.payload.settings.dev_mode === true, JSON.stringify(sent));
+      ok("...capping builds at once at 3", sent && sent.args.payload.settings.max_builds === 3, JSON.stringify(sent));
       if (viewBefore && viewBefore !== "settings") showView(viewBefore);
     } catch (e) {
       results.push({ name: "developer mode settings (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -10224,6 +10244,12 @@
         await afterRecycle("E:/Photography/OpenSeed/zzz.cr3");
         ok("the reloads after a stack fact and a recycle read the stacks", calls("library_open", n1) >= 2);
         ok("...and seed nothing", calls("library_seed_sidecars", n1) === 0);
+        // #1048 4b: an undecodable file is deleted through the row every photo's delete is (held, undoable), not by a command of its own
+        const n2 = window.__SL_CALLS.length;
+        await deleteUndecodable("E:/Photography/OpenSeed/sub dir/bad.cr3");
+        const del = window.__SL_CALLS.slice(n2).find((c) => c.cmd === "bus_request" && c.args.topic === "photo.delete.run");
+        ok("deleting an undecodable file sends photo.delete.run with its folder and its name", !!del && del.args.payload.collection === "E:/Photography/OpenSeed/sub dir" && del.args.payload.files.join() === "bad.cr3", JSON.stringify(del && del.args.payload));
+        ok("...and the old command library_recycle_file is not called", !window.__SL_CALLS.slice(n2).some((c) => c.cmd === "library_recycle_file"));
       } finally {
         document.getElementById("library-body").innerHTML = saved.html;
         for (const k of ["library_open", "stacking.ensure", "library_seed_sidecars"]) {
@@ -11744,7 +11770,7 @@
 
         openCopyCard();
         const boxes = [...document.querySelectorAll("#copy-card input[data-group]")];
-        ok("the card lists the nine groups, Geometry, Masks and Trained denoise unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-,trained_denoise-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
+        ok("the card lists the ten groups, Geometry, Masks, Remove spots and Trained denoise unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-,remove-,trained_denoise-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
@@ -11811,6 +11837,41 @@
         await wait(40);
         ok("a refused paste shows the reason", /Not applied/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
         delete window.__SL_BUS_FAIL["develop.set"];
+        // the spots (#913): a group of their own, off unless ticked, with the count on the card; a paste says which photo they came from, and the photos that were not given them
+        {
+          const savedSpots = developState.removals;
+          developState.removals = [{ kind: "circle", cx: 0.3, cy: 0.4, r: 0.02, feather: 20 }, { kind: "circle", cx: 0.6, cy: 0.5, r: 0.03, feather: 20 }];
+          try { localStorage.removeItem("sl.copyGroups"); } catch {}
+          openCopyCard();
+          const remBox = document.querySelector('#copy-card input[data-group="remove"]');
+          ok("the Copy card shows Remove spots with its count, unticked", !!remBox && !remBox.checked && /Remove spots \(2\)/.test(remBox.parentElement.textContent), remBox && remBox.parentElement.textContent);
+          document.getElementById("copy-do").click();
+          ok("with it unticked the spots are not copied", settingsClipboard.values.removals === undefined);
+          openCopyCard();
+          document.querySelector('#copy-card input[data-group="remove"]').checked = true;
+          document.getElementById("copy-do").click();
+          ok("ticked, the spots are copied", Array.isArray(settingsClipboard.values.removals) && settingsClipboard.values.removals.length === 2);
+          window.__SL_BUS_REPLY["develop.set"] = { photos: 3, changed: 3, settings: [], mode: "set", from: null, skipped: [], skipped_spots: ["E:/x/b.jpg", "E:/x/c.jpg"] };
+          const beforeSpots = requests("develop.set").length;
+          document.getElementById("settings-paste").click();
+          await wait(40);
+          const sentSpots = requests("develop.set").slice(beforeSpots);
+          ok("a paste with spots says which photo they were made on", sentSpots.length === 1 && sentSpots[0].spots_from === "E:/x/a.jpg", JSON.stringify(sentSpots));
+          ok("...and the photos not given them are said", /2 photos were not given the spots/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+          openCopyCard();
+          document.querySelector('#copy-card input[data-group="remove"]').checked = false;
+          document.getElementById("copy-do").click();
+          const beforeNoSpots = requests("develop.set").length;
+          document.getElementById("settings-paste").click();
+          await wait(40);
+          ok("a paste without them names no source", requests("develop.set").slice(beforeNoSpots)[0].spots_from === undefined);
+          openVibeCard("save");
+          ok("a vibe never offers the spots", !document.querySelector('#vibe-card input[data-group="remove"]'));
+          closeVibeCard();
+          window.__SL_BUS_REPLY["develop.set"] = { photos: 4, changed: 4, settings: [], mode: "set", from: null };
+          developState.removals = savedSpots;
+          try { localStorage.removeItem("sl.copyGroups"); } catch {}
+        }
         // nothing copied: it says so and sends nothing
         settingsClipboard = null;
         const before4 = requests("develop.set").length;
@@ -13560,6 +13621,31 @@
       ok("a partial for a folder that is not on screen changes nothing", keys() === "E:/g|a.cr3", keys());
       window.__SL_FACT("stacking/partial", { path: P, job: 7001, groupings: [G("E:/g|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
       ok("a partial for the folder on screen folds into its stacks", keys() === "E:/g|a.cr3,E:/g|b.cr3", keys());
+      // stacks the later pass of the subject merge joined (#1031): a whole snapshot, held while a stack is open, drawn when the grid is drawn again
+      {
+        const merged = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
+        const before = scanActive;
+        scanActive = false;
+        window.__SL_FACT("stacking/merged", { path: "E:/other", merged: 1, groupings: [G("E:/other|z.cr3", "z.cr3", "2026-01-05 10:00:00")] });
+        ok("a merged snapshot for a folder that is not on screen changes nothing on screen", keys() === "E:/g|a.cr3,E:/g|b.cr3", keys());
+        const dragWas = dragState;
+        dragState = {}; // a drag is going: the same hold as an open stack
+        try {
+          window.__SL_FACT("stacking/merged", { path: P, merged: 1, groupings: merged });
+          ok("a merged snapshot is held while a stack is open or a drag is going", keys() === "E:/g|a.cr3,E:/g|b.cr3" && pendingRegroup === true && applyStackingMerged.held && applyStackingMerged.held.groupings === merged, keys());
+          window.__SL_FACT("stacking/merged", { path: P, merged: 1, groupings: [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00"), G("E:/g|c.cr3", "c.cr3", "2026-01-04 10:00:00")] });
+          ok("...and the newest one replaces the held one", applyStackingMerged.held.groupings.length === 2);
+        } finally {
+          dragState = dragWas;
+        }
+        takeMergedHold();
+        ok("when the grid is drawn again the held snapshot is the stacks", keys() === "E:/g|a.cr3,E:/g|c.cr3" && applyStackingMerged.held === null, keys());
+        pendingRegroup = false;
+        window.__SL_FACT("stacking/merged", { path: P, merged: 1, groupings: merged });
+        ok("with no stack open the snapshot is the stacks at once", keys() === "E:/g|a.cr3", keys());
+        groupings = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00"), G("E:/g|b.cr3", "b.cr3", "2026-01-02 10:00:00")];
+        scanActive = before;
+      }
       // a job that has ended is late: its partial is ignored
       let stacks;
       window.__SL_CANNED["stacking.ensure"] = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
@@ -14841,7 +14927,7 @@
       const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
       const btn = (label) => [...(row() ? row().querySelectorAll(".wc-acts button") : [])].find((b) => b.textContent === label);
       const reveals = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_reveal");
-      const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "catalog_damage_dismiss");
+      const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "catalog.damage.close");
       ok("(#87) a sound catalog shows no catalog notice", !entry());
       const path = "C:/Users/jw/AppData/Local/Storylight/catalog.slcat.corrupt-20261110-080000";
       CANNED.catalog_damage_get = { text: `Storylight's catalog was damaged, so it was set aside and rebuilt from your photos and their sidecars. Flags, ratings and edits saved in sidecars are back. Stacks you made by hand, names and anything only in the catalog may be missing. The damaged copy is kept: ${path}.`, path, at: "20261110-080000" };
@@ -15108,6 +15194,7 @@
       const items = () => Array.from(document.querySelectorAll("[data-startup]")).map((e) => e.dataset.startup);
       if (menuBtn) menuBtn.click();
       ok("(#966) its items replay: a normal launch, a busy machine, the catalog rebuilt, a drive offline, a startup error, reduced motion", ["normal", "busy", "catalog-rebuilt", "drive-offline", "error", "reduced-motion"].every((i) => items().includes(i)), items().join(","));
+      window.__SL_SETTLE_STUCK(); await wait(4500); // and the card, which looks at the health tick and lingers 2 s, has let go of them // the reads the earlier sections left unanswered (a silent develop_peek) are not waiting any more: this section looks at what the page is waiting on
       const calls0 = window.__SL_CALLS.length;
       const play = (id) => { if (!document.querySelector(`[data-startup="${id}"]`)) menuBtn.click(); document.querySelector(`[data-startup="${id}"]`).click(); };
       const leave = async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await wait(60); };
@@ -15585,7 +15672,7 @@
       window.__SL_CALLS.length = 0;
       menu.querySelector('[data-act="dismiss"]').click();
       await wait(20);
-      ok("Dismiss asks the backend and forgets the mark", window.__SL_CALLS.some((c) => c.cmd === "library_verify_dismiss") && verifyFailedOf(path) === "", JSON.stringify(window.__SL_CALLS));
+      ok("Dismiss asks the backend and forgets the mark", window.__SL_CALLS.some((c) => c.cmd === "bus_request" && c.args.topic === "library.verify.remove") && verifyFailedOf(path) === "", JSON.stringify(window.__SL_CALLS));
       // The Info card names it too.
       verifyFailed[pathKey(path)] = "differs";
       renderInfoCard({ collection: { name: "Shoot", path: "E:/Photos/Shoot" }, title: "t", frames: [{ path, filename: "IMG_0001.CR3" }], index: 0 });
@@ -20610,36 +20697,36 @@
       ok("...shown where it is, filled one word a line: word | cut | other phrasings", section().hidden === false && $("describe-words").value === "waterfall | 2 |\nbutterfly | 3.5 | monarch", JSON.stringify($("describe-words").value));
       ok("the editor's text reads back as the list (a word with no cut keeps none)", JSON.stringify(describeWordsParse(describeWordsText(starting)).words) === JSON.stringify(starting), JSON.stringify(describeWordsParse(describeWordsText(starting))));
       ok("...a bad cut and a line with too many parts are named by line", /line 2.*number/.test(describeWordsParse("a | 1 |\nb | x |").error) && /line 1/.test(describeWordsParse("a | 1 | b | c").error));
-      const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "describe_words_set");
+      const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "describe.words.set");
       const s0 = setCalls().length;
       $("describe-words").value = "waterfall | 2 |\nfog | 4 | thick fog; mist\n\n";
-      window.__SL_CANNED.describe_words_set = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }];
+      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "describe.words.set": [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }] };
       const dwPane = $("describe-words-note").closest(".settings-pane");
       if (dwPane) showSettingsSection(dwPane.dataset.section); // (the box is on its own Settings page)
       const dwBefore = inView($("describe-words-note"), () => around($("describe-words-note")));
       $("describe-words-save").click();
       await wait(60);
       ok("#973: the describe-words buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && around($("describe-words-note")) === dwBefore), dwBefore + " vs " + inView($("describe-words-note"), () => around($("describe-words-note"))));
-      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
+      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
       $("describe-words").value = "oops | many";
       $("describe-words-save").click();
       await wait(40);
       const err = document.querySelector('.field-error[data-error="describe_words"]');
       ok("a line that cannot be read is said under the editor and nothing is sent", !err.hidden && /line 1/.test(err.textContent) && setCalls().length === s0 + 1, err.textContent);
-      window.__SL_INVOKE_FAIL = { describe_words_set: "fog: the cut must be a number from 0 to 20" };
+      window.__SL_BUS_FAIL = { "describe.words.set": "fog: the cut must be a number from 0 to 20" };
       $("describe-words").value = "fog | 5 |";
       $("describe-words-save").click();
       await wait(40);
-      window.__SL_INVOKE_FAIL = null;
+      window.__SL_BUS_FAIL = null;
       ok("...and a list the backend refuses says why, under the editor", !err.hidden && /cut must be a number/.test(err.textContent), err.textContent);
       $("describe-words-reset").click();
       ok("'Back to the starting list' puts the starting list in the box, to save", $("describe-words").value === describeWordsText(starting), $("describe-words").value);
     } catch (e) {
-      window.__SL_INVOKE_FAIL = null;
+      window.__SL_BUS_FAIL = null;
       results.push({ name: "photos that look like the words (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
-      window.__SL_CANNED.describe_words_set = [];
+      if (window.__SL_BUS_REPLY) delete window.__SL_BUS_REPLY["describe.words.set"];
       fillSettingsForm();
     }
 
@@ -21306,7 +21393,7 @@
       ok("when the faces do not all fit, the largest is kept", !!crowd && inWindow(crowd, "x", 0.8 / 1.5, 0.05, 0.3), JSON.stringify(crowd));
       // the page: a thumbnail whose photo has stored hints gets its object-position when they arrive
       const path = "e:/crop/camille1.cr3";
-      window.__SL_CANNED.crop_hints = { [pathKey(path)]: face };
+      window.__SL_READS.crop_hints = { [pathKey(path)]: face };
       const img = document.createElement("img");
       Object.defineProperty(img, "naturalWidth", { value: 400 });
       Object.defineProperty(img, "naturalHeight", { value: 600 });
@@ -21368,7 +21455,7 @@
       slow.remove();
       img.remove();
       none.remove();
-      window.__SL_CANNED.crop_hints = {};
+      window.__SL_READS.crop_hints = {};
     } catch (e) {
       results.push({ name: "face-aware crops (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -21378,7 +21465,7 @@
       const r = paletteRig();
       try {
         const frame = groupings[0].frames[0];
-        window.__SL_CANNED.frames_tags = { [pathKey(frame.path)]: ["bird", "animal", "sports-ball"] };
+        window.__SL_READS.frames_tags = { [pathKey(frame.path)]: ["bird", "animal", "sports-ball"] };
         palette.tags = { key: null, map: new Map() };
         r.open("search zzzbird");
         ok("tag search: a word that is in no filename and no tag finds no photo", !r.rows().some((x) => x.classList.contains("photo")));
@@ -21388,7 +21475,7 @@
         r.type("search bir");
         ok("tag search: part of a tag finds it too", r.rows().some((x) => x.classList.contains("photo") && x.textContent.includes(frame.filename)));
       } finally {
-        window.__SL_CANNED.frames_tags = {};
+        window.__SL_READS.frames_tags = {};
         palette.tags = { key: null, map: new Map() };
         r.done();
       }
@@ -22470,6 +22557,26 @@
         arch.onchange();
         await wait(30);
         ok("ticking Archived is the bus request collection.privacy.set", window.__SL_CALLS.some((c) => c.cmd === "bus_request" && c.args.topic === "collection.privacy.set" && c.args.payload.path === "E:/priv/open" && c.args.payload.archived === true));
+
+        // Locked: the password goes to the prepare command, the bus row carries only the one-use token (#1048 3b)
+        CANNED.collection_lock_prepare = "tok-set-1";
+        CANNED.collection_lock_remove_prepare = "tok-remove-1";
+        window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "collection.lock.set": { locked: true }, "collection.lock.remove": { locked: false } };
+        window.__SL_CALLS.length = 0;
+        const lockBox = document.querySelector('#privacy-rows input[data-privacy="locked"]');
+        lockBox.checked = true;
+        lockBox.onchange();
+        await wait(30);
+        $("privacy-password").value = "s3cret word";
+        $("privacy-password-again").value = "s3cret word";
+        $("privacy-ok").click();
+        await wait(80);
+        const prep = window.__SL_CALLS.find((c) => c.cmd === "collection_lock_prepare");
+        const lockReq = window.__SL_CALLS.find((c) => c.cmd === "bus_request" && c.args.topic === "collection.lock.set");
+        ok("ticking Locked sends the password to the prepare command, twice", prep && prep.args.password === "s3cret word" && prep.args.again === "s3cret word" && prep.args.path === "E:/priv/open");
+        ok("...and the row collection.lock.set carries the one-use token and the path, never the password", lockReq && lockReq.args.payload.token === "tok-set-1" && lockReq.args.payload.path === "E:/priv/open" && !JSON.stringify(window.__SL_CALLS.filter((c) => c.cmd === "bus_request")).includes("s3cret"));
+        ok("the old password-bearing commands are gone", !window.__SL_CALLS.some((c) => c.cmd === "collection_lock_set" || c.cmd === "collection_lock_clear"));
+        ok("the box is closed and its fields empty afterwards", !dlg.open && $("privacy-password").value === "" && $("privacy-password-again").value === "");
       } finally {
         window.__SL_INVOKE_FAIL = null;
         CANNED.library_collections = savedList;
@@ -24398,6 +24505,15 @@
     }
 
     WRITE_SETTLE_MS = settleWas;
+    // #1048 4a: the page asks for what it reads through the bus (rows off the lane); its old direct commands are gone from the backend, so none is called
+    {
+      const gone = ["photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes"];
+      const direct = window.__SL_CALLS.filter((c) => gone.includes(c.cmd) && c.via !== "bus").map((c) => c.cmd);
+      ok("the page called none of the nine retired read commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
+      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list"];
+      const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
+      ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
+    }
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
     document.documentElement.setAttribute("data-sl-end", String(results.length)); // ...and in the DOM, for a runner that only dumps the page (virtual-run.js)

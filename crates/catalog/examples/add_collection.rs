@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
         .map(|s| s.to_string_lossy().into_owned())
         .ok_or_else(|| anyhow::anyhow!("folder has no name"))?;
 
-    let (cat, recovery) = storylight_catalog::Catalog::open_default()?;
+    let (cat, recovery) = storylight_catalog::Catalog::open_default_real()?;
     if let Some(note) = recovery {
         println!("recovery: {note}");
     }

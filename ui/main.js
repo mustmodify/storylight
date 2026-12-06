@@ -272,7 +272,8 @@ function askCropHints() {
   }
   if (!keys.length) { releaseCropWaiting(); return; }
   for (const k of keys) cropAsked.add(k);
-  invoke("crop_hints", { paths: keys.slice(0, 400) })
+  Bus.request("crop.hints.get", { paths: keys.slice(0, 400) })
+    .then((r) => r.hints)
     .then((found) => {
       for (const k of keys) cropHintsOf.set(k, (found && found[k]) || null);
       for (const img of cropImgs) applyCropFocus(img);
@@ -691,7 +692,7 @@ function showCatalogNotice(note) {
     onclick: async () => {
       if (note.pending) { setNotice("catalog", false); return; } // nothing stored to dismiss: the marker does its work at the next start
       try {
-        await invoke("catalog_damage_dismiss");
+        await Bus.request("catalog.damage.close");
       } catch (e) {
         slog(`dismissing the catalog notice failed: ${e}`, "warn");
         return;
@@ -2122,7 +2123,7 @@ async function saveDescribeWords() {
     return;
   }
   try {
-    const saved = await invoke("describe_words_set", { words: p.words });
+    const saved = await Bus.request("describe.words.set", { words: p.words });
     $("describe-words").value = describeWordsText(saved);
     note.textContent = "Saved. The tags are being written again.";
   } catch (e) {
@@ -2743,7 +2744,7 @@ async function saveDevSettings() {
   if (!devSettings) return; // unread: do not overwrite them with blanks
   try {
     // What was saved comes back; the fields are what the person typed, so only the state around them is taken.
-    const view = await invoke("dev_settings_save", { settings: devSettingsFromForm() });
+    const view = await Bus.request("dev.settings.set", { settings: devSettingsFromForm() });
     devSettings = view.settings;
     devServer = view.server || null;
     applyDevMode(!!view.settings.dev_mode);

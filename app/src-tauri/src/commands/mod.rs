@@ -44,6 +44,7 @@ pub mod photo_delete;
 pub mod photo_remove;
 pub mod photo_export;
 pub mod handlers;
+pub mod saves;
 pub mod mcp_tools;
 pub mod queries;
 pub mod vibe;
@@ -68,6 +69,25 @@ pub struct Ctx<'a> {
     /// The bus the command runs on; a command that needs its own lane steps
     /// (`stack.reset`) sends them through it.
     pub bus: &'a storylight_bus::Bus,
+}
+
+/// The catalog handles the command lane serves, by address: a row that starts background work needs the `Arc` (a job outlives the call) and its `Ctx` holds
+/// only a reference. [`init_on`] records its catalog here; a catalog nobody recorded has none (a test that runs a row by hand).
+static ARCS: std::sync::Mutex<Vec<(usize, std::sync::Arc<Catalog>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember the lane's catalog handle for [`arc_of`].
+pub fn remember_arc(cat: &std::sync::Arc<Catalog>) {
+    let mut v = ARCS.lock().unwrap_or_else(|e| e.into_inner());
+    let key = std::sync::Arc::as_ptr(cat) as usize;
+    if !v.iter().any(|(k, _)| *k == key) {
+        v.push((key, cat.clone()));
+    }
+}
+
+/// The handle of `cat`, if its lane recorded one.
+pub fn arc_of(cat: &Catalog) -> Option<std::sync::Arc<Catalog>> {
+    let key = cat as *const Catalog as usize;
+    ARCS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key).map(|(_, a)| a.clone())
 }
 
 /// Whether a command that shows the file it wrote should show it: yes unless the payload says `"reveal": false` (the palette sends none).
@@ -522,16 +542,14 @@ mod tests {
     fn the_export_the_recycle_and_the_shot_info_say_what_they_do() {
         let row = find("photo.export.run").expect("the agent's export row");
         let handler = |name: &str| handlers::HANDLERS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("handler {name}")).1;
-        let (export, recycle, shot) = (handler("photo_export_run"), handler("library_recycle_file"), handler("photo_shot_info"));
+        let export = handler("photo_export_run");
+        assert!(handlers::HANDLERS.iter().all(|(n, _)| *n != "library_recycle_file"), "an undecodable file is deleted through photo.delete.run: no handler of its own (#1048 4b)");
         // the agent's row (Actor::Assistant) records one history step; the Export screen's handler (Actor::User) records none (export.rs, FPA 4061)
         let e = row.effects;
         assert_eq!((e.undo, e.kept), (Undo::Undoable, Kept::Decision), "the agent's export records a history step the user can undo");
         assert!(e.writes.contains(&Store::Catalog) && e.writes.contains(&Store::PhotoFiles), "it writes the files and the history step");
         assert_eq!((export.undo, export.kept), (Undo::Not, Kept::Recomputable), "the Export screen's own call records no history step");
         assert!(export.writes.contains(&Store::PhotoFiles) && !export.writes.contains(&Store::Catalog), "it writes files, not the catalog");
-        assert!(recycle.writes.contains(&Store::PhotoFiles) && recycle.writes.contains(&Store::Catalog), "a recycle drops the photo from the catalog too");
-        let twin = find("photo.shot.get").expect("the shot row").effects;
-        assert_eq!((shot.reads, shot.writes, shot.kept, shot.undo), (twin.reads, twin.writes, twin.kept, twin.undo), "photo_shot_info and photo.shot.get call one function");
     }
 
     /// #988: a row that reaches a catalog call that dirties a sidecar (the flag, a develop edit, a label, a label's name, a caption, moved files:

@@ -1124,6 +1124,22 @@ pub(crate) async fn scan_job(
     let clusters: Vec<Vec<String>> =
         groupings.iter().map(|g| g.frames.iter().map(|f| f.filename.clone()).collect()).collect();
     let decorated = apply_stored(groupings, &path, &final_deco);
+    // Subject continuity (#1031): neighbouring stacks that hold the same subject join, before anything is saved or announced, so the page never sees the split
+    // version and then the joined one. Only stacks the clustering alone made take part.
+    let (decorated, subject_merge) = {
+        let (names, merges, splits) = (&final_deco.names, &final_deco.merges, &final_deco.splits);
+        let mergeable = |g: &lib::Grouping| {
+            !g.is_stack
+                && g.name.is_none()
+                && !names.contains_key(&g.key)
+                && !merges.iter().any(|set| set.contains(&g.key))
+                && !splits.iter().any(|(k, f)| *k == g.key || *f == g.anchor_file)
+        };
+        lib::subject_merge::merge(&path, decorated, &buf.signatures(), mergeable, lib::subject_merge::stored_boxes)
+    };
+    if subject_merge.joined > 0 || !subject_merge.to_measure.is_empty() {
+        crate::applog::proc(&format!("subject merge: {name}: {} stacks joined, {} frames without subject boxes", subject_merge.joined, subject_merge.to_measure.len()));
+    }
 
     // Per-frame cost distinguishes a cold first pass (real raw decodes, tens of
     // ms/frame) from a warm re-open off the fingerprint cache (sub-ms). The perf
@@ -1163,6 +1179,17 @@ pub(crate) async fn scan_job(
             return Err(err(e));
         }
     };
+    // Frames whose subject boxes are not stored are measured at the lowest priority, and the merge is worked out again when the last one is in (#1031).
+    if !subject_merge.to_measure.is_empty() {
+        let (cat_m, path_m) = (cat.clone(), path.clone());
+        let files: Vec<PathBuf> = subject_merge.to_measure.iter().map(PathBuf::from).collect();
+        crate::work::start_subject_merge(&path, &files, Box::new(move || {
+            late_subject_merge(&cat_m, &path_m);
+            subject_merge_mark(&cat_m, &path_m);
+        }));
+    } else {
+        subject_merge_mark(&cat, &path); // every box was stored: the scan did what the later pass would
+    }
     // Announced after the piles are saved, with the saved count: a listener that re-reads on scan/done sees them (#308).
     crate::bus_bridge::publish(
         "scan/done",
@@ -1181,6 +1208,130 @@ pub(crate) async fn scan_job(
         crate::applog::Event::new("stacks.confirmed").ms(t0.elapsed().as_secs_f64() * 1000.0).n(final_result.len() as u64).extra(serde_json::json!({ "frames": total })),
     );
     Ok(final_result)
+}
+
+/// The later pass of the subject merge (#1031): the boxes the scan lacked are stored now, so work the merge out again over the STORED stacks and join what joins. Only
+/// draft, unnamed stacks the user has not touched take part (a kept, named, manual, split or user-merged one never does), and the write re-checks every stack inside its
+/// transaction ([`storylight_catalog::Catalog::merge_draft_stacks`]): anything that changed since the merge was worked out drops that merge. Announces the new stacks as
+/// a whole snapshot, `stacking/merged`, when it joined any. Blocking, on a worker. Returns how many merges it made and the frames whose boxes are still not stored.
+pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) -> (usize, Vec<String>) {
+    let (Ok(groupings), Ok(deco)) = (read_stacks(cat, path), fetch_decoration(cat, path)) else { return (0, Vec::new()) };
+    let (names, merges, splits) = (&deco.names, &deco.merges, &deco.splits);
+    let mergeable = |g: &lib::Grouping| {
+        g.uuid.is_some()
+            && !g.is_stack
+            && g.name.is_none()
+            && !names.contains_key(&g.key)
+            && !merges.iter().any(|set| set.contains(&g.key))
+            && !splits.iter().any(|(k, f)| *k == g.key || *f == g.anchor_file)
+    };
+    let paths: Vec<String> = groupings.iter().flat_map(|g| g.frames.iter().map(|f| f.path.clone())).collect();
+    let sigs = lib::signatures_of(&paths);
+    let found = lib::subject_merge::find(&groupings, &sigs, mergeable, lib::subject_merge::stored_boxes);
+    if found.joins.is_empty() {
+        return (0, found.to_measure);
+    }
+    let plan: Vec<storylight_catalog::DraftMerge> = found
+        .joins
+        .iter()
+        .map(|j| {
+            let mut frames: Vec<&lib::Frame> = j.iter().flat_map(|&k| groupings[k].frames.iter()).collect();
+            frames.sort_by(|a, b| (a.epoch, &a.filename).cmp(&(b.epoch, &b.filename)));
+            storylight_catalog::DraftMerge {
+                stacks: j.iter().map(|&k| (groupings[k].uuid.clone().unwrap_or_default(), groupings[k].frames.iter().map(|f| f.filename.clone()).collect())).collect(),
+                files: frames.iter().map(|f| f.filename.clone()).collect(),
+            }
+        })
+        .collect();
+    let t = std::time::Instant::now();
+    let made = match cat.merge_draft_stacks(&plan) {
+        Ok(n) => n,
+        Err(e) => {
+            applog::warn("proc", &format!("subject merge write failed: {e}"));
+            return (0, found.to_measure);
+        }
+    };
+    applog::proc(&format!("subject merge (later): {}: {} of {} joins written in {:.1} ms", applog::base(path), made, plan.len(), t.elapsed().as_secs_f64() * 1000.0));
+    if made > 0 {
+        if let Ok(now) = read_stacks(cat, path) {
+            crate::bus_bridge::publish("stacking/merged", serde_json::json!({ "path": path, "merged": made, "groupings": now }));
+        }
+    }
+    (made, found.to_measure)
+}
+
+/// The meta key that says the later pass has been run on `path` with the current rule ([`lib::subject_merge::RULE_VERSION`]).
+fn merge_mark_key(path: &str) -> String {
+    format!("subject_merge:{}", pathkey_of(path))
+}
+
+/// Whether the later pass is still due for `path`: it has not been run on it with this version of the rule.
+pub(crate) fn subject_merge_due(cat: &storylight_catalog::Catalog, path: &str) -> bool {
+    cat.meta_get(&merge_mark_key(path)).ok().flatten().as_deref() != Some(lib::subject_merge::RULE_VERSION.to_string().as_str())
+}
+
+fn subject_merge_mark(cat: &storylight_catalog::Catalog, path: &str) {
+    if let Err(e) = cat.meta_set(&merge_mark_key(path), &lib::subject_merge::RULE_VERSION.to_string()) {
+        applog::warn("proc", &format!("subject merge mark not stored: {e}"));
+    }
+}
+
+/// Collections whose later pass is running now, so a second open does not start a second.
+static MERGE_ON_OPEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A collection that is already grouped is looked at ONCE per version of the rule (#1031, Tech Lead 4164): when it is opened and its mark is not the current version,
+/// the later pass runs over its stored stacks (frames still lacking boxes are measured at the bottom order first), and the mark is stored when it has run. The same
+/// limits as after a scan: a join is one short write that re-checks the stacks, the page holds the result while a stack is open. Returns at once; the work is on a thread.
+pub(crate) fn subject_merge_on_open(cat: Arc<storylight_catalog::Catalog>, path: String) {
+    // Nothing here touches the disk: this runs inside the open's `completed` check, and on a sleeping network share a folder check waits for the system's timeout. The
+    // offline check is the thread's first step.
+    if !subject_merge_due(&cat, &path) {
+        return;
+    }
+    let key = pathkey_of(&path);
+    {
+        let mut running = MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        if running.contains(&key) {
+            return;
+        }
+        running.push(key.clone());
+    }
+    let release = {
+        let key = key.clone();
+        move || MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != key)
+    };
+    let started = crate::spawn::spawn_named("subject-merge-open", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, {
+        let (cat, path, release) = (cat.clone(), path.clone(), release.clone());
+        move || {
+            let offline = crate::reach::is_offline(&cat, &path);
+            open_pass(cat, path, offline, release);
+        }
+    });
+    if started.is_err() {
+        release();
+    }
+}
+
+/// The later pass of one open, on its thread. A collection that is offline is let go without a mark (its next open, with the drive there, does it). Otherwise the pass
+/// runs over the stored stacks, frames lacking boxes are measured first, and the mark is stored when it has run.
+fn open_pass(cat: Arc<storylight_catalog::Catalog>, path: String, offline: bool, release: impl Fn() + Send + Clone + 'static) {
+    if offline {
+        release();
+        return;
+    }
+    let (_, to_measure) = late_subject_merge(&cat, &path);
+    if to_measure.is_empty() {
+        subject_merge_mark(&cat, &path);
+        release();
+        return;
+    }
+    let files: Vec<PathBuf> = to_measure.iter().map(PathBuf::from).collect();
+    let (cat2, path2) = (cat.clone(), path.clone());
+    crate::work::start_subject_merge(&path, &files, Box::new(move || {
+        late_subject_merge(&cat2, &path2);
+        subject_merge_mark(&cat2, &path2);
+        release();
+    }));
 }
 
 /// The stored stacks, when grouping is complete for `path`: every media file in
@@ -1422,20 +1573,7 @@ pub fn describe_words_get() -> DescribeWords {
     DescribeWords { available: lib::describe_words::words_available(), words: lib::describe_words::load_words(), defaults: lib::describe_words::default_words() }
 }
 
-/// Keep the person's tag-word list (checked first: the error says what is wrong). Tags are derived from it, so the tags lines of the catalog are
-/// written again in the background.
-#[tauri::command(async)]
-pub fn describe_words_set(cat: tauri::State<'_, CatalogState>, words: Vec<lib::describe_words::TagWord>) -> Result<Vec<lib::describe_words::TagWord>, String> {
-    if !lib::describe_words::words_available() {
-        return Err("the image-text model's text side is not installed".into());
-    }
-    let before = lib::describe_words::load_words();
-    let saved = lib::describe_words::save_words(&words)?;
-    if saved != before {
-        crate::tag_index::refresh_all_later(cat.0.clone());
-    }
-    Ok(saved)
-}
+// Keeping the person's tag-word list is the row `describe.words.set` (commands/saves.rs).
 
 /// A search-by-words hit: the photo as a search names it (with its collection's privacy marks) and how well it fits the phrase.
 #[derive(serde::Serialize, Clone, Debug)]
@@ -2640,56 +2778,9 @@ pub fn library_verify_failures(
     }
 }
 
-/// Dismiss a photo's failed-copy badge. The file is as it was; only the note goes.
-#[tauri::command(async)]
-pub fn library_verify_dismiss(cat: tauri::State<'_, CatalogState>, path: String) -> Result<(), String> {
-    cat.0.clear_verify_failed(&path).map_err(err)
-}
+// Dismissing a photo's failed-copy badge is the row `library.verify.dismiss` (commands/saves.rs).
 
-/// Send one undecodable file to the Recycle Bin.
-///
-/// Deliberately NOT a hard delete: this app's whole posture is that it never
-/// destroys an original it cannot replace, and "the decoder can't read it"
-/// is not the same as "the file is worthless" — a future rawler may read it
-/// fine. The Recycle Bin keeps that decision reversible.
-#[tauri::command(async)]
-pub fn library_recycle_file(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
-    if !p.is_file() {
-        return Err(format!("Not a file: {path}"));
-    }
-    recycle_with_sidecar(p, recycle).map_err(|e| format!("Could not recycle {path}: {e}"))?;
-    // The file is gone: out of its stack and its collection, with its decode note
-    // (if it ever comes back it is re-probed). The recycle is done, so a catalog
-    // error here is logged, not returned (#314).
-    if let Err(e) = cat.0.photo_forget(&path) {
-        applog::warn("proc", &format!("recycled {path} but could not drop it from the catalog: {e}"));
-    }
-    applog::ui_line("info", &format!("recycled undecodable file: {path}"));
-    crate::bus_bridge::publish("file/recycled", serde_json::json!({ "path": path }));
-    Ok(())
-}
-
-/// `recycler` applied to `path` (the shell's, in the app; a stand-in in the test), and to the sidecar
-/// `path` owns when it has one (#330). The raw of a RAW+JPEG pair owns the shared `IMG_0001.xmp`; left
-/// behind, it makes the JPEG its owner and the next seed gives the JPEG the raw's flag and edits. Whether
-/// `path` owns the sidecar is decided before it goes (a JPEG's answer changes once its raw is gone). The
-/// file is already in the bin when the sidecar's turn comes, so a sidecar that cannot be recycled is
-/// logged, not an error.
-fn recycle_with_sidecar(path: &std::path::Path, recycler: impl Fn(&std::path::Path) -> Result<(), String>) -> Result<(), String> {
-    let sidecar = storylight_catalog::xmp::sidecar_path(path);
-    let owned = sidecar.is_file() && storylight_catalog::xmp::owns_sidecar(path);
-    recycler(path)?;
-    if owned {
-        if let Err(e) = recycler(&sidecar) {
-            applog::warn("proc", &format!("recycled {} but not its sidecar {}: {e}", path.display(), sidecar.display()));
-        }
-    }
-    Ok(())
-}
+// An undecodable file is deleted as any photo is: the row photo.delete.run (commands/photo_delete.rs, #1048 4b), held 30 minutes with an undo.
 
 /// Recycle Bin via the shell's file-operation API. `SHFileOperationW` wants a
 /// double-NUL-terminated list, and `FOF_ALLOWUNDO` is what makes it a recycle
@@ -2792,45 +2883,6 @@ mod media_file_tests {
 mod recycle_tests {
     use super::*;
 
-    /// #330: the raw of a RAW+JPEG pair owns the shared `IMG_0001.xmp`. Recycling it must take the sidecar
-    /// along: left behind, the JPEG becomes its owner and the next seed gives it the raw's flag and edits.
-    /// The recycler here is `remove_file`, the shell's stand-in.
-    #[test]
-    fn recycling_a_file_takes_the_sidecar_it_owns_and_only_that() {
-        let d = std::env::temp_dir().join(format!("sl-recycle-pair-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let touch = |n: &str| {
-            let p = d.join(n);
-            std::fs::write(&p, b"x").unwrap();
-            p
-        };
-        let gone = |p: &std::path::Path| std::fs::remove_file(p).map_err(|e| e.to_string());
-
-        // The raw of a pair: the raw and its sidecar go, the JPEG stays.
-        let (raw, jpg, xmp) = (touch("IMG_0001.CR3"), touch("IMG_0001.JPG"), touch("IMG_0001.xmp"));
-        recycle_with_sidecar(&raw, gone).unwrap();
-        assert!(!raw.exists() && !xmp.exists() && jpg.exists(), "raw gone {}, sidecar gone {}, jpeg kept {}", !raw.exists(), !xmp.exists(), jpg.exists());
-
-        // A JPEG with no raw owns its sidecar: it goes too.
-        let (lone, lone_xmp) = (touch("IMG_0002.JPG"), touch("IMG_0002.xmp"));
-        recycle_with_sidecar(&lone, gone).unwrap();
-        assert!(!lone.exists() && !lone_xmp.exists());
-
-        // A JPEG beside a raw does not own it: the sidecar stays with the raw.
-        let (raw3, jpg3, xmp3) = (touch("IMG_0003.CR3"), touch("IMG_0003.JPG"), touch("IMG_0003.xmp"));
-        recycle_with_sidecar(&jpg3, gone).unwrap();
-        assert!(!jpg3.exists() && raw3.exists() && xmp3.exists());
-
-        // A file with no sidecar, and a recycler that fails (nothing else is touched).
-        let bare = touch("IMG_0004.CR3");
-        recycle_with_sidecar(&bare, gone).unwrap();
-        let (kept, kept_xmp) = (touch("IMG_0005.CR3"), touch("IMG_0005.xmp"));
-        assert!(recycle_with_sidecar(&kept, |_| Err("no bin".into())).is_err());
-        assert!(kept.exists() && kept_xmp.exists());
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
     /// #253, #254: a bin-less drive and an over-long path are refused, never deleted; the catalog's
     /// slashes become the shell's backslashes.
     #[test]
@@ -2897,6 +2949,36 @@ mod stacking_marker_tests {
         let path = dir.to_string_lossy().into_owned();
         cat.collection_add(&path, "shoot", "registered").unwrap();
         (TempRoot(root, cache), cat, dir, path)
+    }
+
+    /// #1031 sha 3: the later pass on open runs on a collection's first open and not on its second, and again when the rule's version moves on.
+    #[test]
+    fn the_subject_merge_is_due_on_the_first_open_and_not_the_second() {
+        let (_root, cat, _dir, path) = setup("merge-on-open");
+        assert!(subject_merge_due(&cat, &path), "never run: due");
+        subject_merge_mark(&cat, &path);
+        assert!(!subject_merge_due(&cat, &path), "run once: not due on the second open");
+        cat.meta_set(&merge_mark_key(&path), "0").unwrap();
+        assert!(subject_merge_due(&cat, &path), "a mark of another version: due again");
+        // the open starts it once: a second open while it runs starts no second
+        let cat = Arc::new(cat);
+        MERGE_ON_OPEN.lock().unwrap().push(pathkey_of(&path));
+        subject_merge_on_open(cat.clone(), path.clone());
+        assert!(subject_merge_due(&cat, &path), "an open while it runs starts nothing");
+        MERGE_ON_OPEN.lock().unwrap().clear();
+        // the thread's pass lets an offline collection go without a mark (its next open does it)
+        cat.meta_set(&merge_mark_key(&path), "0").unwrap();
+        open_pass(cat.clone(), path.clone(), true, || {});
+        assert!(subject_merge_due(&cat, &path), "an offline collection is let go without a mark");
+        // a due open returns at once: no disk check before the spawn (a sleeping network share would stall the open's reply); its own thread then runs the pass
+        let t = std::time::Instant::now();
+        subject_merge_on_open(cat.clone(), path.clone());
+        assert!(t.elapsed() < std::time::Duration::from_millis(100), "a due open returns at once: {:?}", t.elapsed());
+        let key = pathkey_of(&path);
+        assert!((0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !MERGE_ON_OPEN.lock().unwrap().contains(&key)
+        }), "the pass ended and let go of the collection");
     }
 
     /// The app's own scan path on a real bracketed shoot: HDR WP2's "the app was not

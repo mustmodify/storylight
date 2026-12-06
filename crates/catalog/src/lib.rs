@@ -97,9 +97,15 @@ pub fn color_word_slot(word: &str) -> Option<u8> {
 /// The most characters a colour label's name may have (#665).
 pub const LABEL_NAME_MAX: usize = 40;
 
+/// The catalog's folder: `%APPDATA%\Storylight`. Under a test it is a temp folder of the test's own (#1053 part 2), so a test that reaches the default catalog opens
+/// a scratch one, never the person's.
 pub fn appdata_dir() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight")
+    storylight_ingest::localdata::roaming_dir().join("Storylight")
+}
+
+/// The person's own catalog folder even under a test: for `Catalog::open_default_real` alone.
+fn real_appdata_dir() -> PathBuf {
+    storylight_ingest::localdata::roaming_dir_for_real_catalog().join("Storylight")
 }
 
 /// How deep a library walk goes below its start folder.
@@ -267,6 +273,14 @@ pub struct StoredStack {
 #[derive(Debug, Clone)]
 pub struct NewDraftStack {
     pub name: Option<String>,
+    pub files: Vec<String>,
+}
+
+/// Draft stacks to join into one (#1031): the stacks as the caller saw them (uuid and files, in the caller's order of the earlier stack first) and the files of the
+/// joined stack in capture order. The first stack's uuid survives.
+#[derive(Debug, Clone)]
+pub struct DraftMerge {
+    pub stacks: Vec<(String, Vec<String>)>,
     pub files: Vec<String>,
 }
 
@@ -793,6 +807,14 @@ impl CatalogTx<'_> {
             .query_row("SELECT 1 FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
+    }
+
+    /// The stored display-oriented size of one photo, `None` when none is stored yet (the camera-data pass has not reached it). The paste of spots compares shapes (#913).
+    pub fn photo_dims(&self, path: &str) -> Result<Option<(u32, u32)>> {
+        Ok(self
+            .tx
+            .query_row("SELECT width, height FROM photos WHERE path=?1 AND width > 0 AND height > 0", [pathkey::canon(path)], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)))
+            .optional()?)
     }
 
     /// Record that message `msg_id` is the last thing to change `field`
@@ -1661,6 +1683,14 @@ impl Catalog {
         let dir = appdata_dir();
         std::fs::create_dir_all(&dir).ok();
         Self::open_at(&catalog_path(), Some(&dir.join("label-defaults.json")))
+    }
+
+    /// The person's real catalog, even from a test or an example: the two catalog examples that act on it on purpose (`add_collection`, `decode_errors`) call this.
+    /// A source scan (`localdata` tests in storylight-ingest) pins the name to them.
+    pub fn open_default_real() -> Result<(Self, Option<String>)> {
+        let dir = real_appdata_dir();
+        std::fs::create_dir_all(&dir).ok();
+        Self::open_at(&dir.join("catalog.slcat"), Some(&dir.join("label-defaults.json")))
     }
 
     /// Open a COPY of a catalog for a tool or a probe: refuses the live catalog (`catalog_path()`), because opening migrates
@@ -3088,13 +3118,28 @@ impl Catalog {
     #[track_caller]
     pub fn transaction<T>(&self, f: impl FnOnce(&CatalogTx) -> Result<T>) -> Result<T> {
         let mut conn = self.writer();
+        // The three phases are timed (#1051) and left for the writer guard's report when it lets go (a hold over 100 ms names them): the wait at BEGIN
+        // for another connection's write lock, the closure, and the commit (SQLite runs the WAL autocheckpoint inside it).
+        let t0 = std::time::Instant::now();
         // IMMEDIATE: take the write lock at BEGIN, where the busy timeout waits for it. A
         // deferred transaction takes it at its first write, and when that comes after a read
         // SQLite gives up at once (BUSY, no waiting) rather than risk a deadlock (#630).
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        let (begin, t1) = (ms(t0.elapsed()), std::time::Instant::now());
         let ctx = CatalogTx { tx };
-        let out = f(&ctx)?;
-        ctx.tx.commit()?;
+        let out = f(&ctx);
+        let (body, t2) = (ms(t1.elapsed()), std::time::Instant::now());
+        let out = match out {
+            Ok(out) => out,
+            Err(e) => {
+                timing::set_phases(timing::Phases { begin_ms: begin, body_ms: body, commit_ms: 0.0 });
+                return Err(e);
+            }
+        };
+        let committed = ctx.tx.commit();
+        timing::set_phases(timing::Phases { begin_ms: begin, body_ms: body, commit_ms: ms(t2.elapsed()) });
+        committed?;
         self.committed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(out)
     }
@@ -3213,6 +3258,38 @@ impl Catalog {
             .query_row("SELECT id FROM collections WHERE path=?1", [&collection_path], |r| r.get(0))
             .context("collection not registered")?;
         self.in_chunks(stacks, ADD_CHUNK, |tx, stack| tx.insert_draft_stacks(coll, std::slice::from_ref(stack)))
+    }
+
+    /// Join draft stacks (the subject merge, #1031), one short transaction for each merge, so a press waits behind one join and never behind all of them. Each merge is
+    /// re-checked inside its own transaction: every stack must still be there, still a draft, unnamed, and hold the same files as when the merge was worked out; if
+    /// anything changed (the user kept, named, split or dragged from one) that merge is dropped whole and nothing of it is written. Returns how many merges were made.
+    pub fn merge_draft_stacks(&self, merges: &[DraftMerge]) -> Result<usize> {
+        let mut made = 0;
+        for m in merges {
+            let Some((first, _)) = m.stacks.first() else { continue };
+            let same = |now: &[String], then: &[String]| {
+                let key = |v: &[String]| -> std::collections::BTreeSet<String> { v.iter().map(|f| f.to_ascii_lowercase()).collect() };
+                key(now) == key(then)
+            };
+            made += self.transaction(|tx| {
+                let mut intact = m.stacks.len() >= 2;
+                for (uuid, then) in &m.stacks {
+                    match tx.stack_snap(uuid)? {
+                        Some(now) if now.draft && now.name.is_none() && same(&now.files, then) => {}
+                        _ => {
+                            intact = false;
+                            break;
+                        }
+                    }
+                }
+                if !intact {
+                    return Ok(0);
+                }
+                tx.update_stack(Some(first), Some(&m.files), Actor::Algorithm, None)?;
+                Ok(1)
+            })?;
+        }
+        Ok(made)
     }
 
     /// Record photos the grouping scan handled but left out of every stack as
@@ -5473,6 +5550,18 @@ pub(crate) mod seed_hook {
 mod open_copy_tests {
     use super::*;
 
+    /// #1053 part 2 (incident 4152, the 11-21 case): under a test the default catalog is a scratch one in the test's own temp folder, never the person's
+    /// `%APPDATA%\Storylight\catalog.slcat`; the real one is reached only by `open_default_real`.
+    #[test]
+    fn under_test_the_default_catalog_is_a_scratch_one() {
+        let temp = std::env::temp_dir();
+        assert!(appdata_dir().starts_with(&temp), "{}", appdata_dir().display());
+        assert!(catalog_path().starts_with(&temp), "{}", catalog_path().display());
+        let (cat, _) = Catalog::open_default().unwrap();
+        drop(cat);
+        assert!(catalog_path().is_file(), "the scratch catalog was made where the test can see it");
+    }
+
     /// A tool opens a copy of a catalog, never the live one (#756). The "live" path here is a stand-in file in a
     /// temp folder, so the test cannot touch the real catalog whatever it does.
     #[test]
@@ -5797,6 +5886,83 @@ mod tests {
             "1 stays in the kept stack, and b (both members placed) is not made"
         );
         assert!(stacks.iter().any(|p| !p.draft && p.files.len() == 3), "the kept stack is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1031: the subject merge joins draft stacks and re-checks inside its write: a stack the user kept, named or changed between working the merge out and writing it
+    /// makes that merge drop whole (nothing of it written), the others still go.
+    #[test]
+    fn merge_draft_stacks_joins_and_never_overwrites_a_hand_edit() {
+        let (cat, dir) = bulk_catalog("merge-drafts", 12);
+        let c = "c:/bench/shoot";
+        let f = |i: usize| format!("img_{i:05}.cr3");
+        let mk = |files: &[usize]| super::NewDraftStack { name: None, files: files.iter().map(|i| f(*i)).collect() };
+        cat.replace_draft_stacks(c, &[mk(&[0, 1]), mk(&[2, 3]), mk(&[4, 5]), mk(&[6, 7]), mk(&[8, 9])]).unwrap();
+        let st = cat.stacks_of(c).unwrap();
+        let pair = |a: usize, b: usize| super::DraftMerge {
+            stacks: vec![(st[a].uuid.clone(), st[a].files.clone()), (st[b].uuid.clone(), st[b].files.clone())],
+            files: st[a].files.iter().chain(st[b].files.iter()).cloned().collect(),
+        };
+        let plan = [pair(0, 1), pair(2, 3)];
+        // between the work and the write: the user names stack 2 and drags a photo out of stack 3 into a kept stack
+        cat.transaction(|tx| tx.stack_set_name(&st[2].uuid, Some("my birds"))).unwrap();
+        cat.update_stack(None, Some(&[f(7)]), super::Actor::User, Some(c)).unwrap();
+        assert_eq!(cat.merge_draft_stacks(&plan).unwrap(), 1, "only the untouched merge is made");
+        let now = cat.stacks_of(c).unwrap();
+        assert!(now.iter().any(|s| s.uuid == st[0].uuid && s.files == vec![f(0), f(1), f(2), f(3)]), "0 and 1 joined under the earlier uuid");
+        assert!(!now.iter().any(|s| s.uuid == st[1].uuid), "the later one is gone");
+        let named = now.iter().find(|s| s.uuid == st[2].uuid).unwrap();
+        assert_eq!((named.name.as_deref(), named.files.clone()), (Some("my birds"), vec![f(4), f(5)]), "the named stack is as the user left it");
+        assert!(now.iter().any(|s| s.uuid == st[3].uuid && s.files == vec![f(6)]), "the stack the user took a photo from is as it is now");
+        assert!(now.iter().any(|s| !s.draft && s.files == vec![f(7)]), "and the kept one stands");
+        assert!(now.iter().all(|s| s.draft || s.files == vec![f(7)]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1031: how long the writer is held by one join of the subject merge in a 300-stack collection (Alderbrook has 290 stacks and 7 joins; here 100 joins): the
+    /// number is printed (run with --nocapture) and bounded.
+    #[test]
+    fn merge_draft_stacks_holds_the_writer_for_a_few_milliseconds() {
+        let (cat, dir) = bulk_catalog("merge-hold", 600);
+        let c = "c:/bench/shoot";
+        let f = |i: usize| format!("img_{i:05}.cr3");
+        let drafts: Vec<super::NewDraftStack> = (0..300).map(|k| super::NewDraftStack { name: None, files: vec![f(2 * k), f(2 * k + 1)] }).collect();
+        cat.replace_draft_stacks(c, &drafts).unwrap();
+        let st = cat.stacks_of(c).unwrap();
+        let plan: Vec<super::DraftMerge> = (0..100)
+            .map(|k| {
+                let (a, b) = (&st[3 * k], &st[3 * k + 1]);
+                super::DraftMerge { stacks: vec![(a.uuid.clone(), a.files.clone()), (b.uuid.clone(), b.files.clone())], files: a.files.iter().chain(b.files.iter()).cloned().collect() }
+            })
+            .collect();
+        let mut holds: Vec<f64> = Vec::new();
+        let t = std::time::Instant::now();
+        for m in &plan {
+            let one = std::time::Instant::now();
+            assert_eq!(cat.merge_draft_stacks(std::slice::from_ref(m)).unwrap(), 1);
+            holds.push(one.elapsed().as_secs_f64() * 1000.0);
+        }
+        holds.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let (median, longest) = (holds[holds.len() / 2], holds[holds.len() - 1]);
+        println!("merge_draft_stacks: 100 joins of 300 stacks: {:.1} ms in all, a join held the writer {median:.1} ms (median), {longest:.1} ms (longest)", t.elapsed().as_secs_f64() * 1000.0);
+        // the median, not the longest: one slow join on a loaded machine (other tests, other builds) is not what is measured
+        assert!(median < 50.0, "{median} ms");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #913 3c: the paste of spots reads each target's size inside its change. One primary-key read each: the time for 1,000 targets is printed (--nocapture) and bounded.
+    #[test]
+    fn photo_dims_is_one_cheap_read_and_none_without_a_stored_size() {
+        let (cat, dir) = bulk_catalog("dims-hold", 1000);
+        let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
+        cat.transaction(|tx| tx.set_exif(&path(0), None, None, None, Some(6000), Some(4000))).unwrap();
+        let t = std::time::Instant::now();
+        let dims = cat.transaction(|tx| (0..1000).map(|i| tx.photo_dims(&path(i))).collect::<anyhow::Result<Vec<_>>>()).unwrap();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        println!("photo_dims: 1000 reads in one transaction held the writer {ms:.1} ms");
+        assert_eq!(dims[0], Some((6000, 4000)));
+        assert!(dims[1..].iter().all(|d| d.is_none()), "no size stored: None");
+        assert!(ms < 50.0, "{ms} ms");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6301,6 +6467,45 @@ mod slow_write_tests {
         assert_eq!(mine.len(), 1, "one slow hold, reported once: {held:?}");
         assert!(mine[0].held_ms >= 200.0 && mine[0].site == last.site, "{:?} vs {last:?}", mine[0]);
         assert!(held.iter().all(|h| h.thread != "waiter-1014"), "the waiter's own hold was short: {held:?}");
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1051: a transaction names where its time went: the wait at BEGIN IMMEDIATE for another connection's lock, the closure, and the commit; and a bare
+    /// hold of the writer right after it on the same thread reports zeros, not that transaction's phases.
+    #[test]
+    fn a_transaction_times_its_begin_body_and_commit_and_a_bare_hold_after_it_reports_none() {
+        use super::timing::{Phases, MY_LAST_PHASES};
+        let dir = std::env::temp_dir().join(format!("sl-phases-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.slcat");
+        let (cat, _) = super::Catalog::open_at(&file, None).unwrap();
+        // the closure's time is the body
+        cat.transaction(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            Ok(())
+        })
+        .unwrap();
+        let p = MY_LAST_PHASES.with(|c| c.get()).expect("the hold was let go");
+        assert!(p.body_ms >= 150.0 && p.begin_ms < 100.0 && p.commit_ms < 100.0, "{p:?}");
+        // a bare hold right after it, on the same thread: zeros
+        let _ = cat.meta_take("never-set");
+        assert_eq!(MY_LAST_PHASES.with(|c| c.get()), Some(Phases::default()), "a hold that was not a transaction reports no phases");
+        // another connection holds the write lock: the wait is the begin
+        let other = rusqlite::Connection::open(&file).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            gone.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        go.send(()).unwrap();
+        cat.transaction(|_| Ok(())).unwrap();
+        holder.join().unwrap();
+        let p = MY_LAST_PHASES.with(|c| c.get()).unwrap();
+        assert!(p.begin_ms >= 100.0 && p.body_ms < 100.0, "the wait at BEGIN is named: {p:?}");
         drop(cat);
         let _ = std::fs::remove_dir_all(&dir);
     }
