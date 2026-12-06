@@ -747,6 +747,49 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
+        id: crate::ui_writes::DEVELOP_EDIT_SET,
+        label: "Save the Develop edit",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"edit":{"type":"object","description":"The photo's whole Develop edit, as the sliders hold it."}},"required":["path","edit"]}"#,
+        enabled: always,
+        // the page's debounced save of the sliders: the whole edit, no history step (the gesture's own step is develop.set's), answered by the fact develop.saved
+        run: |c| crate::ui_writes::develop_edit_set(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: crate::ui_writes::KEYMAP_SET,
+        label: "Save the key bindings",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"json":{"type":"string","description":"The key bindings, as the page keeps them (JSON text)."}},"required":["json"]}"#,
+        enabled: always,
+        run: |c| crate::ui_writes::keymap_set(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: crate::ui_writes::INGEST_SETTINGS_SET,
+        label: "Save the settings",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"settings":{"type":"object","description":"The settings. A value that is out of range is refused by field name and the settings in force stay."}},"required":["settings"]}"#,
+        enabled: always,
+        // runs OFF the command lane like stack.reset: it checks the folders (disk reads, an offline drive can take the OS timeout), then sends the lane the write
+        // (ingest.settings.write); a new library root is walked in the background (a task)
+        run: |c| crate::ui_writes::ingest_settings_set(c.cat, c.bus, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: crate::ui_writes::INGEST_NAME_SET,
+        label: "Name an event",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"key":{"type":"string","description":"The event's key."},"name":{"type":"string","description":"Its name; empty clears it."}},"required":["key","name"]}"#,
+        enabled: always,
+        run: |c| crate::ui_writes::ingest_name_set(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "history.undo",
         label: "Undo",
         bindings: &[],
@@ -1012,10 +1055,12 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // `stack.reset` is the one command off the lane: its re-cluster takes
     // seconds. It sends the lane its two quick steps (stack::RESET_BEGIN and
     // RESET_FINISH, which are not commands) and runs the scan on its own thread.
-    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset").collect();
-    // `develop.edit.set` (the page's debounced save, no history step) is served here too and not on the ui-writes lane: it and `develop.set` store the
-    // same whole edit, so they must be served in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::DEVELOP_EDIT_SET]);
+    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset" && *id != crate::ui_writes::INGEST_SETTINGS_SET).collect();
+    // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
+    // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
+    // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE]);
+    super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
     sync::init(cat.clone());
@@ -1028,7 +1073,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),
         stack::RESET_FINISH => stack::reset_finish(&lane_cat, m),
         hdr::FINISH => hdr::finish(&lane_cat, m),
-        crate::ui_writes::DEVELOP_EDIT_SET => crate::ui_writes::develop_edit_set(&lane_cat, m),
+        crate::ui_writes::INGEST_SETTINGS_WRITE => crate::ui_writes::ingest_settings_write(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),
@@ -1036,6 +1081,9 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     });
     let reset = find("stack.reset").expect("stack.reset is a command");
     receivers.push(crate::stacking::init(bus, cat.clone()));
+    let settings = find(crate::ui_writes::INGEST_SETTINGS_SET).expect("ingest.settings.set is a command");
+    let settings_cat = cat.clone();
+    receivers.push(bus.receive(settings.id, move |m| execute(settings, &settings_cat, bus, m)));
     receivers.push(bus.receive(reset.id, move |m| execute(reset, &cat, bus, m)));
     receivers
 }

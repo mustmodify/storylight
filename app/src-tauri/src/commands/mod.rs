@@ -70,6 +70,25 @@ pub struct Ctx<'a> {
     pub bus: &'a storylight_bus::Bus,
 }
 
+/// The catalog handles the command lane serves, by address: a row that starts background work needs the `Arc` (a job outlives the call) and its `Ctx` holds
+/// only a reference. [`init_on`] records its catalog here; a catalog nobody recorded has none (a test that runs a row by hand).
+static ARCS: std::sync::Mutex<Vec<(usize, std::sync::Arc<Catalog>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember the lane's catalog handle for [`arc_of`].
+pub fn remember_arc(cat: &std::sync::Arc<Catalog>) {
+    let mut v = ARCS.lock().unwrap_or_else(|e| e.into_inner());
+    let key = std::sync::Arc::as_ptr(cat) as usize;
+    if !v.iter().any(|(k, _)| *k == key) {
+        v.push((key, cat.clone()));
+    }
+}
+
+/// The handle of `cat`, if its lane recorded one.
+pub fn arc_of(cat: &Catalog) -> Option<std::sync::Arc<Catalog>> {
+    let key = cat as *const Catalog as usize;
+    ARCS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key).map(|(_, a)| a.clone())
+}
+
 /// Whether a command that shows the file it wrote should show it: yes unless the payload says `"reveal": false` (the palette sends none).
 pub(crate) fn reveal_wanted(payload: &Value) -> bool {
     payload.get("reveal").and_then(Value::as_bool).unwrap_or(true)
