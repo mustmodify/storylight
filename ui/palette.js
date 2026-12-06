@@ -138,7 +138,7 @@ function paletteWelcomeRows() {
 // ------------------------------------------------------------------ reading the line
 
 function paletteParse(text) {
-  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath").replace(/^(remove|forget)\s+collection\b/i, "removecollection").replace(/^clear\s+spots?\b/i, "clearspots"); // "copy path" is one word (#916), and so are "remove collection" and "clear spots" (#1049)
+  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath").replace(/^(remove|forget)\s+collection\b/i, "removecollection").replace(/^clear\s+spots?\b/i, "clearspots").replace(/^remove\s+spots?\b/i, "removespots"); // "copy path" is one word (#916), and so are "remove collection" and "clear spots" (#1049)
   const m = /^(\S*)(\s+)?([\s\S]*)$/.exec(t);
   return { cmdTok: m[1], spaced: !!m[2], rest: m[3] || "" };
 }
@@ -461,6 +461,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       p,
       rows: [{ kind: "note", label: "go back one level, as Esc and the mouse's side button do" }],
       plan: extra ? need("back takes nothing after it") : { run: () => goBack(), what: "back", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.view === "removeSpotsTool") {
+    // /remove spots (#1049, #913): the Remove tool on the open photo: a view word, it sends no row
+    const ok = onScreen("develop") && !!currentDevelopPath;
+    return {
+      p,
+      rows: [{ kind: "note", label: ok ? "open the Remove tool on this photo" : "open a photo in Develop first" }],
+      plan: ok ? { run: () => openRemoveTool(), what: "Remove spots", word } : need("open a photo in Develop first"),
       entry,
       stage: "target",
       marks: [],
