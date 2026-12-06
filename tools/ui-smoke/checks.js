@@ -4446,7 +4446,9 @@
       tagGroupingFrames();
       const across = { s: 7, m: 5, l: 3 };
       for (const size of ["s", "m", "l"]) {
-        loupeSize = size;
+        // the size is the one the user chose for this stack (#1036: a stack nobody sized opens at the size that fits)
+        removeLoupe();
+        localStorage.setItem("stackSize:k1", size);
         expandStack(groupings[0], null);
         const loupe = document.querySelector(".stack-loupe");
         // no layoutDrawer() call of ours: what the open itself laid out is what JW sees first
@@ -4467,6 +4469,7 @@
       }
     } finally {
       removeLoupe();
+      try { localStorage.removeItem("stackSize:k1"); } catch (e) {}
       loupeSize = saved.size;
       body.innerHTML = saved.html;
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
@@ -6636,6 +6639,50 @@
     } finally { r.done(); }
   });
 
+  section("/match is the agent's develop.look.run for the person too, and the registry has both words' rows (#1049)", () => {
+    const r = paletteRig();
+    const savedReply = window.__SL_BUS_REPLY;
+    const dev = typeof currentDevelopPath === "undefined" ? undefined : currentDevelopPath;
+    try {
+      r.open("");
+      // the two words are registry commands the agent has as tools: the topics are rows of the registry the page loaded
+      ok("#1049: both words are in the palette's table", ["collection.remove", "develop.look.run"].every((id) => PALETTE_WORDS.some((w) => w.command === id)));
+      ok("#1049: the labels say Remove collection… and Match look…", PALETTE_WORDS.some((w) => w.command === "collection.remove" && w.label === "Remove collection…") && PALETTE_WORDS.some((w) => w.command === "develop.look.run" && w.label === "Match look…"));
+      ok("#1049: Clear spots is in the table, for Develop", PALETTE_WORDS.some((w) => w.command === "develop.remove.run" && w.label === "Clear spots" && w.needs === "develop"));
+      ok("/remove still means the photos' word", paletteRankCommands("remove").some((e) => e.view === "removeFiles"));
+      // Match look: Develop only, names the photo to look like, the open photo takes it
+      ok("Match look is not offered outside Develop", !paletteEntries().some((e) => e.command === "develop.look.run"));
+      setScreen("develop");
+      currentDevelopPath = "E:/x/_T1A5811.CR3";
+      ok("...and is offered in Develop", paletteEntries().some((e) => e.command === "develop.look.run"));
+      const l0 = sent("develop.look.run").length;
+      r.open("match _T1A5812");
+      r.key("Enter");
+      const m = sent("develop.look.run").slice(l0);
+      ok("/match <photo> sends develop.look.run: the open photo takes that photo's look", m.length === 1 && m[0].args.payload.from === "E:/x/_T1A5812.CR3" && JSON.stringify(m[0].args.payload.paths) === '["E:/x/_T1A5811.CR3"]' && m[0].args.payload.actor === "user" && !("strength" in m[0].args.payload), JSON.stringify(m.map((c) => c.args.payload)));
+      r.open("match _T1A5812 60");
+      r.key("Enter");
+      ok("...with how much, when given", sent("develop.look.run").slice(-1)[0].args.payload.strength === 60);
+      const l1 = sent("develop.look.run").length;
+      r.open("match");
+      r.key("Enter");
+      ok("with no photo named it opens the pick step (Pick the photo to match) and sends nothing", sent("develop.look.run").length === l1 && /Pick the photo to match/.test(r.status()), r.status());
+      r.open("match .");
+      r.key("Enter");
+      ok("...and 'match .' names nothing, the same", sent("develop.look.run").length === l1 && /Pick the photo to match/.test(r.status()), r.status());
+      r.open("match _T1A5811");
+      r.key("Enter");
+      ok("matching the open photo to itself is refused", sent("develop.look.run").length === l1 && /open photo/.test(r.status()), r.status());
+      r.open("match _T1A5812 101");
+      r.key("Enter");
+      ok("a strength outside 0 to 100 is refused", sent("develop.look.run").length === l1 && /0 to 100/.test(r.status()), r.status());
+    } finally {
+      window.__SL_BUS_REPLY = savedReply;
+      if (dev !== undefined) currentDevelopPath = dev;
+      r.done();
+    }
+  });
+
   section("a photo token reaches only the open stack, else the open collection", () => {
     const r = paletteRig();
     try {
@@ -7146,7 +7193,7 @@
         window.layoutDrawer = realLayout;
         const large = rowH();
         ok("Size sets the photo size and lays the drawer out again", loupeSize === "l" && laidOut >= 2, `${loupeSize} laid out ${laidOut} times`);
-        ok("...the card shows the choice, and it is remembered", vc.querySelector('[data-view-size="l"]').checked && !vc.querySelector('[data-view-size="s"]').checked && (() => { try { return localStorage.getItem("loupeSize") === "l"; } catch (e) { return true; } })());
+        ok("...the card shows the choice, and it is remembered for that stack", vc.querySelector('[data-view-size="l"]').checked && !vc.querySelector('[data-view-size="s"]').checked && (() => { try { return localStorage.getItem("stackSize:k1") === "l"; } catch (e) { return true; } })());
         removeLoupe();
         expandStack(groupings[0], null);
         document.querySelector(".stack-loupe").classList.remove("entering");
@@ -7242,6 +7289,93 @@
     } finally {
       removeLoupe();
       try { if (winnowOn()) winnowToggle(false); } catch (e) {}
+      loupeSize = saved.size;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
+      toggleScreen("library", saved.wasActive);
+    }
+  });
+
+  // --- #1036 (JW 337): a stack opens at the largest size at which all its photos fit, unless the user chose a size for that stack ---
+  section("an open stack's starting size (#1036)", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, size: loupeSize, wasActive: onScreen("library") };
+    const keys = [];
+    // the test window is small: give the drawer's scroller a tall, fixed room so the counts below mean what they say
+    const room = document.createElement("style");
+    room.textContent = ".stack-loupe .loupe-scroll { height: 1400px !important; flex: none !important; }";
+    document.head.appendChild(room);
+    // ...and no minimum tile width from the stack column, so S, M and L come out as 7, 5 and 3 across in it
+    const cardWidthWas = window.stackColumnCardWidth;
+    window.stackColumnCardWidth = () => 60;
+    try {
+      setScreen("library");
+      openCollection = { path: "E:/x", name: "x" };
+      setFlags({});
+      setQuality({});
+      const mk = (key, n) => ({ key, uuid: "u-" + key, count: n, seed: 1, frames: Array.from({ length: n }, (_, i) => ({ filename: `p${i}.cr3`, path: `E:/x/${key}-p${i}.cr3` })) });
+      const open = (g) => {
+        keys.push(g.key);
+        groupings = [g];
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        removeLoupe();
+        expandStack(g, null);
+        document.querySelector(".stack-loupe").classList.remove("entering");
+        layoutDrawer();
+        return loupeSize;
+      };
+      const fits = (sz, n) => {
+        const grid = document.querySelector(".stack-loupe .frame-grid");
+        return drawerSizeFits(grid, sz, n, Array.from({ length: n }, () => 1.5));
+      };
+      loupeSize = "s";
+      ok("5 photos in a drawer with room: Large", open(mk("a1036", 5)) === "l" && fits("l", 5), loupeSize);
+      ok("...and the View card shows Large", document.querySelector('.stack-loupe [data-view-size="l"]').checked);
+      // a count so large that neither Large nor Medium shows them all
+      let many = 0;
+      open(mk("b1036", 1));
+      for (let n = 20; n <= 400 && !many; n += 5) if (!fits("l", n) && !fits("m", n)) many = n;
+      ok("many photos (more than Large or Medium show at once): Small", many > 0 && open(mk("b1036", many)) === "s", `${many} -> ${loupeSize}`);
+      // a count where Large does not fit but Medium does, found from the drawer's own room
+      let mid = 0;
+      open(mk("c1036", 1));
+      for (let n = 1; n <= 400 && !mid; n++) if (!fits("l", n) && fits("m", n)) mid = n;
+      ok("some count of photos fits at Medium but not at Large in this drawer", mid > 0, String(mid));
+      ok("...and a stack of that many opens at Medium", open(mk("d1036", mid)) === "m", loupeSize);
+      // a size picked on a stack is kept for that stack; another stack still fits itself
+      open(mk("e1036", 5));
+      setLoupeSize("s");
+      ok("picking Small on a stack keeps it for that stack", stackSizeChosen("e1036") === "s" && loupeSize === "s");
+      ok("...reopening it opens at Small, though Large fits", open(mk("e1036", 5)) === "s");
+      ok("...another stack still opens at the size that fits", open(mk("f1036", 5)) === "l");
+      ok("...and the size is not carried to the next stack from the global one: a stack never sized does not read another's", stackSizeChosen("f1036") === null);
+      // no re-pick under the user: hiding photos with the flag filter does not resize an auto-sized stack
+      open(mk("g1036", 5));
+      const before = loupeSize;
+      const filterWas = flagFilter;
+      try { flagFilter = "p"; applyFlagFilter(); drawerAutoSize(); } finally { flagFilter = filterWas; applyFlagFilter(); }
+      ok("a filter that hides photos does not resize the open stack", loupeSize === before, `${before} -> ${loupeSize}`);
+      // the window resized: an unsized stack fits itself again, a sized one does not move
+      open(mk("h1036", 12));
+      const sizeNow = loupeSize;
+      const scroll = document.querySelector(".stack-loupe .loupe-scroll");
+      scroll.style.setProperty("height", "260px", "important");
+      drawerAutoSize();
+      const squeezed = loupeSize;
+      scroll.style.removeProperty("height");
+      drawerAutoSize();
+      ok("resizing re-fits a stack the user never sized (a short drawer takes the size down, a tall one back up)", (sizeNow === "s" || squeezed === "s") && loupeSize === sizeNow, `${sizeNow} / ${squeezed} / ${loupeSize}`);
+      setLoupeSize("m");
+      scroll.style.setProperty("height", "260px", "important");
+      drawerAutoSize();
+      ok("...but not one the user sized", loupeSize === "m");
+      scroll.style.removeProperty("height");
+    } finally {
+      room.remove();
+      window.stackColumnCardWidth = cardWidthWas;
+      removeLoupe();
+      for (const k of keys) try { localStorage.removeItem("stackSize:" + k); } catch (e) {}
       loupeSize = saved.size;
       body.innerHTML = saved.html;
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap); setQuality(saved.qualityScores);
@@ -8706,6 +8840,64 @@
             ok("#1035: the Add collection row asks for a folder and adds it (collection.add), and the card closes",
               window.__SL_OPENS.length === 1 && window.__SL_OPENS[0].directory === true && JSON.stringify(requests("collection.add").slice(before)) === JSON.stringify([{ path: "E:/photos/new-shoot", actor: "user" }]) && $("card-library-utilities").hidden, JSON.stringify(window.__SL_OPENS) + JSON.stringify(requests("collection.add")));
             window.__SL_OPEN_ANSWER = savedAnswer;
+          }
+          // #1049: Clear spots takes every spot off the open photo: the row with an empty list, then says how many; with none it says so and sends nothing
+          {
+            const savedPeek = window.__SL_PEEK, savedPath = currentDevelopPath, savedReply2 = window.__SL_BUS_REPLY;
+            const sentRows = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+            const hintNow = () => (document.querySelector(".key-hint") || {}).textContent || "";
+            try {
+              currentDevelopPath = "E:/x/_T1A5811.CR3";
+              window.__SL_BUS_REPLY = { "develop.remove.run": { ok: true } };
+              window.__SL_PEEK = () => ({ removals: [{ kind: "circle" }, { kind: "circle" }, { kind: "circle" }] });
+              dropPeek(currentDevelopPath);
+              const d0 = sentRows("develop.remove.run").length;
+              await clearOpenSpots();
+              const got = sentRows("develop.remove.run").slice(d0);
+              ok("#1049: clear spots sends develop.remove.run with an empty list in set mode, as the person", got.length === 1 && JSON.stringify(got[0]) === '{"path":"E:/x/_T1A5811.CR3","spots":[],"mode":"set","actor":"user"}', JSON.stringify(got));
+              await new Promise((res) => setTimeout(res, 30));
+              ok("...and says how many went and that Ctrl+Z brings them back", /^Cleared 3 spots/.test(hintNow()) && /Ctrl\+Z/.test(hintNow()), hintNow());
+              window.__SL_PEEK = () => ({ removals: [] });
+              dropPeek(currentDevelopPath);
+              await peekEdit(currentDevelopPath);
+              await clearOpenSpots();
+              await new Promise((res) => setTimeout(res, 30));
+              ok("with no spots it says so and sends nothing", sentRows("develop.remove.run").length === d0 + 1 && hintNow() === "This photo has no spots removed", hintNow());
+              const was = SL.getState().view.screen;
+              setScreen("develop");
+              try {
+                const c = paletteCompute("clear spots");
+                ok("the word is refused with that help line while the photo is known to have none", !!c.plan && c.plan.error === "This photo has no spots removed", JSON.stringify(c.plan));
+              } finally { setScreen(was); }
+            } finally {
+              window.__SL_PEEK = savedPeek;
+              currentDevelopPath = savedPath;
+              window.__SL_BUS_REPLY = savedReply2;
+              dropPeek("E:/x/_T1A5811.CR3");
+            }
+          }
+          // #1049: the palette's "remove collection" asks first (its photos stay on disk), then sends collection.remove for the open collection
+          {
+            const savedColl = openCollection, savedConfirm = window.__SL_CONFIRM_ANSWER;
+            const sentRows = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+            openCollection = { path: "E:/x", name: "x" };
+            window.__SL_BUS_REPLY = { "collection.remove": { ok: true } };
+            window.__SL_CONFIRMS = [];
+            window.__SL_CONFIRM_ANSWER = false;
+            const c0 = sentRows("collection.remove").length;
+            try {
+              await removeOpenCollection();
+              ok("#1049: remove collection asks first, naming that the photos stay on disk, and a no sends nothing", window.__SL_CONFIRMS.length === 1 && /stay on disk/.test(window.__SL_CONFIRMS[0].message) && sentRows("collection.remove").length === c0, JSON.stringify(window.__SL_CONFIRMS));
+              window.__SL_CONFIRM_ANSWER = true;
+              await removeOpenCollection();
+              const got = sentRows("collection.remove").slice(c0);
+              ok("...and a yes sends collection.remove for the open collection, as the person", got.length === 1 && JSON.stringify(got[0]) === '{"path":"E:/x","actor":"user"}', JSON.stringify(got));
+              ok("#1049: the registry the page loaded has both rows", (await invoke("command_list")).filter((c) => c.id === "collection.remove" || c.id === "develop.look.run").length === 2);
+              { openCollection = { path: "E:/x", name: "x" }; const was = SL.getState().view.screen; setScreen("library"); let dbg = ""; let good = false; try { const c = paletteCompute("remove collection"); good = !!c.plan && typeof c.plan.run === "function" && !!c.entry && c.entry.command === "collection.remove"; dbg = JSON.stringify({ plan: Object.keys(c.plan || {}), err: c.plan && c.plan.error, entry: c.entry && c.entry.words, screen: was }); } finally { setScreen(was); } ok("the palette's remove collection runs that function", good, dbg); }
+            } finally {
+              openCollection = savedColl;
+              window.__SL_CONFIRM_ANSWER = savedConfirm;
+            }
           }
         } finally {
           window.__SL_BUS_REPLY = savedReply;
@@ -22718,7 +22910,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];

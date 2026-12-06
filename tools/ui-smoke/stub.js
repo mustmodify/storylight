@@ -214,6 +214,9 @@ const CANNED = {
     { id: "photo.score.set", bindings: [] }, // /rescore (#710); the palette drops a word whose command the registry lacks
     { id: "photo.caption.set", bindings: [] }, // /caption (#529)
     { id: "trace.run", bindings: [] }, // /trace: Write a trace now (#763)
+    { id: "collection.remove", bindings: [] }, // /remove collection (#1049)
+    { id: "develop.look.run", bindings: [] }, // /match (#1049)
+    { id: "develop.remove.run", bindings: [] }, // /clear spots (#1049)
   ],
   ui_location_get: null,
   startup_error: null,

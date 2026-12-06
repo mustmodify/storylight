@@ -144,7 +144,7 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("library_verify_failures", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_verify_dismiss", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
     ("library_recycle_file", Effects { reads: &[Store::PhotoFiles], writes: &[Store::PhotoFiles, Store::Catalog], kept: Kept::Decision, undo: Undo::Not }), // the Recycle Bin restores the file; the catalog forgets the photo (#1047)
-    ("photo_export_run", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::Catalog, Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Decision, undo: Undo::Undoable }), // as its row: one history step (#1047)
+    ("photo_export_run", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }), // the Export screen calls as Actor::User, which records no history step; the agent's row does (#1047, FPA 4061)
     ("export_room", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("export_name_clashes", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("export_status", Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),

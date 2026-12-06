@@ -2524,6 +2524,28 @@ function dropPeek(path) {
   peekInflight.delete(k);
 }
 
+/// Take every spot off the open photo (#1049, the palette's "clear spots"): the agent's develop.remove.run with an empty list, one undo step. Says how many
+/// went, or that there were none.
+async function clearOpenSpots() {
+  const path = currentDevelopPath;
+  if (!path) return false;
+  const edit = await peekEdit(path);
+  const n = edit && Array.isArray(edit.removals) ? edit.removals.length : 0;
+  if (!n) {
+    showKeyHint("This photo has no spots removed");
+    return false;
+  }
+  try {
+    await Bus.request("develop.remove.run", { path, spots: [], mode: "set", actor: "user" });
+  } catch (e) {
+    showKeyHint(`Couldn't clear the spots: ${String(e).replace(/^Error: /, "")}`);
+    return false;
+  }
+  dropPeek(path);
+  showKeyHint(`Cleared ${n} spot${n === 1 ? "" : "s"} (Ctrl+Z brings ${n === 1 ? "it" : "them"} back)`);
+  return true;
+}
+
 /// The photo's stored edit (null: none), from the cache when it is fresh.
 function peekEdit(path) {
   const k = peekKey(path);
