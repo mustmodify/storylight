@@ -104,14 +104,13 @@ pub fn perform(cat: &Catalog, root: &Path, coll_dir: &Path, files: &[String], ex
         ],
     };
     let label = if ok.len() == 1 { "Delete 1 photo from disk".to_string() } else { format!("Delete {} photos from disk", ok.len()) };
-    let made = cat.transaction(|tx| {
+    let made = crate::commands::record_change(cat, TOPIC, msg_id, history::LIBRARY, actor, |tx| {
         let (forward, inverse) = op.apply_recorded(tx, &By { actor, seq: SeqId::next() })?;
         if inverse.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let facts = forward.facts(&inverse, tx)?;
-        history::record(tx, &history::Entry { scope: history::LIBRARY, msg_id, topic: TOPIC, actor, label: label.clone() }, &forward, &inverse)?;
-        Ok(facts)
+        Ok((facts, Some(crate::commands::Recorded { forward, inverse, label: label.clone() })))
     });
     match made {
         Ok(facts) => {

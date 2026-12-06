@@ -615,10 +615,10 @@ pub fn set(
         }
     }
     let after = &after;
-    cat.transaction(|tx| {
+    super::record_change(cat, TOPIC, msg_id, &scope(path), actor, |tx| {
         tx.develop_write(path, &serde_json::to_string(after)?)?;
         if keys.is_empty() {
-            return Ok(());
+            return Ok(((), None));
         }
         // A setting the "before" edit does not have is put back by removing it (null).
         let pick = |m: &Map<String, Value>| -> Map<String, Value> {
@@ -627,13 +627,7 @@ pub fn set(
         let canon = pathkey::canon(path);
         let forward = Op::SetDevelop { path: canon.clone(), keys: pick(after) };
         let inverse = Op::SetDevelop { path: canon, keys: pick(before) };
-        history::record(
-            tx,
-            &history::Entry { scope: &scope(path), msg_id, topic: TOPIC, actor, label: label(&keys) },
-            &forward,
-            &inverse,
-        )?;
-        Ok(())
+        Ok(((), Some(super::Recorded { forward, inverse, label: label(&keys) })))
     })?;
     if lens_added {
         keys.retain(|k| k != "lens_correction");
