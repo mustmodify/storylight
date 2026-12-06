@@ -9734,10 +9734,13 @@
       ok("(#763) the Efficiency tab lists the trace files newest first with the reason each was written", !!tr && tr.querySelectorAll("[data-trace-list] tr[data-trace]").length === 2 && /on demand/.test(tr.querySelector("tr[data-trace]").textContent) && /slow command stack\.set \(712 ms\)/.test(tr.textContent), tr && tr.innerHTML.slice(0, 300));
       tr.querySelector("[data-trace-show]").click();
       ok("...Show file opens it in the file manager", calls("ingest_reveal").slice(-1)[0]?.args.path.endsWith("on-demand.json"), JSON.stringify(calls("ingest_reveal").slice(-1)[0]?.args));
-      const nTr = calls("flight_trace_now").length;
+      window.__SL_BUS_REPLY = window.__SL_BUS_REPLY || {};
+      window.__SL_BUS_REPLY["trace.run"] = { path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001783100-0003-on-demand.json", name: "trace-000001783100-0003-on-demand.json" };
+      const traceAsks = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "trace.run").length;
+      const nTr = traceAsks();
       tr.querySelector("[data-trace-now]").click();
       await wait(40);
-      ok("...Write a trace now asks the app for one and says which file", calls("flight_trace_now").length === nTr + 1 && /Wrote trace-/.test(view.querySelector("[data-trace-note]").textContent), view.querySelector("[data-trace-note]")?.textContent);
+      ok("...Write a trace now asks the app for one (the trace.run command row, reveal:false: no file manager pops) and says which file", traceAsks() === nTr + 1 && window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "trace.run").slice(-1)[0].args.payload.reveal === false && /Wrote trace-/.test(view.querySelector("[data-trace-note]").textContent), view.querySelector("[data-trace-note]")?.textContent);
       // #762: "Long frames": the script that held up most frames first, then the worst frames with their scripts.
       const lf = view.querySelector("[data-frames-section]");
       ok("(#762) the Efficiency tab has a Long frames section naming the script that held up most frames",

@@ -75,7 +75,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("long_frames_report", Effects { reads: &[], writes: &[Store::Logs], kept: Kept::Recomputable, undo: Undo::Not }),
     ("dev_long_frames", Effects { reads: &[Store::Logs], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("flight_traces_list", Effects { reads: &[Store::Logs], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("flight_trace_now", Effects { reads: &[], writes: &[Store::Logs], kept: Kept::Recomputable, undo: Undo::Not }),
     ("inputs_report", Effects { reads: &[], writes: &[Store::Logs], kept: Kept::Recomputable, undo: Undo::Not }),
     ("dev_inputs", Effects { reads: &[Store::Logs], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("dev_timings", Effects { reads: &[Store::Logs], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),

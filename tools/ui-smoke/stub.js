@@ -274,7 +274,6 @@ CANNED.flight_traces_list = {
     { name: "trace-000001782900-0001-slow-command-stack-set--7.json", path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001782900-0001-slow-command-stack-set--7.json", bytes: 4096, at: 1782900.0, reason: "slow command stack.set (712 ms)" },
   ],
 };
-CANNED.flight_trace_now = { path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001783100-0003-on-demand.json", name: "trace-000001783100-0003-on-demand.json" };
 // The Efficiency tab's "Long frames" read (devtools timings::long_frames, #762).
 CANNED.dev_long_frames = {
   count: 3,

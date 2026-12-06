@@ -70,14 +70,17 @@ pub struct Ctx<'a> {
     pub bus: &'a storylight_bus::Bus,
 }
 
+/// Whether a command that shows the file it wrote should show it: yes unless the payload says `"reveal": false` (the palette sends none).
+pub(crate) fn reveal_wanted(payload: &Value) -> bool {
+    payload.get("reveal").and_then(Value::as_bool).unwrap_or(true)
+}
+
 /// One command.
 pub struct CommandSpec {
     /// Stable id and bus request topic: `photo.flag.set`.
     pub id: &'static str,
     /// Human words: "Flag as pick".
     pub label: &'static str,
-    /// Where a menu would put it; empty until a menu exists.
-    pub menu: &'static [&'static str],
     /// The UI actions this command runs and the keys that run them by default.
     /// One command can have several (P, X and U are `photo.flag.set` with
     /// three values).
@@ -507,6 +510,14 @@ mod tests {
     /// #1047: four entries said what the code does not (found by the 12-13 review, each checked against its code): the export records one
     /// library history step (`photo_export::record`: undoable, a catalog write and a decision, as every undoable entry is), a recycle forgets the
     /// photo in the catalog (`photo_forget`), and a handler states what its twin row states when both call the same function.
+    #[test]
+    fn a_trace_is_shown_unless_the_sender_says_not_to() {
+        assert!(reveal_wanted(&json!({})), "the palette sends nothing: shown, as before");
+        assert!(reveal_wanted(&json!({ "reveal": true })));
+        assert!(!reveal_wanted(&json!({ "reveal": false })), "the Efficiency tab has its own Show file");
+        assert!(find("trace.run").unwrap().params.contains("reveal"), "the row's schema names it");
+    }
+
     #[test]
     fn the_export_the_recycle_and_the_shot_info_say_what_they_do() {
         let row = find("photo.export.run").expect("the agent's export row");
@@ -952,7 +963,7 @@ mod tests {
         fn boom(_: &Ctx) -> Result<Run, String> {
             panic!("ran a disabled command")
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: never, run: boom, mcp: None, effects: Effects::WINDOW_ONLY };
+        let spec = CommandSpec { id: "x.y.set", label: "", bindings: &[], params: "{}", enabled: never, run: boom, mcp: None, effects: Effects::WINDOW_ONLY };
         let d = std::env::temp_dir().join(format!("sl-cmd-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -1066,7 +1077,7 @@ mod tests {
                 }),
             }))
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: ok, run, mcp: None, effects: Effects::WINDOW_ONLY };
+        let spec = CommandSpec { id: "x.y.set", label: "", bindings: &[], params: "{}", enabled: ok, run, mcp: None, effects: Effects::WINDOW_ONLY };
         let d = std::env::temp_dir().join(format!("sl-cmd-stamps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
