@@ -3118,13 +3118,28 @@ impl Catalog {
     #[track_caller]
     pub fn transaction<T>(&self, f: impl FnOnce(&CatalogTx) -> Result<T>) -> Result<T> {
         let mut conn = self.writer();
+        // The three phases are timed (#1051) and left for the writer guard's report when it lets go (a hold over 100 ms names them): the wait at BEGIN
+        // for another connection's write lock, the closure, and the commit (SQLite runs the WAL autocheckpoint inside it).
+        let t0 = std::time::Instant::now();
         // IMMEDIATE: take the write lock at BEGIN, where the busy timeout waits for it. A
         // deferred transaction takes it at its first write, and when that comes after a read
         // SQLite gives up at once (BUSY, no waiting) rather than risk a deadlock (#630).
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        let (begin, t1) = (ms(t0.elapsed()), std::time::Instant::now());
         let ctx = CatalogTx { tx };
-        let out = f(&ctx)?;
-        ctx.tx.commit()?;
+        let out = f(&ctx);
+        let (body, t2) = (ms(t1.elapsed()), std::time::Instant::now());
+        let out = match out {
+            Ok(out) => out,
+            Err(e) => {
+                timing::set_phases(timing::Phases { begin_ms: begin, body_ms: body, commit_ms: 0.0 });
+                return Err(e);
+            }
+        };
+        let committed = ctx.tx.commit();
+        timing::set_phases(timing::Phases { begin_ms: begin, body_ms: body, commit_ms: ms(t2.elapsed()) });
+        committed?;
         self.committed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(out)
     }
@@ -6452,6 +6467,45 @@ mod slow_write_tests {
         assert_eq!(mine.len(), 1, "one slow hold, reported once: {held:?}");
         assert!(mine[0].held_ms >= 200.0 && mine[0].site == last.site, "{:?} vs {last:?}", mine[0]);
         assert!(held.iter().all(|h| h.thread != "waiter-1014"), "the waiter's own hold was short: {held:?}");
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1051: a transaction names where its time went: the wait at BEGIN IMMEDIATE for another connection's lock, the closure, and the commit; and a bare
+    /// hold of the writer right after it on the same thread reports zeros, not that transaction's phases.
+    #[test]
+    fn a_transaction_times_its_begin_body_and_commit_and_a_bare_hold_after_it_reports_none() {
+        use super::timing::{Phases, MY_LAST_PHASES};
+        let dir = std::env::temp_dir().join(format!("sl-phases-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.slcat");
+        let (cat, _) = super::Catalog::open_at(&file, None).unwrap();
+        // the closure's time is the body
+        cat.transaction(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            Ok(())
+        })
+        .unwrap();
+        let p = MY_LAST_PHASES.with(|c| c.get()).expect("the hold was let go");
+        assert!(p.body_ms >= 150.0 && p.begin_ms < 100.0 && p.commit_ms < 100.0, "{p:?}");
+        // a bare hold right after it, on the same thread: zeros
+        let _ = cat.meta_take("never-set");
+        assert_eq!(MY_LAST_PHASES.with(|c| c.get()), Some(Phases::default()), "a hold that was not a transaction reports no phases");
+        // another connection holds the write lock: the wait is the begin
+        let other = rusqlite::Connection::open(&file).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            gone.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        go.send(()).unwrap();
+        cat.transaction(|_| Ok(())).unwrap();
+        holder.join().unwrap();
+        let p = MY_LAST_PHASES.with(|c| c.get()).unwrap();
+        assert!(p.begin_ms >= 100.0 && p.body_ms < 100.0, "the wait at BEGIN is named: {p:?}");
         drop(cat);
         let _ = std::fs::remove_dir_all(&dir);
     }

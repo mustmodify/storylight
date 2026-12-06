@@ -326,7 +326,9 @@ pub fn catalog_write_wait_extra(s: &storylight_catalog::timing::SlowWrite, band:
 /// The fields of a `catalog.write.held` line (#1014): the thread that held the catalog writer over 100 ms and the catalog method that took it.
 /// The line carries the hold as its `ms`. Pure.
 pub fn catalog_write_held_extra(s: &storylight_catalog::timing::SlowHold) -> serde_json::Value {
-    serde_json::json!({ "holder": s.thread, "site": s.site })
+    // Where a transaction's time went (#1051), whole milliseconds: the wait at BEGIN for another connection's lock, the closure, the commit (the WAL autocheckpoint
+    // runs inside it). All 0 for a hold that was not a transaction.
+    serde_json::json!({ "holder": s.thread, "site": s.site, "begin_ms": s.phases.begin_ms.round(), "body_ms": s.phases.body_ms.round(), "commit_ms": s.phases.commit_ms.round() })
 }
 
 /// Writes `catalog.write.wait` whenever a thread waited over 100 ms for the catalog writer (#1005): before the writer is raised for its holder, the
@@ -369,8 +371,9 @@ mod tests {
             (Some("sl-work-3"), Some("lib.rs:3392"), Some(388.0)),
             "{x}"
         );
-        let h = super::catalog_write_held_extra(&SlowHold { held_ms: 388.4, thread: "sl-work-3".into(), site: "lib.rs:3392".into() });
+        let h = super::catalog_write_held_extra(&SlowHold { held_ms: 388.4, thread: "sl-work-3".into(), site: "lib.rs:3392".into(), phases: storylight_catalog::timing::Phases { begin_ms: 3.4, body_ms: 1.2, commit_ms: 383.6 } });
         assert_eq!((h["holder"].as_str(), h["site"].as_str()), (Some("sl-work-3"), Some("lib.rs:3392")), "{h}");
+        assert_eq!((h["begin_ms"].as_f64(), h["body_ms"].as_f64(), h["commit_ms"].as_f64()), (Some(3.0), Some(1.0), Some(384.0)), "the three phases of a transaction are on the line (#1051): {h}");
     }
 
     use super::*;
