@@ -6975,6 +6975,15 @@ mod tests {
             assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 1, "flattened through develop_set: {t}");
             // #1048 3c: the agent's flatten is the same row the page sends, so it stores the same raster the page's Flatten would (the id is the content's)
             assert_eq!(masks_of("c.jpg")[0]["components"][0]["raster"], flat[0]["components"][0]["raster"], "the same raster as the row gives the page");
+            // ...and the history entry is the page's kind: ONE develop step whose changed keys are the masks alone, holding that raster
+            let top = cat.history_list(&crate::commands::develop::scope(&p), 1).unwrap();
+            match top.first().map(|h| &h.op) {
+                Some(storylight_catalog::Op::SetDevelop { keys, .. }) => {
+                    assert_eq!(keys.keys().collect::<Vec<_>>(), ["masks"], "a flatten changes the masks and nothing else: {keys:?}");
+                    assert_eq!(keys["masks"][0]["components"][0]["raster"], flat[0]["components"][0]["raster"]);
+                }
+                other => panic!("the newest develop step is a SetDevelop of the masks, got {other:?}"),
+            }
         }
         let colour = json!({"id": "c1", "name": "Skin", "components": [{"op": "add", "kind": "hue", "hue": 10.0, "width": 20.0, "min_sat": 10.0}]});
         let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [colour]}}));

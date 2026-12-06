@@ -1137,9 +1137,9 @@ pub fn init(cat: Arc<Catalog>) {
 }
 
 /// The commands that run OFF the lane, each on its own thread (its requests in the order sent): they read the disk or take seconds, and a read never runs on the
-/// lane (#1048). Each sends the lane the quick steps that write the catalog.
+/// lane (#1048): the gold dot's `photo.pending.list` reads the photo's stored record. Each sends the lane the quick steps that write the catalog.
 pub const OFF_LANE: &[&str] = &[
-    "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run",
+    "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list",
     // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get",
