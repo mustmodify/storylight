@@ -22909,6 +22909,35 @@
       ok("only the allowed files read selectedGroupings (labels, scores, shortlist, export and the rest reach the photos through selectedPhotoPaths): " + ALLOWED.join(" "), reads.length === 0, reads.join(", "));
     });
 
+    // #1048 (FPA 4036): a Develop save that no history step follows is an edit an agent's history_list and undo cannot see (JW 248). Every function of
+    // develop.js and masks.js that calls saveDevelop() also takes the undo snapshot (commitUndoSnapshot), which sends the develop.set step; the exemptions
+    // are named with the reason.
+    section("every Develop save has a history step", () => {
+      const NO_SNAPSHOT_HERE = {
+        changeTrained: "the tick (setTrained) takes the snapshot before it calls this; an undo, a redo and a paste arrive from history, which is a step already",
+      };
+      const bare = [];
+      let seen = 0;
+      for (const sc of document.querySelectorAll("script[data-from]")) {
+        const file = sc.getAttribute("data-from");
+        if (file !== "develop.js" && file !== "masks.js") continue;
+        const lines = sc.textContent.split("\n");
+        let start = -1;
+        const fns = [];
+        lines.forEach((l, i) => {
+          if (/^(async )?function \w+/.test(l)) start = i;
+          if (/^}/.test(l) && start >= 0) { fns.push(lines.slice(start, i + 1)); start = -1; }
+        });
+        for (const body of fns) {
+          const name = /^(?:async )?function (\w+)/.exec(body[0])[1];
+          if (name === "saveDevelop" || !body.some((l) => /\bsaveDevelop\(\)/.test(l))) continue;
+          seen++;
+          if (!body.some((l) => /\bcommitUndoSnapshot\(/.test(l)) && !NO_SNAPSHOT_HERE[name]) bare.push(file + ":" + name);
+        }
+      }
+      ok("every function that saves a Develop edit takes the undo snapshot, bar the named ones (" + seen + " functions look)", seen >= 12 && bare.length === 0, bare.join(", ") || "only " + seen + " found");
+    });
+
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
