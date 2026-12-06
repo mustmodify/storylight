@@ -177,6 +177,31 @@ fn exe_checkout() -> Option<PathBuf> {
     exe.ancestors().skip(1).find(|d| d.join(".git").exists()).map(Path::to_path_buf)
 }
 
+/// Whether this is a test run: the crate's own tests, or an exe cargo put in a `deps\` or `examples\` folder (the test binaries of every crate and the examples).
+/// The same rule as `storylight_ingest::localdata::running_under_test` (this crate does not depend on ingest).
+fn under_test() -> bool {
+    cfg!(test)
+        || std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().and_then(|p| p.file_name()).map(|n| n == "deps" || n == "examples"))
+            .unwrap_or(false)
+}
+
+/// Under a test the dev store is never the checkout's own (`.git/storylight-dev.sqlite`: the build lease cap, the todos, the board live in it): it has to be in the
+/// temp folder, in a scratch repo the test made. Incident 4152: a test with no repo named found the checkout from its exe and wrote the real store.
+fn refuse_real_store_under_test(git_dir: &Path) -> Result<(), String> {
+    if !under_test() {
+        return Ok(());
+    }
+    let temp = std::env::temp_dir().canonicalize().unwrap_or_else(|_| std::env::temp_dir());
+    let here = git_dir.canonicalize().unwrap_or_else(|_| git_dir.to_path_buf());
+    if here.starts_with(&temp) {
+        Ok(())
+    } else {
+        Err(format!("a test cannot reach the real dev store ({}): name a scratch repo under the temp folder", git_dir.display()))
+    }
+}
+
 pub fn resolve(s: &DevSettings) -> Result<Paths, String> {
     let repo = if s.repo.is_empty() {
         exe_checkout().ok_or(
@@ -192,6 +217,7 @@ pub fn resolve(s: &DevSettings) -> Result<Paths, String> {
         git(&repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim(),
     );
     let db = git_dir.join(DB_FILE);
+    refuse_real_store_under_test(&git_dir)?;
     let worktree_root = if !s.worktree_root.is_empty() {
         PathBuf::from(&s.worktree_root)
     } else if let Some(saved) = store_value(&db, "worktree_root") {
@@ -3048,6 +3074,18 @@ mod tests {
 
     /// The schema version the scratch repo's `main` ships.
     const SHIPPED: i64 = 14;
+
+    /// Incident 4152: a test that names no repo found the checkout from its own exe and wrote the real dev store. Under a test the store resolves only inside the temp
+    /// folder: no repo named, or the real checkout named, is refused.
+    #[test]
+    fn a_test_cannot_resolve_the_real_dev_store() {
+        let none = resolve(&DevSettings::default()).err().expect("no repo named: refused");
+        assert!(none.contains("real dev store"), "{none}");
+        let checkout = std::env::current_exe().unwrap().ancestors().find(|d| d.join(".git").exists()).map(|d| d.to_path_buf()).expect("the test runs inside a checkout");
+        let named = resolve(&DevSettings { repo: checkout.display().to_string(), ..DevSettings::default() }).err().expect("the real checkout named: refused");
+        assert!(named.contains("real dev store"), "{named}");
+        assert!(under_test());
+    }
 
     /// A scratch world for one test: a git repo with a `main` commit, a
     /// worktree root beside it, and a catalog with dev mode set up to use them.
