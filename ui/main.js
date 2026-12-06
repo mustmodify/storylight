@@ -1166,6 +1166,9 @@ async function scan() {
   }
 }
 
+// An undo or a redo of an event edit (Ctrl+Z after a merge, a split or a reset, #1048 4d): the card's events group differently, so the screen reads the card again.
+if (window.Bus) window.Bus.on("ingest.event.edits.changed", () => { if (onScreen("import")) scan(); });
+
 // ------------------------------------------------------------------ render
 
 function render() {

@@ -287,6 +287,8 @@ pub enum Fact {
     Moved { from: String, to: String, files: Vec<String> },
     /// These photos (bare filenames) were removed from the catalog (`back` false) or put back by an undo (`back` true) (#859).
     Removed { collection: String, files: Vec<String>, back: bool },
+    /// The Import screen's merges and splits in this scope changed (an undo or a redo of an event edit, #1048 4d): the card's events group differently now.
+    EventEdits { scope: String },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -896,7 +898,8 @@ impl Op {
                         out.push(Fact::Cover { collection: pathkey::canon(c), cover: tx.cover_of(c)? });
                     }
                 }
-                Op::SetHeld { .. } | Op::SetEventEdits { .. } => {}
+                Op::SetHeld { .. } => {}
+                Op::SetEventEdits { scope, .. } => out.push(Fact::EventEdits { scope: scope.clone() }),
                 Op::RemoveFiles { collection, files, .. } => {
                     out.push(Fact::Removed { collection: pathkey::canon(collection), files: files.clone(), back: false });
                 }

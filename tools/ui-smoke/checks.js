@@ -24513,6 +24513,25 @@
       const gone = ["ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes"];
       const direct = window.__SL_CALLS.filter((c) => gone.includes(c.cmd) && c.via !== "bus").map((c) => c.cmd);
       ok("the page called none of the retired read and event commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
+      // an undone event edit makes the Import screen read the card again (#1048 4d)
+      {
+        const was = device, wasDevices = devices, screenWas = SL.getState().view.screen;
+        try {
+          setScreen("import");
+          await wait(500); // the screen settles its own device first
+          devices = [{ root: "E:/card-4d", volume_id: "v4d", label: "Card 4d" }];
+          device = devices[0];
+          const s0 = window.__SL_CALLS.length;
+          window.__SL_EMIT("bus://message", { topic: "ingest.event.edits.changed", payload: { scope: "event" }, origin: "backend" });
+          await wait(300);
+          ok("the fact ingest.event.edits.changed makes the Import screen scan the card again", window.__SL_CALLS.slice(s0).some((c) => c.cmd === "ingest_scan"));
+          setScreen("home");
+          const s1 = window.__SL_CALLS.length;
+          window.__SL_EMIT("bus://message", { topic: "ingest.event.edits.changed", payload: { scope: "event" }, origin: "backend" });
+          await wait(300);
+          ok("...and on another screen it reads nothing", !window.__SL_CALLS.slice(s1).some((c) => c.cmd === "ingest_scan"), SL.getState().view.screen + " " + JSON.stringify(device) + " " + JSON.stringify(window.__SL_CALLS.slice(s0).map((c) => c.cmd)));
+        } finally { device = was; devices = wasDevices; setScreen(screenWas); }
+      }
       const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset"];
       const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
       ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));

@@ -25,6 +25,13 @@ pub const EDITS_WRITE: &str = "ingest.edits.write";
 /// The catalog half of the relink, served on the command lane: `{ key, new_path }`.
 pub const RELINK_WRITE: &str = "ingest.relink.write";
 
+/// The fact an undo or a redo of an event edit makes true: the Import screen reads the card again.
+pub const CHANGED: &str = "ingest.event.edits.changed";
+
+pub fn publish_changed(scope: &str) {
+    crate::bus_bridge::publish(CHANGED, json!({ "scope": scope }));
+}
+
 const LANE_TURN: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn text<'a>(c: &'a Ctx, key: &str) -> Result<&'a str, String> {
@@ -177,8 +184,15 @@ mod tests {
         assert_eq!(cat.merges("event").unwrap(), vec![vec!["a".to_string(), "b".to_string()]], "x's merge went and a's stayed");
         assert_eq!(cat.splits("event").unwrap(), splits, "the splits were not involved");
         assert_eq!(cat.history_list("library", 20).unwrap().len(), 5);
+        let (seen, _watch) = {
+            let seen = Arc::new(std::sync::Mutex::new(0usize));
+            let s = seen.clone();
+            (seen, storylight_bus::bus().subscribe(storylight_bus::Filter::exact(CHANGED), move |_| *s.lock().unwrap() += 1))
+        };
         let u = ask(bus, "history.undo", json!({ "scope": "library" })).unwrap();
         assert_eq!(u["status"], "applied", "{u}");
+        storylight_bus::bus().wait_idle(Duration::from_secs(5));
+        assert_eq!(*seen.lock().unwrap(), 1, "the undo published the fact the Import screen repaints on");
         assert_eq!((cat.merges("event").unwrap(), cat.splits("event").unwrap()), (merges, splits), "undoing the reset puts back exactly what was there, in order");
         // a reset that finds nothing to forget records nothing
         let n = cat.history_list("library", 50).unwrap().len();
