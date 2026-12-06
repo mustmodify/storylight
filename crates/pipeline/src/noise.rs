@@ -62,6 +62,13 @@ impl NoiseTable {
     }
 }
 
+impl NoiseTable {
+    /// The spread (sqrt-brightness units, as the table) at a pixel of linear brightness `luma`: the band that brightness falls in.
+    pub fn spread_at(&self, luma: f32) -> f32 {
+        self.spread[band_of((luma.max(0.0) + FLOOR).sqrt())]
+    }
+}
+
 fn band_of(s: f32) -> usize {
     EDGES.iter().position(|&e| s < e).unwrap_or(BANDS - 1)
 }

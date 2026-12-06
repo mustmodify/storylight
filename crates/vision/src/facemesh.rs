@@ -78,6 +78,25 @@ pub const EYE_VIEWER_RIGHT: EyePoints = EyePoints { corners: (362, 263), upper: 
 /// [`EYE_VIEWER_LEFT`] and [`EYE_VIEWER_RIGHT`]).
 pub const IRIS_VIEWER_LEFT: usize = 468;
 pub const IRIS_VIEWER_RIGHT: usize = 473;
+// ---- the outlines (#937): MediaPipe's own contour loops, each in order round the shape, closed from the last point to the first ----
+/// The outer outline of the lips.
+pub const LIPS_OUTER: [usize; 20] = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185];
+/// The inner outline of the lips: the edge of the mouth opening.
+pub const LIPS_INNER: [usize; 20] = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191];
+/// The outline of the eye on the left of a level crop (the subject's right eye) and of the one on the right.
+pub const EYE_OUTLINE_VIEWER_LEFT: [usize; 16] = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
+pub const EYE_OUTLINE_VIEWER_RIGHT: [usize; 16] = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398];
+/// The outline of each eyebrow, viewer's left then right.
+pub const BROW_VIEWER_LEFT: [usize; 10] = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];
+pub const BROW_VIEWER_RIGHT: [usize; 10] = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276];
+/// The face oval: the outline of the whole face, brow line to chin.
+pub const FACE_OVAL: [usize; 36] = [
+    10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
+];
+/// Each iris: its centre, then the four points round it (right, up, left, down in the crop). Viewer's left eye, then right.
+pub const IRIS_VIEWER_LEFT_POINTS: [usize; 5] = [468, 469, 470, 471, 472];
+pub const IRIS_VIEWER_RIGHT_POINTS: [usize; 5] = [473, 474, 475, 476, 477];
+
 /// The cheek edges (viewer's left, viewer's right) the head's turn is read from.
 pub const CHEEKS: (usize, usize) = (234, 454);
 

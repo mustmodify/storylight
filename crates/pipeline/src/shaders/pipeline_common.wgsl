@@ -35,8 +35,10 @@ struct Params {
     blacks_curve: vec4<f32>,
     // x: curve shadows, y: vignette amount, z: vignette midpoint, w: vignette feather
     curve_vig: vec4<f32>,
-    // x: vignette roundness, y and z: unused, w: preview flag (1 = blit the
-    // embedded preview untouched)
+    // x: vignette roundness, y: the histogram's sample stride (histogram.wgsl;
+    // written by every histogram read, 1 = every texel, 0 on every draw: the
+    // display and everything else leave it alone), z: unused, w: preview flag
+    // (1 = blit the embedded preview untouched)
     vig_misc: vec4<f32>,
     // x: texture, y: clarity, z: dehaze, w: dehaze_adaptive ("Encrisp")
     tex_clarity_dehaze: vec4<f32>,
@@ -69,6 +71,10 @@ struct Params {
     // Display only: capture sharpening. x: amount (0..1.5), yz: radius in
     // texture coordinates (u, v), w: masking (0..1).
     sharpen: vec4<f32>,
+    // The zoom badge's glyphs (#958): six-bit codes, four to a float, 63 ends the text; read when label.w is 2.
+    badge_a: vec4<f32>,
+    badge_b: vec4<f32>,
+    badge_c: vec4<f32>,
     // HSL (#79; hsl_grade.rs HslGrade::rows): Hue, Saturation and Luminance of the eight bands, -1..1, red to magenta: the first four in `_a`, the
     // last four in `_b`.
     hsl_hue_a: vec4<f32>,
@@ -350,6 +356,19 @@ fn linear_from_oklab(lab: vec3<f32>) -> vec3<f32> {
         -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
         -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3,
     );
+}
+
+// A mask's Hue (#938; masks.rs rotate_hue is the CPU twin): the colour's OKLCH hue turned by `deg` degrees, lightness and chroma kept. 0 is skipped outright,
+// so a picture with no Hue anywhere draws the bytes it always drew.
+fn hue_rotate(c: vec3<f32>, deg: f32) -> vec3<f32> {
+    if (abs(deg) < 0.0001) {
+        return c;
+    }
+    let lab = oklab_from_linear(max(c, vec3<f32>(0.0)));
+    let k = radians(deg);
+    let cs = cos(k);
+    let sn = sin(k);
+    return max(linear_from_oklab(vec3<f32>(lab.x, lab.y * cs - lab.z * sn, lab.y * sn + lab.z * cs)), vec3<f32>(0.0));
 }
 
 // A band's value from a pair of rows: bands 0..3 are in the first, 4..7 in the second.
@@ -703,8 +722,8 @@ fn contrast_exponent(contrast: f32) -> f32 {
 }
 
 // ---- Masks (#147; crates/pipeline/src/masks.rs is the CPU mirror) -----------------------------
-// A mask is up to four components over an alpha, with local sliders. Each mask is one block of
-// twelve vec4s: head (amount, invert, components), three rows of local sliders, then per component
+// A mask is up to sixteen components over an alpha, with local sliders. Each mask is one block of
+// 37 vec4s (5 + 2 per component, 16 components): head (amount, invert, components), three rows of local sliders, then per component
 // (op, invert, kind: 0 luminance, 1 hue) and its four numbers: (lo, lo_feather, hi, hi_feather) for a
 // luminance range, (hue centre, width, feather, min saturation) for a hue range.
 struct MaskBlock {
@@ -712,15 +731,21 @@ struct MaskBlock {
     l1: vec4<f32>, // exposure, contrast, highlights, shadows
     l2: vec4<f32>, // whites, blacks, temp, tint
     l3: vec4<f32>, // saturation, vibrance, texture, clarity
-    comps: array<vec4<f32>, 8>,
-    l4: vec4<f32>, // smooth (#907: read by the smooth field's pass, not by the per-pixel adds)
+    comps: array<vec4<f32>, 32>,
+    l4: vec4<f32>, // x: smooth (#907: read by the smooth field's pass, not by the per-pixel adds), y: hue (#938, degrees)
 }
 struct MaskSet {
-    blocks: array<MaskBlock, 8>,
+    blocks: array<MaskBlock, 16>,
+    // the polygon components' points (#936), two to a vec4, all polygons one after another (masks.rs POLY_POOL_POINTS = 2048)
+    pts: array<vec4<f32>, 1024>,
+    // the Remove tool's guides (#913, spot_guides.rs): [0] (count, selected, 0, 0); then two vec4s a spot; then the brush strokes' points, two to a vec4
+    spots: array<vec4<f32>, 385>,
 }
 @group(0) @binding(6) var<uniform> mask_set: MaskSet;
 // The AI masks' rasters (masks.rs `Kind::Raster`): one 1024 x 1024 layer each over the picture's own space.
 @group(0) @binding(7) var mask_rasters: texture_2d_array<f32>;
+// The hi tier (#861, masks.rs HI_*): a raster stored 2048 on its long side, kept at its own size in the top left corner of a 2048 x 2048 layer.
+@group(0) @binding(11) var mask_rasters_hi: texture_2d_array<f32>;
 
 // A raster layer at `p` in the picture's own space, bilinear between texel centres (masks.rs `sample_raster`).
 fn raster_alpha(layer: i32, p: vec2<f32>) -> f32 {
@@ -736,18 +761,33 @@ fn raster_alpha(layer: i32, p: vec2<f32>) -> f32 {
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
+// A hi raster slot at `p` in the picture's own space, bilinear between its own texel centres: the same arithmetic as masks.rs `sample_raster`,
+// on a raster of `size` texels held in the corner of the layer.
+fn raster_alpha_hi(slot: i32, p: vec2<f32>, size: vec2<f32>) -> f32 {
+    let s = max(size, vec2<f32>(1.0));
+    let f = clamp(p * s - vec2<f32>(0.5), vec2<f32>(0.0), s - vec2<f32>(1.0));
+    let i0 = vec2<i32>(floor(f));
+    let i1 = min(i0 + vec2<i32>(1), vec2<i32>(s) - vec2<i32>(1));
+    let t = f - vec2<f32>(i0);
+    let a = textureLoad(mask_rasters_hi, i0, slot, 0).r;
+    let b = textureLoad(mask_rasters_hi, vec2<i32>(i1.x, i0.y), slot, 0).r;
+    let c = textureLoad(mask_rasters_hi, vec2<i32>(i0.x, i1.y), slot, 0).r;
+    let d = textureLoad(mask_rasters_hi, i1, slot, 0).r;
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
+
 // What the masks add to the global sliders at this pixel.
 struct LocalAdj {
     ev: f32, contrast: f32, hi: f32, sh: f32, wh: f32, bl: f32,
-    temp: f32, tint: f32, sat: f32, vib: f32, tex: f32, cla: f32, smooth_w: f32,
+    temp: f32, tint: f32, sat: f32, vib: f32, tex: f32, cla: f32, smooth_w: f32, hue: f32,
 }
-var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 // What the range masks read of this pixel (see apply_masks): luminance, hue in degrees, saturation.
 var<private> G_MASK_V: f32 = 0.0;
 var<private> G_MASK_H: f32 = 0.0;
 var<private> G_MASK_S: f32 = 0.0;
 // Each mask's alpha at this pixel, in block order, as apply_masks computes it: a mask that reads another mask reads this.
-var<private> G_ALPHA: array<f32, 8>;
+var<private> G_ALPHA: array<f32, 16>;
 // Where this pixel is in the picture's own space (0..1 of the EXIF-oriented, uncropped image; the user's
 // quarter-turns are not in it, so a gradient stays on its content when the picture is turned), for the
 // gradients; the display and the histogram set it before graded_color.
@@ -806,10 +846,55 @@ fn hue_sat(c: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(h, select(0.0, d / mx, mx > 1e-6));
 }
 
+// A point of the polygon pool.
+fn poly_point(i: u32) -> vec2<f32> {
+    let v = mask_set.pts[i >> 1u];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+
+// A polygon's weight at the pixel: the `n` points from `first`, even-odd inside, easing in over `feather` (a fraction of the shorter side)
+// from the edge; outside 0. masks.rs `polygon_weight`, line for line.
+fn polygon_weight(first: u32, n: u32, feather: f32) -> f32 {
+    if (n < 3u) {
+        return 0.0;
+    }
+    let aspect = max(params.masks.w, 1e-6);
+    let p = vec2<f32>(G_POS.x * aspect, G_POS.y);
+    var inside = false;
+    var best = 3.4e38;
+    var pj = poly_point(first + n - 1u);
+    for (var i = 0u; i < n; i = i + 1u) {
+        let pi = poly_point(first + i);
+        let a = vec2<f32>(pj.x * aspect, pj.y);
+        let b = vec2<f32>(pi.x * aspect, pi.y);
+        if ((b.y > p.y) != (a.y > p.y) && p.x < (a.x - b.x) * (p.y - b.y) / (a.y - b.y) + b.x) {
+            inside = !inside;
+        }
+        let ab = b - a;
+        let ap = p - a;
+        let len2 = dot(ab, ab);
+        var t = 0.0;
+        if (len2 > 1e-12) {
+            t = clamp(dot(ap, ab) / len2, 0.0, 1.0);
+        }
+        let d = ap - ab * t;
+        best = min(best, dot(d, d));
+        pj = pi;
+    }
+    if (!inside) {
+        return 0.0;
+    }
+    let width = max(feather, 0.0) * min(aspect, 1.0);
+    if (width <= 0.0) {
+        return 1.0;
+    }
+    return smoothstep(0.0, width, sqrt(best));
+}
+
 // Mask `i`'s alpha at a pixel of luminance `v`, hue `h` (degrees) and saturation `s`.
 fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
     var a = 0.0;
-    let n = min(u32(mask_set.blocks[i].head.z), 4u);
+    let n = min(u32(mask_set.blocks[i].head.z), 16u);
     for (var k = 0u; k < n; k = k + 1u) {
         let ca = mask_set.blocks[i].comps[2u * k];
         let cb = mask_set.blocks[i].comps[2u * k + 1u];
@@ -833,20 +918,32 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
         } else if (ca.z < 3.5) {
             // radial gradient: an ellipse whose radii are in units of the picture's height
             let aspect = max(params.masks.w, 1e-6);
-            let q = vec2<f32>((G_POS.x - cb.x) * aspect / max(cb.z, 1e-6), (G_POS.y - cb.y) / max(cb.w, 1e-6));
+            // turned back by its own clockwise angle (y is down), which rides in the kind's fraction: kind = 3 + angle / 360 * 0.49
+            let v = vec2<f32>((G_POS.x - cb.x) * aspect, G_POS.y - cb.y);
+            let ang = radians((ca.z - 3.0) / 0.49 * 360.0);
+            let sn = sin(ang);
+            let cs = cos(ang);
+            let u = vec2<f32>(v.x * cs + v.y * sn, -v.x * sn + v.y * cs);
+            let q = vec2<f32>(u.x / max(cb.z, 1e-6), u.y / max(cb.w, 1e-6));
             w = ease_down(1.0 - ca.w, 1.0, length(q));
         } else if (ca.z < 4.5) {
             // a stored raster: layer `ca.w`
             // (a layer past the last is nothing: a mask whose raster is not on one selects nothing)
             if (ca.w < 7.5) {
                 w = raster_alpha(i32(ca.w + 0.5), G_POS);
+            } else if (ca.w < 9.5) {
+                // the hi tier (#861): slot `ca.w - 8`, the raster's own size in `cb.zw`
+                w = raster_alpha_hi(i32(ca.w + 0.5) - 8, G_POS, cb.zw);
             }
-        } else {
+        } else if (ca.z < 5.5) {
             // another mask (#150): the alpha of the block `ca.w`, which the host packed before this one (255: none)
             let s = u32(ca.w + 0.5);
             if (s < i) {
                 w = G_ALPHA[s];
             }
+        } else {
+            // a polygon (#936): its points `cb.y` from the pool's `cb.x`, feather in `ca.w`
+            w = polygon_weight(u32(cb.x + 0.5), u32(cb.y + 0.5), ca.w);
         }
         if (ca.y > 0.5) {
             w = 1.0 - w;
@@ -869,8 +966,8 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
 // pixel's colour after the global white balance and Exposure, as the screen encodes it (luminance, hue,
 // saturation): a range mask does not move when its own local sliders change the pixel.
 fn apply_masks(raw: vec3<f32>) {
-    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    let n = min(u32(params.masks.x), 8u);
+    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let n = min(u32(params.masks.x), 16u);
     if (n == 0u) {
         return;
     }
@@ -901,6 +998,7 @@ fn apply_masks(raw: vec3<f32>) {
             G_LOCAL.tex = G_LOCAL.tex + a * b.l3.z;
             G_LOCAL.cla = G_LOCAL.cla + a * b.l3.w;
             G_LOCAL.smooth_w = G_LOCAL.smooth_w + a * b.l4.x;
+            G_LOCAL.hue = G_LOCAL.hue + a * b.l4.y;
         }
     }
 }
@@ -911,13 +1009,13 @@ fn apply_masks(raw: vec3<f32>) {
 // it reads on any photo; widths come from fwidth, so they stay a few pixels at any size.
 fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let which = overlay_which();
-    if (which == 0u || which > min(u32(params.masks.x), 8u)) {
+    if (which == 0u || which > min(u32(params.masks.x), 16u)) {
         return c;
     }
     var k = 0u;
     var found = false;
-    for (var i = 0u; i < 4u; i = i + 1u) {
-        if (!found && i < u32(mask_set.blocks[which - 1u].head.z) && mask_set.blocks[which - 1u].comps[2u * i].z > 1.5 && mask_set.blocks[which - 1u].comps[2u * i].z < 3.5) {
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        if (!found && i < u32(mask_set.blocks[which - 1u].head.z) && ((mask_set.blocks[which - 1u].comps[2u * i].z > 1.5 && mask_set.blocks[which - 1u].comps[2u * i].z < 3.5) || mask_set.blocks[which - 1u].comps[2u * i].z > 5.5)) {
             k = i;
             found = true;
         }
@@ -944,17 +1042,115 @@ fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         let n = normalize(vec2<f32>(-ab.y, ab.x) + vec2<f32>(1e-6));
         line_d = min(line_d, min(abs(dot(p - a, n)), abs(dot(p - b, n))));
         dot_d = min(length(p - a), length(p - b));
+    } else if (ca.z > 5.5) {
+        // a polygon (#936): its edges and a dot at each point
+        let n = u32(cb.y + 0.5);
+        var pj = poly_point(u32(cb.x + 0.5) + max(n, 1u) - 1u);
+        for (var i = 0u; i < n; i = i + 1u) {
+            let pi = poly_point(u32(cb.x + 0.5) + i);
+            let a = vec2<f32>(pj.x * aspect, pj.y) / px;
+            let b = vec2<f32>(pi.x * aspect, pi.y) / px;
+            let ab = b - a;
+            let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+            line_d = min(line_d, length(p - (a + ab * t)));
+            dot_d = min(dot_d, length(p - b));
+            pj = pi;
+        }
     } else {
         let ctr = vec2<f32>(cb.x * aspect, cb.y) / px;
         let r = vec2<f32>(max(cb.z, 1e-6), max(cb.w, 1e-6)) / px;
-        let q = (p - ctr) / r;
+        // turned by its own clockwise angle (#936): the outline and the handles turn with it
+        let ang = radians((ca.z - 3.0) / 0.49 * 360.0);
+        let sn = sin(ang);
+        let cs = cos(ang);
+        let v = p - ctr;
+        let q = vec2<f32>(v.x * cs + v.y * sn, -v.x * sn + v.y * cs) / r;
         line_d = abs(length(q) - 1.0) * min(r.x, r.y);
-        dot_d = min(length(p - ctr), min(length(p - (ctr + vec2<f32>(r.x, 0.0))), length(p - (ctr + vec2<f32>(0.0, r.y)))));
+        let ex = vec2<f32>(cs, sn) * r.x;
+        let ey = vec2<f32>(-sn, cs) * r.y;
+        // the rotate handle: a dot 22 pixels past the top of the ellipse (up when the angle is 0), joined to it by a line
+        let up = vec2<f32>(sn, -cs);
+        let along = dot(v, up);
+        if (along > r.y && along < r.y + 22.0) {
+            line_d = min(line_d, abs(dot(v, vec2<f32>(cs, sn))));
+        }
+        let rot = ctr + up * (r.y + 22.0);
+        dot_d = min(length(p - ctr), min(length(p - (ctr + ex)), min(length(p - (ctr + ey)), length(p - rot))));
     }
     if (line_d < 1.0 || dot_d < 6.0) {
         return vec3<f32>(1.0, 0.86, 0.25);
     }
     if (line_d < 2.2 || dot_d < 8.0) {
+        return c * 0.25;
+    }
+    return c;
+}
+
+fn spot_point(i: u32) -> vec2<f32> {
+    let v = mask_set.spots[129u + (i >> 1u)];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+
+// The Remove tool's guides (#913), drawn over the photo while its tab is open (display only, never an export): each spot's outline, a circle's ring or a
+// brush stroke's two edges, light with a dark edge like the gradient handles; the selected one is yellow with a dot at its centre. A spot's size is a
+// fraction of the LONG edge, a circle's a radius and a brush's the stroke's diameter. `uv` is the picture's own space.
+fn spot_guides(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let n = min(u32(mask_set.spots[0].x + 0.5), 64u);
+    if (n == 0u) {
+        return c;
+    }
+    let sel = i32(mask_set.spots[0].y + 0.5) - 1;
+    let aspect = max(params.masks.w, 1e-6);
+    let px = max(max(fwidth(uv.x) * aspect, fwidth(uv.y)), 1e-7);
+    let p = vec2<f32>(uv.x * aspect, uv.y) / px;
+    let long = max(aspect, 1.0) / px;
+    var line_d = 1e9;
+    var sel_d = 1e9;
+    var dot_d = 1e9;
+    for (var i = 0u; i < n; i = i + 1u) {
+        let a = mask_set.spots[1u + 2u * i];
+        let b = mask_set.spots[2u + 2u * i];
+        var d = 1e9;
+        if (a.x < 0.5) {
+            let ctr = vec2<f32>(a.y * aspect, a.z) / px;
+            d = abs(length(p - ctr) - a.w * long);
+            if (i32(i) == sel) {
+                dot_d = min(dot_d, length(p - ctr));
+                dot_d = min(dot_d, length(p - (ctr + vec2<f32>(a.w * long, 0.0))));
+            }
+        } else {
+            let first = u32(a.y + 0.5);
+            let cnt = max(u32(a.z + 0.5), 1u);
+            var best = 1e9;
+            var q = spot_point(first);
+            for (var k = 0u; k < cnt; k = k + 1u) {
+                let r = spot_point(first + k);
+                let pa = vec2<f32>(q.x * aspect, q.y) / px;
+                let pb = vec2<f32>(r.x * aspect, r.y) / px;
+                let ab = pb - pa;
+                let t = clamp(dot(p - pa, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+                best = min(best, length(p - (pa + ab * t)));
+                q = r;
+            }
+            d = abs(best - 0.5 * a.w * long);
+            if (i32(i) == sel) {
+                let s0 = spot_point(first);
+                dot_d = min(dot_d, length(p - vec2<f32>(s0.x * aspect, s0.y) / px));
+            }
+        }
+        if (i32(i) == sel) {
+            sel_d = min(sel_d, d);
+        } else {
+            line_d = min(line_d, d);
+        }
+    }
+    if (sel_d < 1.2 || dot_d < 5.0) {
+        return vec3<f32>(1.0, 0.86, 0.25);
+    }
+    if (line_d < 1.0) {
+        return vec3<f32>(1.0, 1.0, 1.0);
+    }
+    if (sel_d < 2.6 || line_d < 2.2 || dot_d < 7.0) {
         return c * 0.25;
     }
     return c;
@@ -987,7 +1183,7 @@ fn inferno(t: f32) -> vec3<f32> {
 // The overlay mask's alpha at this pixel (0 when none is asked for): what the display draws red, or as a heat map.
 fn overlay_alpha() -> f32 {
     let which = overlay_which();
-    if (which == 0u || which > min(u32(params.masks.x), 8u)) {
+    if (which == 0u || which > min(u32(params.masks.x), 16u)) {
         return 0.0;
     }
     return mask_alpha(which - 1u, G_MASK_V, G_MASK_H, G_MASK_S);
@@ -1061,6 +1257,7 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = color_boost(c, select(params.orient_wb_sat.w + G_LOCAL.sat, 0.0, raw_look), select(params.vib_tone.x + G_LOCAL.vib, 0.0, raw_look));
     // (A raw's HSL and colour grading run in `display_encode`, after its look, next to its Saturation and Vibrance.)
     if (!raw_look) {
+        c = hue_rotate(c, G_LOCAL.hue);
         c = hsl_grade(c);
     }
     return max(c, vec3<f32>(0.0));
@@ -1146,6 +1343,7 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
             + lr_effect(LR_ROW_CONTRAST, params.ev_contrast.y + G_LOCAL.contrast, yb);
         col = lr_lift(col, lift);
         col = lr_colour(col, params.vib_tone.x + G_LOCAL.vib, params.orient_wb_sat.w + G_LOCAL.sat);
+        col = hue_rotate(col, G_LOCAL.hue);
         col = hsl_grade(col);
         // The parametric curve, on the tone the pixel now has (a JPEG's runs in `graded_color`, where its tone already is the displayed one) (#489)
         col = parametric_curve(col, params.blacks_curve.y, params.blacks_curve.z, params.blacks_curve.w, params.curve_vig.x);

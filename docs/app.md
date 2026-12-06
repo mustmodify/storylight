@@ -20,11 +20,16 @@ your own checkout's `target\` to close its window and, if it is still open after
 **⚠ Agent/CI landmine — MSIX AppData virtualization.** A Storylight process
 launched from inside the Claude desktop app's shell (any Claude Code session,
 including subagents) inherits Claude's MSIX package identity, and Windows
-silently redirects its `%APPDATA%`/`%LOCALAPPDATA%` file I/O into
+redirects part of its `%APPDATA%`/`%LOCALAPPDATA%` file I/O into
 `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\{Roaming,Local}`. The paths look
-identical in code and in the shell, but they are a **different universe** from
-the one the user's own launches (Start menu, taskbar pin, Explorer) see: a
-different catalog, different logs, different caches. Reads from the agent
+identical in code and in the shell. **It is not a separate universe:** a file the
+container has no copy of is read and written in the user's real folder. On
+2026-11-21 a dev build launched from an agent shell opened JW's real catalog and
+log, wrote his real catalog backups, and left its SQLite `-shm`/`-wal` in the
+container (a split that can corrupt a database). On 2026-08-08 the same kind of
+launch had written a separate catalog into the container. Which one happens
+depends on what the container holds, so an agent-launched exe can never be
+assumed to be isolated from the user's data. Reads from the agent
 shell (python, `ls`, `tail`) see the merged view (see below): a file the container
 has no copy of is read from the user's real files, one it does has the container's
 copy, so a read can be either universe. This cost us a confusing
@@ -450,8 +455,7 @@ sharpening that was fitted to the gate is off). See docs/architecture/pipeline.m
 
 **Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
 `<dev>` tab, the app's read-only view of the dev store that the Claude sessions
-building Storylight share: the repo's todo list (which replaced TODO.md, ids
-kept), claims on todos, status updates, the build lease and schema-number
+building Storylight share: the repo's todo list, claims on todos, status updates, the build lease and schema-number
 claims. The dev tools themselves are **not served by the app**: they are the
 standalone program `storylight-dev-mcp` (`crates/devtools`), registered in
 `.mcp.json` as `storylight-dev`, so they work while the app is closed
@@ -481,24 +485,24 @@ in `devtools.rs`, to `ui/devboard.js`, and to the dev checks in
 
 **Removing photos (#859).** The grid's and the drawer's right-click menus have a Remove group, and the palette has `/remove` and `/delete` (a photo
 or `.`); all of them ask in one confirmation dialog first (`ui/removal.js`: the count, the folder, the thumbnails, HDR-merge and RAW+JPEG callouts,
-Cancel the default). *Remove from Storylight* (`photo.remove.run`, `mutations/photo_remove.rs`, `crates/catalog/src/remove.rs`) leaves the files alone:
+Cancel the default). *Remove from Storylight* (`photo.remove.run`, `commands/photo_remove.rs`, `crates/catalog/src/remove.rs`) leaves the files alone:
 the photo's rows, edit, flags, scores, shortlist entry and stack place go, the photo goes on the collection's `excluded` list (schema v34, with skip
 triggers on `photos` and `develop_edits`), so the scan, the sidecar sync and every background reader leave it out; one undo step puts it all back.
 Only an explicit import or an HDR merge registering its output takes a file off the list. Settings > Organize > Removed from Storylight lists them
 (`photo.removed.list`); *Bring back* (`photo.restore.run`, `Catalog::bring_back`) takes them off the list and reads their `.xmp` sidecars again
 forced (the row's freshness and the folder's seed gate ignored for exactly those files), so the pick, label, caption and edit come back; it is not an
-undo step. *Delete from disk* (`photo.delete.run`, `mutations/photo_delete.rs`) moves the files and their sidecars at once into
+undo step. *Delete from disk* (`photo.delete.run`, `commands/photo_delete.rs`) moves the files and their sidecars at once into
 `<library root>\.storylight-deleted\<time>\<the collection's place>` (a dot folder, so the walk never sees it), one undo step (undo moves them back;
 a taken name or a file already binned refuses and says so); thirty minutes later, when Storylight closes, or at the next start the held files go to the
 Windows Recycle Bin, and the folder is cleared with `remove_dir` only, so Storylight never deletes a file for good. Neither command has an agent tool.
 
 **Auto Texture (#749).** Auto (`develop.auto.run`) also decides how much Texture each place of a photo wants and puts it on the photo as a mask named "Auto Texture" in the same one history change as the eight sliders
-(`mutations/auto_texture.rs`, the pure rule in `crates/pipeline/src/auto_texture.rs`, the plan and its numbers in docs/design/auto-texture.md). The amount per place is where x veto x cap: the in-focus plane (sharp cells; the ADE20K region when sharpness covers
+(`commands/auto_texture.rs`, the pure rule in `crates/pipeline/src/auto_texture.rs`, the plan and its numbers in docs/design/auto-texture.md). The amount per place is where x veto x cap: the in-focus plane (sharp cells; the ADE20K region when sharpness covers
 most of the frame and nothing was detected: grass, plants, trees, rock and mountain on, building, wall, sky, road and water off), a frame-wide noise model read per tile (`1 - smoothstep(9, 13, sigma)` on the app's own render: blatant sensor noise only; a busy picture is not detected), and the halo cap (renders at +100/+150/+200). It is a stored raster
 (the amount over 500, in the catalog's `mask_rasters` like an AI mask) with a Texture local of +500 on an ordinary raster mask (id `auto-texture`), so the Masks list, the eye, the heat map and undo work on it; the global Texture slider is untouched.
 A second Auto run replaces it, Auto's Strength sets its Amount, a photo with 8 masks is skipped (its reply says so), and it is on unless a request says `texture: false` (2883; Auto on import never runs it). With a subject (the largest person or animal and any face) the Texture is full inside its box and the weight halved outside; the where-weight's floor is 0.5. The depth match is not in (a new model waits for JW); the thresholds are provisional until JW looks at the app's renders.
 
-**The record of Auto's runs (#864).** While Settings > Develop > 'Store data to train Auto' is on (the default), every real run of Auto (the Auto fix buttons, the Utilities menu, Claude's `develop_auto_run`, Auto on import; a dry run writes nothing) keeps one row per photo in the catalog's `auto_runs` (schema v35, `mutations/auto.rs` `run_rows`): the photo's key (the one the develop settings use, so it follows a moved folder), the time, `auto::VERSION` (bumped with Auto's constants; a test fails until it is), the `source`, the parts it ran with (`options`: sliders, texture, pooled), the strength, the proposal at full strength, the photo's own reading and what Auto Texture decided (its numbers, or `skipped` and why). Rows are written after the change commits and are not in the history: an undo of Auto leaves its row, because that undo is part of the signal; what the user ends with is not copied, the photo's own edit is read at training time. A failure to write a row never fails Auto. Off stops new rows and keeps the old ones until Settings' 'Delete stored runs' (it asks "Delete N stored Auto runs? This can't be undone."). `auto.runs.list { limit?, path? }` (read only) and `auto.runs.remove` are the two topics. Local only; nothing is sent anywhere. **The Auto button and card (#869, #864 slice 2).** Develop has an Auto split button above the first slider group on every tab with sliders (not Info or Masks): a click runs Auto on the open photo, the arrow opens the card (`#card-develop-auto`, `ui/develop.js` `renderAutoBar`): a box each for Exposure, Tone (Contrast, Highlights, Shadows, Whites, Blacks), Colour (Vibrance, Saturation) and Texture (the Auto Texture mask), and the Strength of the next run. The boxes are ONE saved choice (`view.prefs.autoParts`, browser storage key `autoParts`, `ui/vibes.js`) read by every way into Auto: this button, the stack drawer's Auto fix and the Utilities rows. A part that is off leaves its sliders or its mask exactly as they are (`develop.auto.run` takes `parts: { exposure, tone, colour }`, each on when left out, and `texture`); the proposal kept with the photo and the record hold only what ran, and `auto_runs.options` is what the run had on, as it was. Still one history step. With every box off the button is off ("Nothing chosen in Auto") and the request is refused. Texture starts off in the card (`AUTO_PARTS_DEFAULT`) until the #749 re-rule's default flips. There is no method choice: an ML Auto, if one is ever built, goes at the top of the card.
+**The record of Auto's runs (#864).** While Settings > Develop > 'Store data to train Auto' is on (the default), every real run of Auto (the Auto fix buttons, the Utilities menu, Claude's `develop_auto_run`, Auto on import; a dry run writes nothing) keeps one row per photo in the catalog's `auto_runs` (schema v35, `commands/auto.rs` `run_rows`): the photo's key (the one the develop settings use, so it follows a moved folder), the time, `auto::VERSION` (bumped with Auto's constants; a test fails until it is), the `source`, the parts it ran with (`options`: sliders, texture, pooled), the strength, the proposal at full strength, the photo's own reading and what Auto Texture decided (its numbers, or `skipped` and why). Rows are written after the change commits and are not in the history: an undo of Auto leaves its row, because that undo is part of the signal; what the user ends with is not copied, the photo's own edit is read at training time. A failure to write a row never fails Auto. Off stops new rows and keeps the old ones until Settings' 'Delete stored runs' (it asks "Delete N stored Auto runs? This can't be undone."). `auto.runs.list { limit?, path? }` (read only) and `auto.runs.remove` are the two topics. Local only; nothing is sent anywhere. **The Auto button and card (#869, #864 slice 2).** Develop has an Auto split button above the first slider group on every tab with sliders (not Info or Masks): a click runs Auto on the open photo, the arrow opens the card (`#card-develop-auto`, `ui/develop.js` `renderAutoBar`): a box each for Exposure, Tone (Contrast, Highlights, Shadows, Whites, Blacks), Colour (Vibrance, Saturation) and Texture (the Auto Texture mask), and the Strength of the next run. The boxes are ONE saved choice (`view.prefs.autoParts`, browser storage key `autoParts`, `ui/vibes.js`) read by every way into Auto: this button, the stack drawer's Auto fix and the Utilities rows. A part that is off leaves its sliders or its mask exactly as they are (`develop.auto.run` takes `parts: { exposure, tone, colour }`, each on when left out, and `texture`); the proposal kept with the photo and the record hold only what ran, and `auto_runs.options` is what the run had on, as it was. Still one history step. With every box off the button is off ("Nothing chosen in Auto") and the request is refused. Texture starts off in the card (`AUTO_PARTS_DEFAULT`) until the #749 re-rule's default flips. There is no method choice: an ML Auto, if one is ever built, goes at the top of the card.
 
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
@@ -961,7 +965,7 @@ by `collection path | first filename`.
 
 ## Known gaps
 
-Forward-looking work (not started, or only partly) lives in @TODO.md instead
+Forward-looking work (not started, or only partly) lives in the todo list (`todo_list`) instead
 of here — this list is what's built but incomplete or approximate.
 
 - **The catalog is new and lightly travelled.** The corruption rebuild, and LR sidecar interop all work in tests and on this

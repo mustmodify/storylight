@@ -24,6 +24,7 @@ use crate::applog;
 const KEEP: usize = 24;
 /// Progress events are paced: at most one `tasks://changed` per this interval,
 /// except state changes (start/finish/fail) which always emit.
+use crate::coalesce::{Coalescer, Step};
 const EMIT_EVERY_MS: u64 = 250;
 
 #[derive(Serialize, Clone)]
@@ -71,21 +72,15 @@ fn progress_step(done: usize, total: usize) -> u8 {
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static TASKS: Mutex<Vec<TaskInfo>> = Mutex::new(Vec::new());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static LAST_EMIT_MS: AtomicU64 = AtomicU64::new(0);
-/// How many `tasks://changed` have gone out (the test reads it).
-static EMITS_SENT: AtomicU64 = AtomicU64::new(0);
-/// A trailing emit is already waiting to go out ([`emit`]).
-static EMIT_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The coalescing of `tasks://changed` ([`emit`]).
+static EMITS: Coalescer = Coalescer::new(EMIT_EVERY_MS);
 
 pub fn init(app: tauri::AppHandle) {
     let _ = APP.set(app);
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    crate::coalesce::now_ms()
 }
 
 pub fn list() -> Vec<TaskInfo> {
@@ -97,27 +92,25 @@ fn emit(force: bool) {
     // (about 4 a second in all): a forced change (start, finish, fail, waiting) inside the window is not dropped but sent by a
     // trailing emit at its end; a progress tick inside the window is simply dropped.
     // JW's log, 2026-11-15: 57,793 pause/resume flips in 3.7 minutes, each a forced emit of a thousand tasks.
-    let now = now_ms();
-    let last = LAST_EMIT_MS.load(Relaxed);
-    let since = now.saturating_sub(last);
-    // Claim the slot: of two emits arriving together after a quiet spell exactly one goes out, the other counts as inside the window.
-    if since >= EMIT_EVERY_MS && LAST_EMIT_MS.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
-        send_changed();
-        return;
-    }
-    if force && !EMIT_PENDING.swap(true, Relaxed) {
-        let wait = EMIT_EVERY_MS - since.min(EMIT_EVERY_MS - 1);
-        let _ = std::thread::Builder::new().name("tasks-emit".into()).spawn(move || {
-            std::thread::sleep(Duration::from_millis(wait));
-            send_changed(); // stamps the time first, so an emit arriving now is inside the window...
-            EMIT_PENDING.store(false, Relaxed); // ...and only then may another trailing one be asked for
-        });
+    match EMITS.step(now_ms(), force) {
+        Step::Send => send_changed(),
+        Step::Trail(wait) => {
+            let _ = crate::spawn::spawn_named("tasks-emit", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
+                std::thread::sleep(Duration::from_millis(wait));
+                EMITS.trail_done(now_ms()); // stamps the time first, so an emit arriving now is inside the window, and only then lets another trailing one be asked for
+                send_list();
+            });
+        }
+        Step::Drop => {}
     }
 }
 
 fn send_changed() {
-    LAST_EMIT_MS.store(now_ms(), Relaxed);
-    EMITS_SENT.fetch_add(1, Relaxed);
+    EMITS.sent_at(now_ms());
+    send_list();
+}
+
+fn send_list() {
     if let Some(app) = APP.get() {
         let _ = app.emit("tasks://changed", list());
     }
@@ -207,8 +200,23 @@ pub fn set_total(id: u64, total: usize) {
     emit(true);
 }
 
-/// Mark a running task as held by the throttle (or released from it).
-fn set_waiting(id: u64, waiting: bool) {
+/// The health pauses going on now (#976): the task, since when, why, and whether its collection was on screen when it began. A pause is
+/// written as one `sched.wait` line when it ends (it replaces the `health.pause.start` / `health.pause.end` pair).
+static PAUSES: Mutex<Vec<(u64, Instant, &'static str, Option<bool>)>> = Mutex::new(Vec::new());
+/// The collection a task works on, where it says (#976: for "on screen" at a pause).
+static SUBJECTS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+/// Say which collection a task works on, so its health pauses know whether the user was looking at it.
+pub fn set_subject(task: u64, collection_path: &str) {
+    if let Ok(mut v) = SUBJECTS.lock() {
+        v.retain(|(t, _)| *t != task);
+        v.push((task, collection_path.to_string()));
+    }
+}
+
+/// Mark a running task as held by the throttle (or released from it). `reason` names what holds it (`health:red`, `disk-full`) when
+/// this is the throttle's own pause, which is measured (#976); the work queue's hold, which its jobs measure themselves, passes `None`.
+fn set_waiting(id: u64, waiting: bool, reason: Option<&'static str>) {
     let mut kind = None;
     if let Ok(mut v) = TASKS.lock() {
         if let Some(t) = v.iter_mut().find(|t| t.id == id) {
@@ -218,9 +226,30 @@ fn set_waiting(id: u64, waiting: bool) {
             t.waiting = waiting;
         }
     }
-    // the event log (#818): a health pause starts when the throttle holds a task and ends when it lets it go
+    // the event log (#976): a health pause is one `sched.wait` line, written when the throttle lets the task go
     if let Some(kind) = kind {
-        crate::page_events::event(crate::applog::Event::new(if waiting { "health.pause.start" } else { "health.pause.end" }).extra(serde_json::json!({ "kind": kind, "task": id })));
+        let subject = SUBJECTS.lock().ok().and_then(|v| v.iter().find(|(t, _)| *t == id).map(|(_, s)| s.clone()));
+        let on_screen = || subject.as_deref().and_then(crate::work::collection_on_screen);
+        if waiting {
+            if let (Some(reason), Ok(mut p)) = (reason, PAUSES.lock()) {
+                p.retain(|x| x.0 != id);
+                p.push((id, Instant::now(), reason, on_screen()));
+            }
+        } else if let Some((_, since, why, started_on_screen)) = PAUSES.lock().ok().and_then(|mut p| p.iter().position(|x| x.0 == id).map(|i| p.remove(i))) {
+            crate::sched_wait::record(&crate::sched_wait::Wait {
+                kind: &kind,
+                subject_kind: if subject.is_some() { "collection" } else { "none" },
+                subject: subject.as_deref().unwrap_or(""),
+                collection: "",
+                place: "none",
+                reason: why,
+                on_screen_start: started_on_screen,
+                on_screen_end: on_screen(),
+                place_at_push: 0,
+                waited_ms: since.elapsed().as_secs_f64() * 1000.0,
+                ran_ms: None,
+            });
+        }
     }
     emit(true);
 }
@@ -234,6 +263,12 @@ pub fn fail(id: u64, err: &str) {
 }
 
 fn end(id: u64, state: &str, detail: &str) {
+    if let Ok(mut v) = SUBJECTS.lock() {
+        v.retain(|(t, _)| *t != id);
+    }
+    if let Ok(mut p) = PAUSES.lock() {
+        p.retain(|x| x.0 != id);
+    }
     let mut line = None;
     let mut label = None;
     let mut ended: Option<(String, f64, usize, usize)> = None;
@@ -403,18 +438,175 @@ impl Drop for Active {
 // used; the rest are uncapped until the scheduler adds per-resource queues
 // (design §7 / TODO #45).
 
-/// Cold GPU/raw decodes in flight at once. 4 keeps a first-scroll burst of ~40
-/// tiles from saturating disk and CPU; cache hits acquire nothing.
-static GPU_DECODE_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// A decode permit from a ranked gate (#987). Held for the decode and dropped; nothing reads inside it.
+#[allow(dead_code)]
+pub enum Admission {
+    Ranked(crate::ranked_gate::RankedPermit),
+    /// A deep-denoise strip: its place in the one-at-a-time deep line, and the graphics permit it holds while it runs (#987 B4).
+    Deep(crate::ranked_gate::RankedPermit, crate::ranked_gate::RankedPermit),
+}
+
+/// Cold GPU/raw decodes in flight at once: four permits (the floor), handed to the best-placed waiter, not the first in line (#987). Four keeps a
+/// first-scroll burst of ~40 tiles from saturating disk and CPU; cache hits acquire nothing.
+static GPU_RANKED: crate::ranked_gate::RankedGate =
+    crate::ranked_gate::RankedGate::new_with(DECODE_FLOOR, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP, Some(decode_limit_now));
+
+/// How many graphics jobs (the render fill, `rendered://`, deep denoise) run at once when ranked permits are on (#987 B4). Slice 5 of #980
+/// measured one render fill as HEAVY on the frame stand-in, so more than a couple only fights the frame; a thumbnail is FREE up to four.
+/// One number, set by the Tech Lead's budget; the decode gate keeps today's four.
+pub const GRAPHICS_PERMITS: usize = 2;
+
+/// The graphics gate: its own permits, so a run of fills and renders never holds the ones thumbnails wait for (and the other way round).
+static GRAPHICS_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(GRAPHICS_PERMITS, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
+
+/// How many deep-denoise strips hold graphics permits at once. A strip holds its permit for a long time, so two of them would leave the
+/// on-screen renders and fills none; one leaves them the other (#987 B4, Code Reviewer).
+pub const DEEP_PERMITS: usize = 1;
+
+/// The deep-denoise line: a strip takes a place here BEFORE it asks the graphics gate, so at most [`DEEP_PERMITS`] of the graphics permits are ever held by strips.
+static DEEP_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(DEEP_PERMITS, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
+
+/// A permit from the ranked gates for `kind`: deep denoise through its own line first, everything else through its gate.
+async fn acquire_ranked(kind: &str, photo: Option<&str>) -> Admission {
+    if kind == "deep-denoise" {
+        let deep = DEEP_RANKED.acquire(photo).await;
+        Admission::Deep(deep, GRAPHICS_RANKED.acquire(photo).await)
+    } else {
+        Admission::Ranked(ranked_gate_for(kind).acquire(photo).await)
+    }
+}
+
+/// Work that draws on the graphics card, by what is waiting: the rendered picture, the render fill, the deep denoise. A thumbnail miss (and
+/// anything else) is a decode.
+fn is_graphics(kind: &str) -> bool {
+    matches!(kind, "rendered" | "fill" | "deep-denoise")
+}
+
+/// The decode gate's own number of permits, and the most a thumbnail request may use while the machine can spare them (#983 D1). Slice 5 of
+/// #980 measured the frame stand-in as FREE up to four thumbnail workers and LIGHT at six (idle; FREE under a build), HEAVY from eight.
+pub const DECODE_FLOOR: usize = 4;
+pub const DECODE_CEILING: usize = 6;
+
+/// The drives the cost harness has measured thumbnails on (slice 5 ran on E: only, and on a hot cache). A thumbnail on any other drive keeps the
+/// floor until a cold per-drive run says otherwise; the Tech Lead adds a drive here when it has been measured.
+pub const MEASURED_DRIVES: [&str; 1] = ["E:"];
+
+/// Whether the processor is healthy enough (Teal or Green) for thumbnail requests to use the ceiling. Written from the health sample.
+static DECODE_HEALTHY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Is this photo's path on a drive thumbnails have been measured on?
+fn drive_measured(photo: &str) -> bool {
+    // an extended-length path (\\?\E:\...) names the drive after its prefix; a network path (\\server\..., \\?\UNC\...) names none
+    let p = photo.strip_prefix("\\\\?\\").unwrap_or(photo);
+    let b = p.as_bytes();
+    // "X:" followed by a separator: "E:a.arw" is relative to a drive's current folder, which we do not read as a place on the drive
+    if b.len() < 3 || b[1] != b':' || !(b[2] == b'\\' || b[2] == b'/') || !b[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let drive = format!("{}:", b[0] as char);
+    MEASURED_DRIVES.iter().any(|d| d.eq_ignore_ascii_case(&drive))
+}
+
+/// How many permits a thumbnail of `photo` may use on the decode gate: the ceiling on a measured drive while the machine is healthy, the floor
+/// otherwise (and at yellow, orange, red or unknown: red behaves as today).
+fn decode_limit(photo: Option<&str>, healthy: bool) -> usize {
+    if healthy && photo.is_some_and(drive_measured) {
+        DECODE_CEILING
+    } else {
+        DECODE_FLOOR
+    }
+}
+
+/// The decode gate's limit for a request, from the live health.
+fn decode_limit_now(photo: Option<&str>) -> usize {
+    decode_limit(photo, DECODE_HEALTHY.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// The health sample says the processor is in `band`: record whether thumbnails may use the ceiling, and serve waiters at once when it rose.
+pub fn note_decode_band(band: Band) {
+    let healthy = matches!(band, Band::Teal | Band::Green);
+    let was = DECODE_HEALTHY.swap(healthy, std::sync::atomic::Ordering::SeqCst);
+    if let Some(line) = decode_limit_note(was, healthy) {
+        applog::sys(&line); // once per band change, so the log shows when the ceiling was in use
+    }
+    if healthy && !was {
+        GPU_RANKED.nudge();
+    }
+}
+
+/// The log line for a change of the decode limit's state (none when nothing changed).
+fn decode_limit_note(was: bool, now: bool) -> Option<String> {
+    match (was, now) {
+        (false, true) => Some(format!("decode limit {DECODE_CEILING} (floor {DECODE_FLOOR}, ceiling {DECODE_CEILING} on measured drives): processor healthy")),
+        (true, false) => Some(format!("decode limit {DECODE_FLOOR}: processor no longer healthy")),
+        _ => None,
+    }
+}
+
+/// A startup wait that is a condition, not a guess (#983 D2c): wait for the splash to be gone, then while the processor is at red. What
+/// used to be a fixed "sleep 90 seconds and hope the app has settled". `pause` is one poll's rest. Call it only on a thread that may sleep.
+pub fn settle(splash_wait: impl Fn(), band: impl Fn() -> Band, pause: impl Fn()) {
+    splash_wait();
+    while band() == Band::Red {
+        pause();
+    }
+}
+
+/// [`settle`] with the app's own splash, health and a 5 s poll.
+pub fn wait_after_splash_unless_red() {
+    settle(crate::splash::wait, || band_for(Resource::IndexCpu), || std::thread::sleep(Duration::from_secs(5)));
+}
+
+/// The ranked gate a waiter of this kind joins.
+fn ranked_gate_for(kind: &str) -> &'static crate::ranked_gate::RankedGate {
+    if is_graphics(kind) {
+        &GRAPHICS_RANKED
+    } else {
+        &GPU_RANKED
+    }
+}
 
 /// Acquire an admission permit for `resource`, held for as long as the returned
 /// guard lives. Uncapped resources return `None` immediately (nothing to hold).
-pub async fn acquire(resource: Resource) -> Option<tokio::sync::SemaphorePermit<'static>> {
+pub async fn acquire(resource: Resource) -> Option<Admission> {
+    acquire_as(resource, "other", None).await
+}
+
+/// [`acquire`] that also counts how long the permit took (#976): `kind` is what is waiting (`thumb`, `rendered`, `fill`) and `photo`
+/// its photo, so the roll-up can say whether the tile was on screen when it asked and when it was served. The wait is counted apart
+/// from the decode that follows. Cost per wait: two on-screen lookups (no allocation after a thread's first), two clock reads and
+/// four atomic adds.
+pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&str>) -> Option<Admission> {
     match resource {
         Resource::GpuDecode => {
             let queued = storylight_flight::now_us();
-            let permit = GPU_DECODE_SEM.acquire().await.ok();
+            let began = Instant::now();
+            let on_screen_start = photo.and_then(crate::work::photo_on_screen);
+            if let Some(p) = photo {
+                crate::sched_wait::note_run(kind, p); // #985: a cold decode of this kind for this photo, and was it done before
+            }
+            let permit = Some(acquire_ranked(kind, photo).await);
             storylight_flight::record_over("queue.gpu-decode", "wait", queued, QUEUE_SPAN_MIN_US); // the timeline's Waiting lane (#817)
+            let waited_ms = began.elapsed().as_secs_f64() * 1000.0;
+            let on_screen_end = photo.and_then(crate::work::photo_on_screen);
+            if waited_ms > crate::sched_wait::LINE_OVER_MS && !crate::sched_wait::ROLLED_ONLY.contains(&kind) {
+                // a kind that gets its own line (the path is hashed, not logged); the rare long wait, so building it is fine
+                crate::sched_wait::record(&crate::sched_wait::Wait {
+                    kind,
+                    subject_kind: "photo",
+                    subject: &storylight_ingest::pathkey::canon(photo.unwrap_or("")),
+                    collection: "",
+                    place: "permit",
+                    reason: "permit-busy",
+                    on_screen_start,
+                    on_screen_end,
+                    place_at_push: 0,
+                    waited_ms,
+                    ran_ms: None,
+                });
+            } else {
+                crate::sched_wait::count_at(kind, on_screen_start, on_screen_end, waited_ms, crate::work::photo_place_number(photo)); // with its place (#1016)
+            }
             permit
         }
         Resource::IndexCpu | Resource::CatalogWrite | Resource::Io => None,
@@ -447,10 +639,10 @@ trait ScoreFor {
 impl ScoreFor for Health {
     fn score_for(&self, resource: Resource) -> Score {
         let own = match resource {
-            Resource::IndexCpu => self.processor.score,
-            Resource::GpuDecode => self.gpu.score,
+            Resource::IndexCpu => self.holds_processor_score(), // the machine less our own share (#1008)
+            Resource::GpuDecode => self.vram_pressure.score,
             // A catalog write and plain I/O are bounded by the disk, not the CPU/GPU.
-            Resource::CatalogWrite | Resource::Io => self.storage.score,
+            Resource::CatalogWrite | Resource::Io => self.disk_free.score,
         };
         storylight_metrics::worst([own, self.memory.score])
     }
@@ -594,9 +786,9 @@ impl RedClock {
         }
         // Hysteresis: a score hovering at the red line would otherwise flip the
         // banner on and off with every sample.
-        self.disk_full = match health.storage.score.points() {
+        self.disk_full = match health.disk_free.score.points() {
             None => false,
-            Some(_) if health.storage.score.band() == Band::Red => true,
+            Some(_) if health.disk_free.score.band() == Band::Red => true,
             Some(p) => self.disk_full && p < DISK_FULL_CLEARS_AT,
         };
     }
@@ -666,6 +858,11 @@ pub fn red_notice(health: &Health) -> Option<RedNotice> {
 /// ([`red_notice`]). Runs on the caller's blocking thread (it sleeps); never
 /// call it on the async runtime.
 fn throttle_for_job(resource: Resource, class: Class, task: u64, writes_disk: bool) {
+    // No chore while the splash is up (splash.rs): it would compete with the splash's animation for the processor, the GPU
+    // and the disks (the 12-11 launch read the spinning M: drive at once). The user's own work is not held.
+    if class == Class::Chore {
+        crate::splash::wait();
+    }
     throttle_with(
         resource,
         class,
@@ -750,7 +947,7 @@ impl Drop for RedHold {
 /// Mark a running task as held by the throttle (or released from it), for the
 /// Tasks panel.
 pub fn mark_waiting(id: u64, waiting: bool) {
-    set_waiting(id, waiting);
+    set_waiting(id, waiting, None);
 }
 
 /// How long to sleep between health re-checks while red.
@@ -807,7 +1004,7 @@ fn throttle_with(
                         paused_at_us = storylight_flight::now_us();
                     }
                     waiter = Some((RedWaiter::new(counted_on), counted_on));
-                    set_waiting(task, true);
+                    set_waiting(task, true, Some(if held_for_disk { "disk-full" } else { "health:red" }));
                     if first {
                         crate::bus_bridge::publish(
                             "job.throttle.waiting",
@@ -828,7 +1025,7 @@ fn throttle_with(
     // Leaving the throttle releases the waiter slot (its Drop) before the work runs.
     if waiter.take().is_some() {
         storylight_flight::record_over("health.pause", "wait", paused_at_us, 0);
-        set_waiting(task, false);
+        set_waiting(task, false, None);
         crate::bus_bridge::publish(
             "job.throttle.started",
             serde_json::json!({ "resource": resource, "waitedMs": start.elapsed().as_millis() as u64 }),
@@ -1236,10 +1433,21 @@ mod throttle_tests {
         Health {
             processor: metric("processor", cpu),
             memory: metric("memory", mem),
-            storage: metric("storage", 4.0),
-            gpu: metric("gpu", 4.0),
+            disk_free: metric("disk_free", 4.0),
+            vram_pressure: metric("vram_pressure", 4.0),
             available_memory: 0,
+            cpu: Default::default(),
         }
+    }
+    /// #1008: the holds' processor band is the machine less our own share; the whole machine's band is unchanged.
+    #[test]
+    fn the_chores_band_leaves_out_our_own_processor_share() {
+        let mut h = health(0.0, 3.65); // the machine alone is red
+        h.cpu = storylight_metrics::CpuShares { busy: 90.0, own: 40.0, own_page: 0.0, holds_read_others: true };
+        assert_ne!(band_in(&h, Resource::IndexCpu), Band::Red);
+        assert_eq!(h.processor.score.band(), Band::Red);
+        h.cpu.holds_read_others = false;
+        assert_eq!(band_in(&h, Resource::IndexCpu), Band::Red, "switch off: today's gate");
     }
     #[test]
     fn admits_when_healthy() {
@@ -1359,7 +1567,7 @@ mod throttle_tests {
         // fix a full disk, so there is no 15-minute delay for this one.
         let t0 = Instant::now();
         let mut full = health(4.0, 4.0);
-        full.storage = metric("storage", 0.0); // nearly full -> red
+        full.disk_free = metric("disk_free", 0.0); // nearly full -> red
         let mut clock = RedClock::default();
         clock.observe(&full, t0);
         let mut io = [0; 4];
@@ -1414,7 +1622,7 @@ mod throttle_tests {
         // ...which is what makes the banner say "disk"
         let mut clock = RedClock::default();
         let mut sample = health(4.0, 4.0);
-        sample.storage = metric("storage", 0.2);
+        sample.disk_free = metric("disk_free", 0.2);
         clock.observe(&sample, Instant::now());
         let mut counted = [0; 4];
         counted[slot(Resource::CatalogWrite)] = waiters();
@@ -1434,12 +1642,16 @@ mod throttle_tests {
         let at_start = waiters();
         let full = std::sync::Arc::new(AtomicBool::new(false));
         let items = std::sync::Arc::new(AtomicUsize::new(0));
-        let pass = |writes: bool| {
+        // `fill_at`: the pass itself fills the disk once that many items are done. The test thread cannot do it in time on a loaded machine: it
+        // is descheduled while the whole pass (8 x 10 ms) runs to its end, nothing ever waits, and the wait below ends only at its 60 s cap.
+        let pass = |writes: bool, fill_at: usize| {
             let (f, n) = (full.clone(), items.clone());
             std::thread::spawn(move || {
                 for _ in 0..8 {
                     throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, writes, &|| f.load(Relaxed), &|| Band::Green, Duration::from_millis(5), Duration::from_millis(1), Duration::ZERO);
-                    n.fetch_add(1, Relaxed);
+                    if n.fetch_add(1, Relaxed) + 1 == fill_at {
+                        f.store(true, Relaxed);
+                    }
                     std::thread::sleep(Duration::from_millis(10)); // the item's work
                 }
             })
@@ -1454,14 +1666,14 @@ mod throttle_tests {
         };
         // a pass that only reads is not stopped by a full disk
         full.store(true, Relaxed);
-        pass(false).join().unwrap();
+        pass(false, usize::MAX).join().unwrap();
         assert_eq!(items.load(Relaxed), 8, "a reading pass ran to the end on a full disk");
         // a writing pass: admitted with room, stops at its next item when the disk fills
         items.store(0, Relaxed);
         full.store(false, Relaxed);
-        let worker = pass(true);
+        let worker = pass(true, 3);
         wait_until(&|| items.load(Relaxed) >= 3);
-        full.store(true, Relaxed);
+        std::thread::sleep(Duration::from_millis(300)); // the test thread descheduled for 300 ms: the pass is parked all the same
         wait_until(&|| waiters() == at_start + 1);
         std::thread::sleep(Duration::from_millis(60)); // let any item already past the check finish
         let parked_at = items.load(Relaxed);
@@ -1481,12 +1693,12 @@ mod throttle_tests {
         let mut clock = RedClock::default();
         for points in [4.0f32, 2.5, 1.5, 0.9] {
             let mut h = health(4.0, 4.0);
-            h.storage = metric("storage", points);
+            h.disk_free = metric("disk_free", points);
             clock.observe(&h, t0);
             assert!(!clock.disk_full, "storage at {points} is not a full disk");
         }
         let mut h = health(4.0, 4.0);
-        h.storage = metric("storage", 0.2);
+        h.disk_free = metric("disk_free", 0.2);
         clock.observe(&h, t0);
         assert!(clock.disk_full, "a red storage score is");
     }
@@ -1498,7 +1710,7 @@ mod throttle_tests {
         io[slot(Resource::Io)] = 1;
         let disk = |points: f32| {
             let mut h = health(4.0, 4.0);
-            h.storage = metric("storage", points);
+            h.disk_free = metric("disk_free", points);
             h
         };
         let mut clock = RedClock::default();
@@ -1520,6 +1732,161 @@ mod throttle_tests {
         // Memory can throttle even when the CPU is idle (a RAM-tight machine).
         let s = health(4.0, 0.5).score_for(Resource::IndexCpu);
         assert_eq!(s.band(), Band::Red, "low memory drags the CPU score to red");
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// #983 D2c: it waits for the splash first, then rests only while the band is red, and never sleeps a fixed time.
+    #[test]
+    fn it_waits_for_the_splash_then_only_while_red() {
+        let log = RefCell::new(Vec::<&str>::new());
+        let bands = RefCell::new(vec![Band::Red, Band::Red, Band::Green]);
+        settle(|| log.borrow_mut().push("splash"), || { let b = bands.borrow_mut().remove(0); log.borrow_mut().push("band"); b }, || log.borrow_mut().push("rest"));
+        assert_eq!(*log.borrow(), vec!["splash", "band", "rest", "band", "rest", "band"], "splash, then a rest per red sample, then on");
+    }
+
+    #[test]
+    fn at_once_when_the_splash_is_gone_and_the_processor_is_not_red() {
+        let rests = Cell::new(0);
+        for band in [Band::Teal, Band::Green, Band::Yellow, Band::Orange, Band::Unknown] {
+            settle(|| {}, || band, || rests.set(rests.get() + 1));
+        }
+        assert_eq!(rests.get(), 0, "only red makes it wait");
+    }
+}
+
+#[cfg(test)]
+mod decode_limit_tests {
+    use super::*;
+
+    /// #983 D1: the ceiling only for a thumbnail on a measured drive while healthy; red (and every unmeasured case) is today's four.
+    #[test]
+    fn the_ceiling_is_for_a_thumbnail_on_a_measured_drive_while_healthy() {
+        assert_eq!(decode_limit(Some("E:\\Photography\\a.arw"), true), DECODE_CEILING);
+        assert_eq!(decode_limit(Some("e:/Photography/a.arw"), true), DECODE_CEILING, "any spelling of the drive");
+        assert_eq!(decode_limit(Some("M:\\media\\a.arw"), true), DECODE_FLOOR, "M: is unmeasured");
+        assert_eq!(decode_limit(Some("G:\\a.arw"), true), DECODE_FLOOR);
+        assert_eq!(decode_limit(Some("E:\\a.arw"), false), DECODE_FLOOR, "not healthy: today's four");
+        assert_eq!(decode_limit(None, true), DECODE_FLOOR);
+        assert_eq!((DECODE_FLOOR, DECODE_CEILING), (4, 6));
+    }
+
+    /// The drive check on odd paths: anything it does not recognise as a measured drive is the floor.
+    #[test]
+    fn odd_paths_are_recognised_or_get_the_floor() {
+        let at = |p: &str| decode_limit(Some(p), true);
+        assert_eq!(at("\\\\server\\share\\a.arw"), DECODE_FLOOR, "a network path (UNC)");
+        assert_eq!(at("\\\\?\\UNC\\server\\share\\a.arw"), DECODE_FLOOR, "an extended-length network path");
+        assert_eq!(at("\\\\?\\E:\\Photography\\a.arw"), DECODE_CEILING, "an extended-length path on E:");
+        assert_eq!(at("\\\\?\\M:\\a.arw"), DECODE_FLOOR, "an extended-length path on M:");
+        assert_eq!(at("Photography\\a.arw"), DECODE_FLOOR, "a relative path");
+        assert_eq!(at("E:a.arw"), DECODE_FLOOR, "a path relative to the drive's current folder");
+        assert_eq!(at("E:"), DECODE_FLOOR);
+        assert_eq!(at(""), DECODE_FLOOR);
+        assert_eq!(at("E"), DECODE_FLOOR);
+        assert_eq!(at("é:\\a.arw"), DECODE_FLOOR, "no panic on a multi-byte start");
+    }
+
+    /// The limit decision is logged once per band change, not per request.
+    #[test]
+    fn the_limit_decision_is_logged_on_a_band_change_only() {
+        assert_eq!(decode_limit_note(false, true), Some("decode limit 6 (floor 4, ceiling 6 on measured drives): processor healthy".to_string()));
+        assert_eq!(decode_limit_note(true, false), Some("decode limit 4: processor no longer healthy".to_string()));
+        assert_eq!(decode_limit_note(true, true), None, "no change, no line");
+        assert_eq!(decode_limit_note(false, false), None);
+    }
+}
+
+#[cfg(test)]
+mod graphics_gate_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The tests share the gates (statics), so they take turns.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// #987 B4: the render fill, rendered:// and deep denoise are graphics; a thumbnail miss and anything unnamed are decodes.
+    #[test]
+    fn kinds_are_sorted_into_the_decode_and_the_graphics_gate() {
+        for k in ["rendered", "fill", "deep-denoise"] {
+            assert!(std::ptr::eq(ranked_gate_for(k), &GRAPHICS_RANKED), "{k} is graphics");
+        }
+        for k in ["thumb", "other", ""] {
+            assert!(std::ptr::eq(ranked_gate_for(k), &GPU_RANKED), "{k} is decode");
+        }
+        assert!(!std::ptr::eq(&GPU_RANKED, &GRAPHICS_RANKED));
+    }
+
+    /// Deep denoise holds at most one of the graphics permits: with a strip running and a second strip waiting, an on-screen render still gets a
+    /// permit at once.
+    #[test]
+    fn a_deep_denoise_strip_leaves_the_on_screen_render_a_graphics_permit() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let strip = acquire_ranked("deep-denoise", Some("a")).await;
+            let second = tokio::time::timeout(Duration::from_millis(100), acquire_ranked("deep-denoise", Some("b"))).await;
+            assert!(second.is_err(), "a second strip waits its turn");
+            assert_eq!(GRAPHICS_RANKED.in_flight(), 1, "so the strips hold one of the graphics permits");
+            let render = tokio::time::timeout(Duration::from_millis(1000), acquire_ranked("rendered", Some("c"))).await;
+            assert!(render.is_ok(), "and the render gets the other one at once");
+            drop(render);
+            drop(strip);
+        });
+    }
+
+    /// #1016: with the ranked permits on, a thumbnail the user is looking at gets the next freed decode permit ahead of an off-screen one that asked
+    /// first (the wiring from the photo to its place: tasks -> ranked gate -> work::permit_rank).
+    #[test]
+    fn an_on_screen_thumbnail_is_served_before_an_off_screen_one_that_asked_first() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _focus = crate::work::FOCUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        crate::work::set_focus_for_test(&serde_json::json!({ "screen": "library", "collection": "C:/t1016", "open": ["C:/t1016/on.cr3"] }));
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_time().build().unwrap();
+        rt.block_on(async {
+            let mut held = Vec::new();
+            for _ in 0..DECODE_FLOOR {
+                held.push(acquire_ranked("thumb", None).await);
+            }
+            let off = tokio::spawn(acquire_ranked("thumb", Some("C:/elsewhere1016/off.cr3")));
+            tokio::time::sleep(Duration::from_millis(50)).await; // the off-screen one is in the line first
+            let on = tokio::spawn(acquire_ranked("thumb", Some("C:\\t1016\\on.cr3")));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            held.pop(); // one permit frees
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(on.is_finished() && !off.is_finished(), "the one on screen got it, the one that asked first still waits");
+            drop(on.await);
+            held.pop(); // another frees: now the off-screen one is served
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(off.is_finished(), "and the other follows when the next permit frees");
+            drop(off.await);
+            drop(held);
+        });
+    }
+
+    /// A flood of fills fills only the graphics gate: a thumbnail still gets a permit at once, and graphics never runs more than its number.
+    #[test]
+    fn a_flood_of_fills_never_holds_a_thumbnails_permit() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let decode_before = GPU_RANKED.in_flight();
+            let mut held = Vec::new();
+            for _ in 0..GRAPHICS_PERMITS {
+                held.push(ranked_gate_for("fill").acquire(None).await);
+            }
+            assert_eq!(GRAPHICS_RANKED.in_flight(), GRAPHICS_PERMITS, "graphics is full");
+            assert_eq!(GPU_RANKED.in_flight(), decode_before, "and decode has not lost a permit");
+            let more_fill = tokio::time::timeout(Duration::from_millis(100), ranked_gate_for("rendered").acquire(None)).await;
+            assert!(more_fill.is_err(), "a further graphics job waits");
+            let thumb = tokio::time::timeout(Duration::from_millis(1000), ranked_gate_for("thumb").acquire(None)).await;
+            assert!(thumb.is_ok(), "a thumbnail does not");
+            drop(held);
+        });
     }
 }
 
@@ -1681,23 +2048,56 @@ mod progress_tests {
     }
 
     /// However many tasks change state, the screen hears at most about 4 `tasks://changed` a second, and the last change is not lost
-    /// (a trailing emit): 58,000 in 3.7 minutes must be impossible (JW's log, 2026-11-15).
+    /// (a trailing emit): 58,000 in 3.7 minutes must be impossible (JW's log, 2026-11-15). A clock of its own (#921): the time is a number
+    /// the test moves, a thousand forced changes a millisecond for five seconds, so a loaded machine cannot change what it measures.
     #[test]
     fn task_emits_are_coalesced_to_a_few_a_second() {
-        std::thread::sleep(Duration::from_millis(EMIT_EVERY_MS + 50)); // other tests' emits are out of the window
-        let before = EMITS_SENT.load(Relaxed);
-        let t = Instant::now();
-        let began = t;
-        while t.elapsed() < Duration::from_millis(1000) {
-            for _ in 0..200 {
-                emit(true); // a thousand flips a second
+        let c = Coalescer::new(EMIT_EVERY_MS);
+        let (start, secs) = (10_000u64, 5u64);
+        let mut sent: Vec<u64> = Vec::new();
+        let mut due: Option<u64> = None;
+        let mut last_change = 0;
+        for t in start..start + secs * 1000 {
+            if due.is_some_and(|d| d <= t) {
+                c.trail_done(t);
+                sent.push(t);
+                due = None;
             }
-            std::thread::sleep(Duration::from_millis(2));
+            for _ in 0..200 {
+                last_change = t;
+                match c.step(t, true) {
+                    Step::Send => {
+                        c.sent_at(t);
+                        sent.push(t);
+                    }
+                    Step::Trail(wait) => due = Some(t + wait),
+                    Step::Drop => {}
+                }
+            }
         }
-        std::thread::sleep(Duration::from_millis(EMIT_EVERY_MS + 100)); // the trailing emit goes out
-        let sent = EMITS_SENT.load(Relaxed) - before;
-        let allowed = began.elapsed().as_millis() as u64 / EMIT_EVERY_MS + 2; // one per window, the first at once, and one more for a timer that fired a little late
-        assert!(sent >= 2 && sent <= allowed, "{sent} emits in {:?} of forced changes: at most one per {EMIT_EVERY_MS} ms ({allowed}), and at least the last one", began.elapsed());
+        // the storm over, the trailing emit goes out
+        let end = start + secs * 1000 + EMIT_EVERY_MS;
+        if let Some(d) = due.filter(|&d| d <= end) {
+            c.trail_done(d);
+            sent.push(d);
+        }
+        assert!(sent.windows(2).all(|w| w[1] - w[0] >= EMIT_EVERY_MS), "two emits closer than {EMIT_EVERY_MS} ms: {sent:?}");
+        assert!(sent.len() as u64 <= secs * 1000 / EMIT_EVERY_MS + 1, "{} emits in {secs} s: at most one per {EMIT_EVERY_MS} ms", sent.len());
+        assert!(sent.last().is_some_and(|&l| l >= last_change), "the last change was not sent: last emit {:?}, last change {last_change}", sent.last());
+        assert_eq!(c.sent.load(Relaxed), sent.len() as u64);
+    }
+
+    /// A progress tick (not forced) inside the window is dropped, not queued; after a quiet spell it goes out at once.
+    #[test]
+    fn a_progress_tick_inside_the_window_is_dropped() {
+        let c = Coalescer::new(EMIT_EVERY_MS);
+        assert_eq!(c.step(10_000, false), Step::Send);
+        assert_eq!(c.step(10_100, false), Step::Drop);
+        assert_eq!(c.step(10_100, true), Step::Trail(EMIT_EVERY_MS - 100));
+        assert_eq!(c.step(10_120, true), Step::Drop, "one trailing emit at a time");
+        c.trail_done(10_250);
+        assert_eq!(c.step(10_300, false), Step::Drop);
+        assert_eq!(c.step(10_500, false), Step::Send);
     }
 
     #[test]
@@ -1716,5 +2116,25 @@ mod progress_tests {
         set_total(id, 7);
         assert_eq!(total_of(), Some(7));
         task.finish("ok");
+    }
+
+    /// #976: a health pause is one measured wait: the pause's length goes into the roll-up under the task's kind when the throttle lets it
+    /// go; the work queue's own hold (`mark_waiting`) is not counted here (its jobs measure themselves).
+    #[test]
+    fn a_health_pause_is_counted_as_a_wait_of_the_tasks_kind_when_it_ends() {
+        let id = start(&Spec { kind: "tags", label: "t".into(), resource: Resource::Io, class: Class::Chore, total: 0, writes_disk: false });
+        mark_waiting(id, true);
+        mark_waiting(id, false);
+        assert!(crate::sched_wait::rollup_lines_of(Duration::from_secs(1), Some("tags")).is_empty(), "the queue's hold is not a throttle pause");
+        set_waiting(id, true, Some("health:red"));
+        std::thread::sleep(Duration::from_millis(30));
+        set_waiting(id, false, None);
+        let lines = crate::sched_wait::rollup_lines_of(Duration::from_secs(1), Some("tags"));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["count"].as_u64(), Some(1));
+        assert!(lines[0]["max_ms"].as_u64().unwrap() >= 30, "{}", lines[0]);
+        set_waiting(id, false, None); // nothing pending: no second count
+        assert!(crate::sched_wait::rollup_lines_of(Duration::from_secs(1), Some("tags")).is_empty());
+        finish(id, "done");
     }
 }

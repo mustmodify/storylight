@@ -94,29 +94,6 @@ impl Deref for DecodeQueue {
     }
 }
 
-/// The indexes around `i` in a sequence of `len`, in the order they are wanted:
-/// `+1, -1, +2, -2`, then two forward for one back (`+3, +4, -3, +5, +6, -4, ...`;
-/// the user steps forward more than back). A side that has run out of photos is
-/// skipped, not padded: at the end of a stack the rest is all behind.
-fn around(i: usize, len: usize) -> Vec<usize> {
-    let (ahead, behind) = (len.saturating_sub(i + 1), i.min(len));
-    let (mut forward, mut back) = (1, 1);
-    let mut out = Vec::with_capacity(ahead + behind);
-    let mut step = 0usize;
-    while forward <= ahead || back <= behind {
-        let want_forward = if step < 4 { step % 2 == 0 } else { (step - 4) % 3 != 2 };
-        step += 1;
-        if want_forward && forward <= ahead {
-            out.push(i + forward);
-            forward += 1;
-        } else if !want_forward && back <= behind {
-            out.push(i - back);
-            back += 1;
-        }
-    }
-    out
-}
-
 /// Every photo the position could want, best first, with no budget applied: the
 /// current one, then the ones around it in the sequence. Empty on Home and with
 /// no current photo; only the current one in the Library, where the grid's
@@ -131,7 +108,7 @@ fn wanted_order(pos: &Position) -> Vec<&PathKey> {
     let mut order = vec![current];
     if let Some(i) = pos.index.filter(|i| *i < pos.sequence.len()) {
         let mut seen: HashSet<&PathKey> = HashSet::from([current]);
-        for k in around(i, pos.sequence.len()) {
+        for k in storylight_metrics::place::around(i, pos.sequence.len()) {
             if seen.insert(&pos.sequence[k]) {
                 order.push(&pos.sequence[k]);
             }
@@ -716,9 +693,7 @@ impl DecodePool {
         // an open is waiting for, when every other is held by a decode.
         for n in 0..=Self::MOST_WORKERS {
             let shared = shared.clone();
-            std::thread::Builder::new()
-                .name(format!("sl-decode-{n}"))
-                .spawn(move || shared.work())
+            crate::spawn::spawn_named(&format!("sl-decode-{n}"), crate::spawn::Kind::Worker, crate::spawn::Prio::Normal, move || shared.work())
                 .expect("spawn a decode worker");
         }
         DecodePool(Arc::new(Handle { shared }))
@@ -806,6 +781,21 @@ impl DecodePool {
         rx
     }
 
+    /// What the store has for `key` with `profile`, for a reader that is not Develop (Auto, #1017): the held decode (a clone shares it), or that the
+    /// photo's own decode is still being made, or nothing. Reads only: no position moves, no job starts, no list is recomputed (unlike [`open`](Self::open)),
+    /// and the lock is held for the lookup and the clone, nothing else. The store keeps default-profile decodes only, so another profile is `Absent`.
+    pub fn peek(&self, key: &PathKey, profile: Option<&str>) -> Peek<Decoded> {
+        if request_profile(profile.map(str::to_string)).is_some() {
+            return Peek::Absent;
+        }
+        let st = self.0.shared.lock();
+        match st.store.get(key) {
+            Some(decoded) => Peek::Held(decoded),
+            None if st.jobs.iter().any(|j| j.key == *key && j.profile.is_none()) => Peek::InFlight,
+            None => Peek::Absent,
+        }
+    }
+
     /// The keys the store holds, sorted.
     #[cfg(test)]
     fn stored(&self) -> Vec<PathKey> {
@@ -819,6 +809,24 @@ impl DecodePool {
     #[cfg(test)]
     fn held(&self, key: &PathKey) -> Option<Decoded> {
         self.0.shared.lock().store.get(key)
+    }
+}
+
+/// What [`DecodePool::peek`] found: the decode held, the photo's own decode in flight (a reader that missed it reads the file itself), or nothing.
+pub enum Peek<D> {
+    Held(D),
+    InFlight,
+    Absent,
+}
+
+/// The app's pool, for readers that cannot be handed it (set once by [`init`]).
+static APP_POOL: std::sync::OnceLock<DecodePool> = std::sync::OnceLock::new();
+
+/// [`DecodePool::peek`] on the app's pool for the photo at `path` (any spelling); `Absent` before the pool exists.
+pub fn app_peek(path: &str, profile: Option<&str>) -> Peek<Decoded> {
+    match APP_POOL.get() {
+        Some(pool) => pool.peek(&storylight_ingest::pathkey::canon(path), profile),
+        None => Peek::Absent,
     }
 }
 
@@ -871,6 +879,7 @@ static SUBSCRIPTIONS: Mutex<Vec<Subscription>> = Mutex::new(Vec::new());
 pub fn init(decode: impl Fn(&DecodeJob, &CancelFlag) -> anyhow::Result<Decoded> + Send + Sync + 'static) -> DecodePool {
     let pool = DecodePool::start(decode, workers_now, available_memory_now);
     SUBSCRIPTIONS.lock().unwrap_or_else(|e| e.into_inner()).push(follow_attention(&pool));
+    let _ = APP_POOL.set(pool.clone());
     pool
 }
 
@@ -1127,9 +1136,10 @@ mod tests {
         let health = |memory: Score, available_memory: u64| Health {
             processor: metric("processor", Score::from_points(4.0)),
             memory: metric("memory", memory),
-            storage: metric("storage", Score::from_points(4.0)),
-            gpu: metric("gpu", Score::Unknown),
+            disk_free: metric("disk_free", Score::from_points(4.0)),
+            vram_pressure: metric("vram_pressure", Score::Unknown),
             available_memory,
+            cpu: Default::default(),
         };
         assert_eq!(available_from(None), UNSAMPLED_AVAILABLE, "no sample yet");
         assert_eq!(available_from(Some(&health(Score::Unknown, 0))), UNSAMPLED_AVAILABLE, "memory could not be read");
@@ -1677,6 +1687,29 @@ mod tests {
         let hit = answer(again).ok().expect("a store hit");
         assert!(hit.hit, "it came from the store");
         assert_eq!(poll(&mut slow).expect("answered at once").err().as_deref(), Some(SUPERSEDED), "overtaken");
+    }
+
+    /// #1017: Auto reads what Develop's pool holds without being Develop: a held decode is handed over, one still being made says so, anything else is
+    /// absent, another profile is never held, and none of it moves the position, starts a decode or changes what is held.
+    #[test]
+    fn a_peek_reads_the_store_and_changes_nothing() {
+        let h = harness(1, 20);
+        h.pool.set_position(develop(10, 4));
+        wait_for("the current photo to start", || h.fake.started().contains(&4));
+        assert!(matches!(h.pool.peek(&photo(4), None), Peek::InFlight), "its decode is being made");
+        h.fake.release(4);
+        wait_for("the current photo to be held", || h.pool.stored().contains(&photo(4)));
+        assert!(matches!(h.pool.peek(&photo(4), None), Peek::Held(_)), "held: handed over");
+        assert!(matches!(h.pool.peek(&photo(4), Some("Adobe Standard")), Peek::Held(_)), "the default profile by name is the default");
+        assert!(matches!(h.pool.peek(&photo(4), Some("Camera Standard")), Peek::Absent), "another profile is never held");
+        let pos = h.pool.0.shared.lock().pos.clone(); // (a guard is not held across the next call: it locks too)
+        let (held, started) = (h.pool.stored(), h.fake.started());
+        assert!(matches!(h.pool.peek(&photo(19), None), Peek::Absent), "a photo far from the position: nothing");
+        settle();
+        assert_eq!(h.pool.0.shared.lock().pos, pos, "no position moved");
+        assert_eq!(h.pool.stored(), held, "nothing held changed");
+        assert!(!h.fake.started().contains(&19) && h.fake.started().len() >= started.len(), "no decode of it began");
+        assert!(h.pool.0.shared.lock().jobs.iter().all(|j| j.key != photo(19)), "no job for it");
     }
 
     /// Plan test 8, the overtaking half (the #507 cases): a held arrow key makes a

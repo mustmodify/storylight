@@ -396,6 +396,8 @@ function hdrHasMerge() {
 }
 
 function hdrRenderSide() {
+  // "Preparing the merge" is a hole where the preview goes: a visible wait for the bracket's photos (#985)
+  reportVisibleWaits();
   const t = HDR_WORDS.tabs.find((x) => x.id === hdrState.tab) || HDR_WORDS.tabs[0];
   $("hdr-tabs").innerHTML = HDR_WORDS.tabs
     .map((x) => {
@@ -981,13 +983,13 @@ Bus.on("task/progress", (p) => {
   const e = hdrState.elig;
   if (p && e.saving != null && p.id === e.saving) {
     Object.assign(e, { savingDone: p.done, savingTotal: p.total });
-    hdrRenderSide();
+    Bus.afterBucket(hdrRenderSide);
     return;
   }
   if (!p || e.status !== "opening" || p.id !== e.task) return;
   e.done = p.done;
   e.total = p.total;
-  hdrRenderSide();
+  Bus.afterBucket(hdrRenderSide);
 });
 Bus.on("task/done", (p) => {
   const e = hdrState.elig;
@@ -1044,6 +1046,7 @@ function hdrStopPreview() {
   const p = hdrState.preview;
   if (p.status === "running" && p.task != null) Bus.request("task.cancel", { task: p.task }).catch(() => {});
   p.status = p.status === "running" ? "idle" : p.status;
+  reportVisibleWaits();
 }
 
 Bus.on("task/done", (p) => {
@@ -1110,13 +1113,16 @@ function hdrCancelMerge() {
 // The task's own facts: progress (a fifth at a time), then done with the file, or error.
 /// The running merge's own facts: matched by task id, not by whichever bracket is open.
 const hdrIsRunning = (p) => !!(p && hdrState.running && hdrState.running.task != null && p.id === hdrState.running.task);
+/// (one function, so a bucket of progress messages repaints once)
+function hdrPaintRunning() {
+  if (!hdrRunningFor()) return;
+  hdrSyncMerge();
+  hdrRenderSide();
+}
 Bus.on("task/progress", (p) => {
   if (!hdrIsRunning(p)) return;
   Object.assign(hdrState.running, { done: p.done, total: p.total });
-  if (hdrRunningFor()) {
-    hdrSyncMerge();
-    hdrRenderSide();
-  }
+  if (hdrRunningFor()) Bus.afterBucket(hdrPaintRunning);
 });
 Bus.on("task/done", (p) => {
   if (!hdrIsRunning(p)) return;

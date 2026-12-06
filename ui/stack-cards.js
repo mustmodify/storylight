@@ -669,9 +669,10 @@ function renderGridCards(grid, shown, only = null) {
     const g = byKey.get(n.dataset.key);
     if (g) wireGrouping(g, n);
   }
+  const looks = stackKeysSelectedNow(); // #1042
   for (const n of grid.children) {
-    n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
-    n.parentElement.closest("#library-body")?.classList.toggle("multi", selectedGroupings.size >= 2);
+    n.classList.toggle("selected", looks.has(n.dataset.key));
+    n.parentElement.closest("#library-body")?.classList.toggle("multi", looks.size >= 2);
     if (n.__away) {
       n.__away = false; // a stack that was taken out for a merge and is still here (the merge was undone)
       n.style.display = "";
@@ -765,11 +766,7 @@ function renderCollectionNow(keepLoupe = false) {
         <span>${fmtBytes(c.total_bytes)}</span>
         ${c.offline ? `<span class="offline-word" title="Its drive is not there. Everything the catalog holds is shown; it comes back when the drive does.">Offline</span>` : ""}
       </div>
-      ${scanActive ? `
-      <div class="scan-strip">
-        <span>Still grouping — <b id="scan-strip-num">…</b> / ${c.count}</span>
-        <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
-      </div>` : ""}
+      <!-- No "Still grouping" line here (#972, JW 245): a line that goes away when grouping ends moved everything up. Grouping past 5 s is told on the waiting card (#970). -->
       <!-- STYLE.md "Screen layout" (#673): actions | secondary and tertiary actions; the secondary group ends at the
            header's right edge. -->
       <div class="actions actions-split">
@@ -868,6 +865,7 @@ function renderCollectionNow(keepLoupe = false) {
     renderCollection();
   };
   $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
+  $("export-photos").onclick = () => { closeHeaderMenus(); openExportScreen(); }; // the Export screen (#954)
   // The header's cards (#593): the flag filter (#82), the sort and the rest.
   wireHeaderMenus($("library-body"));
   loadPrivacyRows(c); // the Archived / Sensitive / Locked boxes of the Utilities card (#707)
@@ -880,6 +878,7 @@ function renderCollectionNow(keepLoupe = false) {
     const card = $(`card-${openMenu}`);
     if (card) {
       card.hidden = false;
+      placeHeaderCard(card);
       $(`menu-${openMenu}`).setAttribute("aria-expanded", "true");
     }
   }
@@ -901,11 +900,7 @@ function renderCollectionNow(keepLoupe = false) {
 /// The keys from `anchor` to `key` inclusive, in the order of `keys` (the cards as displayed), either way round; null
 /// when either is not among them, so a shift-click with no usable anchor acts as a plain click (#717).
 function gridRangeKeys(keys, anchor, key) {
-  const a = keys.indexOf(anchor);
-  const b = keys.indexOf(key);
-  if (a < 0 || b < 0) return null;
-  const [lo, hi] = a < b ? [a, b] : [b, a];
-  return keys.slice(lo, hi + 1);
+  return rangeBetween(keys, anchor, key);
 }
 
 /// What a click on a grid card does to the selection, by the drawer's rules (#717): a plain click selects just it and sets the
@@ -917,17 +912,20 @@ function gridClickSelect(key, e) {
   const range = e && e.shiftKey && !(e.ctrlKey || e.metaKey) && gridAnchor ? gridRangeKeys(shown, gridAnchor, key) : null;
   if (range) {
     for (const k of range) selectedGroupings.add(k);
+    gridFocus = key;
     return false;
   }
   if (e && (e.ctrlKey || e.metaKey)) {
     if (selectedGroupings.has(key)) selectedGroupings.delete(key);
     else selectedGroupings.add(key);
     gridAnchor = key;
+    gridFocus = key;
     return false;
   }
   selectedGroupings.clear();
   selectedGroupings.add(key);
   gridAnchor = key;
+  gridFocus = key;
   return true;
 }
 

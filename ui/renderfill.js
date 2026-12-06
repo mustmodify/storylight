@@ -43,12 +43,16 @@ function paintStandins(root = document) {
   if (!renderKnown) return;
   root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => {
     fig.classList.toggle("standin", thumbKind(fig.dataset.path) === "thumb-embedded");
+    PhotoPending.syncHit(fig, fig.dataset.path); // the dot's hover target (#1032)
   });
   // A stack's cover is its top sheet.
   root.querySelectorAll("#library-body .grouping .stack").forEach((stack) => {
     const imgs = stack.querySelectorAll("img.thumb[data-path]");
     const top = imgs[imgs.length - 1];
-    if (top) stack.classList.toggle("standin", thumbKind(top.dataset.path) === "thumb-embedded");
+    if (top) {
+      stack.classList.toggle("standin", thumbKind(top.dataset.path) === "thumb-embedded");
+      PhotoPending.syncHit(stack, top.dataset.path); // the dot's hover target (#1032)
+    }
   });
 }
 
@@ -128,7 +132,7 @@ const renderRefreshTimers = new Map();
 /// so an older render that lands first does not clear the spinner.
 // (renderStale, the photos whose render is out of date, is data.marks.stale)
 
-function setTileSpin(host, on) {
+function setTileSpin(host, on, path) {
   let spin = host.querySelector(":scope > .tile-spin");
   if (on && !spin) {
     spin = document.createElement("span");
@@ -136,6 +140,23 @@ function setTileSpin(host, on) {
     spin.setAttribute("aria-hidden", "true");
     host.appendChild(spin);
   } else if (!on && spin) spin.remove();
+  if (on && spin) spin.dataset.path = path || ""; // the photo this spinner waits for (the visible-wait report reads it)
+}
+
+// ---- what the user is visibly waiting on (#985, docs/design/work-scheduling.md 11.2 place 1) ----------------------------
+// A visible wait is a hole on screen where a result goes: a tile's spinner, the "Rendering…" pill, the HDR screen's "Preparing the merge".
+// Never the Tasks panel or the health pill. The report is read off what is on screen (a spinner or a lit pill carries its photo's path; the
+// HDR screen says so itself), so nothing is kept between reports but the last one sent, on the page's root; it goes out as
+// `attention/waiting` when it changes, and the backend ranks work for those photos first.
+function reportVisibleWaits() {
+  const spinning = [...document.querySelectorAll(".tile-spin, .render-pill.on")].map((e) => e.dataset.path);
+  const hdr = typeof hdrState !== "undefined" && hdrState.preview.status === "running" && hdrState.merge.status === "idle" ? hdrState.sources.map((s) => s.path) : [];
+  const all = [...new Set([...spinning, ...hdr].filter(Boolean))].sort();
+  const key = JSON.stringify(all);
+  const root = document.documentElement;
+  if ((root.dataset.visibleWaits || "[]") === key) return;
+  root.dataset.visibleWaits = key;
+  if (window.Bus) window.Bus.publish("attention/waiting", { paths: all });
 }
 
 /// A stale tile borrows a larger picture of its photo that is already in the page (#699): the preview-view's, which
@@ -156,12 +177,14 @@ function borrowLargerPicture() {
 /// Show the spinner on every tile of a stale photo: the drawer's frames, and a stack's cover (its top sheet).
 function paintStale(root = document) {
   borrowLargerPicture();
-  root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => setTileSpin(fig, renderStale.has(renderTickKey(fig.dataset.path))));
+  root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => setTileSpin(fig, renderStale.has(renderTickKey(fig.dataset.path)), fig.dataset.path));
   root.querySelectorAll("#library-body .grouping .stack").forEach((stack) => {
     const imgs = stack.querySelectorAll("img.thumb[data-path]");
     const top = imgs[imgs.length - 1];
-    if (top) setTileSpin(stack, renderStale.has(renderTickKey(top.dataset.path)));
+    if (top) setTileSpin(stack, renderStale.has(renderTickKey(top.dataset.path)), top.dataset.path);
   });
+  // every spinner on the page, whichever part of it was just painted
+  reportVisibleWaits();
 }
 
 /// An edit settled on `path`: draw it again once it has rested (not on every slider frame).
@@ -238,7 +261,11 @@ function renderPillSync(root, pic, path, visible, deep, host) {
       pill.textContent = "Rendering\u2026";
       (host || root).appendChild(pill);
     }
-    if (pill) pill.classList.toggle("on", on);
+    if (pill) {
+      pill.classList.toggle("on", on);
+      pill.dataset.path = path || ""; // the photo it waits for (the visible-wait report reads it)
+    }
+    reportVisibleWaits(); // a pill on screen is a visible wait (#985)
   };
   if (!want()) {
     clearTimeout(st.show);

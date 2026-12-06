@@ -2,15 +2,15 @@
 
 Status (2026-10-18): **flags, stack edits, stack/single names, collection cover,
 Reset to drafts and Develop edits are requests and undoable** (Develop with one
-history per photo); the HDR merge and tag edits record history too (the `mutations/` files that call
+history per photo); the HDR merge and tag edits record history too (the `commands/` files that call
 `history::record`), each change stored as an op and its inverse (schema v15 and later). Colour labels now have a UI setter (#111).
 The in-app check of the undo flows is on JW's first-run list, not yet done. Code: `crates/bus` (Requests),
-`app/src-tauri/src/mutations/`, the schema version is `CURRENT_VERSION` in `crates/catalog/src/schema.rs`.
+`app/src-tauri/src/commands/`, the schema version is `CURRENT_VERSION` in `crates/catalog/src/schema.rs`.
 
 **Develop has two writers of the edit row.** During a drag the UI saves live: the
 `develop.edit.set` request on the `ui_writes` lane (debounced, off the window thread;
 the old `develop_save` command is gone, #166(d)). At the end of each gesture the UI
-sends `develop.set` with the state before and after, which the `mutations/develop.rs`
+sends `develop.set` with the state before and after, which the `commands/develop.rs`
 receiver writes and records in that photo's own history (only the settings that
 gesture changed). The live save is not a history step; the gesture's request is.
 

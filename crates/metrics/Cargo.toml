@@ -14,6 +14,8 @@ serde = { version = "1", features = ["derive"] }
 # The report-card letter rule shared with the photo rubrics; it depends on
 # nothing, so this crate still pulls no other workspace code in.
 storylight-grade = { path = "../grade" }
+# Place, the §11 place a piece of work stands at, lives in the thread helper's leaf crate (#983 D2b); re-exported from place.rs.
+storylight-threads = { path = "../threads" }
 sysinfo = "0.33"
 
 # GPU health on Windows: DXGI VRAM budget via IDXGIAdapter3. Windows-only so the
@@ -21,4 +23,9 @@ sysinfo = "0.33"
 # Pinned to the same 0.61 the shell uses, so the workspace shares one `windows`.
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.61"
-features = ["Win32_Foundation", "Win32_Graphics_Dxgi"]
+features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Performance", "Win32_System_Threading"]
+
+# The GPU known-load test (a compute loop, #975): a dev-dependency only, so the crate itself stays free of wgpu.
+[dev-dependencies]
+wgpu = "25"
+pollster = "0.4"

@@ -20,11 +20,11 @@ const ALLOWED: &[(&str, &str)] = &[
     ("set_crop_tool", "sends to the render thread in order (an open queued ahead closes the tool)"),
     ("set_zoom_panes", "sends to the render thread in order (the last zoom must win)"),
     ("set_mask_overlay", "sends to the render thread in order (the last choice must win)"),
+    ("set_spot_guides", "sends to the render thread in order (the last list must win)"),
     ("set_mask_overlay_style", "sends to the render thread in order (the last choice must win)"),
     // Trivial.
     ("set_window_title", "Tauri forwards the title to the window"),
     ("tasks_list", "copies a small in-memory list"),
-    ("startup_error", "reads a OnceLock"),
     ("quit_app", "asks the app to exit"),
     ("close_ready", "sets a flag and asks the window to close"),
     ("build_info", "returns constants"),

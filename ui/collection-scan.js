@@ -83,6 +83,33 @@ function loadChildStrip(c) {
 // loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let pendingRegroup = false;
 
+/// Stacks the later pass of the subject merge joined (#1031): `stacking/merged` carries the whole new set. The page is not redrawn under an open stack or a drag: the
+/// newest set is held (`applyStackingMerged.held`) and becomes `groupings` just before the grid is drawn again.
+function applyStackingMerged(p) {
+  if (!p || !p.path || !Array.isArray(p.groupings)) return;
+  if (!openCollection || !samePath(openCollection.path, p.path)) {
+    groupingsCache.set(p.path, p.groupings); // for instant re-entry
+    return;
+  }
+  if (scanActive) return; // a scan is running: its own result follows
+  if (stackOpen() || dragState || !onScreen("library")) {
+    applyStackingMerged.held = { path: p.path, groupings: p.groupings };
+    pendingRegroup = true;
+    return;
+  }
+  groupings = p.groupings;
+  groupingsCache.set(p.path, groupings);
+  renderCollectionLive();
+}
+applyStackingMerged.held = null;
+function takeMergedHold() {
+  const held = applyStackingMerged.held;
+  applyStackingMerged.held = null;
+  if (!held || !openCollection || !samePath(openCollection.path, held.path)) return;
+  groupings = held.groupings;
+  groupingsCache.set(held.path, groupings);
+}
+
 /// Tell the background scan of the open collection to pause (the user is acting)
 /// or resume. Fire-and-forget; a stale collection just has no live scan to hear.
 function pauseBackground(paused, path = openCollection && openCollection.path) {
@@ -453,7 +480,7 @@ async function enterImporting(c) {
 // A collection added, renamed or removed from anywhere (the list's own button, Claude, an undo): the Library list, if it is
 // what is showing, reads again (#55). Inside a collection nothing moves under the user; the list is read when it is next shown.
 if (window.Bus) window.Bus.on("collection.changed", () => {
-  if (onScreen("library") && !openCollection && $("add-collection")) renderLibraryRoot();
+  if (onScreen("library") && !openCollection && $("library-root-head")) renderLibraryRoot();
 });
 
 // Photos moved between collections from anywhere but this page's own move (Ctrl+Z or Ctrl+Y of a move, Claude's `photo.collection.set`):
@@ -464,7 +491,7 @@ let ownMoves = 0;
 if (window.Bus) window.Bus.on("photo.collection.changed", (p) => {
   if (ownMoves > 0 || !p || !onScreen("library")) return;
   if (!openCollection) {
-    if ($("add-collection")) renderLibraryRoot();
+    if ($("library-root-head")) renderLibraryRoot();
     return;
   }
   const here = openCollection.path;

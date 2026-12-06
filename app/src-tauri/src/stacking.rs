@@ -131,7 +131,17 @@ pub async fn ensure(cat: Arc<Catalog>, path: String, params: Option<lib::Stackin
     let at = path.clone();
     ensure_core(
         &at,
-        move || crate::library_cmds::completed_stacking(&done_cat, &done_path),
+        {
+            let cat = done_cat.clone();
+            move || {
+                let complete = crate::library_cmds::completed_stacking(&done_cat, &done_path);
+                // a folder that is already grouped is looked at once per version of the subject rule (#1031)
+                if complete.is_some() {
+                    crate::library_cmds::subject_merge_on_open(cat, done_path);
+                }
+                complete
+            }
+        },
         move |job| crate::library_cmds::scan_job(cat, path, params, job),
     )
     .await
@@ -245,7 +255,7 @@ mod tests {
     fn only_the_owners_job_and_the_waiting_reset_write_a_folders_entries() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut others = Vec::new();
-        for e in std::fs::read_dir(&src).unwrap().chain(std::fs::read_dir(src.join("mutations")).unwrap()).chain(std::fs::read_dir(src.join("commands")).unwrap()) {
+        for e in std::fs::read_dir(&src).unwrap().chain(std::fs::read_dir(src.join("commands")).unwrap()) {
             let p = e.unwrap().path();
             if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("library_cmds.rs") && !p.ends_with("stacking.rs") && std::fs::read_to_string(&p).unwrap().contains("persist_and_read") {
                 others.push(p.display().to_string());

@@ -47,7 +47,7 @@ is.
 | Message ids | `crates/bus/src/lib.rs` `Message { id, reply_to, topic, payload, origin }` | a request and its `<topic>/done` reply share the id (`reply_to`) |
 | Receiver loop | `Bus::receive` (lib.rs 421) | times each handler (`t0.elapsed()`), counts the ones over 500 ms in `BusStats.slow_requests`, keeps only the last slow one |
 | UI client | `ui/bus.js` `request()` (130) | notes `sent = Date.now()` per request, used only to warn at 10 s and give up at 60 s; `settle()` sees every reply |
-| Perf lines | `applog::perf(label, ms, budget)` (`app/src-tauri/src/applog.rs` 133); `mutations/flag.rs` 53–60 times `photo.flag.set` end to end on the receiver | a log line, no store, no distribution |
+| Perf lines | `applog::perf(label, ms, budget)` (`app/src-tauri/src/applog.rs` 133); `commands/flag.rs` 53–60 times `photo.flag.set` end to end on the receiver | a log line, no store, no distribution |
 | Writer lock | `Catalog::writer()` (`crates/catalog/src/lib.rs` 1368): one mutex, every write waits on it | the wait is not measured anywhere |
 | Dev store and tab | `crates/devtools` (`.git/storylight-dev.sqlite`), `ui/devboard.js` (`dev_overview` command), rule in `docs/app.md` "Developer mode": every dev-store table shows in the `<dev>` tab | the home for dev-only data and the screen that shows it |
 | Registry | `commands/mod.rs` `execute(spec, cat, msg)` runs every command; after #526 B6 `Run::Ops` applies ops then builds facts/reply | one place to split apply from read-back |

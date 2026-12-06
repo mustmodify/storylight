@@ -22,7 +22,7 @@ It is a ranking, not a list of nice ideas — the point is what yields to what.
    immediate answer. Rank 2 over rank 3 does not hold an action back: **a heavy
    action gives up its speed, not its turn.** The health gate never holds an
    action (it returns at once for one); a heavy one, like an import, is paced
-   instead (README principles; the rule is spelled out under the throttle, below).
+   instead (the principles, at the top of @README.md; the rule is spelled out under the throttle, below).
 4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
    drains, thumbnail warming — **including the ones a user action set off**.
    Opening a collection starts a scan; the scan is still a chore. What
@@ -240,6 +240,18 @@ tasks. Capping threads would not have fixed that; isolation does.
   newest `stacking/partial` and `stacking/progress` of a folder in a batch for the
   window, which is safe only because a partial is a whole snapshot of the stacks so
   far, never a delta; `phase`, `done`, `failed` and `alive` are never dropped.
+  **Subject continuity (#1031).** After the clustering, neighbouring stacks that hold the
+  same subject join (`library::subject_merge`: at most 1 s apart, whole-frame distance
+  at most 29, both frames' subject boxes at least 5% of the frame, a shared class, boxes
+  over the same 6x5 cells). When every box is stored the merge is made in the scan,
+  before the stacks are saved and `done` goes out. Frames whose boxes are not stored are
+  measured at the lowest queue order (`BoundaryRun`, task "Joining stacks of"), and when
+  the last is in the merge is worked out again over the stored stacks and written by
+  `Catalog::merge_draft_stacks`, which re-checks inside its transaction that each stack
+  is still an unnamed draft with the same files (a hand edit drops that merge whole).
+  The result is announced as `stacking/merged {path, merged, groupings}`: a whole
+  snapshot, newest-only per folder in the bridge. The page holds it while a stack is
+  open or a drag is going and draws it when the grid is drawn again. No history step.
 - **Partial delivery** (`ScanBuffer` + `cluster_items`): fingerprinting streams
   completed frames into a shared buffer; every ~1.2s the command's ticker
   clusters the snapshot (pure distance math, cheap) and publishes
@@ -356,7 +368,7 @@ pause pipe was a stopgap for.
   **Requests** (work that must happen, one receiver each, never dropped;
   the UI does not wait for the reply, except for `stack.set` and `stack.reset`,
   whose reply carries the groupings (CONTRIBUTING 6b)): the nine commands in
-  `app/src-tauri/src/commands/mod.rs`, whose ids are the topics:
+  `app/src-tauri/src/commands/list.rs`, whose ids are the topics:
   `photo.flag.set`, `stack.set`, `stack.name.set`, `stack.order.set`, `stack.reset`,
   `stack.cover.set`, `develop.set`, `history.undo` and `history.redo`. Each
   receiver makes the change, records it for undo and publishes the fact
@@ -377,7 +389,7 @@ pause pipe was a stopgap for.
   reply; the latest supersedes. **Still direct Tauri commands, not requests:**
   `library_recycle_file`, `ingest_import` and `library_add_collection`; they
   announce afterwards. (The `develop_save` live save is the `develop.edit.set`
-  request now.) All milestone transitions: one message per user gesture (a
+  request now, served on the command lane in the order sent, #1048.) All milestone transitions: one message per user gesture (a
   whole rubber-band flag is one `photo.flag.set`), never per-frame; the ~12 fps
   progress firehose is `stacking/progress`, replaceable per folder in the bridge.
   Topics are `/`- or `.`-delimited and hierarchical; a subscriber takes a family
@@ -419,7 +431,7 @@ pause pipe was a stopgap for.
   2026-08-23: the user asked for it), so it is never held at red. Instead it is
   **paced**: `tasks::pace` pauses it between files, 200 ms at orange and 500 ms
   at red on CPU or memory, so it gives up speed rather than its turn. That is the
-  rule for every action, not just import (README principles): **a heavy action gives
+  rule for every action, not just import (the principles, at the top of @README.md): **a heavy action gives
   up its speed, not its turn**, and the health gate returns at once for
   `Class::Action` (`tasks::throttle_with`). Disk
   free space doesn't pace it, because pausing can't make a full disk emptier. Still deferred (the scheduler pass, #45/#46): the

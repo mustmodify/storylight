@@ -258,6 +258,7 @@
     "noise_color",
     "noise_luminance",
     "profile",
+    "removals",
     "rotate_quarters",
     "saturation",
     "shadows",
@@ -268,6 +269,7 @@
     "temp",
     "texture",
     "tint",
+    "trained_denoise",
     "vibrance",
     "vignette_amount",
     "vignette_feather",
@@ -425,6 +427,22 @@
         "masks"
       ],
       "name": "Masks",
+      "on": false
+    },
+    {
+      "id": "remove",
+      "keys": [
+        "removals"
+      ],
+      "name": "Remove spots",
+      "on": false
+    },
+    {
+      "id": "trained_denoise",
+      "keys": [
+        "trained_denoise"
+      ],
+      "name": "Trained denoise",
       "on": false
     }
   ],

@@ -23,10 +23,11 @@
         stack: null, // the open stack's key
         view: "stacks", // "stacks" (the collection as stacks), "grid" or "bento" (#900: the drawer on the synthetic Grid stack, every photo the Filter lets through, laid out as a grid or a bento); kept in step with `stack` by lib() below
         photo: null, // the cursor (focusFile today); the previewed photo at level 3
-        selection: { stacks: [], photos: [], anchor: null, stackAnchor: null }, // anchor: the photo a range starts from; stackAnchor: the card a range of cards starts from
+        selection: { stacks: [], photos: [], picked: [], anchor: null, stackAnchor: null, stackFocus: null }, // anchor: the photo a range starts from; stackAnchor: the card a range of cards starts from; stackFocus: the card the arrow keys are on (#1011)
         size: "m",
         sort: { collection: "time", stack: "time" },
         flagFilter: "all",
+        filters: {}, // each collection's own last filter (its path key -> letters), for the session; "all" is not stored (#1044)
         winnow: { on: false, page: 0, pass: 1, id: null, title: "", details: false }, // winnow-view: on while it is open; page and pass are where it is
         full: null,
         menu: null, // the open header menu's id (filter, sort, stack, utilities, develop-utilities), or null
@@ -195,7 +196,7 @@
   const def = S.define;
 
   // --- view: which screen is showing ---
-  const SCREENS = ["home", "import", "library", "develop", "analysis", "hdr", "settings", "dev", ""];
+  const SCREENS = ["home", "import", "library", "develop", "analysis", "hdr", "export", "settings", "dev", ""];
   def("screen.set", (v, d, { screen }) => {
     if (!SCREENS.includes(screen)) throw new Error(`${screen} is not a screen`);
     return same(v.screen === screen ? v : Object.assign({}, v, { screen, from: v.screen || v.from }), d);
@@ -235,16 +236,18 @@
     // a different collection starts at the grid with nothing selected; the same one changes nothing
     v.library.collection === uuid
       ? same(v, d)
-      : same(lib(v, { collection: uuid, level: 1, stack: null, photo: null, selection: { stacks: [], photos: [], anchor: null, stackAnchor: null } }), d)
+      : same(lib(v, { collection: uuid, level: 1, stack: null, photo: null, selection: { stacks: [], photos: [], picked: [], anchor: null, stackAnchor: null, stackFocus: null } }), d)
   );
   def("library.photo.move", (v, d, { path }) => same(lib(v, { photo: path }), d));
-  def("library.select", (v, d, { stacks, photos, anchor, stackAnchor }) => {
+  def("library.select", (v, d, { stacks, photos, picked, anchor, stackAnchor, stackFocus }) => {
     const cur = v.library.selection;
     const next = with_(cur, {
       stacks: stacks === undefined || sameList(cur.stacks, stacks) ? cur.stacks : stacks.slice(),
       photos: photos === undefined || sameList(cur.photos, photos) ? cur.photos : photos.slice(),
+      picked: picked === undefined || sameList(cur.picked, picked) ? cur.picked : picked.slice(),
       anchor: anchor === undefined ? cur.anchor : anchor,
       stackAnchor: stackAnchor === undefined ? cur.stackAnchor : stackAnchor,
+      stackFocus: stackFocus === undefined ? cur.stackFocus : stackFocus,
     });
     return same(lib(v, { selection: next }), d);
   });
@@ -255,6 +258,14 @@
   });
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
+  def("library.filterOf.set", (v, d, { key, filter }) => {
+    // remember `filter` as the collection's own (#1044); "all" forgets it
+    const cur = v.library.filters;
+    if (!key || (cur[key] || "all") === filter) return same(v, d);
+    const next = Object.assign({}, cur);
+    if (filter === "all") delete next[key]; else next[key] = filter;
+    return same(lib(v, { filters: next }), d);
+  });
   def("library.collectionSet.set", (v, d, { set }) => same(lib(v, { set: set === "archived" || set === "sensitive" ? set : "library" }), d));
   def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
   def("library.drawerOrder.set", (v, d, { names }) => same(lib(v, { drawerOrder: sameList(v.library.drawerOrder, names) ? v.library.drawerOrder : names.slice() }), d));

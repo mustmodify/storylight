@@ -11,6 +11,7 @@ description = "Person and face detection, and segmentation masks for the masking
 # builds.
 
 [dependencies]
+storylight-threads = { path = "../threads" }
 anyhow = { workspace = true }
 image = "0.25"
 # ONNX Runtime. Our code talks to ONNX Runtime only; the execution provider

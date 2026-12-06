@@ -272,7 +272,8 @@ function askCropHints() {
   }
   if (!keys.length) { releaseCropWaiting(); return; }
   for (const k of keys) cropAsked.add(k);
-  invoke("crop_hints", { paths: keys.slice(0, 400) })
+  Bus.request("crop.hints.get", { paths: keys.slice(0, 400) })
+    .then((r) => r.hints)
     .then((found) => {
       for (const k of keys) cropHintsOf.set(k, (found && found[k]) || null);
       for (const img of cropImgs) applyCropFocus(img);
@@ -548,8 +549,17 @@ function refreshImportWaitLines() {
   });
 }
 
+// The last time the screen froze for 2 s or more, kept ten minutes by the backend and sent with each health tick (#960). The wording is
+// one place, placeholder until JW rules: "The screen froze for 3.2 s at 10:41". Never "page"; shown in the pill's hover text and the Tasks
+// panel, never as a line in or beside the pill (it would change the pill's size). "while a dialog was open" (#1013) when a native dialog stopped the page: placeholder too.
+function freezeLine(f) {
+  if (!f || typeof f.ms !== "number" || typeof f.endedMs !== "number") return "";
+  const at = new Date(f.endedMs - f.ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return `The screen froze for ${(f.ms / 1000).toFixed(1)} s at ${at}${f.dialog ? " while a dialog was open" : ""}`;
+}
 function updateHealthPill(h) {
   lastHealthTick = h;
+  WaitCard.check(); // the waiting card looks at what waits, on the tick the page already gets (#970)
   machineWaitHistory.note(h);
   if (typeof refreshAnalysisWaitLine === "function") refreshAnalysisWaitLine(); // a measuring skeleton shows the machine's line (#535)
   refreshImportWaitLines();
@@ -570,7 +580,8 @@ function updateHealthPill(h) {
   if (label) {
     label.title =
       "Whole-machine health = the worst subsystem (0 worst … 4 best)\n" +
-      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.storage)} · GPU ${grade(m && m.gpu)}`;
+      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.disk_free)} · Graphics memory ${grade(m && m.vram_pressure)}` +
+      (freezeLine(h && h.lastFreeze) ? `\n${freezeLine(h.lastFreeze)}` : "");
   }
   if (score == null) {
     // Nothing readable (e.g. every subsystem Unknown) — neutral placeholder.
@@ -592,6 +603,12 @@ listen("health://tick", (ev) => updateHealthPill(ev.payload));
 // at once) or "busy" (low on resources for 15 minutes). Dismissable; a dismissal
 // lasts until the notice has stayed clear for RED_NOTICE_REARM_MS, or a
 // different reason comes up, so a brief clear doesn't bring it straight back.
+/// The #banners notices are warnings in the status card now (#1029 S3): one owner, one entry per notice. `on` puts it (with its `actions`, each a
+/// stable object so a repeat call changes nothing), off takes it away.
+function setNotice(id, on, text, actions, extra) {
+  if (on) StatusModel.put({ id: `notice:${id}`, kind: "warning", state: "running", owner: "notices", text, actions, ...extra });
+  else StatusModel.drop(`notice:${id}`);
+}
 const RED_NOTICE_TEXT = {
   disk: "Disk is nearly full, can't continue.",
   busy: "FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.",
@@ -600,57 +617,54 @@ const RED_NOTICE_REARM_MS = 10 * 60 * 1000;
 // (redNoticeDismissed, the reason the user dismissed, if any, is view.prefs.redNoticeDismissed)
 // loose: a timer or a request token: bookkeeping for one async job, not state
 let redNoticeClearSince = null; // when the notice last went clear, while dismissed
+const RED_NOTICE_ACTIONS = [{
+  label: "Dismiss",
+  title: "Dismiss (it comes back if the problem returns after clearing for 10 minutes)",
+  onclick: () => {
+    redNoticeDismissed = (StatusModel.get("notice:red") || {}).reason === "disk" ? "disk" : "busy"; // the entry on screen says which reason it is
+    setNotice("red", false);
+  },
+}];
 function updateRedNotice(h, now = Date.now()) {
-  const el = $("red-notice");
-  if (!el) return;
   const on = !!(h && h.redNotice);
   const reason = on ? (h.redReason === "disk" ? "disk" : "busy") : null;
   if (reason) redNoticeClearSince = null;
   else if (redNoticeClearSince === null) redNoticeClearSince = now;
   const rearmed = !reason && now - redNoticeClearSince >= RED_NOTICE_REARM_MS;
   if ((reason && reason !== redNoticeDismissed) || rearmed) redNoticeDismissed = null;
-  const text = $("red-notice-text");
-  if (text && reason) text.textContent = RED_NOTICE_TEXT[reason];
-  el.hidden = !on || redNoticeDismissed !== null;
+  setNotice("red", on && redNoticeDismissed === null, RED_NOTICE_TEXT[reason] || "", RED_NOTICE_ACTIONS, { reason });
 }
 listen("health://tick", (ev) => updateRedNotice(ev.payload));
-$("red-notice-close")?.addEventListener("click", () => {
-  const t = $("red-notice-text")?.textContent;
-  redNoticeDismissed = t === RED_NOTICE_TEXT.disk ? "disk" : "busy";
-  $("red-notice").hidden = true;
-});
 
 // Sidecars Storylight could not write (a locked card, a read-only share): Lightroom will not see those picks
 // and edits until it can, so say so (#331). The backend announces the count when it changes, with up to three
 // folders; 0 clears it. Dismissable until more fail.
 // (sidecarNoticeDismissed, the count the user dismissed, is view.prefs.sidecarNoticeDismissed)
+const SIDECAR_ACTIONS = [{
+  label: "Dismiss",
+  onclick: () => {
+    sidecarNoticeDismissed = (StatusModel.get("notice:sidecars") || {}).count || 0; // the count the entry on screen says
+    setNotice("sidecars", false);
+  },
+}];
 function updateSidecarNotice(p) {
-  const el = $("sidecar-notice");
-  if (!el) return;
   const count = (p && p.count) || 0;
   if (count === 0) sidecarNoticeDismissed = 0;
   const folders = ((p && p.folders) || []).join(", ");
-  const text = $("sidecar-notice-text");
-  if (text && count) {
-    text.textContent = `Couldn't write ${count} Lightroom sidecar${count === 1 ? "" : "s"}${folders ? ` (in ${folders})` : ""}. Lightroom won't see those picks and edits yet; Storylight keeps trying.`;
-  }
-  el.hidden = count === 0 || count <= sidecarNoticeDismissed;
+  const text = count
+    ? `Couldn't write ${count} Lightroom sidecar${count === 1 ? "" : "s"}${folders ? ` (in ${folders})` : ""}. Lightroom won't see those picks and edits yet; Storylight keeps trying.`
+    : "";
+  setNotice("sidecars", count !== 0 && count > sidecarNoticeDismissed, text, SIDECAR_ACTIONS, { count });
 }
 Bus.on("sidecars/unwritable", (payload) => updateSidecarNotice(payload));
 // A request the app refused for the photos it named (a bare file name, a photo it does not know): say so, naming the entry.
 Bus.on("request/refused", (p) => {
   if (p && p.error) showKeyHint(p.error);
 });
-$("sidecar-notice-close")?.addEventListener("click", () => {
-  sidecarNoticeDismissed = Number(($("sidecar-notice-text")?.textContent || "").match(/Couldn't write (\d+)/)?.[1]) || 0;
-  $("sidecar-notice").hidden = true;
-});
 
 // A damaged catalog that was set aside and rebuilt (#87): the app keeps a note in the new catalog, and the page shows it on every screen until
 // the user dismisses it, with a button to show the damaged copy (never deleted, never restored automatically).
 async function startCatalogNotice() {
-  const el = $("catalog-notice");
-  if (!el) return;
   let note = null;
   try {
     note = await invoke("catalog_damage_get");
@@ -658,21 +672,35 @@ async function startCatalogNotice() {
     return; // an older build without the command: nothing to say
   }
   if (!note) {
-    el.hidden = true;
+    setNotice("catalog", false);
     return;
   }
-  $("catalog-notice-text").textContent = note.text;
-  $("catalog-notice-show").onclick = () => invoke("ingest_reveal", { path: note.path }).catch(() => {});
-  $("catalog-notice-close").onclick = async () => {
-    try {
-      await invoke("catalog_damage_dismiss");
-    } catch (e) {
-      slog(`dismissing the catalog notice failed: ${e}`, "warn");
-      return;
-    }
-    el.hidden = true;
-  };
-  el.hidden = false;
+  showCatalogNotice(note);
+}
+
+// A catalog check after the launch found damage (#949): the notice shows now, though nothing is set aside until the next start.
+Bus.on("catalog.check_failed", (p) => {
+  if (p && p.text) showCatalogNotice({ text: p.text, path: null, pending: true });
+});
+
+function showCatalogNotice(note) {
+  const actions = [];
+  if (note.path) actions.push({ label: "Show the damaged copy", title: "Show the damaged copy in the file manager (it is never deleted)", onclick: () => invoke("ingest_reveal", { path: note.path }).catch(() => {}) }); // a pending notice has no damaged copy yet
+  actions.push({
+    label: "Dismiss",
+    title: "Dismiss (it does not come back)",
+    onclick: async () => {
+      if (note.pending) { setNotice("catalog", false); return; } // nothing stored to dismiss: the marker does its work at the next start
+      try {
+        await Bus.request("catalog.damage.close");
+      } catch (e) {
+        slog(`dismissing the catalog notice failed: ${e}`, "warn");
+        return;
+      }
+      setNotice("catalog", false);
+    },
+  });
+  setNotice("catalog", true, note.text, actions);
 }
 
 // The component-score dropdown: click the pill to open a small panel listing
@@ -681,8 +709,8 @@ async function startCatalogNotice() {
 const HEALTH_ROWS = [
   ["processor", "CPU"],
   ["memory", "Memory"],
-  ["storage", "Storage"],
-  ["gpu", "GPU"],
+  ["disk_free", "Storage"],
+  ["vram_pressure", "Graphics memory"],
 ];
 // Build identity for the dropdown footer — which git branch + when this exe was
 // built, so a worktree build and the main-checkout build (same name, different
@@ -704,7 +732,13 @@ function renderHealthDropdown() {
     const pts = sub && sub.score && typeof sub.score.points === "number" ? sub.score.points : null;
     const color = pts == null ? "var(--dim)" : window.SLScore.color(pts);
     const val = pts == null ? "—" : formatScore(pts);
-    const detail = sub && sub.detail ? sub.detail : "unavailable";
+    let detail = sub && sub.detail ? sub.detail : "unavailable";
+    // #1008 (JW 291a): how much of the processor is Storylight's and how much is other programs'; the machine's own line goes to the hover
+    const cpu = key === "processor" && m && m.cpu;
+    if (cpu && typeof cpu.busy === "number" && typeof cpu.own === "number") {
+      const page = typeof cpu.own_page === "number" ? cpu.own_page : 0; // the exe plus its page: the holds read the exe only
+      detail = `Storylight ${Math.round(cpu.own + page)}%, other programs ${Math.round(Math.max(0, cpu.busy - cpu.own - page))}%`;
+    }
     const row = document.createElement("div");
     row.className = "hd-row";
     row.innerHTML =
@@ -714,6 +748,7 @@ function renderHealthDropdown() {
     row.querySelector(".hd-name").textContent = name;
     row.querySelector(".hd-score").textContent = val;
     row.querySelector(".hd-detail").textContent = detail;
+    if (cpu && sub && sub.detail) row.title = `The whole machine: ${sub.detail}`;
     dd.append(row);
   }
   if (buildInfo) {
@@ -746,11 +781,8 @@ function openHealthDropdown() {
   // In Develop the photo is a native window above every DOM element; the viewport
   // steps aside so the dropdown shows over it (STYLE.md "the native viewport").
   suspendViewportForOverlay(true, "health", dd);
-  // Anchor under the pill, right-aligned so it never runs off-screen.
-  const r = pill.getBoundingClientRect();
-  dd.style.top = `${Math.round(r.bottom + 6)}px`;
-  dd.style.right = `${Math.round(window.innerWidth - r.right)}px`;
-  dd.style.left = "auto";
+  // Anchor under the pill, right-aligned, and kept inside the window (#944).
+  placePopup(dd, { rect: pill.getBoundingClientRect(), align: "right" });
 }
 function closeHealthDropdown() {
   const dd = $("health-dropdown");
@@ -781,6 +813,7 @@ const views = {
   settings: $("view-settings"), // the Settings tab (#674)
   hdr: $("view-hdr"), // the HDR merge screen (ui/hdr.js): no tab, opened from a bracket's badge
   dev: $("view-dev"),
+  export: $("view-export"), // the Export screen (ui/export.js): no tab, opened from the collection's Utilities > Export photos (#954)
 };
 const tabs = {
   home: $("tab-home"),
@@ -829,6 +862,8 @@ function showView(name) {
     loadDevices().catch((e) => slog(`looking for cards failed: ${e}`, "error")); // each visit looks again (#675)
   }
   else if (name === "settings") setWindowTitle("Settings");
+  // #1043: leaving the Export screen for the collection: the title names the collection again, not "Export photos"
+  else if (name === "library" && titleParts.length === 1 && titleParts[0] === "Export photos" && typeof openCollection !== "undefined" && openCollection) setWindowTitle(openCollection.name);
   // A key capture armed in Keyboard dies with the tab (#408).
   if (name !== "settings" && typeof keymapCapture !== "undefined") keymapCapture = null;
   // The analysis view draws the open photo's report each time it is shown.
@@ -1597,7 +1632,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
     if (!dest) return;
   } else if (!finishInto) {
     if (!importBase()) {
-      alert("Choose where imports go first (Settings, Import).");
+      await alert("Choose where imports go first (Settings, Import).");
       return openSettings("import");
     }
     if (!g.name) {
@@ -2000,6 +2035,39 @@ $("auto-runs-delete").onclick = async () => {
   paintAutoRuns();
 };
 
+/// Settings > Image quality > Trained denoise (#933 S6): what the kept cleaned pictures hold, and the button that sends them to the Recycle Bin.
+/// Both ask the backend off the page's thread and say nothing until it answers.
+async function paintTrainedCache() {
+  const out = $("trained-cache-size"), btn = $("trained-cache-clear");
+  if (!out || !btn) return;
+  let info = null;
+  try {
+    info = await invoke("trained_denoise_cache");
+  } catch (e) {
+    out.textContent = "";
+    btn.disabled = true;
+    return;
+  }
+  const bytes = (info && Number(info.bytes)) || 0;
+  out.textContent = bytes ? `${fmtBytes(bytes)} kept` : "None kept";
+  btn.disabled = bytes === 0;
+  btn.dataset.bytes = String(bytes);
+}
+$("trained-cache-clear").onclick = async () => {
+  const btn = $("trained-cache-clear");
+  const bytes = Number(btn.dataset.bytes) || 0;
+  if (!bytes) return;
+  if (!(await askUser(`Send the ${fmtBytes(bytes)} of kept Trained denoise pictures to the Recycle Bin? An export makes one again when it needs it.`, { okLabel: "Clear", cancelLabel: "Keep" }))) return;
+  btn.disabled = true;
+  $("trained-cache-size").textContent = "Clearing…";
+  try {
+    await invoke("trained_denoise_cache_clear");
+  } catch (e) {
+    slog(`Trained denoise pictures not cleared: ${e}`, "warn");
+  }
+  paintTrainedCache();
+};
+
 // ------------------------------------------------------------------ Settings > Organize > Words for photos (#790 step 2)
 // The editable list of the image-text model's tag words, one a line: `word | cut | other phrasing; another`. It is on the page only where the model's text
 // side is installed (`describe_words_get` says); otherwise the section stays hidden and nothing is asked again.
@@ -2055,7 +2123,7 @@ async function saveDescribeWords() {
     return;
   }
   try {
-    const saved = await invoke("describe_words_set", { words: p.words });
+    const saved = await Bus.request("describe.words.set", { words: p.words });
     $("describe-words").value = describeWordsText(saved);
     note.textContent = "Saved. The tags are being written again.";
   } catch (e) {
@@ -2080,13 +2148,18 @@ function fillSettingsForm() {
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
   $("store-auto-training").checked = settings.store_auto_training !== false;
+  $("render-above-normal").checked = settings.render_above_normal !== false;
   paintAutoRuns();
+  paintTrainedCache();
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
+  $("processing-cover").checked = settings.processing_cover !== false; // on unless turned off (#939)
   $("advance-on-flag").checked = settings.advance_on_flag === true;
   $("allow-archiving").checked = settings.allow_archiving !== false;
   $("allow-sensitive").checked = settings.allow_sensitive !== false;
   $("allow-locked").checked = settings.allow_locked === true;
   $("unlock-minutes").value = String(Number.isFinite(settings.unlock_minutes) ? settings.unlock_minutes : 10);
+  $("wait-card-on").checked = settings.wait_card !== false;
+  $("wait-card-secs").value = String(Number.isFinite(settings.wait_card_secs) ? settings.wait_card_secs : 5);
   $("advance-on-flag-help").textContent = advanceHelpText();
   for (const key of Object.keys(BORDER_FIELDS)) $(BORDER_FIELDS[key][0]).value = String(borderValue(key));
   $("export-folder").value = settings.export_folder || "";
@@ -2607,12 +2680,16 @@ function settingsFromForm() {
     store_lightroom_sidecars: $("xmp-sidecars").checked,
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
     store_auto_training: $("store-auto-training").checked,
+    render_above_normal: $("render-above-normal").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
+    processing_cover: $("processing-cover").checked,
     advance_on_flag: $("advance-on-flag").checked,
     allow_archiving: $("allow-archiving").checked,
     allow_sensitive: $("allow-sensitive").checked,
     allow_locked: $("allow-locked").checked,
     unlock_minutes: Number($("unlock-minutes").value),
+    wait_card: $("wait-card-on").checked,
+    wait_card_secs: Number($("wait-card-secs").value),
     border_flagged: Number($("border-flagged").value),
     border_selected: Number($("border-selected").value),
     border_active: Number($("border-active").value),
@@ -2662,14 +2739,14 @@ function saveSettings() {
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "render-above-normal", "show-flag-in-preview", "processing-cover", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {
   if (!devSettings) return; // unread: do not overwrite them with blanks
   try {
     // What was saved comes back; the fields are what the person typed, so only the state around them is taken.
-    const view = await invoke("dev_settings_save", { settings: devSettingsFromForm() });
+    const view = await Bus.request("dev.settings.set", { settings: devSettingsFromForm() });
     devSettings = view.settings;
     devServer = view.server || null;
     applyDevMode(!!view.settings.dev_mode);
@@ -2713,6 +2790,18 @@ function overlayOverPhoto(r) {
   for (const el of viewportOverlays.values()) {
     if (!el) return true;
     if (el.hidden) continue;
+    const b = el.getBoundingClientRect();
+    if (b.width > 0 && b.height > 0 && rectsOverlap(b, r)) return true;
+  }
+  return false;
+}
+
+/// Whether the photo's still is wanted for rectangle `r`: some overlay over the photo does not bring its own picture. An overlay whose element says
+/// `data-own-picture` (the "processing" cover, #939: a blurred thumbnail) stands in for the photo itself, so the renderer draws no still for it.
+function overlayNeedsStill(r) {
+  for (const el of viewportOverlays.values()) {
+    if (!el) return true;
+    if (el.hidden || el.dataset.ownPicture === "1") continue;
     const b = el.getBoundingClientRect();
     if (b.width > 0 && b.height > 0 && rectsOverlap(b, r)) return true;
   }
@@ -2765,7 +2854,8 @@ function syncViewportRect() {
   if (viewportOverlays.size && overlayOverPhoto(r)) {
     // An overlay is open over the photo: keep the native photo out of its way, and show a still of it.
     invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
-    showViewportStill(r);
+    if (overlayNeedsStill(r)) showViewportStill(r);
+    else hideViewportStill();
     return;
   }
   hideViewportStill();
@@ -2921,11 +3011,11 @@ function renderTasksButton() {
   let spin = btn.querySelector(".spin");
   let label = btn.querySelector(".tasks-label");
   if (!spin || !label) {
-    btn.innerHTML = `<span class="spin" style="display:none"></span><span class="tasks-label">Tasks</span>`;
+    btn.innerHTML = `<span class="spin" style="visibility:hidden"></span><span class="tasks-label">Tasks</span>`;
     spin = btn.querySelector(".spin");
     label = btn.querySelector(".tasks-label");
   }
-  spin.style.display = running ? "" : "none";
+  spin.style.visibility = running ? "" : "hidden"; // (it keeps its room: the button does not change width when a task starts, #973)
   label.textContent = running ? `${running} task${running === 1 ? "" : "s"}` : "Tasks";
   const panel = $("tasks-panel");
   if (panel && !panel.hidden) renderTasksPanel();
@@ -2934,6 +3024,8 @@ function renderTasksButton() {
 function renderTasksPanel() {
   const panel = $("tasks-panel");
   if (!panel) return;
+  const freeze = freezeLine(lastHealthTick && lastHealthTick.lastFreeze);
+  const freezeRow = freeze ? `<div class="task-row done"><div class="task-top"><span class="task-label">${esc(freeze)}</span></div></div>` : "";
   const rows = [...tasksList]
     .sort((a, b) => b.started_ms - a.started_ms)
     .map((t) => {
@@ -2959,7 +3051,7 @@ function renderTasksPanel() {
         <div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${state}</span>${cancel}</div>
         ${body}</div>`;
     })
-    .join("");
+    .join("") + freezeRow; // at the bottom: the rows above it keep their places (the no-jump rule, #960)
   panel.innerHTML = rows || `<div class="task-empty">No background tasks yet this session.</div>`;
   panel.querySelectorAll(".task-cancel").forEach((b) => (b.onclick = () => cancelTask(Number(b.dataset.task))));
 }
@@ -2998,10 +3090,11 @@ window.addEventListener("pointerdown", (e) => {
 });
 
 /// ONE rule for Esc (#847): whatever consumes an Esc says so, so no screen also goes back on the same key. A floating thing that is open
-/// (a header card, the health dropdown, the Tasks panel, the Copy settings or Vibes card) takes the Esc FIRST, here, in the capture
+/// (the "processing" cover, a header card, the health dropdown, the Tasks panel, the Copy settings or Vibes card) takes the Esc FIRST, here, in the capture
 /// phase, and stops it for every other handler; the screen's own back handlers (Develop, HDR, the drawer, preview-view, Winnow) never
 /// see that key. True when one closed. goBack asks it too, so the mouse's Back button closes the overlay before it leaves the screen.
 function closeTopOverlay() {
+  if (typeof processingShown === "function" && processingShown()) { closeProcessing(); return true; } // the "processing" cover (#939) is over everything else
   if (headerMenuOpen()) { closeHeaderMenus(); return true; }
   const dd = $("health-dropdown");
   if (dd && !dd.hidden) { closeHealthDropdown(); return true; }
@@ -3037,13 +3130,18 @@ async function checkLightroom() {
     return; // never let a heuristic break the app
   }
   if (!running) lrWarningDismissed = false; // re-arm once it goes away
-  $("lr-warning").hidden = !running || lrWarningDismissed;
+  setNotice("lightroom", running && !lrWarningDismissed, LR_WARNING_TEXT, LR_ACTIONS);
 }
 
-$("lr-warning-close").onclick = () => {
-  lrWarningDismissed = true;
-  $("lr-warning").hidden = true;
-};
+const LR_WARNING_TEXT = "Lightroom seems to also be running. If that's true, PLEASE don't edit files in both Lightroom and Storylight. It's not clear what would happen, and we don't feel like handling that in the code \u2014 we'd rather write features.";
+const LR_ACTIONS = [{
+  label: "Dismiss",
+  title: "Dismiss until it next regains focus",
+  onclick: () => {
+    lrWarningDismissed = true;
+    setNotice("lightroom", false);
+  },
+}];
 window.addEventListener("focus", checkLightroom);
 checkLightroom();
 

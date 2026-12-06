@@ -5,27 +5,41 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod applog;
+mod auto_pending;
 mod bus_bridge;
 mod cache_keys;
+mod coalesce;
 mod clipboard;
+mod deep_denoise;
+mod deep_export;
+mod deep_feed;
+mod deep_worker;
+mod develop_input;
 mod commands;
 mod cutout;
 mod decodes;
 mod devtools;
 mod export;
+mod export_room;
 mod health;
 mod mcp;
+mod mcp_calls;
 mod mcp_pipe;
-mod mutations;
+mod ranked_gate;
+mod units;
 mod previews;
+mod processing;
 mod process_lock;
 mod rendered;
 mod fill;
+mod fills_job;
 mod stacking;
 mod pause;
 mod privacy;
 mod reach;
 mod resume;
+mod frame_spans;
+mod sched_wait;
 mod exif_queue;
 mod ingest_cmds;
 mod landing;
@@ -37,6 +51,8 @@ mod lens;
 mod home_mix;
 mod library_cmds;
 mod render;
+mod splash;
+mod spawn;
 mod tag_index;
 mod flight_trace;
 mod tasks;
@@ -255,6 +271,11 @@ const EXIT_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3)
 /// on every message since `viewport_wndproc` is a raw WNDPROC with no capturable
 /// state of its own.
 static VIEWPORT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+/// The app's handle, once the window is up (the jobs that talk to the render thread read it).
+pub(crate) fn viewport_app() -> Option<&'static tauri::AppHandle> {
+    VIEWPORT_APP.get()
+}
 
 const WM_XBUTTONUP: u32 = 0x020C;
 const XBUTTON1: u16 = 1;
@@ -542,34 +563,11 @@ struct OpenResult {
     lens_on: bool,
 }
 
-/// The Info tab's Technical card: how the shot was taken (aperture, shutter,
-/// ISO, lens, metering…), as (label, value) rows — only the ones the file has.
-/// Read live from the raw's header on a blocking-pool thread (milliseconds, no
-/// pixel decode); empty for a non-raw or an unreadable file.
-#[tauri::command]
-async fn photo_shot_info(path: String) -> Result<Vec<(String, String)>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        storylight_ingest::capture::read_shot_info(&PathBuf::from(&path)).unwrap_or_default()
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
-/// Every colour profile for a camera, for the picker. Waits for the DCP index
-/// if the startup scan has not finished — on a blocking-pool thread, so the
-/// wait holds up nothing but the dropdown's contents.
-#[tauri::command]
-async fn list_profiles(model: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        storylight_pipeline::profile_names(storylight_pipeline::dcp::for_camera(&model))
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
 #[derive(Serialize)]
 struct RenderResult {
     latency_ms: f32,
+    /// The command's own time, from its start to this answer: the page subtracts it from its round trip to find the webview's share (#920).
+    handler_ms: f32,
 }
 
 /// Where the viewport sits, in CSS pixels; a zero size hides it. Sent to the
@@ -681,16 +679,6 @@ fn winnow_release() {
     previews::release();
 }
 
-/// The white balance eyedropper (#648): the Temp and Tint (Develop's units) that make the spot at
-/// (`x`, `y`), fractions of the developed frame, neutral. Reads only; the page sets the two sliders
-/// as one gesture, so the click is one undo step like moving them. An error is the reason the spot
-/// cannot be judged.
-#[tauri::command(async)]
-fn wb_sample(cat: tauri::State<'_, CatalogState>, path: String, x: f32, y: f32) -> Result<serde_json::Value, String> {
-    let (temp, tint) = mutations::develop::wb_eyedropper(&cat.0, &path, x, y)?;
-    Ok(serde_json::json!({ "temp": temp, "tint": tint }))
-}
-
 /// Full-view closed or moved to another photo: let go of the photo its full-resolution windows
 /// were drawn from (#636), 400 MB of the graphics memory for a 45 MP raw.
 #[tauri::command(async)]
@@ -704,54 +692,6 @@ fn fullview_release() {
 #[tauri::command(async)]
 fn winnow_points(held: String, x: f32, y: f32, paths: Vec<String>) -> Vec<previews::Point> {
     previews::points(&held, x, y, &paths)
-}
-
-/// A photo's stored edit, alone: one catalog read, so Develop can put it on the
-/// sliders before the picture's decode is done, and read it ahead for a frame
-/// under the pointer or one or two arrows away (#251). `None` for a photo
-/// without one; an error when the read failed (the UI then leaves saving off
-/// rather than take it for "no edit", #341). Writes nothing.
-#[tauri::command(async)]
-fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<DevelopEdit>, String> {
-    stored_edit(&cat.0, &path)
-}
-
-/// The tags (hand corrections included) of some photos, by canonical path: what the palette's search of the open
-/// collection or stack matches besides filenames (#691). Photos with no tag are left out.
-#[tauri::command(async)]
-fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::collections::HashMap<String, Vec<String>> {
-    let mut out = std::collections::HashMap::new();
-    for p in paths {
-        let (exif, stats) = cat.0.photo_record(&p).ok().flatten().map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
-        let corrections = library_cmds::tag_corrections_of(&cat.0, &p);
-        let tags = storylight_library::tags::FrameTags::stored(&p, exif.as_deref(), stats.as_deref(), &corrections).all();
-        if !tags.is_empty() {
-            out.insert(storylight_catalog::pathkey::canon(&p), tags);
-        }
-    }
-    out
-}
-
-/// Where the eyes, faces and heads are in some photos, from the detections already stored (#758), by canonical path: what
-/// a cropped thumbnail keeps inside. Photos with nothing stored are left out (nothing is decoded or detected here).
-#[tauri::command(async)]
-fn crop_hints(paths: Vec<String>) -> std::collections::HashMap<String, storylight_library::CropHints> {
-    paths
-        .into_iter()
-        .filter_map(|p| storylight_library::crop_hints(&p).map(|h| (storylight_catalog::pathkey::canon(&p), h)))
-        .collect()
-}
-
-/// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
-#[tauri::command(async)]
-fn tag_vocabulary() -> Vec<String> {
-    storylight_library::tags::vocabulary()
-}
-
-/// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
-#[tauri::command(async)]
-fn photo_caption_get(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<String>, String> {
-    cat.0.transaction(|tx| tx.caption_of(&path)).map_err(|e| e.to_string())
 }
 
 /// An open's decode, in two steps: the stored edit (it settles which profile to
@@ -928,6 +868,14 @@ async fn open_image(
         let _ = OPEN_GEN.compare_exchange(my_gen, my_gen + 1, SeqCst, SeqCst);
     }
     let render::Loaded { stats, queue_ms, gpu_ms, blank_ms } = loaded?;
+    // Remove (#913): the stored list of spots is filled now that the picture is there
+    fills_job::opened(&path, edit.as_ref().map_or(&[][..], |e| &e.removals[..]));
+    // Deep denoise (#933): a finished result for this photo is handed to the viewport (the cache check is a file open: off this thread)
+    if is_raw {
+        let (app, p) = (app.clone(), path.clone());
+        let wanted = edit.as_ref().is_some_and(|e| e.trained_denoise);
+        tokio::task::spawn_blocking(move || deep_feed::opened(&app, &p, my_gen, wanted));
+    }
     if from_store {
         applog::proc(&format!("open_image {} — store hit", applog::base(&path)));
     }
@@ -1129,6 +1077,16 @@ pub(crate) struct DevelopEdit {
     /// the edit like every other setting (a JSON field with a default, so no schema change), and
     /// reach the pipeline through `apply_edit`.
     masks: Vec<MaskEdit>,
+    /// Remove (#913): the photo's spots, an ordered list of circles and brush strokes in fractions of the picture
+    /// (`storylight_vision::removals::Spot`'s JSON, kept to six decimals; `commands::remove`). A JSON field with a default, so
+    /// no schema change and an older edit or sidecar, which has no key, reads as no spots. The pipeline does not read it yet (the
+    /// fills are the next slice); a copy, a paste and a vibe leave it out (the spots belong to this photo's pixels).
+    removals: Vec<serde_json::Value>,
+    /// Trained denoise (#933): this photo's raw is denoised by the trained model (`deep_worker`; the result is kept in the deep cache and shown
+    /// in Develop and used by the export). Off by default, and only a person turns it on (a checkbox, or the paste group of the same name):
+    /// Auto, a vibe and a look match never set or carry it. A JSON field with a default, so no schema change and every edit stored before reads as off.
+    /// The pipeline's `apply_edit` ignores it: it decides what is cached, not what a slider does.
+    trained_denoise: bool,
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,
@@ -1139,7 +1097,7 @@ pub(crate) struct DevelopEdit {
 
 /// Auto's proposal for one photo (#71). `proposed` is `{ setting: value }` in Develop's units at full strength;
 /// `strength` is the percent (0..100) the sliders were last set at: each slider is the proposal scaled from neutral (0),
-/// rounded as the slider rounds (`mutations::auto::applied`).
+/// rounded as the slider rounds (`commands::auto::applied`).
 #[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub(crate) struct AutoEdit {
@@ -1222,6 +1180,8 @@ pub(crate) enum KindEdit {
     /// An ellipse at (`cx`, `cy`) with radii `rx`, `ry` (percent of the picture's height), easing off over
     /// the outer `radial_feather` percent of its radius.
     Radial,
+    /// A closed polygon of `points` (percent of the picture), easing in over the inner `polygon_feather` percent of the picture's shorter side (#936).
+    Polygon,
     /// A raster a model made (sky, plants, the subject...): the catalog's `mask_rasters` row `raster`.
     Raster,
     /// Another mask of the same edit (#150): the mask whose id is `mask`. Stored by id, never by name or place.
@@ -1256,6 +1216,12 @@ pub(crate) struct ComponentEdit {
     rx: f32,
     ry: f32,
     radial_feather: f32,
+    /// A radial's turn about its centre, degrees clockwise (#936).
+    angle: f32,
+    /// A polygon's points, [x, y] in percent of the picture (width across, height down), in order, closed from the last to the first (#936).
+    points: Vec<[f32; 2]>,
+    /// A polygon's soft edge: percent of the picture's shorter side, easing in from the edge.
+    polygon_feather: f32,
     /// A raster mask's raster: its id in the catalog (`Catalog::mask_raster_get`).
     raster: String,
     /// A mask-reference component's target: the `id` of another mask of the edit (#150).
@@ -1285,6 +1251,9 @@ impl Default for ComponentEdit {
             rx: 30.0,
             ry: 30.0,
             radial_feather: 50.0,
+            angle: 0.0,
+            points: Vec::new(),
+            polygon_feather: 0.0,
             raster: String::new(),
             mask: String::new(),
         }
@@ -1309,6 +1278,8 @@ pub(crate) struct LocalEdit {
     clarity: f32,
     /// Smooth (#907): 0..100, how much of the mask's creases and broad ridges is flattened.
     smooth: f32,
+    /// Hue (#938): -180..180 degrees the selected pixels' hue is turned in OKLCH, times the mask's alpha. 0 when an edit has none.
+    hue: f32,
 }
 
 impl MaskEdit {
@@ -1331,13 +1302,26 @@ impl MaskEdit {
         let pct = |x: f32| (x / 100.0).clamp(0.0, 1.0);
         let n = |x: f32| (x / 100.0).clamp(-1.0, 1.0);
         let l = &self.local;
+        // the polygons' points, one run after another (#936); a Polygon component names its run
+        let mut pool: Vec<[f32; 2]> = Vec::new();
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for c in &self.components {
+            if c.kind == KindEdit::Polygon {
+                runs.push((pool.len() as u32, c.points.len() as u32));
+                pool.extend(c.points.iter().map(|p| [(p[0] / 100.0).clamp(0.0, 1.0), (p[1] / 100.0).clamp(0.0, 1.0)]));
+            } else {
+                runs.push((0, 0));
+            }
+        }
         let mut mask = m::Mask {
+            points: pool,
             invert: self.invert,
             amount: pct(self.amount),
             components: self
                 .components
                 .iter()
-                .map(|c| m::Component {
+                .enumerate()
+                .map(|(ci, c)| m::Component {
                     op: match c.op {
                         OpEdit::Add => m::Op::Add,
                         OpEdit::Subtract => m::Op::Subtract,
@@ -1347,7 +1331,8 @@ impl MaskEdit {
                     kind: match c.kind {
                         KindEdit::Luminance => m::Kind::Luminance { lo: pct(c.lo), lo_feather: pct(c.lo_feather), hi: pct(c.hi), hi_feather: pct(c.hi_feather) },
                         KindEdit::Linear => m::Kind::Linear { x0: c.x0 / 100.0, y0: c.y0 / 100.0, x1: c.x1 / 100.0, y1: c.y1 / 100.0 },
-                        KindEdit::Radial => m::Kind::Radial { cx: c.cx / 100.0, cy: c.cy / 100.0, rx: (c.rx / 100.0).max(0.001), ry: (c.ry / 100.0).max(0.001), feather: pct(c.radial_feather) },
+                        KindEdit::Radial => m::Kind::Radial { cx: c.cx / 100.0, cy: c.cy / 100.0, rx: (c.rx / 100.0).max(0.001), ry: (c.ry / 100.0).max(0.001), feather: pct(c.radial_feather), angle: c.angle },
+                        KindEdit::Polygon => m::Kind::Polygon { start: runs[ci].0, count: runs[ci].1, feather: pct(c.polygon_feather) },
                         KindEdit::Hue => m::Kind::Hue { center: c.hue.rem_euclid(360.0), width: c.width.clamp(0.0, 180.0), feather: c.feather.clamp(0.0, 180.0), min_sat: pct(c.min_sat) },
                         KindEdit::Raster => m::Kind::Raster { layer: layers.iter().position(|id| *id == c.raster).map_or(u32::MAX, |i| i as u32) },
                         KindEdit::Mask => m::Kind::Mask { target: if c.mask.is_empty() { m::NO_MASK } else { ids.iter().position(|id| *id == c.mask).map_or(m::NO_MASK, |i| i as u32) } },
@@ -1368,6 +1353,7 @@ impl MaskEdit {
                 texture: (l.texture / 100.0).clamp(-1.0, storylight_pipeline::TEXTURE_MAX),
                 clarity: n(l.clarity),
                 smooth: (l.smooth / 100.0).clamp(0.0, 1.0),
+                hue: if l.hue.is_finite() { l.hue.clamp(-180.0, 180.0) } else { 0.0 },
             },
         };
         // a mask with its eye shut adds nothing: its sliders are zero in the render (zero is exactly "nothing", the tests of #147), while
@@ -1377,6 +1363,46 @@ impl MaskEdit {
         }
         mask
     }
+}
+
+/// The ONE check of the mask limits (#934): a photo has at most [`storylight_pipeline::masks::MAX_MASKS`] masks and a mask at most
+/// [`storylight_pipeline::masks::MAX_COMPONENTS`] components. Over either, the edit is refused by name and nothing is stored: the render
+/// never drops the rest (it used to, silently). The command registry runs it for every way an edit gets written (the Develop screen, the
+/// MCP, the shell relay), so no caller keeps a copy of the numbers.
+pub(crate) fn mask_limit_problem(masks: &[MaskEdit]) -> Option<String> {
+    let (max_masks, max_comps) = (storylight_pipeline::masks::MAX_MASKS, storylight_pipeline::masks::MAX_COMPONENTS);
+    if masks.len() > max_masks {
+        return Some(format!("a photo has {} masks; at most {max_masks}; delete one first", masks.len()));
+    }
+    // #938: Hue is a turn of -180..180 degrees; outside that is refused by name (the edit changes nothing), not clamped
+    for (i, m) in masks.iter().enumerate() {
+        if !m.local.hue.is_finite() || m.local.hue.abs() > 180.0 {
+            let label = if m.name.trim().is_empty() { format!("mask {}", i + 1) } else { format!("mask '{}'", m.name.trim()) };
+            return Some(format!("{label} has a Hue of {}; Hue is -180 to 180 degrees", m.local.hue));
+        }
+    }
+    for (i, m) in masks.iter().enumerate() {
+        if m.components.len() > max_comps {
+            let label = if m.name.trim().is_empty() { format!("mask {}", i + 1) } else { format!("mask '{}'", m.name.trim()) };
+            return Some(format!("{label} has {} components; at most {max_comps}; flatten the mask to combine them (flatten: \"{}\")", m.components.len(), m.id));
+        }
+    }
+    for (i, m) in masks.iter().enumerate() {
+        let label = if m.name.trim().is_empty() { format!("mask {}", i + 1) } else { format!("mask '{}'", m.name.trim()) };
+        for c in m.components.iter().filter(|c| c.kind == KindEdit::Polygon) {
+            if c.points.len() < 3 {
+                return Some(format!("{label} has a polygon of {} point(s); at least 3 (it is closed from the last point to the first)", c.points.len()));
+            }
+            if c.points.len() > storylight_pipeline::masks::MAX_POLYGON_POINTS {
+                return Some(format!("{label} has a polygon of {} points; at most {}", c.points.len(), storylight_pipeline::masks::MAX_POLYGON_POINTS));
+            }
+        }
+    }
+    let total: usize = masks.iter().map(|m| m.components.iter().filter(|c| c.kind == KindEdit::Polygon).map(|c| c.points.len()).sum::<usize>()).sum();
+    if total > storylight_pipeline::masks::POLY_POOL_POINTS {
+        return Some(format!("the photo's polygons have {total} points in all; at most {}", storylight_pipeline::masks::POLY_POOL_POINTS));
+    }
+    None
 }
 
 /// What is wrong with the references between an edit's masks (#150), or None: a mask-reference component with no mask chosen, one whose
@@ -1441,8 +1467,9 @@ pub(crate) fn mask_reference_problem(masks: &[MaskEdit]) -> Option<String> {
 /// rasters holds the raster with id `result[i]`. At most [`storylight_pipeline::masks::MAX_RASTERS`].
 fn raster_layers(masks: &[MaskEdit]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for m in masks.iter().take(storylight_pipeline::masks::MAX_MASKS) {
-        for c in m.components.iter().take(storylight_pipeline::masks::MAX_COMPONENTS) {
+    // every mask and component: the registry refuses an edit past the limits (`mask_limit_problem`), so nothing is cut here
+    for m in masks.iter() {
+        for c in m.components.iter() {
             if c.kind == KindEdit::Raster && !c.raster.is_empty() && !out.contains(&c.raster) && out.len() < storylight_pipeline::masks::MAX_RASTERS {
                 out.push(c.raster.clone());
             }
@@ -1579,11 +1606,24 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
 /// drawn, with how long the render thread spent on it; the UI keeps one in
 /// flight and sends the latest when it returns (`pushDevelop`).
 #[tauri::command]
-async fn set_params(app: tauri::AppHandle, edit: DevelopEdit) -> Result<RenderResult, String> {
+async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<String>, spans: Option<frame_spans::PageSpans>) -> Result<RenderResult, String> {
+    develop_input::note(); // #933: a deep-denoise tile starts no sooner than 500 ms after this
+    let started = std::time::Instant::now();
+    // #920: the page's account of the frame before (its slider-to-call time and round trip), counted with this frame's own stages
+    if let Some(p) = spans.filter(|p| p.input_ms.is_finite() && p.rt_ms.is_finite() && p.handler_ms.is_finite()) {
+        frame_spans::spans().record_page(&p);
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx });
+    let sent = std::time::Instant::now();
+    let slider = slider.filter(|s| !s.is_empty() && s.len() <= 32).unwrap_or_else(|| "other".into());
+    fills_job::sync_open(&edit.removals);
+    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx, sent, slider });
+    let pre_ms = sent.saturating_duration_since(started).as_secs_f32() * 1000.0;
     let latency_ms = render::await_reply("set_params", rx).await?;
-    Ok(RenderResult { latency_ms })
+    let wake_ms = frame_spans::since_reply_ms();
+    let handler_ms = started.elapsed().as_secs_f32() * 1000.0;
+    frame_spans::spans().record_command(pre_ms, wake_ms, handler_ms);
+    Ok(RenderResult { latency_ms, handler_ms })
 }
 
 /// Turn the open photo's lens correction on or off (#688): the viewport corrects with the photo's lens profile or
@@ -1594,6 +1634,38 @@ async fn set_lens_correction(app: tauri::AppHandle, path: String, on: bool) -> R
     let lens = tokio::task::spawn_blocking(move || lens::matched(&cat, &path).map(|(profile, _)| profile)).await.map_err(|e| e.to_string())?;
     app.state::<AppState>().render.send(render::Msg::Lens { lens: lens.filter(|_| on) });
     Ok(())
+}
+
+/// What Develop's Trained denoise checkbox needs to know about a photo (#933 S7a): whether it can be ticked (a raw, and the model file there)
+/// and where the work stands. Cheap (a stat and a lookup); Develop asks again while it works.
+#[derive(serde::Serialize)]
+struct TrainedState {
+    raw: bool,
+    model: bool,
+    state: deep_worker::State,
+}
+
+/// Settings > Image quality > Trained denoise: how much the kept results hold and the cap (#933 S6). A walk of a folder: off the UI thread.
+#[tauri::command]
+async fn trained_denoise_cache() -> deep_worker::CacheInfo {
+    tokio::task::spawn_blocking(deep_worker::cache_info).await.unwrap_or(deep_worker::CacheInfo { bytes: 0, max_bytes: 0 })
+}
+
+/// The Clear button next to it: the results go to the Recycle Bin (never deleted for good); off the UI thread, since the shell takes its time.
+#[tauri::command]
+async fn trained_denoise_cache_clear() -> Result<deep_worker::Cleared, String> {
+    tokio::task::spawn_blocking(deep_worker::clear_cache).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn trained_denoise_state(path: String) -> TrainedState {
+    tokio::task::spawn_blocking(move || TrainedState {
+        raw: storylight_ingest::is_raw_path(std::path::Path::new(&path)),
+        model: deep_worker::model_path().is_some(),
+        state: deep_worker::state_of(&path),
+    })
+    .await
+    .unwrap_or(TrainedState { raw: false, model: false, state: deep_worker::State::Idle })
 }
 
 /// Set the OS window title.
@@ -1620,6 +1692,7 @@ fn set_window_title(window: tauri::Window, title: String) {
 /// Sent to the render thread and forgotten.
 #[tauri::command]
 fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool, guide: Option<u32>) {
+    develop_input::note();
     state.render.send(render::Msg::CropTool { active, guide });
 }
 
@@ -1648,6 +1721,7 @@ struct PaneArg {
 /// only draws what it is handed. Sent to the render thread and forgotten.
 #[tauri::command]
 fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
+    develop_input::note();
     let panes = panes
         .into_iter()
         .map(|p| storylight_pipeline::Pane {
@@ -1668,6 +1742,28 @@ fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
 #[tauri::command]
 fn set_mask_overlay(state: tauri::State<'_, AppState>, which: u32) {
     state.render.send(render::Msg::MaskOverlay(which));
+}
+
+/// Draw the Remove tool's spots' outlines over the photo (#913): `spots` as the edit stores them (circle `{kind, cx, cy, r}` or brush `{kind, points, size}`,
+/// fractions of the upright picture), `selected` the chosen one (an index); an empty list takes the outlines away. View state like `set_mask_overlay`: sent
+/// to the render thread in order, the command never waits on it, and only the live draw ever shows them (never an export or a thumbnail).
+#[tauri::command]
+fn set_spot_guides(state: tauri::State<'_, AppState>, spots: Vec<serde_json::Value>, selected: Option<usize>) {
+    use storylight_pipeline::spot_guides::Guide;
+    let num = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_f64).map(|f| f as f32);
+    let guides: Vec<Guide> = spots
+        .iter()
+        .take(storylight_pipeline::spot_guides::MAX_SPOTS)
+        .filter_map(|s| match s.get("kind").and_then(serde_json::Value::as_str) {
+            Some("circle") => Some(Guide::Circle { cx: num(s, "cx")?, cy: num(s, "cy")?, r: num(s, "r")? }),
+            Some("brush") => {
+                let points = s.get("points")?.as_array()?.iter().filter_map(|p| Some([p.get(0)?.as_f64()? as f32, p.get(1)?.as_f64()? as f32])).collect();
+                Some(Guide::Brush { points, size: num(s, "size")? })
+            }
+            _ => None,
+        })
+        .collect();
+    state.render.send(render::Msg::SpotGuides(guides, selected));
 }
 
 /// How the shown mask is drawn (#855): bit 1 the heat map instead of red, bit 2 the photo under it greyer and darker; 0 = plain red.
@@ -1733,9 +1829,9 @@ fn tiles_of(cat: &storylight_catalog::Catalog, reqs: &[TileReq]) -> Vec<export::
                 "builtin" => {
                     let built = storylight_pipeline::builtin_vibes::find(&r.name)?;
                     let (neutral, developed) = built.looks();
-                    export::TileLook::Solve(neutral, developed, mutations::vibe::colour_values(&mutations::vibe::Vibe::from_builtin(built)))
+                    export::TileLook::Solve(neutral, developed, commands::vibe::colour_values(&commands::vibe::Vibe::from_builtin(built)))
                 }
-                "vibe" => mutations::vibe::find(cat, &r.name)?.tile_look(),
+                "vibe" => commands::vibe::find(cat, &r.name)?.tile_look(),
                 "auto" => export::TileLook::Auto { share: r.share.unwrap_or(100.0), parts: r.parts.clone().unwrap_or_else(|| serde_json::json!({})), texture: r.texture },
                 "profile" => export::TileLook::Profile(r.name.clone()),
                 _ => return None,
@@ -1800,6 +1896,8 @@ async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<s
     tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
 }
 
+// Flatten (#934) is the row `develop.mask.flatten.run` (commands/mask.rs, #1048 3c): off the command lane for the draw, one lane step for the raster's write.
+
 fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
     use base64::Engine;
     let max = storylight_pipeline::masks::MAX_MASKS;
@@ -1816,7 +1914,7 @@ fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Optio
 }
 
 /// Every command the app can run: id, label, key bindings, request schema (the
-/// UI seeds its keymap from this; see commands/mod.rs).
+/// UI seeds its keymap from this; see commands/list.rs).
 #[tauri::command]
 async fn command_list() -> serde_json::Value {
     commands::list()
@@ -1836,10 +1934,13 @@ struct HistogramResult {
 /// which reads it only when nothing else is queued — rather than call it on
 /// every slider-drag tick the way `set_params` is. It is refused for the first seconds after the
 /// viewport is made, while the histogram shader compiles in the background (#598); the UI asks again.
+/// `sampled` (#1024 cut 2) takes a point sample of the picture, about 1/16 of the GPU work, for the frames of a drag; absent, or false, reads
+/// every texel, as every histogram at rest does. The read is sampled only when every ask waiting for it took one.
 #[tauri::command]
-async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
+async fn histogram(app: tauri::AppHandle, why: Option<String>, sampled: Option<bool>) -> Result<HistogramResult, String> {
+    frame_spans::spans().count_histogram_ask(why.as_deref().unwrap_or("other")); // #1024: who asked, counted in the roll-up
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.state::<AppState>().render.send(render::Msg::Histogram(tx));
+    app.state::<AppState>().render.send(render::Msg::Histogram { reply: tx, sampled: sampled.unwrap_or(false) });
     let h = render::await_reply("histogram", rx).await?;
     Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
 }
@@ -1932,7 +2033,7 @@ struct UiScreen(uistate::Shared);
 /// Where Claude Code keeps its user-level config. Not under %APPDATA%, so it
 /// is not subject to the MSIX redirection described in docs/app.md.
 fn claude_config_path() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude.json"))
+    storylight_ingest::localdata::profile_dir().map(|h| h.join(".claude.json"))
 }
 
 /// The Claude Code skills Storylight installs alongside the MCP registration
@@ -1953,7 +2054,7 @@ const CLAUDE_SKILLS: &[(&str, &str)] = &[
 /// `~/.claude/skills` — Claude Code's user-level skills folder. Like
 /// ~/.claude.json, outside %APPDATA%, so not MSIX-redirected.
 fn claude_skills_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude").join("skills"))
+    storylight_ingest::localdata::profile_dir().map(|h| h.join(".claude").join("skills"))
 }
 
 /// Every Storylight skill is installed and byte-identical to this build's copy.
@@ -2102,16 +2203,8 @@ fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> Result<devtools::Set
     devtools::view(&cat.0)
 }
 
-/// Save dev mode's settings and return the new view. `max_builds` is clamped
-/// to 1..=3. MCP sessions see the change on their next tools/list or call.
-#[tauri::command(async)]
-fn dev_settings_save(
-    cat: tauri::State<'_, CatalogState>,
-    settings: devtools::DevSettings,
-) -> Result<devtools::SettingsView, String> {
-    devtools::save_settings(&cat.0, &settings)?;
-    devtools::view(&cat.0)
-}
+// Saving dev mode's settings is the row `dev.settings.set` (commands/saves.rs): `max_builds` is clamped to 1..=3, and MCP sessions see the change on their next
+// tools/list or call.
 
 /// The dev tab's read of the dev store (see `devtools::overview`): read-only,
 /// refused while dev mode is off, and run as a task so the SQLite open and read
@@ -2158,12 +2251,155 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
     tasks::list()
 }
 
+/// The notice a failed catalog check leaves for the page (#949), until the app ends: the page asks for it with `catalog_damage_get` and is told
+/// by the bus topic `catalog.check_failed` when it arrives later.
+static CHECK_FAILED_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+
+/// The whole-file `quick_check`, on a low-priority thread of its own after the launch (#949: it was 7.4 s of the open on a 319 MB catalog).
+fn spawn_catalog_check(db: std::path::PathBuf) {
+    let _ = crate::spawn::spawn_named("catalog-check", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Lower, move || {
+        crate::tasks::wait_after_splash_unless_red(); // was a fixed 20 s (#983 D2c): after the splash, and not while the processor is red
+        check_catalog(&db);
+    });
+}
+
+/// Run the check and act on the verdict: logged either way; a bad one leaves the marker the next open acts on (the live catalog cannot be
+/// set aside while it is open), and puts a notice on the page now. Returns the notice, if any.
+fn check_catalog(db: &std::path::Path) -> Option<String> {
+    let t = std::time::Instant::now();
+    let verdict = storylight_catalog::Catalog::background_check(db);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    match verdict {
+        Ok(None) => {
+            applog::sys(&format!("catalog quick_check {ms:.0} ms: ok"));
+            None
+        }
+        Ok(Some(why)) => {
+            applog::warn("sys", &format!("catalog quick_check {ms:.0} ms: {why}"));
+            if let Err(e) = storylight_catalog::Catalog::record_failed_check(db, &why) {
+                applog::warn("sys", &format!("could not leave the marker for the next start: {e}"));
+            }
+            let text = "Storylight's check of its catalog found damage. The catalog will be set aside and rebuilt the next time Storylight starts, from your photos and their sidecars; the damaged copy is kept. Close and open Storylight to do it now.".to_string();
+            *CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone());
+            bus_bridge::publish("catalog.check_failed", serde_json::json!({ "text": text }));
+            Some(text)
+        }
+        Err(e) => {
+            // could not be checked (locked, a disk error): not a verdict of damage, so nothing is marked
+            applog::warn("sys", &format!("catalog quick_check {ms:.0} ms: could not run: {e:#}"));
+            None
+        }
+    }
+}
+
 /// The fatal startup error, if any — the UI polls this on load and, when set,
 /// shows a dialog over the intro screen instead of running its normal init
 /// (which would fail, since the catalog never came up). `None` on a clean start.
+///
+/// It answers when the startup worker has finished (#946): the page is up while the catalog opens, and this is the page's cue that the rest of the
+/// backend is ready. Async, so the wait is not on the window's thread.
 #[tauri::command]
-fn startup_error() -> Option<String> {
+async fn startup_error() -> Option<String> {
+    let _ = tauri::async_runtime::spawn_blocking(startup_wait).await;
     STARTUP_ERROR.get().cloned()
+}
+
+/// Whether the startup worker (setup's catalog open and everything after it) has finished, and the signal for it.
+static STARTUP_DONE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+
+/// Called by the startup worker when it ends, well or not: lets `startup_error` answer.
+fn startup_done() {
+    *STARTUP_DONE.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    STARTUP_DONE.1.notify_all();
+}
+
+/// Block until [`startup_done`] (on a blocking thread, never the window's).
+fn startup_wait() {
+    let mut done = STARTUP_DONE.0.lock().unwrap_or_else(|e| e.into_inner());
+    while !*done {
+        done = STARTUP_DONE.1.wait(done).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// The longest a quit waits for the startup worker (a catalog open: a migration, or a set-aside and rebuild) before the exit work (#965 B2).
+const EXIT_STARTUP_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Wait up to `bound` for the startup worker to be done (`pair` is [`STARTUP_DONE`] in the app): true when it is, false when the bound ran out.
+/// Returns at once when it already is. Never held by the window's thread (the exit thread calls it).
+fn wait_startup_bounded(pair: &(Mutex<bool>, std::sync::Condvar), bound: std::time::Duration) -> bool {
+    let (lock, cv) = pair;
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (guard, _) = cv.wait_timeout_while(guard, bound, |done| !*done).unwrap_or_else(|e| e.into_inner());
+    *guard
+}
+
+/// What the page's exit overlay says (#965 C). The ordinary quit shows nothing at all: the windows go out of sight at once and the work runs
+/// unseen. The overlay appears only when there is real work to protect (JW: "Nearly every close is instant and shows nothing; the message appears
+/// only when there's real work to protect"): the catalog still opening (B2's wait), or the drain still running past 400 ms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExitLine {
+    /// "Shutting down…"
+    Shutting,
+    /// JW's line, "Inconvenient timing, it'll be just a bit…": the catalog is still opening, or the drain has run past 3 s.
+    Long,
+}
+
+impl ExitLine {
+    fn name(self) -> &'static str {
+        match self {
+            ExitLine::Shutting => "shutting",
+            ExitLine::Long => "long",
+        }
+    }
+}
+
+/// How long the drain runs before the window and "Shutting down…" appear.
+const EXIT_OVERLAY_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long the drain runs before the line becomes JW's.
+const EXIT_LONG_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What the overlay should say when the drain (the bus lanes and the sidecar drain) has run for `elapsed`: nothing at first.
+fn overlay_for_drain(elapsed: std::time::Duration) -> Option<ExitLine> {
+    if elapsed >= EXIT_LONG_AFTER {
+        Some(ExitLine::Long)
+    } else if elapsed >= EXIT_OVERLAY_AFTER {
+        Some(ExitLine::Shutting)
+    } else {
+        None
+    }
+}
+
+/// Watch the drain: while `draining`, call `show` once for each line the overlay moves to ([`overlay_for_drain`]). The backup that follows the
+/// drain is NOT watched (it runs unseen, even when it takes seconds): the caller says `draining` is over before it starts.
+fn watch_drain(draining: &dyn Fn() -> bool, elapsed: &dyn Fn() -> std::time::Duration, pause: &dyn Fn(), show: &mut dyn FnMut(ExitLine)) {
+    let mut shown: Option<ExitLine> = None;
+    while draining() {
+        let want = overlay_for_drain(elapsed());
+        if let Some(line) = want.filter(|l| Some(*l) != shown) {
+            shown = Some(line);
+            show(line);
+        }
+        pause();
+    }
+}
+
+/// True from the start of the exit work until the drain is over (then the Recycle Bin purge, the backup and the checkpoint run unseen).
+static EXIT_DRAINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Bring the windows back and tell the page what to say (#965 C): the overlay is the page's, on whichever screen it is, the splash included.
+fn show_exit_line(app: &tauri::AppHandle, line: ExitLine) {
+    use tauri::{Emitter, Manager};
+    for w in app.webview_windows().values() {
+        let _ = w.show();
+    }
+    let _ = app.emit("app://shutting-down", serde_json::json!({ "line": line.name() }));
+    applog::sys(&format!("exit: overlay {}", line.name()));
+}
+
+/// Whether the startup worker has finished (the catalog is open, or it failed).
+fn startup_is_done() -> bool {
+    *STARTUP_DONE.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// How long after a held close a second close request goes through.
@@ -2271,13 +2507,10 @@ fn log_events(cat: tauri::State<'_, CatalogState>, privacy: tauri::State<'_, pri
 /// asks once at start and shows it on every screen until it is dismissed.
 #[tauri::command(async)]
 fn catalog_damage_get(cat: tauri::State<'_, CatalogState>) -> Option<serde_json::Value> {
-    cat.0.damage_note().ok().flatten().map(|n| serde_json::json!({ "text": n.text(), "path": n.aside, "at": n.at }))
-}
-
-/// Dismiss the damage note for good. The damaged copy is never touched.
-#[tauri::command(async)]
-fn catalog_damage_dismiss(cat: tauri::State<'_, CatalogState>) -> Result<(), String> {
-    cat.0.dismiss_damage_note().map_err(|e| e.to_string())
+    cat.0.damage_note().ok().flatten().map(|n| serde_json::json!({ "text": n.text(), "path": n.aside, "at": n.at })).or_else(|| {
+        // a check after this launch found damage (#949): nothing is set aside yet, so no copy to show
+        CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|text| serde_json::json!({ "text": text, "path": null, "pending": true }))
+    })
 }
 
 #[tauri::command]
@@ -2360,7 +2593,7 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Some(win) = win {
         // A window at 1:1 (zoomed past the rendered picture, #636): drawn, never kept.
         let Some(win) = win else { return thumb_not_found() };
-        let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+        let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
         let c = cat.clone();
         let made = tauri::async_runtime::spawn_blocking(move || rendered::render_window(&c, &path, win)).await;
         drop(permit);
@@ -2383,7 +2616,7 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::cached(&c, &p, px)).await {
         return thumb_ok(bytes);
     }
-    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
     let c = cat.clone();
     let made = tauri::async_runtime::spawn_blocking(move || rendered::render(&c, &path, px)).await;
     drop(permit);
@@ -2477,9 +2710,13 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // Miss: generate under the GpuDecode admission cap. thumbnail_cached
     // re-checks the cache first, so requests racing on the same tile mostly
     // collapse to one decode.
-    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "thumb", Some(&path)).await;
     let record = path.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
+        // While the splash is up, Home's first thumbnails (~146 misses of 0.4-2.5 s each at JW's 12-11 launch: Home's tiles
+        // come from a new seed each visit, #919) decode below normal priority, so the splash's animation gets the processor
+        // first (JW 2026-11-21: "If we have to slow down loading so that the animation isn't jerky, do that").
+        let _low = splash::LowWhileSplash::new();
         let before = file_stamp(&path);
         (storylight_ingest::thumbnail_cached(&path, px), before)
     })
@@ -2544,6 +2781,7 @@ fn should_record_decode_error(
 const PROCESS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn main() {
+    applog::startup("process starts"); // #927: the clock's zero
     configure_allocator();
     // One Storylight owns the catalog from its start to the end of its exit flush and backup: the single-instance
     // plugin's own mutex is let go as the exit begins, so a quick relaunch used to start a second copy on the same
@@ -2601,6 +2839,11 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             applog::sys("second-instance launch deflected; focusing existing window");
             if let Some(w) = app.get_webview_window("main") {
+                // Still hidden for the splash (splash.rs): leave it to the splash, which shows it within 2.5 s; showing it now
+                // would show the black window the hiding avoids.
+                if !w.is_visible().unwrap_or(true) {
+                    return;
+                }
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -2634,7 +2877,20 @@ fn main() {
                 responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { thumb_response(&uri).await });
             });
         })
+        // #927: the webview has loaded index.html (the splash's own line follows: its first frame, after the page began)
+        .on_page_load(|_webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                applog::startup("webview loaded index.html");
+            }
+        })
         .setup(|app| {
+            // The splash holds the launch's other work until it has gone, 20 s at most (splash.rs).
+            splash::start();
+            splash::show_by_deadline(app.handle().clone());
+            // #927: setup runs with the window already created (its webview cannot load until setup returns)
+            applog::startup("window created, setup begins");
+            // Before anything can serve a thumbnail: privacy::uri_refused asks it about every thumb:// request.
+            app.manage(privacy::PrivacyState::default());
             tasks::init(app.handle().clone());
             // The message bus: install the backend→frontend bridge and the
             // diagnostic subscriber before any command can publish.
@@ -2653,7 +2909,15 @@ fn main() {
             // open then vanished. Instead we record it and still return Ok: the
             // window opens on the intro screen and the UI shows a dialog (it polls
             // `startup_error`), with an OK button that quits.
-            let startup: Result<(), Box<dyn std::error::Error>> = (|| {
+            //
+            // It runs on a worker thread (#946): setup returns at once, the window thread goes on to make the webview, and the splash (the
+            // page's own HTML) is on screen while the catalog opens and the services start. Run inside setup, the 7 s catalog open kept
+            // the window thread from pumping its messages, so the page could not even be made until it was done. The page holds every
+            // command that needs the catalog until `startup_error` answers (ui/startup-gate.js); a panic is reported the same way, so the
+            // splash never waits for ever. Nothing before this line opens the catalog or touches a file of the library.
+            let app = app.handle().clone();
+            crate::spawn::spawn_named("startup", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
+            let startup: Result<(), Box<dyn std::error::Error>> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), Box<dyn std::error::Error>> {
                 // Dev hook: force the fatal-startup path so the error dialog can be
                 // exercised without an actual bad catalog. Set SL_SIMULATE_STARTUP_ERROR.
                 if std::env::var("SL_SIMULATE_STARTUP_ERROR").is_ok() {
@@ -2666,9 +2930,13 @@ fn main() {
                 // The catalog opens (and, first run after the update, migrates the
                 // JSON ledger) before any command can run.
                 let t = std::time::Instant::now();
+                splash::step_start("catalog"); // the splash's checklist lists it (#967)
+                applog::startup("catalog open begins");
                 let (catalog, recovery) = storylight_catalog::Catalog::open_default()?;
+                applog::startup("catalog open ends");
                 if let Some(note) = recovery {
                     applog::warn("sys", &note);
+                    splash::notice("catalog-rebuilt", None); // set aside at this open: the splash says so (#966)
                 }
                 // Names that lost out when two spellings of one stack's key were
                 // merged (the original rows are in the catalog's meta table under
@@ -2680,6 +2948,10 @@ fn main() {
                     for line in lost.lines() {
                         applog::warn("sys", &format!("grouping key re-key: {line}"));
                     }
+                }
+                // where the open's time went, step by step (#946)
+                for (name, ms) in storylight_catalog::Catalog::take_open_steps() {
+                    applog::perf(&format!("catalog open: {name}"), ms, 200.0);
                 }
                 applog::sys("catalog open");
                 applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
@@ -2700,20 +2972,27 @@ fn main() {
                 }
                 let catalog = std::sync::Arc::new(catalog);
                 let _ = CATALOG.set(catalog.clone());
+                // The catalog step is the OPEN (and what it set aside), nothing after it: its time is the catalog's own (#1029; the 18:13 splash
+                // said 5.5 s for 44 ms because the step ran to the end of this worker). The services are the next step.
+                splash::step_end("catalog", true);
+                splash::step_start("services");
+                // The whole-file integrity check no longer holds the open back (#949): it runs here, once the launch has settled, at low priority.
+                spawn_catalog_check(storylight_catalog::catalog_path());
                 // The caches key on a file's content (#50); the catalog remembers each file's key beside its stamp.
                 {
                     let (cat, peeker) = (catalog.clone(), catalog.clone());
                     storylight_ingest::contentkey::set_provider(move |p| cat.content_key(p).ok().map(|c| c.key), move |p| peeker.content_key_peek(p));
                     storylight_library::register_cache_adopters();
                     cache_keys::init();
+                    deep_worker::watch_edits(); // #933: a photo's Trained denoise switch, however it was set, starts or stops its work
                 }
                 // The exit backup misses a kill, a crash or a shutdown, so a backup a day old (or none) is
                 // renewed shortly after launch (#385): off the window thread, after the catalog is open and the
                 // first screen has had its work, so the launch itself is no slower.
                 {
                     let cat = catalog.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(45));
+                    let _ = crate::spawn::spawn_named("backup-age-check", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, move || {
+                        crate::tasks::wait_after_splash_unless_red(); // was a fixed 45 s (#983 D2c): after the splash, and not while the processor is red
                         let age = cat.newest_backup_age();
                         let line = match age {
                             Some(a) => format!("newest catalog backup is {:.1} h old", a.as_secs_f64() / 3600.0),
@@ -2748,13 +3027,17 @@ fn main() {
                 // (hosted below, in this process). Shared as an Arc so the MCP thread
                 // holds only this, nothing Tauri-owned.
                 let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
+                // an edit the app cannot read is kept, not overwritten, by the next write (#267). Before the receivers below and the MCP pipe:
+                // a develop write that arrives the moment they are live must meet the check (#1040 f)
+                storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 // Changes to the user's data are requests with one receiver
                 // each; register them before anything can send one, the MCP
                 // server's tool calls included (MSG-24).
                 commands::init(catalog.clone());
                 ui_writes::init(catalog.clone());
-                // Before the MCP server below takes a clone of it (#707): managed after it, every launch panicked.
-                app.manage(privacy::PrivacyState::default());
+                // PrivacyState is managed in setup, before this worker starts (it needs no catalog): thumb:// asks it about every
+                // request, and here, after CATALOG is set, a request could have found it missing and panicked (Fresh Perspective
+                // review, 2026-11-21). The MCP server below takes a clone of it (#707).
                 // The backend's events in the event log name a collection by id, and know a shut one (#818): after the state exists.
                 page_events::init(catalog.clone(), app.state::<privacy::PrivacyState>().inner().clone());
                 // The event log's keeper: rolls finished days up, compresses them, expires the old (#819); a low-priority thread, after a pause.
@@ -2765,20 +3048,19 @@ fn main() {
                 // of the catalog Arc and the live screen state.
                 {
                     let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone(), privacy: app.state::<privacy::PrivacyState>().inner().clone() };
-                    std::thread::spawn(move || mcp::serve_pipe(ctx));
+                    let _ = crate::spawn::spawn_named("mcp-pipe", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || mcp::serve_pipe(ctx));
                 }
                 // Command timing: the collector and the bus sink. The dev store takes its rows in dev mode only; the flight recorder (#763)
                 // runs in every build, and the traces folder is kept to its caps (a cache: pruned off the main path).
                 timing::init();
                 timing::configure(&devtools::settings(&catalog).unwrap_or_default());
-                let _ = std::thread::Builder::new().name("storylight-traces-prune".into()).spawn(flight_trace::prune_at_startup);
+                let _ = crate::spawn::spawn_named("storylight-traces-prune", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, flight_trace::prune_at_startup);
                 app.manage(UiScreen(screen));
                 // Read the lensfun database (if a folder is set) before the first open
                 // needs it: a startup chore, at below-normal priority.
                 {
                     let catalog = catalog.clone();
-                    let _ = std::thread::Builder::new().name("lensfun-warm".into()).spawn(move || {
-                        storylight_pipeline::lower_current_thread_priority();
+                    let _ = crate::spawn::spawn_named("lensfun-warm", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Lower, move || {
                         lens::warm(&catalog);
                     });
                 }
@@ -2786,26 +3068,41 @@ fn main() {
                 storylight_ingest::multiexp::mark(catalog.multi_exposure_paths().unwrap_or_default());
                 pause::spawn_watchdog(library_cmds::resume_background); // a pause not renewed or released lapses (#255)
                 // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
-                mutations::stack::recover_resets(&catalog);
+                commands::stack::recover_resets(&catalog);
                 // photos deleted from disk wait in a hidden holding folder; the due ones go to the Recycle Bin, now and every minute (#859)
-                mutations::photo_delete::spawn_purger(catalog.clone());
+                commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
-                // an edit the app cannot read is kept, not overwritten, by the next write (#267)
-                storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
+                // A child window belongs to the thread that makes it and needs that thread's message loop: the window's own thread makes
+                // it, and this one waits for the answer.
+                splash::step_end("services", true);
+                splash::step_start("window"); // the wait for the window's thread, which grows when the machine is busy
                 let window = app.get_webview_window("main").expect("main window");
-                let parent = HWND(window.hwnd()?.0);
-                let child = create_viewport_child(parent)?;
-                cutout::init(child.0 as isize);
-                app.manage(AppState { render: render::spawn_viewport(child.0 as isize, app.handle().clone()) });
+                let parent = window.hwnd()?.0 as isize;
+                let (tx, rx) = std::sync::mpsc::channel();
+                app.run_on_main_thread(move || {
+                    let made = create_viewport_child(HWND(parent as *mut std::ffi::c_void)).map(|h| h.0 as isize).map_err(|e| e.to_string());
+                    let _ = tx.send(made);
+                })?;
+                let child = rx.recv().map_err(|e| e.to_string())??;
+                cutout::init(child);
+                app.manage(AppState { render: render::spawn_viewport(child, app.clone()) });
                 app.manage(decodes::init(decode_job));
+                splash::step_end("window", true);
                 Ok(())
-            })();
+            }))
+            .unwrap_or_else(|_| Err("Storylight's startup failed (a panic; see the log).".into()));
+            let startup_ok = startup.is_ok();
             if let Err(e) = startup {
                 applog::sys(&format!("FATAL startup: {e}"));
                 let _ = STARTUP_ERROR.set(e.to_string());
             }
+            applog::startup("startup worker done (catalog and services ready)");
+            splash::fail_running(); // a failure or a panic anywhere above: the step that was running failed (a step already ended stays as it ended)
+            startup_done();
+            })?;
+            applog::startup("setup returns (the webview loads now)");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2815,18 +3112,16 @@ fn main() {
             winnow_page,
             winnow_release,
             fullview_release,
-            photo_caption_get,
-            tag_vocabulary,
-            frames_tags,
-            crop_hints,
-            wb_sample,
             winnow_points,
-            develop_peek,
             open_image,
             set_params,
             set_lens_correction,
+            trained_denoise_state,
+            trained_denoise_cache,
+            trained_denoise_cache_clear,
             set_crop_tool,
             set_mask_overlay,
+            set_spot_guides,
             set_mask_overlay_style,
             mask_overlay_coverage,
             mask_thumbs,
@@ -2834,18 +3129,18 @@ fn main() {
             look_previews_stop,
             mask_thumb,
             set_zoom_panes,
-            list_profiles,
-            photo_shot_info,
             set_window_title,
             set_viewport_cursor,
             histogram,
             startup_error,
+            splash::splash_done,
+            splash::splash_shown,
+            splash::splash_progress,
             quit_app,
             close_ready,
             build_info,
             log_events,
             catalog_damage_get,
-            catalog_damage_dismiss,
             lightroom_running,
             ui_screen_report,
             claude_code_status,
@@ -2853,17 +3148,18 @@ fn main() {
             command_list,
             keymap_get,
             dev_settings_get,
-            dev_settings_save,
             dev_overview,
             ui_location_get,
             tasks_list,
+            auto_pending::auto_pending_list,
+            processing::processing_current,
+            processing::processing_close,
             bus_bridge::bus_publish,
             bus_bridge::bus_request,
             timing::timing_report,
             timing::long_frames_report,
             timing::dev_long_frames,
             flight_trace::flight_traces_list,
-            flight_trace::flight_trace_now,
             timing::inputs_report,
             timing::dev_inputs,
             timing::dev_timings,
@@ -2891,14 +3187,13 @@ fn main() {
             library_cmds::folder_states,
             library_cmds::library_words_available,
             library_cmds::describe_words_get,
-            library_cmds::describe_words_set,
             library_cmds::library_words_search,
             library_cmds::library_grid,
             privacy::collection_privacy_get,
-            privacy::collection_lock_set,
+            privacy::collection_lock_prepare,
             privacy::collection_unlock,
             privacy::collection_relock,
-            privacy::collection_lock_clear,
+            privacy::collection_lock_remove_prepare,
             library_cmds::library_child_collections,
             library_cmds::library_describe,
             library_cmds::library_scan,
@@ -2924,6 +3219,7 @@ fn main() {
             library_cmds::library_brackets,
             library_cmds::library_search,
             library_cmds::home_data,
+            library_cmds::home_gone,
             library_cmds::collection_image_counts,
             library_cmds::library_quality,
             library_cmds::library_exif,
@@ -2932,12 +3228,9 @@ fn main() {
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
             library_cmds::library_verify_failures,
-            library_cmds::library_verify_dismiss,
-            library_cmds::library_recycle_file,
-            library_cmds::library_new_stack,
-            library_cmds::library_dissolve_stack,
-            library_cmds::library_add_collection,
             export::photo_export_run,
+            export_room::export_room,
+            export::export_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Storylight")
@@ -2969,7 +3262,7 @@ fn main() {
                         use tauri::{Emitter, Manager};
                         let _ = app.emit_to(label.as_str(), "app://closing", serde_json::json!({}));
                         let (app, label) = (app.clone(), label.clone());
-                        std::thread::spawn(move || {
+                        let _ = crate::spawn::spawn_named("close-flush", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                             std::thread::sleep(CLOSE_FLUSH_WAIT);
                             if !CLOSE_FLUSHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
                                 applog::warn("sys", "the page did not answer the close in time; closing the window anyway");
@@ -2985,6 +3278,12 @@ fn main() {
                     CloseAction::Allow => {
                         if moves > 0 {
                             applog::warn("sys", &format!("window closed on a second request with {moves} move(s) unfinished"));
+                        }
+                        // The exit work (the sidecar drain, the backup) runs on its own thread, not on this one (#965): the close is held
+                        // while the window goes out of sight, and the thread asks for the exit when the work is done.
+                        if !EXIT_WORK_DONE.load(std::sync::atomic::Ordering::SeqCst) {
+                            api.prevent_close();
+                            begin_exit(app);
                         }
                     }
                 }
@@ -3012,8 +3311,16 @@ fn main() {
             // Flush pending sidecars and take the catalog backup on a clean exit. The work starts at
             // `ExitRequested`, not `Exit`: the single-instance plugin releases its lock when it sees `Exit`, and a
             // second copy started in the gap between the lock and the backup would open the same catalog (#88, SHL-4).
-            // `Exit` still calls it, for an exit that never asked.
-            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+            // It runs on its own thread (#965): this closure is the window's event loop, which must never be held by it. An exit asked for
+            // before the work is done is held (prevent_exit); the thread asks again when the work is over, and that one goes through.
+            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+                if !EXIT_WORK_DONE.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_exit();
+                    begin_exit(app);
+                }
+            }
+            // `Exit` with the work never asked for (nothing asked for the exit first): it still runs, here, once; it is the last thing.
+            if let tauri::RunEvent::Exit = event {
                 exit_work(app);
             }
         });
@@ -3175,6 +3482,24 @@ mod mask_tests {
     use super::*;
 
     /// #147: a mask rides in the edit as JSON, in UI units, and reaches the pipeline in its own.
+    /// #938: Hue is in degrees both ways, an old edit has none (0), it survives a save and a load, and one past 180 is refused by name.
+    #[test]
+    fn a_masks_hue_defaults_to_zero_survives_a_round_trip_and_is_refused_past_180() {
+        let old: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "local": { "exposure": 0.5 } }] })).unwrap();
+        assert_eq!(old.masks[0].to_pipeline().local.hue, 0.0, "an edit written before Hue reads 0");
+        let set: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "name": "Lips", "local": { "hue": 45 } }] })).unwrap();
+        assert_eq!(set.masks[0].to_pipeline().local.hue, 45.0, "degrees stay degrees");
+        let back: DevelopEdit = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert_eq!(back.masks[0].to_pipeline().local.hue, 45.0, "saved and loaded");
+        assert!(mask_limit_problem(&set.masks).is_none(), "45 is in range");
+        let edge: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "local": { "hue": 180 } }, { "local": { "hue": -180 } }] })).unwrap();
+        assert!(mask_limit_problem(&edge.masks).is_none(), "both ends are allowed");
+        let past: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{}, { "name": "Lips", "local": { "hue": 200 } }] })).unwrap();
+        let why = mask_limit_problem(&past.masks).expect("refused");
+        assert!(why.contains("mask 'Lips'") && why.contains("Hue") && why.contains("-180 to 180"), "{why}");
+        assert_eq!(past.masks[1].to_pipeline().local.hue, 180.0, "the render clamps if one ever got through");
+    }
+
     #[test]
     fn a_mask_in_an_edit_reaches_the_pipeline_in_its_units() {
         let edit: DevelopEdit = serde_json::from_value(serde_json::json!({
@@ -3207,7 +3532,7 @@ mod mask_tests {
         ] }] })).unwrap();
         let comps = g.masks[0].to_pipeline().components;
         assert_eq!(comps[0].kind, Kind::Linear { x0: 0.25, y0: 0.0, x1: 0.75, y1: 1.0 });
-        assert_eq!(comps[1].kind, Kind::Radial { cx: 0.4, cy: 0.6, rx: 0.2, ry: 0.3, feather: 0.25 });
+        assert_eq!(comps[1].kind, Kind::Radial { cx: 0.4, cy: 0.6, rx: 0.2, ry: 0.3, feather: 0.25, angle: 0.0 });
         // an edit stored before masks existed has none, and a mask with little in it has the defaults
         let old: DevelopEdit = serde_json::from_value(serde_json::json!({ "exposure": 1.0 })).unwrap();
         assert!(old.masks.is_empty());
@@ -3330,14 +3655,33 @@ mod mask_tests {
         assert_eq!(*asked.borrow(), vec!["gone".to_string()], "the one already on its layer is not read again");
     }
 
+    /// #861: an edit's rasters go to their tier by their own size: a precise one (2048 on its long side) to a hi slot, an old precise or any
+    /// other (1024) to the 1024 array as ever; no raster is re-made.
+    #[test]
+    fn applying_an_edit_puts_a_2048_raster_in_the_hi_tier_and_a_1024_one_where_it_always_went() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, storylight_pipeline::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let get = |id: &str| match id {
+            "old" => Some((1024u32, 683u32, vec![255u8; 1024 * 683])),
+            "new" | "new2" | "new3" => Some((2048u32, 1366u32, vec![255u8; 2048 * 1366])),
+            _ => None,
+        };
+        let layers: Vec<String> = ["old", "new", "new2", "new3"].iter().map(|s| s.to_string()).collect();
+        sync_mask_rasters_with(&mut vp, &layers, &get);
+        assert_eq!([0, 1, 2, 3].map(|l| vp.mask_raster_slot(l)), [None, Some(0), Some(1), None], "the old 1024 one stays in the 1024 array, two new ones are hi, a third falls back");
+        assert_eq!(vp.mask_raster_tag(3), "new3", "and is on its layer");
+    }
+
     /// #147: more masks than the shader holds are left out, not an error.
     #[test]
     fn masks_beyond_the_limit_are_left_out_when_the_edit_is_applied() {
-        let many: Vec<serde_json::Value> = (0..12).map(|i| serde_json::json!({ "id": i.to_string() })).collect();
+        let many: Vec<serde_json::Value> = (0..20).map(|i| serde_json::json!({ "id": i.to_string() })).collect();
         let edit: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": many })).unwrap();
-        assert_eq!(edit.masks.len(), 12);
+        assert_eq!(edit.masks.len(), 20);
         let taken = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).count();
-        assert_eq!(taken, 8);
+        assert_eq!(taken, 16);
     }
 }
 
@@ -3387,15 +3731,90 @@ fn run_once(flag: &std::sync::atomic::AtomicBool, work: impl FnOnce()) -> bool {
     true
 }
 
+/// Set when the exit work has finished: the exit that follows it goes through; one asked for before it is held (#965).
+static EXIT_WORK_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when the "exit" thread has been started, so asking again starts nothing.
+static EXIT_THREAD_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Run `work` and then `then` on a thread of their own, named "exit", once (#965): the thread that asks (the window's event loop) never runs the
+/// exit work, so the window stays responsive while it runs. `done` is set between the two, so the exit `then` asks for is let through. If the
+/// thread cannot be made the pair runs on the caller's, so the exit is never lost. Returns whether this call started it.
+fn run_on_exit_thread(started: &std::sync::atomic::AtomicBool, done: &'static std::sync::atomic::AtomicBool, work: impl FnOnce() + Send + 'static, then: impl FnOnce() + Send + 'static) -> bool {
+    type Pair = Option<(Box<dyn FnOnce() + Send>, Box<dyn FnOnce() + Send>)>;
+    fn run_pair(cell: &std::sync::Mutex<Pair>, done: &std::sync::atomic::AtomicBool) {
+        if let Some((work, then)) = cell.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            work();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            then();
+        }
+    }
+    run_once(started, || {
+        let cell: std::sync::Arc<std::sync::Mutex<Pair>> = std::sync::Arc::new(std::sync::Mutex::new(Some((Box::new(work), Box::new(then)))));
+        let for_thread = cell.clone();
+        if crate::spawn::spawn_named("exit", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || run_pair(&for_thread, done)).is_err() {
+            applog::warn("sys", "the exit thread could not be made; the exit work runs on the asking thread");
+            run_pair(&cell, done);
+        }
+    })
+}
+
+/// Start the exit: the windows go out of sight at once (what the person sees is the app closing, as before), and the exit work runs on its own
+/// thread, which then asks for the exit again, now let through (#965).
+fn begin_exit(app: &tauri::AppHandle) {
+    deep_worker::stop_all(); // #933: one atomic; the deep-denoise thread stops within a tile or a poll and is not joined
+    use tauri::Manager;
+    for w in app.webview_windows().values() {
+        let _ = w.hide();
+    }
+    applog::sys("exit: window hidden");
+    let (work_app, exit_app) = (app.clone(), app.clone());
+    run_on_exit_thread(
+        &EXIT_THREAD_STARTED,
+        &EXIT_WORK_DONE,
+        move || {
+            // A quit during the catalog open waits for it (#965 B2); a second click does not cut this short: it asks begin_exit again, which starts nothing.
+            // the catalog is still opening: a real wait, so the window comes back and says so at once (#965 C)
+            if !startup_is_done() {
+                show_exit_line(&work_app, ExitLine::Long);
+            }
+            if !wait_startup_bounded(&STARTUP_DONE, EXIT_STARTUP_WAIT) {
+                applog::warn("sys", "the quit waited the longest it will for the catalog open to end; exiting without the backup");
+            }
+            exit_work(&work_app)
+        },
+        move || {
+            applog::sys("exit: process ending");
+            exit_app.exit(0)
+        },
+    );
+}
+
 /// The work of a clean exit: the edits still queued on the bus lanes, the sidecar drain, the catalog backup, then the
 /// checkpoint. The drain and backup must include the lanes' edits, and nothing after the lanes may commit one.
 fn exit_work(app: &tauri::AppHandle) {
     run_once(&EXIT_WORK_STARTED, || {
+        applog::proc(&storylight_ingest::evictlog::STATS.line()); // #983 D0: the launch's one cache line (atomics read; no wait)
+        // The drain (the bus lanes, the sidecar drain) is watched: past 400 ms the window and "Shutting down…" come back, past 3 s it is JW's
+        // line (#965 C). The Recycle Bin purge, the backup and the checkpoint after it are not: they run unseen.
+        EXIT_DRAINING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        let watcher_app = app.clone();
+        let _ = crate::spawn::spawn_named("exit-overlay", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
+            watch_drain(
+                &|| EXIT_DRAINING.load(std::sync::atomic::Ordering::SeqCst),
+                &|| began.elapsed(),
+                &|| std::thread::sleep(std::time::Duration::from_millis(50)),
+                &mut |line| show_exit_line(&watcher_app, line),
+            )
+        });
         wait_for_lanes_at_exit(storylight_bus::bus(), EXIT_LANE_WAIT);
         if let Some(cat) = app.try_state::<CatalogState>() {
             storylight_catalog::writer::drain_shared(&cat.0, Some(EXIT_DRAIN_BUDGET), &AppDrainSink);
+        }
+        EXIT_DRAINING.store(false, std::sync::atomic::Ordering::SeqCst); // the drain is over: what follows runs unseen
+        if let Some(cat) = app.try_state::<CatalogState>() {
             // what was deleted from disk and is still held goes to the Recycle Bin now (#859)
-            mutations::photo_delete::purge_all(&cat.0);
+            commands::photo_delete::purge_all(&cat.0);
             match cat.0.backup(storylight_catalog::backup::Why::Exit) {
                 Ok(file) => applog::sys(&format!("catalog backup taken on exit: {}", file.display())),
                 Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
@@ -3407,6 +3826,242 @@ fn exit_work(app: &tauri::AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod exit_startup_wait_tests {
+    use super::*;
+    use std::sync::{Arc, Condvar};
+    use std::time::{Duration, Instant};
+
+    fn pair(done: bool) -> Arc<(Mutex<bool>, Condvar)> {
+        Arc::new((Mutex::new(done), Condvar::new()))
+    }
+
+    /// #965 B2: a quit after the startup worker is done does not wait.
+    #[test]
+    fn the_wait_returns_true_at_once_when_the_startup_is_done() {
+        assert!(wait_startup_bounded(&pair(true), Duration::from_secs(30)));
+    }
+
+    /// Not done and never will be: it gives up after the bound and says so (no upper bound asserted: a slow machine may take longer).
+    #[test]
+    fn the_wait_gives_up_after_the_bound_when_the_startup_never_ends() {
+        let p = pair(false);
+        let t = Instant::now();
+        assert!(!wait_startup_bounded(&p, Duration::from_millis(60)));
+        assert!(t.elapsed() >= Duration::from_millis(60), "it waited the whole bound: {:?}", t.elapsed());
+    }
+
+    /// Done while it waits: it wakes and returns true, long before a generous bound.
+    #[test]
+    fn the_wait_wakes_when_the_startup_ends_during_it() {
+        let p = pair(false);
+        let p2 = p.clone();
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            *p2.0.lock().unwrap() = true;
+            p2.1.notify_all();
+        });
+        assert!(wait_startup_bounded(&p, Duration::from_secs(60)));
+        setter.join().unwrap();
+    }
+
+    /// The exit thread's FIRST step is the startup wait, then the exit work (the order is the point: the work needs the catalog opened).
+    #[test]
+    fn the_exit_threads_first_step_is_the_startup_wait() {
+        let src = include_str!("main.rs");
+        let begin = src.split("fn begin_exit(").nth(1).unwrap().split("\nfn exit_work(").next().unwrap();
+        let wait = begin.find("wait_startup_bounded(&STARTUP_DONE, EXIT_STARTUP_WAIT)").expect("begin_exit waits for the startup");
+        let work = begin.find("exit_work(&work_app)").expect("and then does the exit work");
+        assert!(wait < work, "the wait comes before the exit work");
+    }
+
+    /// A second request to quit while the first waits starts nothing new and is held: the thread is started once.
+    #[test]
+    fn a_second_quit_request_starts_no_second_exit_thread() {
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r1 = ran.clone();
+        assert!(run_on_exit_thread(&STARTED, &DONE, move || { rx.recv().ok(); r1.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }, || {}));
+        let r2 = ran.clone();
+        assert!(!run_on_exit_thread(&STARTED, &DONE, move || { r2.fetch_add(10, std::sync::atomic::Ordering::SeqCst); }, || {}), "the second asks for nothing");
+        tx.send(()).unwrap();
+        let t = Instant::now();
+        while !DONE.load(std::sync::atomic::Ordering::SeqCst) && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1, "the first work ran once, the second never");
+    }
+}
+
+#[cfg(test)]
+mod exit_overlay_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    /// Drive `watch_drain` on a fake clock: the drain lasts `drain_ms`, the clock moves 50 ms a pause. The lines it showed.
+    fn shown_when_the_drain_lasts(drain_ms: u64) -> Vec<ExitLine> {
+        let now = Cell::new(0u64);
+        let shown = RefCell::new(Vec::new());
+        watch_drain(&|| now.get() < drain_ms, &|| MS(now.get()), &|| now.set(now.get() + 50), &mut |l| shown.borrow_mut().push(l));
+        shown.into_inner()
+    }
+
+    /// #965 C: the thresholds. Nothing for the first 400 ms, then "Shutting down…", then JW's line from 3 s.
+    #[test]
+    fn the_overlay_says_nothing_for_400_ms_then_shutting_down_then_jws_line_from_3_s() {
+        assert_eq!(overlay_for_drain(MS(0)), None);
+        assert_eq!(overlay_for_drain(MS(399)), None);
+        assert_eq!(overlay_for_drain(MS(400)), Some(ExitLine::Shutting));
+        assert_eq!(overlay_for_drain(MS(2999)), Some(ExitLine::Shutting));
+        assert_eq!(overlay_for_drain(MS(3000)), Some(ExitLine::Long));
+        assert_eq!(overlay_for_drain(Duration::from_secs(60)), Some(ExitLine::Long));
+    }
+
+    /// A quit with the startup done and a quick drain never shows the window or emits a long event.
+    #[test]
+    fn a_quick_drain_never_shows_the_overlay() {
+        assert!(shown_when_the_drain_lasts(0).is_empty());
+        assert!(shown_when_the_drain_lasts(100).is_empty());
+        assert!(shown_when_the_drain_lasts(350).is_empty(), "under 400 ms: nothing");
+    }
+
+    /// A slow drain shows each line once, in order.
+    #[test]
+    fn a_slow_drain_shows_shutting_down_once_and_then_the_long_line_once() {
+        assert_eq!(shown_when_the_drain_lasts(1000), vec![ExitLine::Shutting]);
+        assert_eq!(shown_when_the_drain_lasts(3500), vec![ExitLine::Shutting, ExitLine::Long]);
+    }
+
+    /// #1040 (f): the check that keeps an edit the app cannot read is installed before anything can send a develop write: before the command receivers and the
+    /// MCP pipe are live.
+    #[test]
+    fn the_develop_validator_is_installed_before_the_receivers_and_the_mcp_pipe() {
+        let src = include_str!("main.rs");
+        let setup = src.split("commands::init(catalog.clone());").next().unwrap();
+        assert!(setup.contains("set_develop_validator("), "the validator is installed before commands::init");
+        let pipe = src.find("mcp::serve_pipe(ctx)").expect("the MCP pipe");
+        assert!(src.find("set_develop_validator(|").unwrap() < pipe, "and before the MCP pipe");
+    }
+
+    /// The backup step alone never triggers the overlay: the drain is declared over before the purge and the backup, and only the drain is watched.
+    #[test]
+    fn the_backup_is_outside_the_watched_drain() {
+        let src = include_str!("main.rs");
+        let body = src.split("fn exit_work(").nth(1).unwrap().split("\n}").next().unwrap();
+        let over = body.find("EXIT_DRAINING.store(false").expect("the drain is declared over");
+        let purge = body.find("purge_all(").expect("the purge");
+        let backup = body.find(".backup(").expect("the backup");
+        let checkpoint = body.find("checkpoint_truncate(").expect("the checkpoint");
+        assert!(over < purge && over < backup && over < checkpoint, "the unseen steps come after the drain is over");
+        let drain = body.find("drain_shared(").expect("the drain");
+        assert!(drain < over, "the drain is inside the watched part");
+    }
+
+    /// The ordinary quit hides the windows first and logs it; the exit logs that the process is ending; only a real wait brings the window back.
+    #[test]
+    fn the_ordinary_quit_hides_at_once_and_only_a_real_wait_shows_the_window() {
+        let src = include_str!("main.rs");
+        let begin = src.split("fn begin_exit(").nth(1).unwrap().split("\nfn exit_work(").next().unwrap();
+        let hide = begin.find("w.hide()").expect("hides");
+        let logged = begin.find("exit: window hidden").expect("says so in the log");
+        let show = begin.find("show_exit_line(&work_app, ExitLine::Long)").expect("the catalog-open wait shows the window");
+        assert!(hide < logged && logged < show, "hidden first, then only a real wait shows it");
+        assert!(begin.contains("if !startup_is_done()"), "and only when the catalog is still opening");
+        assert!(begin.contains("exit: process ending"), "the exit logs that the process is ending");
+        assert_eq!(src.matches("w.show()").count() >= 1, true);
+    }
+}
+
+#[cfg(test)]
+mod catalog_check_start_tests {
+    /// #983 D2c: the catalog's background check (#949) is Upkeep: it waits for the splash and rests while red, not a fixed 20 s.
+    #[test]
+    fn the_catalog_check_settles_on_the_splash_and_the_band_not_a_fixed_delay() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = src.split("fn spawn_catalog_check(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+        assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
+    }
+}
+
+#[cfg(test)]
+mod backup_age_start_tests {
+    /// #983 D2c: the startup backup-age check is Upkeep: it waits for the splash and rests while red, not a fixed 45 s.
+    #[test]
+    fn the_backup_age_check_settles_on_the_splash_and_the_band_not_a_fixed_delay() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = src.split("\"backup-age-check\"").nth(1).unwrap().split("cat.newest_backup_age()").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+        assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
+    }
+}
+
+#[cfg(test)]
+mod catalog_check_tests {
+    /// #949: a bad verdict from the check after the launch leaves the marker the next open acts on, and puts the notice where the page reads it.
+    #[test]
+    fn a_bad_background_verdict_shows_the_notice_and_leaves_the_marker() {
+        let d = std::env::temp_dir().join(format!("storylight-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let db = d.join("catalog.slcat");
+        std::fs::write(&db, b"this is not a database, it is a long enough run of bytes for sqlite to call it a file that is not a database at all").unwrap();
+        let text = super::check_catalog(&db).expect("a damaged catalog gives a notice");
+        assert!(text.contains("found damage") && text.contains("set aside and rebuilt the next time Storylight starts"), "{text}");
+        assert_eq!(super::CHECK_FAILED_NOTICE.lock().unwrap().as_deref(), Some(text.as_str()), "the page reads it from here");
+        assert!(d.join("catalog.slcat.check-failed").exists(), "the marker for the next open");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #949: the open itself no longer runs the whole-file check.
+    #[test]
+    fn open_at_does_not_run_the_whole_file_check() {
+        let src = include_str!("../../../crates/catalog/src/lib.rs");
+        let open_at = src.split("pub fn open_at(").nth(1).unwrap().split("pub fn damage_note(").next().unwrap();
+        assert!(!open_at.contains("quick_check"), "open_at must not run quick_check; the check runs after the launch (background_check)");
+    }
+}
+
+#[cfg(test)]
+mod startup_order_tests {
+    /// #946: the splash is the page's own HTML, and the page cannot be made while setup holds the window's thread. Setup therefore does no
+    /// catalog work itself: everything from the catalog open on runs on the "startup" worker, and `startup_error` (the page's cue) waits
+    /// for it. (6253a244 passed every test and still crashed at launch, so this pins the ORDER of the source, not only its parts.)
+    #[test]
+    fn setup_starts_the_worker_before_any_catalog_work_and_the_page_waits_for_it() {
+        let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
+        let (_, setup) = src.split_once(".setup(|app| {").expect("the setup closure");
+        let setup = setup.split(".invoke_handler(").next().unwrap();
+        let (before, worker) = setup.split_once("crate::spawn::spawn_named(\"startup\", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, ").expect("setup starts the startup worker");
+        for heavy in ["open_default(", "commands::init(", "ui_writes::init(", "CatalogState(", "Catalog::open", "resume::spawn_after_startup", "create_viewport_child(", "mcp::serve_pipe"] {
+            assert!(!before.contains(heavy), "{heavy} runs in setup before the worker: the splash would wait for it");
+            assert!(worker.contains(heavy), "{heavy} runs on the startup worker");
+        }
+        assert!(worker.contains("startup_done();"), "the worker says when it is done, however it ended");
+        assert!(src.contains("async fn startup_error()") && src.contains("spawn_blocking(startup_wait)"), "the page's cue waits for the worker, off the window's thread");
+        assert!(worker.contains("app.run_on_main_thread("), "the viewport's child window is made by the window's own thread");
+    }
+
+    /// #927: the launch's milestones are logged in the order they happen, so a slow launch names its slow step, and none of them is on the
+    /// worker's heavy path before its own step (the stamps are single log lines: they cost nothing the splash waits for).
+    #[test]
+    fn the_launch_logs_its_milestones_in_order() {
+        let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
+        let at = |what: &str| src.find(&format!("applog::startup(\"{what}")).unwrap_or_else(|| panic!("no stamp: {what}"));
+        let order = ["process starts", "window created, setup begins", "catalog open begins", "catalog open ends", "startup worker done", "setup returns", "webview loaded"];
+        let spots: Vec<usize> = order.iter().map(|w| at(w)).collect();
+        // the page-load hook is registered before setup in the builder chain, so only the worker's stamps are ordered against each other
+        for pair in [(0, 1), (1, 2), (2, 3), (3, 4)] {
+            assert!(spots[pair.0] < spots[pair.1], "{} comes before {}", order[pair.0], order[pair.1]);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3423,6 +4078,37 @@ mod exit_work_tests {
         assert_eq!(ran, 1);
     }
 
+    /// #965: the exit work runs on a thread of its own, named "exit", never on the thread that asked (the window's event loop); the exit
+    /// that follows it is asked for from that thread, after the work is marked done; and asking twice starts nothing.
+    #[test]
+    fn the_exit_work_runs_on_its_own_thread_and_then_asks_for_the_exit() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::{mpsc, Arc, Mutex};
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        static DONE: AtomicBool = AtomicBool::new(false);
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (tx, rx) = mpsc::channel::<()>();
+        let me = std::thread::current().id();
+        let (l1, l2) = (log.clone(), log.clone());
+        let started = run_on_exit_thread(
+            &STARTED,
+            &DONE,
+            move || {
+                let t = std::thread::current();
+                l1.lock().unwrap().push(format!("work on {:?} same_as_caller={}", t.name(), t.id() == me));
+            },
+            move || {
+                l2.lock().unwrap().push(format!("then, done={}", DONE.load(SeqCst)));
+                tx.send(()).unwrap();
+            },
+        );
+        assert!(started, "the first ask starts it");
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the exit is asked for when the work is over");
+        let seen = log.lock().unwrap().clone();
+        assert_eq!(seen, vec!["work on Some(\"exit\") same_as_caller=false".to_string(), "then, done=true".to_string()], "{seen:?}");
+        assert!(!run_on_exit_thread(&STARTED, &DONE, || panic!("second work"), || panic!("second exit")), "asking again starts nothing");
+    }
+
     /// #88 (SHL-4): the single-instance plugin releases its lock on `Exit`, so the work has to begin before that: the
     /// event loop's closure asks for it on `ExitRequested`.
     #[test]
@@ -3430,7 +4116,16 @@ mod exit_work_tests {
         // whitespace-normalised, so line endings and indentation do not matter
         let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
         let handler = src.split("fn exit_work(").next().unwrap();
-        assert!(handler.contains("tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) { exit_work(app);"), "the closure starts the exit work at ExitRequested");
+        assert!(
+            handler.contains("tauri::RunEvent::ExitRequested { api, .. } = &event { if !EXIT_WORK_DONE.load(std::sync::atomic::Ordering::SeqCst) { api.prevent_exit(); begin_exit(app); } }"),
+            "the closure starts the exit work at ExitRequested, held, on the exit thread"
+        );
+        assert_eq!(handler.matches("exit_work(app);").count(), 1, "the only inline call is the last-resort one at Exit, never at ExitRequested");
+        assert!(handler.contains("if let tauri::RunEvent::Exit = event { exit_work(app); }"), "that one call is at Exit");
+        assert!(
+            handler.contains("exit_work(&work_app) }, move || { applog::sys(\"exit: process ending\"); exit_app.exit(0) }"),
+            "the exit thread runs the work (after the startup wait, #965 B2), then asks for the exit again"
+        );
         assert!(!handler.contains("catalog.backup(") && !handler.contains("cat.0.backup("), "no second copy of the backup outside exit_work");
     }
 }
@@ -3860,18 +4555,18 @@ mod tests {
         let edit = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
         let mut fields: Vec<String> = edit.as_object().expect("an object").keys().cloned().collect();
         fields.sort();
-        let ranges: serde_json::Map<String, serde_json::Value> = crate::mutations::develop::normalize(&serde_json::Value::Null)
+        let ranges: serde_json::Map<String, serde_json::Value> = crate::commands::develop::normalize(&serde_json::Value::Null)
             .keys()
-            .filter_map(|k| crate::mutations::develop::range_of(k).map(|(lo, hi)| (k.clone(), json!([lo, hi]))))
+            .filter_map(|k| crate::commands::develop::range_of(k).map(|(lo, hi)| (k.clone(), json!([lo, hi]))))
             .collect();
         let bindings: Vec<serde_json::Value> = crate::commands::COMMANDS
             .iter()
             .flat_map(|c| c.bindings.iter())
             .map(|b| json!({ "action": b.action, "label": b.label, "keys": b.keys }))
             .collect();
-        let groups: Vec<serde_json::Value> = crate::mutations::develop::GROUPS
+        let groups: Vec<serde_json::Value> = crate::commands::develop::GROUPS
             .iter()
-            .map(|(id, name, keys)| json!({ "id": id, "name": name, "on": crate::mutations::develop::DEFAULT_GROUPS.contains(id), "keys": keys }))
+            .map(|(id, name, keys)| json!({ "id": id, "name": name, "on": crate::commands::develop::DEFAULT_GROUPS.contains(id), "keys": keys }))
             .collect();
         let crs: Vec<&str> = storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
         let grouping = storylight_library::StackingParams::default();

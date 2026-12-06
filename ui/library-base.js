@@ -10,6 +10,80 @@
 // `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
 // `openGrouping`, the open stack's key, is an accessor over view.library.stack (ui/state/page.js).
 const selectedGroupings = SL.selectedStacks; // the selected cards' keys: view.library.selection.stacks in the store, with the Set calls this file makes
+
+// #1042 (JW 341): the grid's selection is a set of PHOTOS, made of what is shown when a card is selected. A filter change never changes it
+// (widening it adds nothing; narrowing it drops nothing, the photos are kept unseen), and an action takes the picked photos that are shown NOW:
+// picked ∩ shown. `view.library.selection.picked` holds the photos (paths); `selection.stacks` stays for the stack-level actions (Merge, naming)
+// and for the cards' own look. Every action that takes photos asks `selectedPhotoPaths()`, and nothing else.
+const lcPath = (p) => String(p).toLowerCase();
+const pickedSet = () => new Set(SL.getState().view.library.selection.picked.map(lcPath)); // (empty while nothing is selected: the common case is free)
+/// Does this card look selected: it is selected and a photo of it that is shown now is picked. `g` is the card as drawn (its frames are the shown ones).
+const stackLooksSelected = (g) => {
+  if (!selectedGroupings.has(g.key)) return false;
+  const picked = pickedSet();
+  return (g.frames || []).some((f) => picked.has(lcPath(f.path)) && framePassesFilter(flagFilter, f.path));
+};
+/// The picked photos after the selected cards become `stacks`: a card that stays keeps the photos picked in it, a card that leaves takes its
+/// photos with it, and a card that arrives brings the photos of it that are shown now (and none that the filter hides).
+function pickedAfter(stacks) {
+  const sel = SL.getState().view.library.selection;
+  const now = new Set(stacks);
+  const was = new Set(sel.stacks);
+  const kept = pickedSet();
+  const out = [];
+  for (const g of groupings) {
+    if (!now.has(g.key)) continue;
+    const stays = was.has(g.key);
+    for (const f of g.frames || []) if (stays ? kept.has(lcPath(f.path)) : framePassesFilter(flagFilter, f.path)) out.push(f.path);
+  }
+  return out;
+}
+/// The photos an action takes: the picked photos of the selected cards that the filter shows now, in the frames' order, or with `coverFirst` each
+/// card's cover first (what "copy path" lists).
+function selectedPhotoPaths({ coverFirst = false } = {}) {
+  const picked = pickedSet();
+  if (!picked.size) return [];
+  const sel = new Set(selectedGroupings);
+  const out = [];
+  for (const g of groupings) {
+    if (!sel.has(g.key)) continue;
+    const mine = (g.frames || []).filter((f) => picked.has(lcPath(f.path)) && framePassesFilter(flagFilter, f.path)).map((f) => f.path);
+    if (!mine.length) continue;
+    const sheets = coverFirst && typeof stackCardSheets === "function" ? stackCardSheets(g) : [];
+    const cover = sheets.length ? sheets[sheets.length - 1] : null;
+    if (cover && mine.includes(cover)) out.push(cover);
+    for (const p of mine) if (p !== cover) out.push(p);
+  }
+  return out;
+}
+/// What the selection bar and the menus say the selection is: "N stacks" when every selected card has all its shown photos picked, else "N photos"
+/// (the picked photos shown now, #1042), with the counts.
+function selectionWords() {
+  const keys = stackKeysSelectedNow();
+  const photos = selectedPhotoPaths();
+  const picked = new Set(photos.map(lcPath));
+  let whole = true;
+  let hidden = false; // the filter hides a photo of a selected card
+  for (const g of groupings) {
+    if (!keys.has(g.key)) continue;
+    for (const f of g.frames || []) {
+      if (!framePassesFilter(flagFilter, f.path)) hidden = true;
+      else if (!picked.has(lcPath(f.path))) whole = false;
+    }
+  }
+  return { stacks: keys.size, photos: photos.length, whole, hidden, text: whole ? plural(keys.size, "stack") : plural(photos.length, "photo") };
+}
+/// The selected cards that have a picked photo shown now: the cards that LOOK selected, and the ones a stack action (Merge) takes.
+function stackKeysSelectedNow() {
+  const picked = pickedSet();
+  const out = new Set();
+  if (!picked.size) return out;
+  const sel = new Set(selectedGroupings);
+  for (const g of groupings) {
+    if (sel.has(g.key) && (g.frames || []).some((f) => picked.has(lcPath(f.path)) && framePassesFilter(flagFilter, f.path))) out.add(g.key);
+  }
+  return out;
+}
 /// The slider fills this in. Its start must equal the library's default
 /// (`StackingParams::default()`; a test checks it): this is what every scan sends.
 // (stackingParams is data.library.params)
@@ -126,10 +200,8 @@ function openVerifyMenu(badge) {
       It is still the file you have, so nothing is blocked.</div>
     <button data-act="again" title="Opens the Import screen: with the card in, its event has a Copy again button that compares every file with its copy and copies a differing one again under a numbered name">Copy again&hellip;</button>
     <button data-act="dismiss">Dismiss</button>`;
-  const r = badge.getBoundingClientRect();
-  menu.style.left = `${Math.min(r.left, window.innerWidth - 340)}px`;
-  menu.style.top = `${r.bottom + 4}px`;
   document.body.appendChild(menu);
+  placePopup(menu, { rect: badge.getBoundingClientRect(), align: "left" });
   menu.querySelector('[data-act="again"]')?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     menu.remove();
@@ -139,7 +211,7 @@ function openVerifyMenu(badge) {
     ev.stopPropagation();
     menu.remove();
     try {
-      await invoke("library_verify_dismiss", { path: full });
+      await Bus.request("library.verify.remove", { path: full });
       delete verifyFailed[pathKey(String(full))];
       slog(`dismissed the failed-copy badge: ${file}`);
       if (openCollection) renderCollectionLive(true);
@@ -163,10 +235,8 @@ function openDecodeMenu(badge) {
     <button data-act="reject">Flag it as rejected</button>
     <button data-act="delete"${full ? "" : " disabled"}>Delete&hellip;</button>
     <button data-act="forget" disabled title="Not built yet">Forget <small>(coming soon)</small></button>`;
-  const r = badge.getBoundingClientRect();
-  menu.style.left = `${Math.min(r.left, window.innerWidth - 340)}px`;
-  menu.style.top = `${r.bottom + 4}px`;
   document.body.appendChild(menu);
+  placePopup(menu, { rect: badge.getBoundingClientRect(), align: "left" });
 
   menu.querySelector('[data-act="reject"]')?.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -186,23 +256,28 @@ function openDecodeMenu(badge) {
   menu.querySelector('[data-act="delete"]')?.addEventListener("click", async (ev) => {
     ev.stopPropagation();
     menu.remove();
-    // Destructive and outside the app's own library discipline, so it asks —
-    // and it recycles rather than hard-deletes, which is what makes a wrong
-    // answer here recoverable.
+    // Destructive, so it asks. It is the delete every photo gets (#1048 4b): kept 30 minutes so Ctrl+Z brings it back (with its sidecar), then the Recycle Bin.
     if (
-      !(await askUser(`Send ${file} to the Recycle Bin?
+      !(await askUser(`Delete ${file}?
 
-This can be undone from the Recycle Bin.`, { okLabel: "Recycle", cancelLabel: "Keep" }))
+It is kept for 30 minutes, so Ctrl+Z brings it back, and then goes to the Recycle Bin.`, { okLabel: "Delete", cancelLabel: "Keep" }))
     )
       return;
     try {
-      await invoke("library_recycle_file", { path: full });
-      slog(`recycled undecodable file: ${file}`);
+      await deleteUndecodable(full);
+      slog(`deleted undecodable file: ${file}`);
       await afterRecycle(full);
     } catch (err) {
       alert(`Could not recycle it: ${err}`);
     }
   });
+}
+
+/// Delete one undecodable file the way any photo is deleted: the row photo.delete.run with the folder it is in and its name (the sidecar it owns goes with it).
+function deleteUndecodable(full) {
+  const p = String(full);
+  const file = p.split(/[\\/]/).pop();
+  return Bus.request("photo.delete.run", { collection: p.slice(0, p.length - file.length).replace(/[\\/]+$/, ""), files: [file] });
 }
 
 /// A file was sent to the Recycle Bin (#314). The catalog has dropped it from its
@@ -491,6 +566,16 @@ function keyLabel(k) {
   }
   const names = { arrowright: "→", arrowleft: "←", arrowup: "↑", arrowdown: "↓", escape: "Esc", enter: "Enter", " ": "Space" };
   return names[k.toLowerCase()] || k.toUpperCase();
+}
+
+/// The items from `anchor` to `target` inclusive, in the order of `order` (as displayed), either way round; null when either is not in it. ONE rule
+/// for shift-click (#717) and Shift+arrow (#1011), in the drawer's frames and the collection's cards.
+function rangeBetween(order, anchor, target) {
+  const a = order.indexOf(anchor);
+  const b = order.indexOf(target);
+  if (a < 0 || b < 0) return null;
+  const [lo, hi] = a < b ? [a, b] : [b, a];
+  return order.slice(lo, hi + 1);
 }
 
 /// The key of a keydown as the keymap spells it: "p", "ArrowLeft", or with Ctrl or Alt held "ctrl+shift+c" (Shift

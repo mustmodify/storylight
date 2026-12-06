@@ -5212,6 +5212,7 @@ dependencies = [
  "storylight-library",
  "storylight-metrics",
  "storylight-pipeline",
+ "storylight-threads",
  "storylight-vision",
  "tauri",
  "tauri-build",
@@ -5228,6 +5229,7 @@ dependencies = [
  "serde",
  "serde_json",
  "storylight-flight",
+ "storylight-threads",
  "uuid",
 ]
 
@@ -5244,6 +5246,7 @@ dependencies = [
  "storylight-flight",
  "storylight-ingest",
  "storylight-library",
+ "storylight-threads",
  "uuid",
 ]
 
@@ -5266,6 +5269,25 @@ dependencies = [
  "storylight-ingest",
  "storylight-pipeline",
  "walkdir",
+]
+
+[[package]]
+name = "storylight-costharness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "image",
+ "mimalloc",
+ "serde",
+ "serde_json",
+ "storylight-catalog",
+ "storylight-ingest",
+ "storylight-library",
+ "storylight-metrics",
+ "storylight-pipeline",
+ "wgpu",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -5325,6 +5347,7 @@ dependencies = [
  "storylight-flight",
  "storylight-grade",
  "storylight-ingest",
+ "storylight-threads",
  "storylight-vision",
  "walkdir",
  "windows 0.61.3",
@@ -5342,9 +5365,12 @@ dependencies = [
 name = "storylight-metrics"
 version = "0.1.0"
 dependencies = [
+ "pollster",
  "serde",
  "storylight-grade",
+ "storylight-threads",
  "sysinfo",
+ "wgpu",
  "windows 0.61.3",
 ]
 
@@ -5366,10 +5392,19 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sha2",
  "storylight-ingest",
  "storylight-library",
+ "storylight-threads",
  "walkdir",
  "wgpu",
+ "windows 0.61.3",
+]
+
+[[package]]
+name = "storylight-threads"
+version = "0.1.0"
+dependencies = [
  "windows 0.61.3",
 ]
 
@@ -5386,6 +5421,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "storylight-ingest",
+ "storylight-threads",
  "ureq",
 ]
 

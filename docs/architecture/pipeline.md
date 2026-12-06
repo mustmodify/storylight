@@ -452,7 +452,7 @@ contact-sheet tiles; its math and the shader's must stay in lockstep.
 ## Working at the size you see
 
 This section describes what is built and adds no rules. The idea behind it is
-@README.md "Engineering standards".
+@CODING.md "Engineering standards".
 
 **What the preview does.** No screen-sized, edited copy of the photo is made.
 `load_decoded` (a raw) and `load_decoded_image` (a JPEG/TIFF/PNG) each build the
@@ -515,6 +515,8 @@ sharpening, noise reduction and vignette (`histogram` in lib.rs,
   JSON in `develop_edits.params` and mirrored to the sidecar as
   `storylight:Params` (@docs/architecture/data.md). Nothing in it depends on the
   preview's pixels.
+  Remove's spots (`removals`, #913) ride in it but are never written as Lightroom RetouchAreas: Lightroom cannot redo our fill
+  (@docs/design/remove.md).
 - The numbers alone do not fix the picture. Replaying them also needs the Adobe
   `.dcp` profile the edit names or, when it names none, Adobe Standard if that
   machine has it installed (a missing one falls back to the camera's matrix); the

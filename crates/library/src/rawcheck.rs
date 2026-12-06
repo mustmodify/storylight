@@ -273,12 +273,12 @@ pub struct RawCheckReport {
 /// left for the standard chores. Lowest priority: it decodes one frame at a
 /// time on its own lowest-priority thread ([`crate::raw_check_pool`]).
 /// `progress` counts frames checked; `on_round` is called after each
-/// round that decoded something, once its results are stored.
+/// round that decoded something, once its results are stored, with the names of the frames it checked.
 pub fn raw_check_collection(
     dir: &str,
     stacks: &[Vec<(String, Option<f64>)>],
     progress: &std::sync::atomic::AtomicUsize,
-    on_round: &(dyn Fn() + Sync),
+    on_round: &(dyn Fn(&[String]) + Sync),
 ) -> RawCheckReport {
     raw_check_collection_with(dir, stacks, progress, on_round, &raw_clip_job)
 }
@@ -300,7 +300,7 @@ pub fn raw_check_collection_with(
     dir: &str,
     stacks: &[Vec<(String, Option<f64>)>],
     progress: &std::sync::atomic::AtomicUsize,
-    on_round: &(dyn Fn() + Sync),
+    on_round: &(dyn Fn(&[String]) + Sync),
     clip_of: &dyn Fn(&Path) -> Option<RawClip>,
 ) -> RawCheckReport {
     let root = PathBuf::from(dir);
@@ -330,7 +330,8 @@ pub fn raw_check_collection_with(
             let Some(jpeg) = m.blown else { continue };
             report.flagged += preview_flags(&jpeg) as usize;
             match &m.raw_blown {
-                Some(RawBlown::Measured { clip }) => {
+                // a count made under an older clip rule (an R5's, #1000) stays shown but is counted again: not "measured" for the plan
+                Some(RawBlown::Measured { clip }) if !count_is_stale(&path_of(name), clip) => {
                     measured.insert(name.clone(), Some(*clip));
                 }
                 Some(RawBlown::Unavailable) => {
@@ -377,7 +378,7 @@ pub fn raw_check_collection_with(
         }
         report.checked += results.len();
         measured.extend(results);
-        on_round();
+        on_round(&round);
     }
     for stack in &grouped {
         for (_, step) in plan_stack(stack, &measured) {
@@ -394,7 +395,42 @@ pub fn raw_check_collection_with(
 /// Whether `path`'s record already has a verdict from its own raw (a count,
 /// or that it has none), so counting it again would add nothing.
 pub fn has_own_raw_count(path: &str) -> bool {
-    analysis::stored(Path::new(path)).is_some_and(|m| matches!(m.raw_blown, Some(RawBlown::Measured { .. } | RawBlown::Unavailable)))
+    analysis::stored(Path::new(path)).is_some_and(|m| match &m.raw_blown {
+        Some(RawBlown::Measured { clip }) => !count_is_stale(Path::new(path), clip),
+        Some(RawBlown::Unavailable) => true,
+        _ => false,
+    })
+}
+
+/// #1000: whether `clip`, a count stored for `path`, was made under an older clip rule than today's AND the file's body has a real top, so counting
+/// it again gives a different answer. Only an R5's count from before the stamp is: every other body (the 5D III included) keeps its count. A stale
+/// count stays what the frame is scored on until the new count replaces it (`put_raw_blown` lets an own count replace an own count and keeps it
+/// against an inference); the raw check and Develop's decode count it again, in the place order of the chore, at the lowest priority.
+pub(crate) fn count_is_stale(path: &Path, clip: &RawClip) -> bool {
+    clip.rules < storylight_ingest::rawwhite::WHITE_RULES && body_has_real_top(path) == Some(true)
+}
+
+/// Whether the file's body has a real top, read from the file's header (milliseconds, no decode): `None` for a file that cannot be read (missing,
+/// offline) or is no raw. Asked ONCE per file per session, whatever the answer: a file that cannot be read now keeps its old count and is not
+/// asked again until the next session, so it is never re-queued over and over.
+fn body_has_real_top(path: &Path) -> Option<bool> {
+    static ASKED: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Option<bool>>>> = std::sync::Mutex::new(None);
+    if let Some(answer) = ASKED.lock().ok()?.get_or_insert_with(Default::default).get(path) {
+        return *answer;
+    }
+    #[cfg(test)]
+    tests::HEADER_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let answer = (|| {
+        if !storylight_ingest::is_raw_path(path) {
+            return None;
+        }
+        let src = rawler::rawsource::RawSource::new(path).ok()?;
+        let decoder = rawler::get_decoder(&src).ok()?;
+        let md = decoder.raw_metadata(&src, &Default::default()).ok()?;
+        Some(storylight_ingest::rawwhite::has_real_top(&md.make, &md.model))
+    })();
+    ASKED.lock().ok()?.get_or_insert_with(Default::default).insert(path.to_path_buf(), answer);
+    answer
 }
 
 /// Store `clip`, counted on `path`'s own sensor plane somewhere else (Develop
@@ -407,6 +443,32 @@ pub fn store_raw_clip(path: &str, clip: RawClip) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many times `body_has_real_top` really read a header.
+    pub(crate) static HEADER_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// #1000: a count made before the stamp is stale only where the body has a real top, a current one never is, and a file whose header cannot be read
+    /// (missing or offline) keeps its old count, is asked about once in the session and is not re-queued over and over.
+    #[test]
+    fn an_unreadable_file_keeps_its_old_count_and_is_asked_once() {
+        let gone = std::env::temp_dir().join(format!("sl-gone-{}.CR3", std::process::id()));
+        let old = RawClip { all: 0.2, any: 0.3, ..Default::default() };
+        assert_eq!(old.rules, 0, "a count with no stamp is rule 0");
+        let before = HEADER_READS.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(!count_is_stale(&gone, &old), "a header that cannot be read: not stale, the old count stays");
+        assert!(!count_is_stale(&gone, &old) && !count_is_stale(&gone, &old));
+        assert_eq!(HEADER_READS.load(std::sync::atomic::Ordering::SeqCst) - before, 1, "asked once, not on every pass");
+        let current = RawClip { rules: storylight_ingest::rawwhite::WHITE_RULES, ..old };
+        assert!(!count_is_stale(&gone, &current), "a current count is never stale, and needs no header");
+    }
+
+    /// An old record without the stamp reads as rule 0.
+    #[test]
+    fn a_stored_count_without_a_stamp_reads_as_rule_zero() {
+        let json = r#"{"source":"measured","clip":{"r":0.1,"g1":0.1,"g2":0.1,"b":0.1,"all":0.1,"any":0.1,"largest_all":0.1,"largest_any":0.1}}"#;
+        let RawBlown::Measured { clip } = serde_json::from_str::<RawBlown>(json).unwrap() else { panic!("not measured") };
+        assert_eq!(clip.rules, 0);
+    }
 
     fn jpeg(blown: f32, largest: f32) -> BlownArea {
         BlownArea { blown, near_white: blown, largest_blown: largest, largest_near_white: largest }
@@ -586,7 +648,7 @@ mod tests {
         let stack = vec![(name(&clean), Some(10.0)), (name(&flagged), Some(10.0))];
         let progress = std::sync::atomic::AtomicUsize::new(0);
         let rounds = std::sync::atomic::AtomicUsize::new(0);
-        let report = raw_check_collection(&dir.to_string_lossy(), &[stack], &progress, &|| {
+        let report = raw_check_collection(&dir.to_string_lossy(), &[stack], &progress, &|_| {
             rounds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
         assert_eq!(rounds.into_inner(), 1);

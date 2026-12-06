@@ -74,7 +74,6 @@ const CANNED = {
   ingest_scan: [],
   // the names Rename images would give (#794): the first and last, or why the text is refused; a check sets it to say otherwise
   ingest_rename_preview: { error: null, first: "colors-1.CR3", last: "colors-3.CR3", count: 3 },
-  photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
   // A small report in the shape of presenter.rs's Report.
   photo_analysis: {
     path: "E:/Photography/a.cr3",
@@ -130,13 +129,16 @@ const CANNED = {
     verify_after_copy: true,
     store_lightroom_sidecars: true,
     export_folder: "",
+    export_recent: [], // #954
     lensfun_folder: "",
     lens_correction_default: true,
     rcd_preview_view: true,
     rcd_develop: true,
+    render_above_normal: true,
     rcd_export: true,
     store_auto_training: true,
     show_flag_in_preview: true,
+    processing_cover: true,
     advance_on_flag: false,
     border_flagged: 2,
     border_selected: 3,
@@ -147,6 +149,8 @@ const CANNED = {
     allow_sensitive: true,
     allow_locked: false,
     unlock_minutes: 10,
+    wait_card: true,
+    wait_card_secs: 5,
   },
   mask_overlay_coverage: { max: 1, share: 0.5 }, // #855: what the shown mask selects
   look_previews_start: 7, // #791: a run's id; a check sends the pictures as look://preview events
@@ -160,7 +164,6 @@ const CANNED = {
   library_words_available: false, // #790 step 2: whether the image-text model's text side is installed; a check sets __SL_CANNED.library_words_available
   library_words_search: [], // the photos that look like the typed words (the fake encoder: what a check says it found)
   describe_words_get: { available: false, words: [], defaults: [] }, // the editable tag-word list
-  describe_words_set: [], // what a save answers: the list as kept
   folder_states: [], // #884, #896: [{path, online, writable}] for each listed folder of the settings; a check sets __SL_CANNED.folder_states
   ingest_duplicates: [], // the card files already in the library (#795)
   collection_privacy_get: { archived: false, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: null, sensitive_from: null, lock_owner: null, unlocked_secs: null }, // #707
@@ -177,19 +180,22 @@ const CANNED = {
   },
   collection_statuses_set: null,
   library_scores: {},
+  // What the splash polls (#967, #966): the backend's steps, whether the load work (the GPU viewport) is done, the notices, whether OTHER programs are busy. The splash stays up until `loaded`; a check sets __SL_CANNED.splash_progress.
+  splash_progress: { steps: [{ id: "catalog", state: "done", ms: 62 }, { id: "develop", state: "running", ms: 3100 }], loaded: true, notices: [], others_busy: false },
   library_shortlist: [], // #839: the canonical paths on the collection's shortlist; a check sets __SL_CANNED.library_shortlist
   library_dims: {},
+  export_room: null, // #1050: {need, avail, fits, line} for the export's photos, folder and size, or null; a check sets window.__SL_EXPORT_ROOM(args)
+  export_status: null, // #954: the running export's progress
+  photo_export_run: 7, // #954: the export task's id
   library_crops: {}, // #880: the edits that change a photo's shape, [l, t, r, b, quarter turns] by path; a check sets __SL_CANNED.library_crops
-  frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
-  crop_hints: {}, // where the eyes, faces and heads are (#758); a check sets __SL_CANNED.crop_hints
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search
+  home_gone: [],
   home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, versions: {} },
   collection_image_counts: [],
   library_undecodable: {},
   ingest_skipped: [],
   ingest_importing: [],
   library_verify_failures: {},
-  library_verify_dismiss: null,
   tasks_list: [],
   keymap_get: null,
   // The command registry's reply (commands::list): bindings only, same keys as
@@ -207,6 +213,9 @@ const CANNED = {
     { id: "photo.score.set", bindings: [] }, // /rescore (#710); the palette drops a word whose command the registry lacks
     { id: "photo.caption.set", bindings: [] }, // /caption (#529)
     { id: "trace.run", bindings: [] }, // /trace: Write a trace now (#763)
+    { id: "collection.remove", bindings: [] }, // /remove collection (#1049)
+    { id: "develop.look.run", bindings: [] }, // /match (#1049)
+    { id: "develop.remove.run", bindings: [] }, // /clear spots (#1049)
   ],
   ui_location_get: null,
   startup_error: null,
@@ -254,7 +263,6 @@ CANNED.dev_queues = {
 CANNED.catalog_damage_get = null;
 // The page's batched events for the event log (#818): the backend writes them; the stub just takes them (checks read window.__SL_CALLS).
 CANNED.log_events = null;
-CANNED.catalog_damage_dismiss = null;
 // The Efficiency tab's Traces list (the flight recorder, #763).
 CANNED.flight_traces_list = {
   on: true,
@@ -264,7 +272,6 @@ CANNED.flight_traces_list = {
     { name: "trace-000001782900-0001-slow-command-stack-set--7.json", path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001782900-0001-slow-command-stack-set--7.json", bytes: 4096, at: 1782900.0, reason: "slow command stack.set (712 ms)" },
   ],
 };
-CANNED.flight_trace_now = { path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001783100-0003-on-demand.json", name: "trace-000001783100-0003-on-demand.json" };
 // The Efficiency tab's "Long frames" read (devtools timings::long_frames, #762).
 CANNED.dev_long_frames = {
   count: 3,
@@ -319,10 +326,48 @@ CANNED.dev_overview = {
 };
 window.__SL_CANNED = CANNED;
 
+// What the page's reads answer (#1048 4a: they are rows now, and these are no longer commands): a check sets __SL_READS.crop_hints and the like.
+const READS = {
+  photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
+  export_name_clashes: 0, // #954: how many of the export's names are already in the folder
+  frames_tags: {}, // the palette's tag search
+  crop_hints: {}, // where the eyes, faces and heads are (#758)
+};
+window.__SL_READS = READS;
+const STUCK = new Set();
+// Answer every read still waiting with "nothing" (the silent develop_peek never answers on its own): a check that needs the page idle calls it first.
+window.__SL_SETTLE_STUCK = () => { for (const s of [...STUCK]) { STUCK.delete(s); window.__SL_EMIT("bus://message", { topic: `${s.topic}/done`, reply_to: s.id, payload: s.shape(null), origin: "backend" }); } };
+
+const BUS_READS = {
+  "photo.caption.get": ["photo_caption_get", (p) => ({ path: p.path }), (v) => ({ caption: v })],
+  "photo.tags.list": ["frames_tags", (p) => ({ paths: p.paths }), (v) => ({ tags: v })],
+  "tag.vocabulary.list": ["tag_vocabulary", () => ({}), (v) => ({ words: v })],
+  "crop.hints.get": ["crop_hints", (p) => ({ paths: p.paths }), (v) => ({ hints: v })],
+  "develop.edit.get": ["develop_peek", (p) => ({ path: p.path }), (v) => ({ edit: v })],
+  "photo.shot.get": ["photo_shot_info", (p) => ({ path: p.path }), (v) => ({ rows: v })],
+  "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
+  "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
+  "develop.wb.eyedropper.get": ["wb_sample", (p) => ({ path: p.path, x: p.x, y: p.y }), (v) => v],
+};
 window.__TAURI__ = {
   core: {
-    invoke(cmd, args) {
-      window.__SL_CALLS.push({ cmd, args });
+    invoke(cmd, args, viaBus) {
+      window.__SL_CALLS.push(viaBus ? { cmd, args, via: "bus" } : { cmd, args });
+      // The page's reads are rows of the table now (#1048 4a): a bus request for one is played from what its old command answered (the canned values, __SL_PEEK,
+      // __SL_WB, __SL_INVOKE_FAIL and the rest still apply), recorded as that command with via: "bus", and answered in the row's shape. Every check that
+      // reads the calls by the old name keeps working; the last check of the run asserts the page itself never calls the old names.
+      if (cmd === "bus_request" && args && args.id && BUS_READS[args.topic] && !(window.__SL_BUS_SILENT || {})[args.topic] && !(window.__SL_BUS_FAIL || {})[args.topic]) {
+        const [old, from, shape] = BUS_READS[args.topic];
+        (window.__SL_ASKED = window.__SL_ASKED || new Set()).add(args.topic); // kept for the whole run (the call list is cut by some checks)
+        const stuck = { topic: args.topic, id: args.id, shape };
+        STUCK.add(stuck); // a read a check left unanswered (the silent peek) is still waiting, as the page sees it; __SL_SETTLE_STUCK answers it
+        const settle = (topic, payload) => { if (STUCK.delete(stuck)) window.__SL_EMIT("bus://message", { topic, reply_to: args.id, payload, origin: "backend" }); };
+        window.__TAURI__.core.invoke(old, from(args.payload || {}), true).then(
+          (v) => settle(`${args.topic}/done`, shape(v)),
+          (e) => settle(`${args.topic}/failed`, { error: String(e) })
+        );
+        return Promise.resolve(args.id);
+      }
       // A check can make one command reject: window.__SL_INVOKE_FAIL = { library_collections: "why" }.
       if (window.__SL_INVOKE_FAIL && window.__SL_INVOKE_FAIL[cmd]) return Promise.reject(window.__SL_INVOKE_FAIL[cmd]);
       // A request's receiver answers later, as its own bus message, like the
@@ -346,6 +391,7 @@ window.__TAURI__ = {
       }
       if (cmd === "bus_request" && args && args.id) {
         const t = args.topic;
+        if ((window.__SL_BUS_SILENT || {})[t]) STUCK.add({ topic: t, id: args.id, shape: (v) => v }); // left unanswered on purpose; __SL_SETTLE_STUCK answers it
         if (!(window.__SL_BUS_SILENT || {})[t]) {
           // __SL_BUS_FAIL_NEXT[topic] = "why" fails only the next request of
           // that topic, then clears itself (an earlier request failing while a
@@ -387,13 +433,17 @@ window.__TAURI__ = {
       // is still compiling (#598); set by a check.
       if (cmd === "histogram" && window.__SL_HISTOGRAM_FAIL > 0) {
         window.__SL_HISTOGRAM_FAIL--;
-        return Promise.reject("the histogram shader is still compiling");
+        return Promise.reject(window.__SL_HISTOGRAM_FAIL_WITH || "the histogram shader is still compiling");
       }
       // crop_hints (#758): answers after __SL_CROP_DELAY ms when a check sets it
-      if (cmd === "crop_hints" && window.__SL_CROP_DELAY) return new Promise((r) => setTimeout(() => r(CANNED.crop_hints), window.__SL_CROP_DELAY));
+      if (cmd === "crop_hints" && window.__SL_CROP_DELAY) return new Promise((r) => setTimeout(() => r(READS.crop_hints), window.__SL_CROP_DELAY));
+      if (cmd === "export_room" && window.__SL_EXPORT_ROOM) { // #1050: the room check; a check sets __SL_EXPORT_ROOM(args) -> the answer (or a promise of it)
+        try { return Promise.resolve(window.__SL_EXPORT_ROOM(args)); } catch (e) { return Promise.reject(e); }
+      }
       if (cmd === "dev_overview" && window.__SL_DEV_OVERVIEW) {
         try { return Promise.resolve(window.__SL_DEV_OVERVIEW(args)); } catch (e) { return Promise.reject(e); }
       }
+      if (Object.prototype.hasOwnProperty.call(READS, cmd)) return Promise.resolve(READS[cmd]);
       return Promise.resolve(
         Object.prototype.hasOwnProperty.call(CANNED, cmd) ? CANNED[cmd] : null
       );

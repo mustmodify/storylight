@@ -14,6 +14,52 @@ photographer's images and experience, centered on their vision.** The principles
 conventions and priorities in this repo are not a second goal competing with that
 one; they are how we stay technically excellent enough to deliver it.
 
+## The four principles: the priority order (read this first)
+
+These four are **the principles**. Together with the north star above, they are JW's **primary directives** — they
+outrank everything else in these docs, and if other guidance seems to conflict
+with them, they win. (Don't confuse them with SPEC §1's "four deliberate upgrades
+over Adobe" — those are product features, not these.)
+
+0. **Measure, don't speculate.** Whether something is slow, fast, or the cause of a problem is a guess until a
+   measurement shows it, and the other principles are applied to measurements, not guesses. Say what was measured,
+   where and when; a cause nobody has measured is called a hypothesis. (JW, 2026-11-21: "We have repeatedly made
+   incorrect decisions about the other principles by guessing whether something was slow.")
+
+1. **The user experience takes precedence.** The app stays responsive and
+   legible at all times. A frame that does not paint, a hover that does not
+   light, a drag that does not start — those outrank finishing anything.
+
+   **1a. Never a blank state.** Responsive is not enough: a place where something belongs (a tile, a preview, a panel)
+   is never empty. A visible loading state is acceptable (JW: "pretty unfortunate but I could live with it"), a
+   real picture is better, nothing at all is not.
+
+2. **Then being a good neighbour.** Storylight does not use up the machine.
+   Someone else's build, browser and video call are still running.
+3. **Then the user's actions.** What the photographer is doing *right now* and
+   waiting on: merging two stacks, flagging a frame, opening a drawer. Rank 2
+   over rank 3 does not hold an action back: **a heavy action gives up its
+   speed, not its turn.** The health gate never holds an action (it returns at
+   once for one); a heavy one, like an import, is paced instead (a pause
+   between files, longer as the machine gets worse).
+4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
+   drains, thumbnail warming — **including the ones an action set off**.
+   Opening a collection starts a scan; the scan is a by-product, so it is a
+   chore. What *triggered* work does not set its rank; whether someone is
+   waiting on it does.
+
+Two rules follow:
+
+- **A chore is pausable, not merely cancellable.** The scan yields to keep the
+  machine usable, and yields again so an action can be served.
+- **A bounded image window is one strategy, not a requirement** — worth
+  reaching for if memory or scroll performance demands it; not a promise.
+
+The reasoning, and what these cost today, is in @docs/async.md.
+
+The engineering standards and the working rules that put these principles into practice are in
+[CODING.md](./CODING.md). Where a rule there seems to conflict with a principle, the principle wins.
+
 Dear future developer,
 
 Here's what you need to know to work on this code.
@@ -75,8 +121,8 @@ a recommendation, and would have become fact.
 **When JW is away, decide and log it.** "Recommend, don't rule" is for when he is
 in the conversation. When he is not, JW's own instruction (2026-08-23: "Make
 decisions and list them so I can review later. Better to make a decision and
-then rework later.") is to make the call, log it in @docs/DECISIONS-TO-REVIEW.md
-(who decided, what, why, how to reverse it) and carry on, preferring the choice
+then rework later.") is to make the call, record it as a question in the question store (`question_add`:
+who decided, what, why, how to reverse it) and carry on, preferring the choice
 that is cheap to reverse. Do not stall for an answer he cannot give. The things
 the two tests above catch are still logged rather than quietly settled.
 
@@ -161,63 +207,6 @@ Notes that are load-bearing, not decoration:
   the same five colours is `SLScore.color` (@ui/score.js). Everything that paints
   a score reads one of those two — nothing re-derives a ramp.
 
-## The four principles — the priority order (read this first)
-
-These four are **the principles**. Together with the North Star at the top of
-this file (elevate your photography), they are JW's **primary directives** — they
-outrank everything else in these docs, and if other guidance seems to conflict
-with them, they win. (Don't confuse them with SPEC §1's "four deliberate upgrades
-over Adobe" — those are product features, not these.)
-
-When two pieces of work want the same resource, this is the order they lose in.
-It is a ranking, not a list of goals — the point is what yields to what.
-
-1. **The user experience takes precedence.** The app stays responsive and
-   legible at all times. A frame that does not paint, a hover that does not
-   light, a drag that does not start — those outrank finishing anything.
-2. **Then being a good neighbour.** Storylight does not use up the machine.
-   Someone else's build, browser and video call are still running.
-3. **Then the user's actions.** What the photographer is doing *right now* and
-   waiting on: merging two stacks, flagging a frame, opening a drawer. Rank 2
-   over rank 3 does not hold an action back: **a heavy action gives up its
-   speed, not its turn.** The health gate never holds an action (it returns at
-   once for one); a heavy one, like an import, is paced instead (a pause
-   between files, longer as the machine gets worse).
-4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
-   drains, thumbnail warming — **including the ones an action set off**.
-   Opening a collection starts a scan; the scan is a by-product, so it is a
-   chore. What *triggered* work does not set its rank; whether someone is
-   waiting on it does.
-
-Three rules follow:
-
-- **A chore is pausable, not merely cancellable.** The scan yields to keep the
-  machine usable, and yields again so an action can be served.
-- **Never a completely blank tile.** A visible loading state is acceptable
-  (JW: "pretty unfortunate but I could live with it"), a real picture is
-  better, nothing at all is not.
-- **A bounded image window is one strategy, not a requirement** — worth
-  reaching for if memory or scroll performance demands it; not a promise.
-
-The reasoning, and what these cost today, is in @docs/async.md.
-
-## Engineering standards
-
-We can only elevate photography by excellence and efficiency in coding. Extra
-time should be devoted to refactoring, creating efficient pipelines and
-workflows, providing stakeholder visibility, creating reusable pieces,
-verifying we have an efficient process. Specific practices we want to follow
-are:
-
-1. **The preview is worked out at the size you see.** An edit that treats each
-   pixel on its own gives a screen-size preview that basically predicts the
-   full-size result; one that looks at its neighbours depends on scale, which a
-   smaller preview can't show. Export of edited pixels is not built yet. Stage
-   by stage: @docs/architecture/pipeline.md, "Working at the size you see".
-2. **The graphics card is an implementation detail.** Other cards, or none,
-   should be workable behind a narrow interface. What is built today:
-   @docs/SPEC.md §3 (GPU) and §4 (P-4.6).
-
 ## The big pieces
 
 - **A Rust core in a crate workspace** does all the real work: `pipeline` (raw
@@ -287,7 +276,7 @@ touches it; skip it unless you're building an album.
   transport behind JW's "everything is a message" model
   (@docs/design/task-system.md §3). User actions (flags, stack edits, names,
   cover, order, Reset to drafts, Develop edits and more) are request receivers
-  in @app/src-tauri/src/mutations/ (the list of request topics is
+  in @app/src-tauri/src/commands/ (the list of request topics is
   @docs/design/messaging.md), and the health gate that paces background work is
   built. @docs/async.md "The message bus".
 - **Culling basics**: click a stack to open a **drawer** (a bottom sheet — the
@@ -336,7 +325,7 @@ Be honest with yourself about these; they're where the dragons are.
   of one R5 frame at ISO 800 — on that frame, within about 6% on edge
   crispness, grain and colour speckle. Simple filters, not an AI denoise (#80).
   Crop/straighten/flip are built; masks and HDR merge are specced, not built.
-  See @TODO.md.
+  See the todo list (`todo_list`).
 - **Grouping uses a hand-rolled image descriptor**, not the CLIP embedding the
   spec envisions; its cross-time merge only reaches ~8 minutes.
 - **UI state is mostly in memory**: the app opens on Home, and only the last
@@ -406,7 +395,7 @@ you change anything:
   @docs/design/landing-flow.md.
 - **Coordinate through the dev tools** (todos, claims, status, build leases,
   schema claims; the `storylight-dev` MCP server, which works with the app closed):
-  CONTRIBUTING section 2 and @TODO.md.
+  CONTRIBUTING section 2.
 - **The running app is often not your build; don't kill JW's app**: CONTRIBUTING
   section 3.
 - **Schema migrations are not isolated by a worktree**: CONTRIBUTING section 4.

@@ -318,9 +318,8 @@ fn compress(dir: &Path, day: NaiveDate, packed_already: bool) -> std::io::Result
 /// The keeper: a low-priority thread that does one pass shortly after start and one every six hours, so a day that ended while the app was
 /// closed is rolled up at the next start, and one that ends while it is open within hours. Never on a path the user waits on.
 pub fn spawn_keeper(cat: std::sync::Arc<storylight_catalog::Catalog>) {
-    let _ = std::thread::Builder::new().name("storylight-event-keeper".into()).spawn(move || {
-        storylight_pipeline::lower_current_thread_priority();
-        std::thread::sleep(std::time::Duration::from_secs(90));
+    let _ = crate::spawn::spawn_named("storylight-event-keeper", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Lower, move || {
+        crate::tasks::wait_after_splash_unless_red(); // was a fixed 90 s (#983 D2c): after the splash, and not while the processor is red
         loop {
             let dir = crate::applog::logs_dir();
             let started = std::time::Instant::now();

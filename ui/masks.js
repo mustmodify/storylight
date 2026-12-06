@@ -11,8 +11,9 @@
 // developState.masks is only ever REPLACED, never edited in place: the undo snapshot is a shallow copy of
 // developState, and it must keep the masks as they were.
 
-const MASK_MAX = 8; // the backend's limit (pipeline masks.rs MAX_MASKS)
-const MASK_COMPONENTS_MAX = 4; // and MAX_COMPONENTS
+const MASK_MAX = 16; // the backend's limit (pipeline masks.rs MAX_MASKS; the command registry refuses past it, #934)
+const MASK_COMPONENTS_MAX = 16; // and MAX_COMPONENTS
+const MASK_POLYGON_MAX = 256; // and MAX_POLYGON_POINTS (all of a photo's polygons together: 2048)
 
 /// The local sliders a mask carries, in the global sliders' units.
 const MASK_LOCALS = [
@@ -26,6 +27,7 @@ const MASK_LOCALS = [
   { k: "tint", label: "Tint", min: -100, max: 100, step: 1 },
   { k: "saturation", label: "Saturation", min: -100, max: 100, step: 1 },
   { k: "vibrance", label: "Vibrance", min: -100, max: 100, step: 1 },
+  { k: "hue", label: "Hue", min: -180, max: 180, step: 1, tip: "turn the colour of what the mask selects round the colour wheel, keeping its brightness and richness (degrees)" },
   { k: "texture", label: "Texture", min: -100, max: 500, step: 1 },
   { k: "clarity", label: "Clarity", min: -100, max: 100, step: 1 },
   { k: "smooth", label: "Smooth", min: 0, max: 100, step: 1, tip: "flatten creases and broad ridges in what the mask selects (paper backdrop, floor), keeping the grain, the colour and the light falloff" },
@@ -70,13 +72,24 @@ const MASK_KINDS = [
   {
     id: "radial",
     label: "Radial gradient",
-    defaults: { cx: 50, cy: 50, rx: 30, ry: 30, radial_feather: 50 },
+    defaults: { cx: 50, cy: 50, rx: 30, ry: 30, radial_feather: 50, angle: 0 },
     sliders: [
       { k: "cx", label: "Centre across", tip: "the centre of the ellipse, across the picture (percent of its width)", min: 0, max: 100 },
       { k: "cy", label: "Centre down", tip: "the centre, down the picture (percent of its height)", min: 0, max: 100 },
       { k: "rx", label: "Radius across", tip: "how far it reaches across, in percent of the picture's HEIGHT (equal radii make a circle)", min: 1, max: 100 },
       { k: "ry", label: "Radius down", tip: "how far it reaches down, in percent of the picture's height", min: 1, max: 100 },
       { k: "radial_feather", label: "Feather", tip: "how much of the radius, from the edge in, eases off", min: 0, max: 100 },
+      { k: "angle", label: "Angle", tip: "turns the ellipse clockwise about its centre, in degrees (the round handle above it turns it on the photo)", min: 0, max: 360 },
+    ],
+  },
+  {
+    // A closed shape of points (#936), placed by clicking on the photo; the points are edited there (drag, Shift+click to remove,
+    // double-click an edge to add one), the soft edge here.
+    id: "polygon",
+    label: "Polygon",
+    defaults: { points: [[50, 30], [65, 60], [35, 60]], polygon_feather: 0 },
+    sliders: [
+      { k: "polygon_feather", label: "Feather", tip: "how far in from the edge it eases off, in percent of the picture's shorter side", min: 0, max: 50 },
     ],
   },
   {
@@ -107,10 +120,13 @@ const MASK_OPS = [
 /// What a double click sets a slider back to.
 const MASK_DEFS = {
   amount: 100, lo: 50, lo_feather: 10, hi: 100, hi_feather: 0, hue: 210, width: 40, feather: 20, min_sat: 20,
-  x0: 50, y0: 20, x1: 50, y1: 60, cx: 50, cy: 50, rx: 30, ry: 30, radial_feather: 50,
+  x0: 50, y0: 20, x1: 50, y1: 60, cx: 50, cy: 50, rx: 30, ry: 30, radial_feather: 50, angle: 0, polygon_feather: 0,
 };
 
 const MASK_WORDS = {
+  polyDraw: "Click the photo to place the points; double-click or press Enter to close the shape, Esc to keep the one it had",
+  polyShort: "A polygon needs at least 3 points",
+  polyFull: (n) => `A polygon has at most ${n} points`,
   add: "Add a mask",
   pick: "Pick a colour from the photo",
   picking: "Click a colour on the photo...",
@@ -164,9 +180,13 @@ const MASK_WORDS = {
   invert: "Invert",
   invertTip: "select everything this does not",
   amount: "Amount",
-  full: "Limit reached: a photo has at most 8 masks.",
+  full: `Limit reached: a photo has at most ${MASK_MAX} masks.`,
   addRange: "Add a range",
   addRangeTip: "Another range (brightness, colour or a gradient), to add to, subtract from or intersect with the others",
+  addRangeFull: `Limit reached: a mask has at most ${MASK_COMPONENTS_MAX} ranges. Flatten (in the ... menu) combines them into one.`,
+  flatten: "Flatten",
+  flattenTip: "Combine this mask's ranges into one stored selection (one undo step). A colour or brightness range cannot be flattened.",
+  flattenFailed: (why) => `Not flattened: ${why}`,
   delRange: "Remove range",
   adjust: "Adjustments",
   maskPick: "Which mask this range reads",
@@ -181,6 +201,8 @@ const MASK_WORDS = {
   listHead: "Masks",
   tilesHead: "Add a mask",
   tilesAi: "From the photo",
+  tilesFace: "Face", // JW approved these words (store 240, #937)
+  faceTip: "Makes one mask of this part for each face it finds (see Tasks)",
   tilesHand: "By hand",
   close: "Close",
   closeTip: "Close this mask and go back to the list (Esc)",
@@ -196,7 +218,7 @@ const MASK_WORDS = {
   secAiSummary: "As the model found it. Open to refine.",
   openTip: "Open this mask's settings",
   needMask: "Needs another mask to combine: make one first",
-  tileFull: "Limit reached: a photo has at most 8 masks.",
+  tileFull: `Limit reached: a photo has at most ${MASK_MAX} masks.`,
   tileDownload: (mb) => `download ${mb} MB`,
   eyeOn: "Hide what this mask does (its selection stays, for the masks that read it)",
   eyeOff: "Show what this mask does again",
@@ -218,6 +240,7 @@ const MASK_ICONS = {
   luminance: maskIcon('<circle cx="12" cy="12" r="3"/><path d="M12 5v-2M12 21v-2M5 12h-2M21 12h-2M7.050 7.050l-1.400 -1.400M18.350 18.350l-1.400 -1.400M7.050 16.950l-1.400 1.400M18.350 5.650l-1.400 1.400"/>'),
   hue: maskIcon('<path d="M12 21a9 9 0 0 1 0 -18c4.970 0 9 3.582 9 8c0 1.060 -.474 2.078 -1.318 2.828c-.844 .750 -1.989 1.172 -3.182 1.172h-2.500a2 2 0 0 0 -1 3.750a1.300 1.300 0 0 1 -1 2.250"/><circle cx="8.500" cy="10.500" r=".5"/><circle cx="12.500" cy="7.500" r=".5"/><circle cx="16.500" cy="10.500" r=".5"/>'),
   linear: maskIcon('<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 8h16" opacity=".7"/><path d="M4 12h16" opacity=".5"/><path d="M4 16h16" opacity=".3"/>'),
+  polygon: maskIcon('<path d="M5 18 L9 5 L19 8 L17 19 Z"/><circle cx="5" cy="18" r="1.200"/><circle cx="9" cy="5" r="1.200"/><circle cx="19" cy="8" r="1.200"/><circle cx="17" cy="19" r="1.200"/>'),
   radial: maskIcon('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5" opacity=".6"/><circle cx="12" cy="12" r="1.500"/>'),
   mask: maskIcon('<path d="M12 4l8 4l-8 4l-8 -4l8 -4"/><path d="M4 12l8 4l8 -4"/><path d="M4 16l8 4l8 -4"/>'),
   eye: maskIcon('<circle cx="12" cy="12" r="2"/><path d="M22 12c-2.667 4.667 -6 7 -10 7s-7.333 -2.333 -10 -7c2.667 -4.667 6 -7 10 -7s7.333 2.333 10 7"/>'),
@@ -229,10 +252,25 @@ const MASK_ICONS = {
   rename: maskIcon('<path d="M4 20h4l10.500 -10.500a2.828 2.828 0 1 0 -4 -4l-10.500 10.500v4"/><path d="M13.500 6.500l4 4"/>'),
   invert: maskIcon('<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>'),
   backdrop: maskIcon('<path d="M3 6h18"/><path d="M3 12q3 -3 6 0t6 0t6 0"/><path d="M3 18h18"/>'),
+  lips: maskIcon('<path d="M3 12q4 -5 9 -2q5 -3 9 2q-4 6 -9 6q-5 0 -9 -6z"/><path d="M3 12h18"/>'),
+  teeth: maskIcon('<path d="M4 8h16v4a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M9 8v6"/><path d="M12 8v6"/><path d="M15 8v6"/>'),
+  eyes: maskIcon('<path d="M2 12q10 -9 20 0q-10 9 -20 0z"/><circle cx="12" cy="12" r="2.500"/>'),
+  irises: maskIcon('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>'),
+  face_skin: maskIcon('<ellipse cx="12" cy="12" rx="7" ry="9"/><path d="M9 10h.01"/><path d="M15 10h.01"/><path d="M9.500 16q2.500 1.500 5 0"/>'),
   raster: maskIcon('<circle cx="12" cy="12" r="3"/><path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/>'),
 };
 
 /// The tiles, 3 across: what a click makes. AI ones ask the model (the existing develop.mask.add path); the hand-made ones start a rule.
+/// The face parts (#937), in the order of the tiles: `id` is the develop.mask.add group, `label` the word on the tile. JW approved these words (store 240):
+/// the words live here and in MASK_WORDS.tilesFace / faceTip, nowhere else.
+const MASK_FACE_PARTS = [
+  { id: "lips", label: "Lips" },
+  { id: "teeth", label: "Teeth" },
+  { id: "eyes", label: "Eyes" },
+  { id: "irises", label: "Iris and pupil" },
+  { id: "face_skin", label: "Face skin" },
+];
+
 const MASK_TILES = [
   { id: "sky", label: "Sky", ai: true },
   { id: "subject", label: "Subject", ai: true },
@@ -242,10 +280,12 @@ const MASK_TILES = [
   { id: "building", label: "Building", ai: true },
   { id: "ground", label: "Ground", ai: true },
   { id: "backdrop", label: SMOOTH_BACKDROP_LABEL, ai: true }, // not a group of the model: one command makes the mask and puts Smooth on it (#908)
+  ...MASK_FACE_PARTS.map((f) => ({ id: f.id, label: f.label, ai: true, face: true })), // one mask per face, from the face mesh (#937)
   { id: "luminance", label: "Brightness" },
   { id: "hue", label: "Colour" },
   { id: "linear", label: "Linear gradient" },
   { id: "radial", label: "Radial gradient" },
+  { id: "polygon", label: "Polygon" },
   { id: "mask", label: "Combine masks" },
 ];
 
@@ -310,6 +350,7 @@ function newMaskOfKind(kind, masks) {
 /// Draw mask `which` (1-based; 0 = none) over the photo, as the view choice says (Off draws nothing).
 function setMaskOverlay(which) {
   maskOverlay = which;
+  maskGrab.cancel(); // any change of what is shown ends the wait (Show where pressed, the tab or the photo left): the real value goes out below
   renderMasksPanel.coverage = null;
   invoke("set_mask_overlay_style", { style: maskViewBits() }).catch(() => {});
   invoke("set_mask_overlay", { which: renderMasksPanel.view.mode === "off" ? 0 : which }).catch(() => {});
@@ -322,6 +363,38 @@ function setMaskOverlay(which) {
   });
   document.querySelectorAll(".mask-row[data-mask-row]").forEach((r) => r.classList.toggle("shown", +r.dataset.maskRow + 1 === maskOverlay));
 }
+
+const MASK_BACK_MS = 7000; // how long after the last slider change the shown mask comes back (JW 2026-11-29, store 235)
+
+/// A slider grabbed in the Masks tab hides the shown mask at once, without un-pressing Show where, and it comes back MASK_BACK_MS after the change is
+/// applied (the slider let go, or the value committed); another change inside the wait keeps it hidden and restarts the wait. Pressing Show where, or
+/// leaving the tab or the photo, ends the wait (setMaskOverlay does: it sends the real value). The wait is private to this closure; nothing is stored.
+/// Only the Masks tab's own sliders: the other tabs' have no overlay showing, as it goes off when the tab is left (develop.js).
+const maskGrab = (() => {
+  let timer = 0;
+  let hidden = false;
+  let held = false; // the pointer is down on a slider: no wait runs until it is let go
+  const sendBack = () => invoke("set_mask_overlay", { which: renderMasksPanel.view.mode === "off" ? 0 : maskOverlay }).catch(() => {});
+  const mine = (e) => {
+    const el = e.target;
+    return el && el.matches && el.matches("input[type=range], input[type=number]") && !!el.closest("#develop-controls") && developTab === "masks";
+  };
+  const stop = () => { clearTimeout(timer); timer = 0; };
+  const arm = () => {
+    stop();
+    timer = setTimeout(() => { timer = 0; if (hidden) { hidden = false; if (maskOverlay) sendBack(); } }, MASK_BACK_MS);
+  };
+  const grab = () => {
+    stop();
+    if (!maskOverlay) return;
+    if (!hidden) { hidden = true; invoke("set_mask_overlay", { which: 0 }).catch(() => {}); }
+  };
+  document.addEventListener("pointerdown", (e) => { if (mine(e)) { held = true; grab(); } }, true);
+  document.addEventListener("input", (e) => { if (mine(e)) { grab(); if (!held) arm(); } }, true);
+  document.addEventListener("change", (e) => { if (mine(e) && hidden && !held) arm(); }, true);
+  document.addEventListener("pointerup", () => { if (held) { held = false; if (hidden) arm(); } }, true);
+  return { cancel() { stop(); hidden = false; held = false; }, waiting: () => hidden };
+})();
 
 /// Hovering a row of the list shows that mask's overlay while the pointer is on it (JW 150 B); `which` is 1-based, 0 = the pointer left, back to
 /// the one pinned by Show where (or none). Nothing is stored: `maskOverlay` is the pinned one only.
@@ -650,25 +723,23 @@ function maskCardInner(m, i, head) {
     toolRowHtml(maskTools(m, i, head), maskToolRowOpts(i));
 }
 
-/// The tools of a mask's card, in this place's order (the first is the last to collapse): the list's row has the eye and the trash, the open card's
-/// header the eye, Show where, the trash and the X, which never collapses (JW 210, #903: the trash is in the header too, as in the list).
-/// (Show where, the overlay, stays a button there until JW settles the icons he asked about.)
+/// The tools of a mask's card, in this place's order (the first is the last to collapse, so with room for one icon it is Show where, #1010): Show where
+/// (the overlay), the eye (the mask's effect on/off) and the trash, in the list's rows and in the open card's header alike; the header's X never collapses
+/// (JW 210, #903: the trash is in the header too, as in the list). The eye keeps its meaning (JW 2026-11-29, store 234).
 function maskTools(m, i, head) {
   const live = m.enabled !== false;
   return [
+    { id: "where", icon: MASK_ICONS.where, label: MASK_WORDS.showWhere, pressedLabel: MASK_WORDS.hideWhere, tip: MASK_WORDS.showWhereTip, pressed: i + 1 === maskOverlay, attrs: `data-mask-where="${i}"`, cls: " mask-where" },
     { id: "eye", icon: live ? MASK_ICONS.eye : MASK_ICONS.eyeOff, label: live ? MASK_WORDS.eyeItemOn : MASK_WORDS.eyeItemOff, tip: live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff, pressed: live, attrs: `data-mask-eye="${i}"`, cls: live ? " mask-eye" : " mask-eye off" },
-    head
-      ? { id: "where", icon: MASK_ICONS.where, label: MASK_WORDS.showWhere, pressedLabel: MASK_WORDS.hideWhere, tip: MASK_WORDS.showWhereTip, pressed: i + 1 === maskOverlay, attrs: `data-mask-where="${i}"`, cls: " mask-where" }
-      : null,
     { id: "del", icon: MASK_ICONS.trash, label: MASK_WORDS.delItem, tip: MASK_WORDS.trashTip, danger: true, attrs: `data-mask-del="${i}"` },
     ...(head ? [{ id: "close", icon: MASK_ICONS.close, label: MASK_WORDS.close, tip: MASK_WORDS.closeTip, pin: true, attrs: `id="mask-back"`, cls: " mask-close" }] : []),
-  ].filter(Boolean);
+  ];
 }
 
 const maskToolRowOpts = (i) => ({ id: String(i), rowCls: "mask-card-ctl", btnCls: "mask-ibtn", more: { attrs: `data-mask-more="${i}"`, cls: " mask-more", tip: MASK_WORDS.moreTip, icon: MASK_ICONS.more } });
 
 /// Wire the tool rows under `scope` (the list's rows, or the open card's header): the dots, and the icons that do not fit going into them. The
-/// menu's own items are Rename and Invert, with Show where first in the list (it has no icon there) and Delete mask last in the header.
+/// menu's own items are Rename and Invert (Show where is an icon in both places, and goes under the dots with the others when there is no room).
 function maskToolRows(scope, host) {
   scope.querySelectorAll("[data-toolrow]").forEach((root) => {
     const i = +root.dataset.toolrow;
@@ -679,7 +750,7 @@ function maskToolRows(scope, host) {
       fit: ".mask-card-bar",
       flex: ".mask-card-text",
       minFlex: 92, // 'Bright rocks' in full
-      max: head ? undefined : 2, // the list: two icons, then the dots (JW 150 B)
+      max: head ? undefined : 3, // the list: Show where, the eye and the trash, as many as fit, then the dots (JW 150 B, #1010)
       menuCls: "mask-menu",
       actAttr: "data-mask-act",
       items: () => maskMenuItems((developState.masks || [])[i] || m, i, head, host),
@@ -691,16 +762,15 @@ function maskToolRows(scope, host) {
 function maskMenuItems(m, i, head, host) {
   const run = (act) => () => maskMenuAct(act, i, head, host);
   return [
-    ...(head ? [] : [{ act: "where", label: i + 1 === maskOverlay ? MASK_WORDS.hideWhere : MASK_WORDS.showWhere, icon: MASK_ICONS.where, tip: MASK_WORDS.showWhereTip, run: run("where") }]),
     { act: "rename", label: MASK_WORDS.rename, icon: MASK_ICONS.rename, run: run("rename") },
     { act: "invert", label: MASK_WORDS.invertItem, icon: MASK_ICONS.invert, tip: MASK_WORDS.invertItemTip, checked: !!m.invert, run: run("invert") },
+    ...(m.components.length > 1 ? [{ act: "flatten", label: MASK_WORDS.flatten, icon: MASK_ICONS.rename, tip: MASK_WORDS.flattenTip, run: run("flatten") }] : []),
   ];
 }
 
 function maskMenuAct(act, i, head, host) {
   const masks = developState.masks || [];
   if (!masks[i]) return;
-  if (act === "where") return setMaskOverlay(i + 1 === maskOverlay ? 0 : i + 1);
   if (act === "rename") {
     const input = host.querySelector(head ? ".mask-card-name[data-mk=name]" : `.mask-row-name[data-row-name="${i}"]`);
     if (input) { input.focus(); input.select(); }
@@ -712,6 +782,13 @@ function maskMenuAct(act, i, head, host) {
     commitUndoSnapshot(before);
     saveDevelop();
     renderMasksPanel(host);
+    return;
+  }
+  if (act === "flatten") {
+    const before = { ...developState };
+    Bus.request("develop.mask.flatten.run", { path: currentDevelopPath, masks: masks, id: masks[i].id, aspect: baseDisplayAspect })
+      .then((next) => { replaceMasks(next, before); renderMasksPanel(host); })
+      .catch((why) => showKeyHint(MASK_WORDS.flattenFailed(String(why).replace(/^Not flattened: /, ""))));
     return;
   }
   if (act === "delete") deleteMask(i, host);
@@ -742,7 +819,7 @@ function maskHtml(m, i) {
   const selects = `${maskTreeHtml(developState.masks || [], i)}
       ${maskSkyHtml(m)}
       ${comps.map((c, ci) => componentHtml(c, ci, comps.length, i)).join("")}
-      <div class="mask-line"><button type="button" class="link" data-comp-add="${i}" title="${esc(MASK_WORDS.addRangeTip)}"${comps.length >= MASK_COMPONENTS_MAX ? " disabled" : ""}>+ ${MASK_WORDS.addRange}</button></div>
+      <div class="mask-line"><button type="button" class="link" data-comp-add="${i}" title="${esc(comps.length >= MASK_COMPONENTS_MAX ? MASK_WORDS.addRangeFull : MASK_WORDS.addRangeTip)}"${comps.length >= MASK_COMPONENTS_MAX ? " disabled" : ""}>+ ${MASK_WORDS.addRange}</button></div>
       <div class="mask-line">
         <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       </div>`;
@@ -777,7 +854,7 @@ function maskSkyHtml(m) {
     ${radio("whole", MASK_WORDS.skyWhole, MASK_WORDS.skyWholeNote)}
     <div class="mask-line mask-precise" data-precise="${esc(m.id)}">
       <label title="${esc(MASK_WORDS.preciseNote)}"><input type="checkbox" data-mk-precise${m.precise ? " checked" : ""}${dis}> ${MASK_WORDS.precise}</label>
-      <span class="mask-precise-note">${esc(busy ? MASK_WORDS.skyBusy : MASK_WORDS.preciseNote)}</span>
+      <span class="mask-precise-note"><span${busy ? " class=\"off\" aria-hidden=\"true\"" : ""}>${esc(MASK_WORDS.preciseNote)}</span><span${busy ? "" : " class=\"off\" aria-hidden=\"true\""}>${esc(MASK_WORDS.skyBusy)}</span></span>
     </div>
   </div>`;
 }
@@ -816,6 +893,7 @@ function renderMasksPanel(host) {
   // a mask the AI made while the panel was open: it was asked for by a tile, so the panel opens it (#853)
   if (renderMasksPanel.pendingFrom != null && masks.length > renderMasksPanel.pendingFrom) {
     renderMasksPanel.drill = masks.length - 1;
+    setMaskOverlay(masks.length); // an opened mask shows where by default (#1010)
     renderMasksPanel.pendingFrom = null;
     renderMasksPanel.go = { from: null };
   }
@@ -851,10 +929,11 @@ function paintMasksPanel(host, masks, drill) {
   const full = masks.length >= MASK_MAX;
   const tile = (t) => {
     const noOther = t.id === "mask" && !masks.length;
-    return `<button type="button" class="mask-tile" data-mask-${t.ai ? "ai" : "new"}="${t.id}" data-tile="${t.id}"${full || noOther ? " disabled" : ""} title="${esc(full ? MASK_WORDS.tileFull : noOther ? MASK_WORDS.needMask : t.id === "backdrop" ? MASK_WORDS.backdropTip : t.ai ? MASK_WORDS.aiTip : MASK_WORDS.addTip)}">${MASK_ICONS[t.id] || ""}<span class="mask-tile-word">${esc(t.label)}</span><span class="mask-tile-note"></span></button>`;
+    return `<button type="button" class="mask-tile" data-mask-${t.ai ? "ai" : "new"}="${t.id}" data-tile="${t.id}"${full || noOther ? " disabled" : ""} title="${esc(full ? MASK_WORDS.tileFull : noOther ? MASK_WORDS.needMask : t.id === "backdrop" ? MASK_WORDS.backdropTip : t.face ? MASK_WORDS.faceTip : t.ai ? MASK_WORDS.aiTip : MASK_WORDS.addTip)}">${MASK_ICONS[t.id] || ""}<span class="mask-tile-word">${esc(t.label)}</span><span class="mask-tile-note"></span></button>`;
   };
   const tiles = `<div class="mask-tiles-wrap"><div class="mask-section-head">${MASK_WORDS.tilesHead}</div>` +
-    `<div class="mask-tiles-sub">${MASK_WORDS.tilesAi}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.ai).map(tile).join("")}</div>` +
+    `<div class="mask-tiles-sub">${MASK_WORDS.tilesAi}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.ai && !t.face).map(tile).join("")}</div>` +
+    `<div class="mask-tiles-sub">${MASK_WORDS.tilesFace}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.face).map(tile).join("")}</div>` +
     `<div class="mask-tiles-sub">${MASK_WORDS.tilesHand}</div><div class="mask-tiles">${MASK_TILES.filter((t) => !t.ai).map(tile).join("")}</div></div>`;
   host.innerHTML = MASKS_LIST_FIRST ? list + tiles : tiles + list;
   wireMasksPanel(host);
@@ -1145,7 +1224,9 @@ function wireMasksPanel(host) {
       if (masks.length >= MASK_MAX) return showKeyHint(MASK_WORDS.full);
       if (t.dataset.maskNew === "mask" && !masks.length) return showKeyHint(MASK_WORDS.needMask);
       replaceMasks([...masks, newMaskOfKind(t.dataset.maskNew, masks)]);
+      if (t.dataset.maskNew === "polygon") polyStart(developState.masks.length - 1, 0);
       renderMasksPanel.drill = developState.masks.length - 1;
+      setMaskOverlay(developState.masks.length); // a new mask shows where by default (#1010)
       renderMasksPanel.go = { from: t };
       renderMasksPanel(host);
     };
@@ -1159,6 +1240,7 @@ function wireMasksPanel(host) {
       if (e.target.closest("button, input")) return;
       maskHover(0);
       renderMasksPanel.drill = i;
+      setMaskOverlay(i + 1); // a picked mask shows where by default; Show where hides it (#1010)
       renderMasksPanel.go = { from: row };
       renderMasksPanel(host);
     });
@@ -1327,7 +1409,7 @@ let maskDrag = null;
 function maskHandleTarget() {
   const m = maskOverlay ? (developState.masks || [])[maskOverlay - 1] : null;
   if (!m) return null;
-  const ci = m.components.findIndex((c) => c.kind === "linear" || c.kind === "radial");
+  const ci = m.components.findIndex((c) => c.kind === "linear" || c.kind === "radial" || c.kind === "polygon");
   return ci < 0 ? null : { mi: maskOverlay - 1, ci, c: m.components[ci] };
 }
 
@@ -1388,10 +1470,15 @@ function maskClientToUv(p, e) {
 function maskHandles(c) {
   const A = maskAspect();
   if (c.kind === "linear") return [{ id: "start", uv: { x: c.x0 / 100, y: c.y0 / 100 } }, { id: "end", uv: { x: c.x1 / 100, y: c.y1 / 100 } }];
+  if (c.kind === "polygon") return (c.points || []).map((p, i) => ({ id: "p" + i, uv: { x: p[0] / 100, y: p[1] / 100 } }));
+  // a radial turned clockwise by its angle (#936): its two axes and the rotate handle turn with it (square space, then back by the aspect)
+  const th = ((c.angle || 0) * Math.PI) / 180, sn = Math.sin(th), cs = Math.cos(th);
   return [
     { id: "centre", uv: { x: c.cx / 100, y: c.cy / 100 } },
-    { id: "rx", uv: { x: c.cx / 100 + c.rx / 100 / A, y: c.cy / 100 } },
-    { id: "ry", uv: { x: c.cx / 100, y: c.cy / 100 + c.ry / 100 } },
+    { id: "rx", uv: { x: c.cx / 100 + (c.rx / 100) * cs / A, y: c.cy / 100 + (c.rx / 100) * sn } },
+    { id: "ry", uv: { x: c.cx / 100 - (c.ry / 100) * sn / A, y: c.cy / 100 + (c.ry / 100) * cs } },
+    // 22 screen pixels past the top of the ellipse, as the display draws it: placed by maskHandleClient
+    { id: "rot", uv: { x: c.cx / 100, y: c.cy / 100 }, past: { dir: { x: sn, y: -cs }, up: c.ry / 100, px: 22 } },
   ];
 }
 
@@ -1405,8 +1492,13 @@ function maskMoveHandle(drag, u) {
     if (drag.id === "start") return { ...c, x0: x, y0: y };
     if (drag.id === "end") return { ...c, x1: x, y1: y };
     if (drag.id === "centre") return { ...c, cx: x, cy: y };
-    if (drag.id === "rx") return { ...c, rx: maskClampPct((u.x - c.cx / 100) * A * 100, 1) };
-    return { ...c, ry: maskClampPct((u.y - c.cy / 100) * 100, 1) };
+    if (drag.id[0] === "p" && c.kind === "polygon") return { ...c, points: c.points.map((p, i) => (i === +drag.id.slice(1) ? [x, y] : p)) };
+    // the pointer in the ellipse's own axes (square space, undone by its angle)
+    const th = ((c.angle || 0) * Math.PI) / 180, sn = Math.sin(th), cs = Math.cos(th);
+    const v = { x: (u.x - c.cx / 100) * A, y: u.y - c.cy / 100 };
+    if (drag.id === "rot") return { ...c, angle: ((Math.round((Math.atan2(v.x, -v.y) * 180) / Math.PI * 10) / 10) % 360 + 360) % 360 };
+    if (drag.id === "rx") return { ...c, rx: maskClampPct((v.x * cs + v.y * sn) * 100, 1) };
+    return { ...c, ry: maskClampPct((-v.x * sn + v.y * cs) * 100, 1) };
   });
 }
 
@@ -1418,8 +1510,28 @@ function onMaskPointer(e) {
     let best = null;
     for (const h of maskHandles(target.c)) {
       const p = maskUvToClient(h.uv, e);
+      if (h.past) {
+        // the rotate handle sits `past.px` screen pixels beyond the ellipse's top, along its own up
+        const edge = maskUvToClient({ x: h.uv.x + (h.past.dir.x * h.past.up) / maskAspect(), y: h.uv.y + h.past.dir.y * h.past.up }, e);
+        const len = Math.hypot(edge.x - p.x, edge.y - p.y) || 1;
+        p.x = edge.x + ((edge.x - p.x) / len) * h.past.px;
+        p.y = edge.y + ((edge.y - p.y) / len) * h.past.px;
+      }
       const d = Math.hypot(p.x - e.x, p.y - e.y);
       if (d <= MASK_GRAB_PX && (!best || d < best.d)) best = { id: h.id, d };
+    }
+    if (best && target.c.kind === "polygon" && e.buttons & 4) {
+      // Shift+click removes a point (not below three)
+      if (target.c.points.length > 3) {
+        const before = { ...developState };
+        editComponent(target.mi, target.ci, (c) => ({ ...c, points: c.points.filter((_, i) => i !== +best.id.slice(1)) }));
+        pushDevelop();
+        commitUndoSnapshot(before);
+        saveDevelop();
+      } else {
+        showKeyHint(MASK_WORDS.polyShort);
+      }
+      return;
     }
     if (best) maskDrag = { mi: target.mi, ci: target.ci, id: best.id, before: { ...developState } };
   } else if (e.kind === "move" && maskDrag) {
@@ -1433,6 +1545,80 @@ function onMaskPointer(e) {
     const host = document.getElementById("develop-controls");
     if (host && developTab === "masks") renderMasksPanel(host);
   }
+}
+
+// ---- drawing a polygon by clicking its points (#936) ------------------------------------------------------------
+// The Polygon tile adds a mask with a small triangle (so it is a valid edit at once) and starts drawing: the points are cleared on screen,
+// each click on the photo adds one, a double-click or Enter closes the shape, Esc keeps the shape it had. With 3 points or more a drag moves
+// a point (the handles above), Shift+click removes one, and a double-click on an edge adds one there.
+// (the drawing in progress lives on renderMasksPanel.poly: { mi, ci, kept: the points it had, before: the undo snapshot }, null when none)
+
+function polyStart(mi, ci) {
+  const c = developState.masks[mi].components[ci];
+  renderMasksPanel.poly = { mi, ci, kept: c.points, before: { ...developState } };
+  editComponent(mi, ci, (k) => ({ ...k, points: [] }));
+  setMaskOverlay(mi + 1);
+  showKeyHint(MASK_WORDS.polyDraw);
+  pushDevelop();
+}
+
+function polyEnd(close) {
+  if (!renderMasksPanel.poly) return;
+  const { mi, ci, kept, before } = renderMasksPanel.poly;
+  renderMasksPanel.poly = null;
+  const have = (developState.masks[mi] && developState.masks[mi].components[ci].points) || [];
+  if (!close || have.length < 3) {
+    if (close) showKeyHint(MASK_WORDS.polyShort);
+    editComponent(mi, ci, (k) => ({ ...k, points: kept }));
+  } else {
+    commitUndoSnapshot(before);
+  }
+  pushDevelop();
+  saveDevelop();
+  const host = document.getElementById("develop-controls");
+  if (host && developTab === "masks") renderMasksPanel(host);
+}
+
+function onPolyPointer(e) {
+  if (!renderMasksPanel.poly) return;
+  if (e.kind === "dblclick") return polyEnd(true);
+  if (e.kind !== "down") return;
+  const uv = maskClientToUv(e, e);
+  const x = maskClampPct(uv.x * 100), y = maskClampPct(uv.y * 100);
+  const c = developState.masks[renderMasksPanel.poly.mi].components[renderMasksPanel.poly.ci];
+  if ((c.points || []).length >= MASK_POLYGON_MAX) return showKeyHint(MASK_WORDS.polyFull(MASK_POLYGON_MAX));
+  editComponent(renderMasksPanel.poly.mi, renderMasksPanel.poly.ci, (k) => ({ ...k, points: [...(k.points || []), [x, y]] }));
+  pushDevelop();
+}
+
+window.addEventListener("keydown", (e) => {
+  if (!renderMasksPanel.poly) return;
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); polyEnd(false); }
+  else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); polyEnd(true); }
+}, true);
+
+/// A double-click on a polygon's edge (shapes already drawn) adds a point there: the nearest edge within the grab distance.
+function polyInsertAt(e) {
+  const target = maskHandleTarget();
+  if (!target || target.c.kind !== "polygon" || renderMasksPanel.poly) return false;
+  const pts = target.c.points.map((p) => maskUvToClient({ x: p[0] / 100, y: p[1] / 100 }, e));
+  let best = null;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const ab = { x: b.x - a.x, y: b.y - a.y };
+    const len2 = ab.x * ab.x + ab.y * ab.y || 1;
+    const t = Math.max(0, Math.min(1, ((e.x - a.x) * ab.x + (e.y - a.y) * ab.y) / len2));
+    const d = Math.hypot(a.x + ab.x * t - e.x, a.y + ab.y * t - e.y);
+    if (d <= MASK_GRAB_PX && (!best || d < best.d)) best = { i, d };
+  }
+  if (!best || target.c.points.length >= MASK_POLYGON_MAX) return false;
+  const uv = maskClientToUv(e, e);
+  const before = { ...developState };
+  editComponent(target.mi, target.ci, (c) => ({ ...c, points: [...c.points.slice(0, best.i + 1), [maskClampPct(uv.x * 100), maskClampPct(uv.y * 100)], ...c.points.slice(best.i + 1)] }));
+  pushDevelop();
+  commitUndoSnapshot(before);
+  saveDevelop();
+  return true;
 }
 
 listen("viewport://pointer", (ev) => onMaskPointer(ev.payload));

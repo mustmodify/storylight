@@ -106,7 +106,7 @@ async function navGoto(loc) {
   if (onScreen("hdr")) hdrClose();
   if (onScreen("develop")) {
     if (loc.screen === "develop") return true; // already in Develop (the photo it shows is its own business)
-    await tabs.library.onclick();
+    await libraryTabBackToDrawer();
     await navTick();
   } else if (!onScreen("library")) {
     showView("library");
@@ -116,7 +116,7 @@ async function navGoto(loc) {
   if (!loc.coll) {
     if (stackOpen()) closeLoupe();
     if (loc.set && loc.set !== currentCollectionSet()) SL.dispatch({ type: "library.collectionSet.set", set: loc.set });
-    if (openCollection || loc.set !== currentCollectionSet() || !$("add-collection")) {
+    if (openCollection || loc.set !== currentCollectionSet() || !$("library-root-head")) {
       await renderLibraryRoot();
     }
     await navTick();

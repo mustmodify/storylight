@@ -320,7 +320,7 @@ pub struct CropGeom {
 
 impl CropGeom {
     /// The preview pixel a crop pixel came from.
-    fn to_image(&self, u: f32, v: f32) -> (f32, f32) {
+    pub fn to_image(&self, u: f32, v: f32) -> (f32, f32) {
         let step = self.size / facemesh::SIDE as f32;
         let (du, dv) = ((u - facemesh::SIDE as f32 / 2.0) * step, (v - facemesh::SIDE as f32 / 2.0) * step);
         let (c, s) = (self.angle.cos(), self.angle.sin());
@@ -423,7 +423,7 @@ pub fn models_dir() -> Result<PathBuf, String> {
 /// The folder the app downloads models into: next to the catalog, where the user's own data lives and the
 /// program's install folder (which may not be writable) does not matter (`%APPDATA%\Storylight\models`).
 pub fn user_models_dir() -> PathBuf {
-    PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("Storylight").join("models")
+    storylight_ingest::localdata::roaming_dir().join("Storylight").join("models")
 }
 
 /// Every folder the model lookups search, in order (#371): `STORYLIGHT_MODELS` alone if it is set; else the `models`
@@ -985,16 +985,12 @@ fn stops(a: f32, b: f32) -> f32 {
 /// The person-box and face measures of one frame, from its decoded (stored,
 /// unrotated) preview. `None` when there are no detectors or a model run
 /// fails.
-pub(crate) fn measure(path: &str, rgb: &RgbImage) -> Option<Subjects> {
-    measure_timed(path, rgb).0
-}
-
 pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, StageMs) {
     let (outcome, ms) = measure_outcome(path, rgb);
     (if let Outcome::Measured(s) = outcome { Some(s) } else { None }, ms)
 }
 
-/// [`measure`], saying why when there is nothing (#370): the analysis pass records a failure only for the frame's own.
+/// [`measure_timed`], saying why when there is nothing (#370): the analysis pass records a failure only for the frame's own.
 pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) {
     let _span = storylight_flight::span("subjects.detect", "analysis"); // the flight recorder (#763)
     let mut t_ms = StageMs::default();

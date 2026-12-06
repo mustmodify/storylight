@@ -7,12 +7,15 @@ pub mod afpoint;
 pub mod capture;
 pub mod contentkey;
 pub mod copycheck;
+pub mod deepcache;
 pub mod diskfree;
+pub mod evictlog;
 pub mod export_file;
 pub mod localdata;
 pub mod multiexp;
 pub mod password;
 pub mod pathkey;
+pub mod rawwhite;
 pub mod rendered;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1010,7 +1013,10 @@ pub const THUMB_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// skipped rather than failing the sweep — the cache is disposable by
 /// construction, so nothing here is worth an error.
 pub fn thumb_cache_sweep(max_bytes: u64) -> (usize, u64) {
-    sweep_dir(&thumb_cache_dir(), max_bytes)
+    let mut removed_entries = Vec::new();
+    let out = sweep_dir_collecting(&thumb_cache_dir(), max_bytes, None, &mut |name, len| removed_entries.push((name.to_string(), len)));
+    evictlog::note_thumb_evictions(&removed_entries); // #983 D0: count what the cap took, and remember it
+    out
 }
 
 /// [`thumb_cache_sweep`] for any flat cache folder: the analysis and signature records use it (#50, XC-15). Oldest written first;
@@ -1029,6 +1035,16 @@ pub(crate) fn sweep_dir(dir: &Path, max_bytes: u64) -> (usize, u64) {
 /// toward the total, but only older files are taken. The rendered cache's launch sweep uses it so it
 /// cannot delete what the render fill drew in the same session, whatever the cap (#645).
 pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<std::time::SystemTime>) -> (usize, u64) {
+    sweep_dir_collecting(dir, max_bytes, keep_since, &mut |_, _| {})
+}
+
+/// [`sweep_dir_keeping`] that also tells `removed` the name and size of each file it removed.
+pub(crate) fn sweep_dir_collecting(
+    dir: &Path,
+    max_bytes: u64,
+    keep_since: Option<std::time::SystemTime>,
+    removed: &mut dyn FnMut(&str, u64),
+) -> (usize, u64) {
     let Ok(rd) = fs::read_dir(dir) else { return (0, 0) };
     let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
         .filter_map(|e| e.ok())
@@ -1048,7 +1064,7 @@ pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<s
     // it, so the next sweep is not immediately due again.
     entries.sort_by_key(|(t, _, _)| *t);
     let target = max_bytes / 5 * 4;
-    let (mut removed, mut freed) = (0usize, 0u64);
+    let (mut n_removed, mut freed) = (0usize, 0u64);
     for (written, len, path) in entries {
         if total - freed <= target {
             break;
@@ -1057,11 +1073,12 @@ pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<s
             break; // oldest first, so everything after this is newer still
         }
         if fs::remove_file(&path).is_ok() {
-            removed += 1;
+            n_removed += 1;
             freed += len;
+            removed(path.file_name().and_then(|n| n.to_str()).unwrap_or(""), len);
         }
     }
-    (removed, freed)
+    (n_removed, freed)
 }
 
 /// The thumbnail cache key for `path` at `max_px`.
@@ -1190,6 +1207,9 @@ pub fn thumbnail_cached(path: &str, max_px: u32) -> Result<Vec<u8>> {
         if let Some(bytes) = read_thumb_cache_adopting(path, max_px, k) {
             return Ok(bytes);
         }
+    }
+    if let Some(k) = &key {
+        evictlog::note_thumb_miss(&format!("{k}.jpg")); // #983 D0: first seen, or evicted by the cap earlier (one set lookup)
     }
     let bytes = thumbnail_jpeg(path, max_px)?;
     if let Some(k) = &key {
@@ -2830,6 +2850,10 @@ pub struct Settings {
     /// pick or a reject (#614; JW: "something you can disable in config"). Not shown in Develop.
     #[serde(default = "yes")]
     pub show_flag_in_preview: bool,
+    /// The "processing" cover: while an agent works on a photo, the photo is blurred under a label the person can close (#939; JW 2026-11-15:
+    /// "configurable, don't know if I will want that or not"). Settings > Advanced. Off: the agent's tools return ok and show nothing.
+    #[serde(default = "yes")]
+    pub processing_cover: bool,
     /// Move to the next photo after P or X (Settings > Culling, #701; it was the Auto-advance toolbar button, #83). Off
     /// unless turned on: a cursor that moves unasked is worse than one that stays. N and K always advance.
     #[serde(default)]
@@ -2839,6 +2863,9 @@ pub struct Settings {
     /// both set this one value.
     #[serde(default)]
     pub export_folder: String,
+    /// The last export folders, newest first, at most [`EXPORT_RECENT_MAX`] (the Export screen offers them; #954). `export_folder` is the first.
+    #[serde(default)]
+    pub export_recent: Vec<String>,
     /// Where the user keeps the lensfun lens database (its `data/db` folder), read for the
     /// lens corrections (#604). Empty until chosen; none of the database is bundled.
     #[serde(default)]
@@ -2858,6 +2885,10 @@ pub struct Settings {
     /// The same in a full-size export, and in exports larger than full size.
     #[serde(default = "yes")]
     pub rcd_export: bool,
+    /// Develop's photo view is drawn at a priority a step above normal, so it stays smooth while the machine is busy with other work
+    /// (#1028; JW 258: "Yes"). Off, it is drawn at normal like everything else. Applied at once, no restart.
+    #[serde(default = "yes")]
+    pub render_above_normal: bool,
     /// Photo border widths in pixels (Settings > Culling and the palette's `/border`, #773; JW: "does config allow me to specify border
     /// size for flagged / current photos? it should"): a photo that is only flagged (1..=4, default 1), a selected one (default 2),
     /// and the active one, the focus cursor (default 2: JW's word is "active", #719). They drive the CSS variables of #772.
@@ -2884,6 +2915,11 @@ pub struct Settings {
     pub allow_sensitive: bool,
     #[serde(default)]
     pub allow_locked: bool,
+    /// The waiting card (#970): whether it may show, and after how many seconds of waiting (1..=60, default 5: JW's "starting at 5s", store 234).
+    #[serde(default = "yes")]
+    pub wait_card: bool,
+    #[serde(default = "wait_card_secs")]
+    pub wait_card_secs: u32,
     /// How long a Locked collection stays open after its password is entered, in minutes (1..=240, default 10). The window is held in the
     /// app's memory only: a restart locks everything again.
     #[serde(default = "unlock_minutes")]
@@ -2936,6 +2972,10 @@ fn unlock_minutes() -> u32 {
     10
 }
 
+fn wait_card_secs() -> u32 {
+    5
+}
+
 // #914 (JW 2026-11-15): a pick's green was too thin on a warm, light photo, so a flag is 2 px, and a selected or active photo 3 px (heavier than a flag)
 /// The border-width defaults now in force (see [`Settings::border_defaults_v`]).
 pub const BORDER_DEFAULTS_V: u8 = 2;
@@ -2966,12 +3006,15 @@ impl Default for Settings {
             hdr_confirm_undo: true,
             store_auto_training: true,
             show_flag_in_preview: true,
+            processing_cover: true,
             advance_on_flag: false,
             export_folder: String::new(),
+            export_recent: Vec::new(),
             lensfun_folder: String::new(),
             lens_correction_default: true,
             rcd_preview_view: true,
             rcd_develop: true,
+            render_above_normal: true,
             rcd_export: true,
             border_flagged: border_flagged(),
             border_selected: border_selected(),
@@ -2982,6 +3025,8 @@ impl Default for Settings {
             allow_sensitive: true,
             allow_locked: false,
             unlock_minutes: unlock_minutes(),
+            wait_card: true,
+            wait_card_secs: wait_card_secs(),
             overflow: Vec::new(),
             folders: None,
             import_destination: String::new(),
@@ -2992,7 +3037,24 @@ impl Default for Settings {
     }
 }
 
+/// How many export folders the Export screen remembers (#954).
+pub const EXPORT_RECENT_MAX: usize = 3;
+
 impl Settings {
+    /// An export went to `dir`: it is the export folder now and the newest of the recent ones. A folder already in the list moves to the front (the
+    /// same folder written another way, by case or slash, counts as the same), and the list keeps at most [`EXPORT_RECENT_MAX`] (#954).
+    pub fn remember_export_folder(&mut self, dir: &str) {
+        let dir = dir.trim();
+        if dir.is_empty() {
+            return;
+        }
+        let key = |s: &str| s.trim().replace('\\', "/").trim_end_matches('/').to_lowercase();
+        self.export_recent.retain(|r| key(r) != key(dir));
+        self.export_recent.insert(0, dir.to_string());
+        self.export_recent.truncate(EXPORT_RECENT_MAX);
+        self.export_folder = dir.to_string();
+    }
+
     /// The listed folders split the way the rest of the program reads them (#896): `library_root` (the writable folder that holds the import destination),
     /// its excludes and Sensitive folders, `library_more` (every other writable folder), `overflow` (the read-only ones, read in place: #870) and the
     /// import destination, made to sit inside `library_root` (the root itself when empty or elsewhere). The same `list` always gives the same split.
@@ -3464,6 +3526,21 @@ mod thumb_size_tests {
 
 #[cfg(test)]
 mod settings_tests {
+    /// #954: the recent export folders: newest first, no repeats (a folder written another way is the same one), at most three; the first is the export folder.
+    #[test]
+    fn recent_export_folders_are_newest_first_without_repeats_and_at_most_three() {
+        let mut s = super::Settings::default();
+        for d in ["E:/a", "E:/b", "E:/c", "E:/d"] {
+            s.remember_export_folder(d);
+        }
+        assert_eq!(s.export_recent, ["E:/d", "E:/c", "E:/b"], "the oldest falls off");
+        s.remember_export_folder("e:\\C\\");
+        assert_eq!(s.export_recent, ["e:\\C\\", "E:/d", "E:/b"], "the same folder moves to the front, written as given");
+        assert_eq!(s.export_folder, "e:\\C\\");
+        s.remember_export_folder("  ");
+        assert_eq!(s.export_recent.len(), 3, "an empty folder is not remembered");
+    }
+
     use super::*;
 
     /// #864: 'Store data to train Auto' is on unless the user turned it off (JW: default on), and a blob from before reads as on.
@@ -3509,11 +3586,27 @@ mod settings_tests {
         assert!(!back.store_auto_training, "off is kept");
     }
 
+    /// #970: the waiting card is on and shows after 5 s by default, a settings blob from before reads the same, and a choice survives a round trip.
+    #[test]
+    fn the_waiting_card_settings_default_on_at_five_seconds_and_survive_a_round_trip() {
+        let d = Settings::default();
+        assert!(d.wait_card && d.wait_card_secs == 5, "on, after 5 s");
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.wait_card && old.wait_card_secs == 5, "a blob from before reads as on, 5 s");
+        let set = Settings { wait_card: false, wait_card_secs: 20, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert!(!back.wait_card && back.wait_card_secs == 20, "a choice survives");
+    }
+
     #[test]
     fn the_three_rcd_settings_are_on_by_default_and_an_older_blob_reads_as_on() {
         let d = Settings::default();
         assert!(d.rcd_preview_view && d.rcd_develop && d.rcd_export, "RCD is on as JW decided (#711)");
+        assert!(d.render_above_normal, "Develop's picture is drawn above normal priority as JW said yes (#1028)");
         let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.render_above_normal, "a blob from before reads as on (#1028)");
+        let off = Settings { render_above_normal: false, ..Settings::default() };
+        assert!(!serde_json::from_str::<Settings>(&serde_json::to_string(&off).unwrap()).unwrap().render_above_normal, "and off is kept (#1028)");
         assert!(old.rcd_preview_view && old.rcd_develop && old.rcd_export, "a blob from before reads as on");
         let off = Settings { rcd_develop: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
@@ -3544,6 +3637,16 @@ mod settings_tests {
         let off = Settings { show_flag_in_preview: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.show_flag_in_preview, "off is kept");
+    }
+
+    #[test]
+    fn the_processing_cover_setting_is_on_by_default_reads_on_from_an_old_blob_and_off_is_kept() {
+        assert!(Settings::default().processing_cover, "on unless turned off (#939)");
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.processing_cover, "a settings blob from before the setting reads as on");
+        let off = Settings { processing_cover: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.processing_cover, "off is kept");
     }
 
     #[test]

@@ -364,7 +364,7 @@ one **Merge HDR** button, nothing computed.
 
 **4b Automatic. Built 2026-09-13 (Dev-3, #588), without Views and Save as separate steps: the
 merge writes the file (Tech Lead's ruling); see docs/old/decisions-2026-10.md for the names and the
-history/undo/redo design (D1), `app/src-tauri/src/mutations/hdr.rs`, `ui/hdr.js`. Still to do from
+history/undo/redo design (D1), `app/src-tauri/src/commands/hdr.rs`, `ui/hdr.js`. Still to do from
 this paragraph: the Problems overlay and the Compare view.**
 Merge runs as a user-initiated task at **normal** priority
 (not the chore pool; see @docs/design/task-system.md §7). Progress and cancel
@@ -378,7 +378,7 @@ the sources (decided here, with the auto-stack: SPEC H-7). **One history
 entry** `hdr/merge`; undo per D1 asks "Are you sure? This can't be undone."
 (with "Don't show this again", a Settings toggle under the gear, on by
 default), then permanently deletes the file and removes rows and recipe; redo
-re-runs from the recipe. Register the topic in `app/src-tauri/src/mutations/`
+re-runs from the recipe. Register the topic in `app/src-tauri/src/commands/`
 alongside `photo.flag.set`; `history.rs` tests get: undo deletes the file and rows;
 with the confirm on, cancelling it leaves file, rows and recipe untouched; and
 undo-after-the-output-was-moved is a conflict (mirror

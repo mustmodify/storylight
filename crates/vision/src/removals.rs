@@ -19,6 +19,13 @@ use sha2::{Digest, Sha256};
 
 use crate::remove::{fill, Filled, Filler, SpotMask, Window};
 
+/// The most spots one photo holds: a person's dust and blemishes fit, and the list is cached and filled in order.
+pub const MAX_SPOTS: usize = 64;
+/// The largest radius (or brush size) of a spot, a fraction of the long edge: the fill window is 512 px, a bigger hole is not a spot.
+pub const MAX_RADIUS: f32 = 0.5;
+/// The most points one brush stroke keeps.
+pub const MAX_BRUSH_POINTS: usize = 512;
+
 /// What a spot is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
@@ -70,8 +77,41 @@ impl Spot {
         }
     }
 
+    /// The spot as it is stored: checked and rounded. Positions are fractions of the picture's own edges (x of the width, y of the height, 0 to 1,
+    /// a stroke may run off by nothing), the radius and the stroke size fractions of the long edge (above 0, at most [`MAX_RADIUS`]), all kept to six
+    /// decimals so a stored spot is the same on every read and in the cache key. An error says what is wrong in words.
+    pub fn normalised(&self) -> Result<Spot> {
+        let r6 = |x: f32| ((x as f64 * 1e6).round() / 1e6) as f32;
+        let pos = |name: &str, x: f32| -> Result<f32> {
+            if !x.is_finite() || !(0.0..=1.0).contains(&x) {
+                bail!("{name} is a fraction of the picture, 0 to 1, not {x}");
+            }
+            Ok(r6(x))
+        };
+        let size = |name: &str, x: f32| -> Result<f32> {
+            if !x.is_finite() || x <= 0.0 || x > MAX_RADIUS {
+                bail!("{name} is a fraction of the long edge, above 0 and at most {MAX_RADIUS}, not {x}");
+            }
+            Ok(r6(x))
+        };
+        let shape = match &self.shape {
+            Shape::Circle { cx, cy, r } => Shape::Circle { cx: pos("cx", *cx)?, cy: pos("cy", *cy)?, r: size("r", *r)? },
+            Shape::Brush { points, size: sz } => {
+                if points.is_empty() || points.len() > MAX_BRUSH_POINTS {
+                    bail!("a brush stroke has 1 to {MAX_BRUSH_POINTS} points, not {}", points.len());
+                }
+                let pts = points.iter().map(|(x, y)| Ok((pos("a point's x", *x)?, pos("a point's y", *y)?))).collect::<Result<Vec<_>>>()?;
+                Shape::Brush { points: pts, size: size("size", *sz)? }
+            }
+        };
+        if !self.feather.is_finite() {
+            bail!("feather is 0 to 100");
+        }
+        Ok(Spot { shape, feather: r6(self.feather.clamp(0.0, 100.0)) })
+    }
+
     /// The spot's own bytes, for a cache key.
-    fn key_bytes(&self) -> Vec<u8> {
+    pub fn key_bytes(&self) -> Vec<u8> {
         let mut b = Vec::new();
         let mut f = |x: f32| b.extend_from_slice(&x.to_bits().to_le_bytes());
         f(self.feather);
@@ -164,11 +204,33 @@ pub struct Remover {
     cache: HashMap<[u8; 32], Option<Arc<Filled>>>,
     /// How many times the model has been asked, over this remover's life.
     pub model_runs: usize,
+    /// How many fills came from the store instead of the model.
+    pub store_hits: usize,
+    /// The model's name and version, part of every key: a different model makes different fills, so nothing made by another is reused.
+    model: String,
+    store: Option<Box<dyn FillStore>>,
+}
+
+/// Where fills are kept between sessions (the app's cache folder). Keys are the remover's own 32-byte keys, which already say which
+/// source pixels, spot, window and earlier fills (and, with [`Remover::with_model`], which model) a fill is for.
+pub trait FillStore: Send {
+    fn get(&self, key: &[u8; 32]) -> Option<Option<Filled>>;
+    fn put(&self, key: &[u8; 32], fill: &Option<Filled>);
 }
 
 impl Remover {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A remover whose keys belong to `model` (its name and version): fills another model made are never reused.
+    pub fn with_model(model: &str) -> Self {
+        Remover { model: model.to_string(), ..Self::default() }
+    }
+
+    /// Keep the fills in `store` too: a miss in memory asks it before the model, and a fill the model made is put in it.
+    pub fn set_store(&mut self, store: Box<dyn FillStore>) {
+        self.store = Some(store);
     }
 
     /// Fill `spots` in order in a `w` x `h` picture. `source(window)` is the photo's pixels for a window, without any fill on them. Returns
@@ -177,7 +239,7 @@ impl Remover {
     pub fn run(&mut self, filler: &mut dyn Filler, w: u32, h: u32, spots: &[Spot], source: &mut dyn FnMut(Window) -> Result<RgbImage>) -> Result<Vec<Option<Arc<Filled>>>> {
         let mut out: Vec<Option<Arc<Filled>>> = Vec::with_capacity(spots.len());
         let mut used: Vec<[u8; 32]> = Vec::new();
-        let mut chain = [0u8; 32];
+        let mut chain: [u8; 32] = Sha256::digest(self.model.as_bytes()).into();
         for spot in spots {
             let Some(mask) = spot.rasterize(w, h) else {
                 out.push(None);
@@ -203,14 +265,24 @@ impl Remover {
             chain = key;
             used.push(key);
             let hit = self.cache.get(&key).cloned();
-            let filled = match hit {
-                Some(f) => f,
-                None => {
+            let from_store = if hit.is_none() { self.store.as_ref().and_then(|s| s.get(&key)) } else { None };
+            let filled = match (hit, from_store) {
+                (Some(f), _) => f,
+                (None, Some(f)) => {
+                    self.store_hits += 1;
+                    let f = f.map(Arc::new);
+                    self.cache.insert(key, f.clone());
+                    f
+                }
+                (None, None) => {
                     let mut runs = 0usize;
                     let mut counting = Counting { inner: filler, runs: &mut runs };
                     let f = fill(&mut counting, w, h, &mask, spot.feather_px(w, h), &mut |_| Ok(crop.clone()))?.map(Arc::new);
                     self.model_runs += runs;
                     self.cache.insert(key, f.clone());
+                    if let Some(store) = &self.store {
+                        store.put(&key, &f.as_deref().cloned());
+                    }
                     f
                 }
             };
@@ -257,6 +329,25 @@ mod tests {
 
     fn circle(cx: f32, cy: f32, r: f32) -> Spot {
         Spot { shape: Shape::Circle { cx, cy, r }, feather: 20.0 }
+    }
+
+    #[test]
+    fn a_stored_spot_is_checked_and_kept_to_six_decimals() {
+        let s = Spot::from_json(&json!({"kind":"circle","cx":0.123456789,"cy":0.5,"r":0.0123456789,"feather":33.3333333})).unwrap().normalised().unwrap();
+        assert_eq!(s.shape, Shape::Circle { cx: 0.123457, cy: 0.5, r: 0.012346 });
+        assert_eq!(s.normalised().unwrap(), s, "normalising twice changes nothing");
+        assert_eq!(Spot::from_json(&s.to_json()).unwrap().normalised().unwrap(), s, "a JSON round trip changes nothing");
+        for bad in [json!({"kind":"circle","cx":1.2,"cy":0.5,"r":0.01}), json!({"kind":"circle","cx":0.5,"cy":-0.1,"r":0.01}),
+            json!({"kind":"circle","cx":0.5,"cy":0.5,"r":0.0}), json!({"kind":"circle","cx":0.5,"cy":0.5,"r":0.6}),
+            json!({"kind":"brush","points":[],"size":0.01}), json!({"kind":"brush","points":[[0.5,2.0]],"size":0.01}),
+            json!({"kind":"brush","points":[[0.5,0.5]],"size":0.0})] {
+            let spot = Spot::from_json(&bad);
+            assert!(spot.is_err() || spot.unwrap().normalised().is_err(), "{bad} is refused");
+        }
+        let too_many: Vec<(f32, f32)> = (0..=MAX_BRUSH_POINTS).map(|i| (0.5, i as f32 / 1000.0)).collect();
+        assert!(Spot { shape: Shape::Brush { points: too_many, size: 0.01 }, feather: 20.0 }.normalised().is_err());
+        assert_eq!(circle(0.5, 0.5, 0.01).normalised().unwrap().feather, 20.0);
+        assert_eq!(Spot { shape: Shape::Circle { cx: 0.5, cy: 0.5, r: 0.01 }, feather: 250.0 }.normalised().unwrap().feather, 100.0, "a feather is held to 0..100");
     }
 
     fn src(p: &RgbImage) -> impl FnMut(Window) -> Result<RgbImage> + '_ {
@@ -327,6 +418,62 @@ mod tests {
         assert_eq!(r.model_runs, 5, "deleting the last spot runs nothing");
         r.run(&mut m, 1600, 1000, &moved[1..], &mut src(&p)).unwrap();
         assert_eq!(r.model_runs, 7, "deleting the first reruns the rest");
+    }
+
+    /// A store in memory, for the tests of what a remover keeps between sessions.
+    struct MemStore(std::sync::Arc<std::sync::Mutex<HashMap<[u8; 32], Option<Filled>>>>);
+    impl FillStore for MemStore {
+        fn get(&self, key: &[u8; 32]) -> Option<Option<Filled>> {
+            self.0.lock().unwrap().get(key).cloned()
+        }
+        fn put(&self, key: &[u8; 32], fill: &Option<Filled>) {
+            self.0.lock().unwrap().insert(*key, fill.clone());
+        }
+    }
+
+    /// #913 3b-2b-ii: fills kept in a store outlive the remover: a new remover (a new session) with the same photo and list asks the model
+    /// for nothing; a list with one more spot runs the model once; and a different model never reuses what another made.
+    #[test]
+    fn a_new_remover_with_the_same_store_asks_the_model_for_nothing_and_another_model_starts_over() {
+        let p = photo(1600, 1000);
+        let store = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let list = [circle(0.3, 0.5, 0.01), circle(0.6, 0.5, 0.01)];
+        let mut m = Paint(image::Rgb([250, 0, 0]));
+        let mut first = Remover::with_model("lama-1");
+        first.set_store(Box::new(MemStore(store.clone())));
+        let made = first.run(&mut m, 1600, 1000, &list, &mut src(&p)).unwrap();
+        assert_eq!((first.model_runs, first.store_hits), (2, 0));
+        assert_eq!(store.lock().unwrap().len(), 2, "both fills were kept");
+
+        let mut again = Remover::with_model("lama-1");
+        again.set_store(Box::new(MemStore(store.clone())));
+        let got = again.run(&mut m, 1600, 1000, &list, &mut src(&p)).unwrap();
+        assert_eq!((again.model_runs, again.store_hits), (0, 2), "a new session takes both from the store");
+        assert_eq!(got.iter().map(|f| f.as_deref().cloned()).collect::<Vec<_>>(), made.iter().map(|f| f.as_deref().cloned()).collect::<Vec<_>>(), "and they are the same fills");
+
+        let mut more = Remover::with_model("lama-1");
+        more.set_store(Box::new(MemStore(store.clone())));
+        let three = [list[0].clone(), list[1].clone(), circle(0.8, 0.5, 0.01)];
+        more.run(&mut m, 1600, 1000, &three, &mut src(&p)).unwrap();
+        assert_eq!((more.model_runs, more.store_hits), (1, 2), "one more spot runs the model once");
+
+        let mut other = Remover::with_model("lama-2");
+        other.set_store(Box::new(MemStore(store.clone())));
+        other.run(&mut m, 1600, 1000, &list, &mut src(&p)).unwrap();
+        assert_eq!((other.model_runs, other.store_hits), (2, 0), "a different model's fills are not reused");
+    }
+
+    #[test]
+    fn a_fill_survives_its_file_form_and_a_torn_file_is_a_miss() {
+        let p = photo(1600, 1000);
+        let mut r = Remover::new();
+        let f = r.run(&mut Paint(image::Rgb([250, 0, 0])), 1600, 1000, &[circle(0.5, 0.5, 0.01)], &mut src(&p)).unwrap().remove(0).map(|a| (*a).clone());
+        let bytes = crate::remove::fill_to_bytes(&f);
+        assert_eq!(crate::remove::fill_from_bytes(&bytes), Some(f.clone()));
+        assert_eq!(crate::remove::fill_from_bytes(&crate::remove::fill_to_bytes(&None)), Some(None), "a spot with nothing to fill is a record too");
+        assert_eq!(crate::remove::fill_from_bytes(&bytes[..bytes.len() - 1]), None, "torn");
+        assert_eq!(crate::remove::fill_from_bytes(b"not a fill at all, but long enough to have a header"), None, "foreign");
+        assert_eq!(crate::remove::fill_from_bytes(&[]), None);
     }
 
     #[test]

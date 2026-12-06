@@ -19,6 +19,7 @@ use serde::Serialize;
 use storylight_ingest::pathkey::canon;
 
 use crate::decodes::budget_bytes;
+use storylight_metrics::place::Place;
 
 /// Most previews held at once: one page of Winnow.
 pub const MOST_HELD: usize = 8;
@@ -195,6 +196,24 @@ pub fn held_bytes() -> usize {
     store().held.values().map(|i| bytes_of(i)).sum()
 }
 
+/// The [`DECODERS`] four decoders of [`declare_page`], handed to the best-placed waiter (#987 B2): the page's own order (frames nearest the
+/// cursor first), so a frame the user moved away from while it waited goes last.
+static PREVIEW_GATE: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(DECODERS, preview_rank, storylight_metrics::place::PASS_OVER_CAP);
+
+/// Where a waiting preview stands now: its position in the page last declared (place on screen, order = position), or elsewhere when the
+/// page has moved on and it is no longer in it.
+fn preview_rank(photo: Option<&str>) -> (Place, u64) {
+    let Some(key) = photo else { return (Place::Upkeep, u64::MAX) };
+    rank_in(&store().page, key)
+}
+
+fn rank_in(page: &[String], key: &str) -> (Place, u64) {
+    match page.iter().position(|k| k == key) {
+        Some(i) => (Place::OnScreen, i as u64),
+        None => (Place::Elsewhere, u64::MAX),
+    }
+}
+
 /// The page on screen is `paths` (frames nearest the cursor first): hold what fits the
 /// shared budget, drop the rest, and decode what is missing in the background (at most
 /// [`DECODERS`] at once). `available` and `decode_held` are the memory the budget is
@@ -218,8 +237,7 @@ pub fn declare_page(paths: Vec<String>, available: usize, decode_held: usize) {
     }
     for (key, path) in todo {
         tauri::async_runtime::spawn(async move {
-            static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(DECODERS);
-            let Ok(_permit) = GATE.acquire().await else { return };
+            let _permit = PREVIEW_GATE.acquire(Some(&key)).await;
             // The page may have moved on while this waited.
             if !store().page.contains(&key) {
                 return;
@@ -257,6 +275,15 @@ pub fn crop(path: &str, cx: f32, cy: f32, size: u32) -> anyhow::Result<(Vec<u8>,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_waiting_preview_ranks_by_its_place_in_the_page() {
+        let page: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(rank_in(&page, "a"), (Place::OnScreen, 0), "nearest the cursor first");
+        assert_eq!(rank_in(&page, "c"), (Place::OnScreen, 2));
+        assert_eq!(rank_in(&page, "z"), (Place::Elsewhere, u64::MAX), "the page moved on without it");
+        assert_eq!(rank_in(&[], "a").0, Place::Elsewhere);
+    }
+
     use super::*;
 
     const GB: usize = 1024 * 1024 * 1024;

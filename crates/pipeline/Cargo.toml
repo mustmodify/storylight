@@ -6,8 +6,10 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = { workspace = true }
+sha2 = "0.10" # the DXC files are checked against the versions we measured (dxc.rs, #969)
 # The one raw-header check (ingest::looks_like_raw, #413), which decode_raw calls before rawler sees a file.
 storylight-ingest = { path = "../ingest" }
+storylight-threads = { path = "../threads" }
 wgpu = "25"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
@@ -38,7 +40,7 @@ mimalloc-example = ["dep:mimalloc"]
 # the workspace pins.
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.61"
-features = ["Win32_Foundation", "Win32_System_Threading"]
+features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Storage_FileSystem"]
 
 [dev-dependencies]
 walkdir = "2"

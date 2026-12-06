@@ -9,16 +9,50 @@ const qualityRunning = new Set();
 // loose: a queue or set of work in flight: bookkeeping, not state
 const qualityRerun = new Set();
 
+/// How long the raw check's `quality/stale` rounds are gathered before one request is made for them (#994): its rounds end a few seconds apart,
+/// and each used to start a pass of its own over the stacks of its frames.
+const QUALITY_STALE_GATHER_MS = 1500;
+
+// The frames waiting to be asked for, per collection ({ frames: Set, all: bool, timer }), are private to this closure (bookkeeping of one message
+// stream, not page state), so they are not a top-level variable; the two functions are the whole surface.
+const { noteQualityStale, flushQualityStale } = (() => {
+  const pending = new Map();
+
+  /// Ask for what was gathered for `path`, as one request over the union. While a pass for the collection runs it is not asked (ensureQuality would
+  /// drop it): it waits, and `qualityDone` flushes it. Returns whether a request was sent.
+  function flushQualityStale(path) {
+    const e = pending.get(path);
+    if (!e) return false;
+    if (e.timer) clearTimeout(e.timer);
+    e.timer = null;
+    if (qualityRunning.has(path)) return false;
+    pending.delete(path);
+    ensureQuality(path, e.all ? undefined : [...e.frames]);
+    return true;
+  }
+
+  /// `quality/stale` for `frames` (all of the collection when empty): gather them, and ask once the burst is over.
+  function noteQualityStale(path, frames) {
+    const e = pending.get(path) || { frames: new Set(), all: false, timer: null };
+    if (Array.isArray(frames) && frames.length) for (const f of frames) e.frames.add(f);
+    else e.all = true;
+    pending.set(path, e);
+    if (!e.timer) e.timer = setTimeout(() => flushQualityStale(path), QUALITY_STALE_GATHER_MS);
+  }
+
+  return { noteQualityStale, flushQualityStale };
+})();
+
 /// Kick off (or reuse) the sharpness pass for the open collection. The backend
 /// queues it and answers at once (#45 Phase B); the scores come back as
 /// `quality/ranked` messages, a stack's frames at a time (`qualityPartial`), and a
 /// last one saying the pass is done (`qualityDone`). The first pass on a big
 /// collection decodes every preview, so it can take a bit; scores cache after that.
-async function ensureQuality(path) {
+async function ensureQuality(path, only) {
   if (qualityRunning.has(path)) return;
   qualityRunning.add(path);
   try {
-    await invoke("library_quality", { path });
+    await invoke("library_quality", { path, only: only || null });
   } catch (e) {
     // Nothing on screen waits for this pass (it runs by itself since #535): a failure is for the log, and a later open asks again.
     qualityRunning.delete(path);
@@ -31,6 +65,8 @@ async function ensureQuality(path) {
 /// and everything on screen is repainted from the scores in hand.
 function qualityDone(path) {
   qualityRunning.delete(path);
+  // what the raw check marked stale while the pass ran goes out now (#994); its own end comes back here, and the missing-scores check follows then
+  if (flushQualityStale(path)) return;
   // Scores that arrived while this collection was not open were not kept (and
   // opening a collection empties them): one more pass is quick, since the
   // frames are measured, and sends every stack again. Once, so a frame the pass
@@ -442,7 +478,7 @@ function wireGrouping(g, card) {
   });
   // Selection is by rubber-band drag over the grid (see the marquee handler),
   // not a per-card checkbox — the checkbox was removed.
-  root.classList.toggle("selected", selectedGroupings.has(g.key));
+  root.classList.toggle("selected", stackLooksSelected(g));
 }
 
 /// Wire the figures inside an open stack loupe: click/shift/ctrl selection (which
@@ -470,12 +506,7 @@ function wireFrameFigures(g0, panel) {
       let plain = false;
       if (ev.shiftKey && frameAnchor) {
         // Range from the anchor to here, in displayed order.
-        const a = order.indexOf(frameAnchor);
-        const b = order.indexOf(file);
-        if (a >= 0 && b >= 0) {
-          const [lo, hi] = a < b ? [a, b] : [b, a];
-          for (let i = lo; i <= hi; i++) frameSelection.add(order[i]);
-        }
+        for (const n of rangeBetween(order, frameAnchor, file) || []) frameSelection.add(n);
       } else if (ev.ctrlKey || ev.metaKey) {
         if (frameSelection.has(file)) frameSelection.delete(file);
         else frameSelection.add(file);
@@ -560,7 +591,7 @@ function clearFrameSelection() {
 // one class from the store's selection count: `multi` on #library-body for stack cards, on every .stack-loupe for photos.
 function syncMulti() {
   const lb = document.getElementById("library-body");
-  if (lb) lb.classList.toggle("multi", selectedGroupings.size >= 2);
+  if (lb) lb.classList.toggle("multi", stackKeysSelectedNow().size >= 2);
   document.querySelectorAll(".stack-loupe").forEach((l) => l.classList.toggle("multi", frameSelection.size >= 2));
 }
 function paintFrameSelection(panel) {

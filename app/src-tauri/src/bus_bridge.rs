@@ -77,6 +77,19 @@ impl Outbox {
         self.wake.notify_one();
     }
 
+    /// Everything waiting, in order; waits up to `wait` for something to be there (an empty list when nothing came).
+    fn take_for(&self, wait: Duration) -> Vec<Message> {
+        let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        if q.is_empty() {
+            q = self.wake.wait_timeout(q, wait).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        let taken = std::mem::take(&mut *q);
+        for _ in 0..taken.len() {
+            self.line.leave();
+        }
+        taken
+    }
+
     /// Everything waiting, in order; waits for something to be there.
     fn take(&self) -> Vec<Message> {
         let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
@@ -95,11 +108,14 @@ impl Outbox {
 /// `stacking/partial` is a whole snapshot of the stacks so far and a `stacking/progress` a whole count, so the newest says all the
 /// older ones said. If either ever becomes a delta, it must come off this list. `stacking/phase`, `done`, `failed` and `alive` are
 /// never dropped or merged.
-const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress"];
+const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress", "stacking/merged"];
 
 /// What a replaceable fact is replaced by: the same key. The topic alone, or for the per-folder ones the topic and the folder.
 fn replace_key(m: &Message) -> Option<String> {
-    if REPLACEABLE.contains(&m.topic.as_str()) {
+    if m.topic == "task/progress" {
+        // a chore's progress: the latest of each task says it all (#945)
+        Some(format!("task/progress|{}", m.payload.get("id").map(|v| v.to_string()).unwrap_or_default()))
+    } else if REPLACEABLE.contains(&m.topic.as_str()) {
         Some(m.topic.clone())
     } else if REPLACEABLE_PER_FOLDER.contains(&m.topic.as_str()) {
         Some(format!("{}|{}", m.topic, m.payload.get("path").and_then(Value::as_str).unwrap_or("")))
@@ -121,15 +137,204 @@ pub fn coalesce(batch: Vec<Message>) -> Vec<Message> {
     batch.into_iter().zip(keep).filter_map(|(m, k)| k.then_some(m)).collect()
 }
 
+// ---- the page's heartbeat (#945) ------------------------------------------------------------------------------------------------------------
+// JW's window hung for six minutes on 2026-11-15 ("the page did not answer the close in time") while the backend, fine, kept sending it thousands of
+// messages. The page says it is alive once a second (`ui.heartbeat`, answered by `bus_publish` without a bus message of its own); when it has not for
+// PAGE_STALE_MS the bridge HOLDS what it would send (the replaceable facts still replacing each other, the oldest progress and the like dropped past
+// HELD_MAX) and sends it all when the page answers again, or after HOLD_MAX_S anyway. Until the first heartbeat (a page that is still loading) nothing is held.
+const PAGE_STALE_MS: u64 = 2000;
+const HOLD_MAX_S: u64 = 60;
+const HELD_MAX: usize = 4000;
+/// The messages the window can lose without losing any fact: the next one of each says it again.
+const DROPPABLE: &[&str] = &["task/progress", "rendered/ready", "health/sample", "bus/warning", "job.throttle.waiting", "job.throttle.started"];
+static LAST_BEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // ms since the process's start + 1; 0 = none yet
+fn start_instant() -> Instant {
+    static START: OnceLock<Instant> = OnceLock::new();
+    *START.get_or_init(Instant::now)
+}
+/// The page is alive (called by `bus_publish` for `ui.heartbeat`).
+pub fn page_beat() {
+    LAST_BEAT.store(start_instant().elapsed().as_millis() as u64 + 1, std::sync::atomic::Ordering::Relaxed);
+}
+/// Milliseconds since the page last said it was alive; `None` before its first heartbeat.
+pub(crate) fn page_silent_ms() -> Option<u64> {
+    match LAST_BEAT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        t => Some((start_instant().elapsed().as_millis() as u64 + 1).saturating_sub(t)),
+    }
+}
+/// Pure: `batch` kept to at most `max` messages by dropping the oldest of the droppable ones first (never a reply, a done, a partial result).
+pub fn cap_held(batch: Vec<Message>, max: usize) -> Vec<Message> {
+    if batch.len() <= max {
+        return batch;
+    }
+    let mut over = batch.len() - max;
+    batch
+        .into_iter()
+        .filter(|m| {
+            if over > 0 && DROPPABLE.contains(&m.topic.as_str()) {
+                over -= 1;
+                false
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
+/// Hold `batch` while the page is silent (`silent()` is more than [`PAGE_STALE_MS`]): after each `nap` take what the outbox gathered, coalesce it and cap it,
+/// until the page answers or `max_naps` naps have passed. Returns the batch to send, the most messages it held at once and the naps taken.
+fn hold_while_silent(mut batch: Vec<Message>, outbox: &Outbox, silent: impl Fn() -> Option<u64>, nap: impl Fn(), max_naps: usize) -> (Vec<Message>, usize, usize) {
+    let mut peak = batch.len();
+    let mut naps = 0;
+    while silent().is_some_and(|s| s > PAGE_STALE_MS) && naps < max_naps {
+        nap();
+        naps += 1;
+        batch.append(&mut outbox.queue.lock().unwrap_or_else(|p| p.into_inner()));
+        batch = cap_held(coalesce(batch), HELD_MAX);
+        peak = peak.max(batch.len());
+    }
+    (batch, peak, naps)
+}
+
+/// What the bus carries, counted in memory and said once a second (#961, docs/design/messaging-review.md A5). One line per message was most of
+/// a 6.7 MB log on 2026-11-15 (818 slow log writes, and still no rate anyone could read). The counting subscriber takes a short lock of its own
+/// that only the once-a-second reader shares (a swap, not a walk); nothing else waits on it, and no message is logged on the dispatcher unless
+/// the dev setting asks for each one.
+#[derive(Default)]
+pub struct BusCounter {
+    /// Messages since the last line, by topic: [backend origin, frontend origin].
+    maps: Mutex<[std::collections::HashMap<String, u64>; 2]>,
+    /// Messages the bridge sent to the window since the last line.
+    to_window: std::sync::atomic::AtomicU64,
+    /// Say every message as its own log line too (the dev setting; off by default).
+    log_each: std::sync::atomic::AtomicBool,
+}
+
+/// The messages and the counters of one second, taken from a [`BusCounter`].
+pub type Taken = ([std::collections::HashMap<String, u64>; 2], u64);
+
+impl BusCounter {
+    /// Count one message. Returns its own log line when the dev setting asks for each message.
+    pub fn note(&self, m: &Message) -> Option<String> {
+        let slot = if m.origin == Origin::Backend { 0 } else { 1 };
+        {
+            let mut maps = self.maps.lock().unwrap_or_else(|p| p.into_inner());
+            // an existing topic is counted without a new String; one is made only the first time a topic is seen
+            match maps[slot].get_mut(m.topic.as_str()) {
+                Some(n) => *n += 1,
+                None => {
+                    maps[slot].insert(m.topic.clone(), 1);
+                }
+            }
+        }
+        if self.log_each.load(std::sync::atomic::Ordering::Relaxed) {
+            let from = if m.origin == Origin::Backend { "backend" } else { "frontend" };
+            return Some(format!("bus {from} · {}", m.topic));
+        }
+        None
+    }
+    /// The bridge sent `n` messages to the window.
+    pub fn sent_to_window(&self, n: usize) {
+        self.to_window.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn set_log_each(&self, on: bool) {
+        self.log_each.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Take what was counted since the last call, leaving it empty.
+    pub fn take(&self) -> Taken {
+        (std::mem::take(&mut *self.maps.lock().unwrap_or_else(|p| p.into_inner())), self.to_window.swap(0, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// The once-a-second line for what was taken, or `None` when no message went by. `dropped` and `slow` are the bus's counts since the last line,
+/// `queue_max` the deepest any queue got in that second.
+pub fn count_line(taken: &Taken, dropped: u64, slow: u64, queue_max: usize) -> Option<String> {
+    let (maps, to_window) = taken;
+    let total: u64 = maps.iter().flat_map(|m| m.values()).sum();
+    if total == 0 {
+        return None;
+    }
+    // a frontend-origin topic is told apart by a "ui:" in front of it
+    let mut all: Vec<(String, u64)> = maps[0].iter().map(|(t, n)| (t.clone(), *n)).chain(maps[1].iter().map(|(t, n)| (format!("ui:{t}"), *n))).collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let top: Vec<String> = all.iter().take(8).map(|(t, n)| format!("{t} {n}")).collect();
+    let others = all.len().saturating_sub(8);
+    let more = if others > 0 { format!(" (+{others} other topics, {total} total)") } else { format!(" ({total} total)") };
+    Some(format!("bus 1s: {}{more} | to window {to_window} | dropped {dropped} | slow subs {slow} | queue max {queue_max}", top.join(", ")))
+}
+
+/// The ticker: once per `every`, takes the counts and writes the line when something moved. `stats` reads the bus's cumulative (dropped, slow callbacks)
+/// and the deepest queue of the interval; the line carries the change since the last one.
+pub fn spawn_counter_ticker(counter: Arc<BusCounter>, every: Duration, stats: impl Fn() -> (u64, u64, usize) + Send + 'static, write: impl Fn(&str) + Send + 'static) {
+    let spawned = crate::spawn::spawn_named("storylight-bus-counts", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
+        let (mut last_dropped, mut last_slow) = (0u64, 0u64);
+        loop {
+            std::thread::sleep(every);
+            let taken = counter.take();
+            let (dropped, slow, queue_max) = stats();
+            let line = count_line(&taken, dropped.saturating_sub(last_dropped), slow.saturating_sub(last_slow), queue_max);
+            (last_dropped, last_slow) = (dropped, slow);
+            if let Some(line) = line {
+                write(&line);
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        applog::warn("bus", &format!("the bus count ticker could not start: {e}"));
+    }
+}
+
+/// The process's counter.
+pub fn counter() -> &'static Arc<BusCounter> {
+    static COUNTER: OnceLock<Arc<BusCounter>> = OnceLock::new();
+    COUNTER.get_or_init(Arc::default)
+}
+
+/// The chores' traffic (a sweep's task starts, progress and ends, its drawn pictures, the health samples, the throttle's flips) goes to the page in buckets,
+/// one per CHORE_BUCKET, not message by message (JW 2026-11-21, #945: "both of those should accept messages in buckets"); a reply or anything else goes at once.
+const CHORE_BUCKET: Duration = Duration::from_millis(250);
+const CHORE_TOPICS: &[&str] = &["task/progress", "task/started", "task/done", "task/error", "rendered/ready", "health/sample", "job.throttle.waiting", "job.throttle.started"];
+
+/// The chore messages waiting for their bucket.
+#[derive(Default)]
+struct ChoreBucket {
+    held: Vec<Message>,
+    since: Option<Instant>,
+}
+
+impl ChoreBucket {
+    /// `incoming` in: what goes to the page now out: the urgent messages, and the chore bucket when it is due (`now` - the first held one >= CHORE_BUCKET).
+    fn sift(&mut self, incoming: Vec<Message>, now: Instant) -> Vec<Message> {
+        let (chore, mut out): (Vec<Message>, Vec<Message>) = incoming.into_iter().partition(|m| CHORE_TOPICS.contains(&m.topic.as_str()));
+        if !chore.is_empty() {
+            self.since.get_or_insert(now);
+            self.held.extend(chore);
+            self.held = cap_held(coalesce(std::mem::take(&mut self.held)), HELD_MAX);
+        }
+        if self.since.is_some_and(|t| now.duration_since(t) >= CHORE_BUCKET) {
+            out.append(&mut self.held);
+            self.since = None;
+        }
+        out
+    }
+    /// How long until the bucket is due; `None` when nothing is held.
+    fn due_in(&self, now: Instant) -> Option<Duration> {
+        self.since.map(|t| CHORE_BUCKET.saturating_sub(now.duration_since(t)))
+    }
+}
+
 /// The bridge thread: sends everything waiting to `send` as one batch, at most once per [`BRIDGE_MIN_GAP`]. `send` may block
 /// as long as the window is busy; only this thread waits, and what arrives meanwhile goes in the next batch.
 pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 'static) {
-    std::thread::Builder::new()
-        .name("storylight-bridge".into())
-        .spawn(move || {
+    crate::spawn::spawn_named("storylight-bridge", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
             let mut last: Option<Instant> = None;
+            let mut bucket = ChoreBucket::default();
             loop {
-                let first = outbox.take();
+                let first = match bucket.due_in(Instant::now()) {
+                    None => outbox.take(),
+                    Some(wait) => outbox.take_for(wait.max(Duration::from_millis(1))),
+                };
                 // a frame since the last emit, and whatever else arrives meanwhile goes with it
                 if let Some(t) = last {
                     let since = t.elapsed();
@@ -139,7 +344,19 @@ pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 's
                 }
                 let mut batch = first;
                 batch.append(&mut outbox.queue.lock().unwrap_or_else(|p| p.into_inner()));
-                send(coalesce(batch));
+                let mut batch = bucket.sift(coalesce(batch), Instant::now());
+                if batch.is_empty() {
+                    continue; // only chore traffic, still filling its bucket
+                }
+                // the page is not answering: hold, do not pile more on a window that cannot take it (#945)
+                if page_silent_ms().is_some_and(|s| s > PAGE_STALE_MS) {
+                    let t = Instant::now();
+                    let (held, peak, naps) = hold_while_silent(batch, &outbox, page_silent_ms, || std::thread::sleep(Duration::from_millis(250)), HOLD_MAX_S as usize * 4);
+                    batch = held;
+                    crate::applog::warn("bus", &format!("the page did not answer for {:.1} s: held {} messages (most waiting {peak}, {naps} waits), sent when it did", t.elapsed().as_secs_f64(), batch.len()));
+                }
+                counter().sent_to_window(batch.len());
+                send(batch);
                 last = Some(Instant::now());
             }
         })
@@ -173,14 +390,22 @@ pub fn init(app: tauri::AppHandle) {
     // shaped (a scan started, a task finished), never per-frame, so this stays
     // quiet. It is also the standing proof that a Rust subscriber receives every
     // message — the backend half of JW's "both JS and backend subscribers".
-    let firehose = bus().subscribe_named("app log firehose", Filter::All, |m| {
-        let from = match m.origin {
-            Origin::Backend => "backend",
-            Origin::Frontend => "frontend",
-        };
-        applog::proc(&format!("bus {from} · {}", m.topic));
+    let firehose = bus().subscribe_named("bus counter", Filter::All, |m| {
+        if let Some(line) = counter().note(m) {
+            applog::proc(&line);
+        }
     });
 
+    // once a second: the bus's counts as ONE line (#961); the queue peaks are read and reset here, so each line carries its own second's maximum
+    spawn_counter_ticker(
+        counter().clone(),
+        Duration::from_secs(1),
+        || {
+            let s = bus().stats();
+            (s.dropped, s.slow_callbacks, bus().queue_depths(true).iter().map(|q| q.peak).max().unwrap_or(0))
+        },
+        applog::proc,
+    );
     let _ = SUBS.set(Mutex::new(vec![bridge, firehose]));
 }
 
@@ -199,6 +424,10 @@ pub fn publish(topic: &str, payload: Value) {
 /// `payload` is optional so `Bus.publish(topic)` with no data works from JS.
 #[tauri::command]
 pub fn bus_publish(topic: String, payload: Option<Value>) {
+    if topic == "ui.heartbeat" {
+        page_beat(); // the page's pulse (#945): no bus message of its own
+        return;
+    }
     bus().publish(Message::frontend(topic, payload.unwrap_or(Value::Null)));
 }
 
@@ -409,6 +638,142 @@ mod tests {
         let frames = t0.elapsed().as_millis() / 16 + 2;
         assert!(emits.load(Ordering::SeqCst) as u128 <= frames, "{} emits in {:?} ({frames} frames)", emits.load(Ordering::SeqCst), t0.elapsed());
         assert!(emits.load(Ordering::SeqCst) >= 2, "but not one for the whole run");
+    }
+
+    #[test]
+    fn a_held_batch_is_cut_to_its_cap_from_the_droppable_oldest_and_never_loses_a_result() {
+        let m = |t: &str, i: i64| Message::backend(t, serde_json::json!({ "i": i }));
+        let mut batch = Vec::new();
+        for i in 0..10 {
+            batch.push(m("task/progress", i));
+            batch.push(m("quality/ranked", i));
+        }
+        batch.push(m("a/done", 99));
+        let out = cap_held(batch.clone(), 15);
+        assert_eq!(out.len(), 15);
+        assert_eq!(out.iter().filter(|x| x.topic == "quality/ranked").count(), 10, "no score is dropped");
+        assert!(out.iter().any(|x| x.topic == "a/done"), "no reply is dropped");
+        let progress: Vec<i64> = out.iter().filter(|x| x.topic == "task/progress").map(|x| x.payload["i"].as_i64().unwrap()).collect();
+        assert_eq!(progress, vec![6, 7, 8, 9], "the oldest progress went first: {progress:?}");
+        assert_eq!(cap_held(batch.clone(), 100).len(), batch.len(), "under the cap nothing goes");
+        let all_kept = cap_held(batch, 3);
+        assert_eq!(all_kept.iter().filter(|x| x.topic != "task/progress").count(), 11, "only droppable ones go, even past the cap");
+    }
+
+    fn counter_with(backend: &[(&str, usize)], frontend: &[(&str, usize)]) -> BusCounter {
+        let c = BusCounter::default();
+        for (topic, n) in backend {
+            (0..*n).for_each(|_| drop(c.note(&Message::backend(*topic, serde_json::Value::Null))));
+        }
+        for (topic, n) in frontend {
+            (0..*n).for_each(|_| drop(c.note(&Message::frontend(*topic, serde_json::Value::Null))));
+        }
+        c
+    }
+
+    /// #961: the bus's traffic is one line a second with the counts, and a quiet second says nothing.
+    #[test]
+    fn a_busy_second_is_one_line_with_the_counts_and_a_quiet_one_says_nothing() {
+        let c = counter_with(&[("quality/ranked", 60), ("task/progress", 30), ("scan/done", 10)], &[("ui/click", 5)]);
+        c.sent_to_window(80);
+        let line = count_line(&c.take(), 2, 1, 7).expect("a busy second is logged");
+        assert!(line.starts_with("bus 1s: quality/ranked 60, task/progress 30, scan/done 10, ui:ui/click 5"), "{line}");
+        assert!(line.contains("105 total") && line.contains("to window 80") && line.contains("dropped 2") && line.contains("slow subs 1") && line.contains("queue max 7"), "{line}");
+        assert!(count_line(&c.take(), 0, 0, 0).is_none(), "nothing went by: no line");
+    }
+
+    /// #961: only the eight busiest topics are named; the rest are counted.
+    #[test]
+    fn only_the_eight_busiest_topics_are_named() {
+        let topics: Vec<(String, usize)> = (0..12).map(|i| (format!("t/{i:02}"), 20 - i)).collect();
+        let refs: Vec<(&str, usize)> = topics.iter().map(|(t, n)| (t.as_str(), *n)).collect();
+        let line = count_line(&counter_with(&refs, &[]).take(), 0, 0, 0).unwrap();
+        assert!(line.contains("t/00 20") && line.contains("t/07 13") && !line.contains("t/08"), "{line}");
+        assert!(line.contains("+4 other topics"), "{line}");
+    }
+
+    /// #961: through the real bus: 100 messages on 3 topics reach the ticker as ONE line with those counts, and the seconds after it, being quiet,
+    /// write nothing.
+    #[test]
+    fn a_hundred_messages_on_three_topics_are_one_line_and_then_silence() {
+        let bus = storylight_bus::Bus::new();
+        let c = Arc::new(BusCounter::default());
+        let counting = c.clone();
+        let _sub = bus.subscribe_named("test counter", Filter::All, move |m| drop(counting.note(m)));
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let out = lines.clone();
+        spawn_counter_ticker(c, Duration::from_millis(250), || (0, 0, 0), move |l| out.lock().unwrap().push(l.to_string()));
+        for i in 0..100 {
+            bus.publish(Message::backend(["a/x", "b/y", "c/z"][i % 3], serde_json::Value::Null));
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        let seen = lines.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "one line, then quiet seconds say nothing: {seen:?}");
+        assert!(seen[0].contains("a/x 34") && seen[0].contains("b/y 33") && seen[0].contains("c/z 33") && seen[0].contains("100 total"), "{seen:?}");
+    }
+
+    /// #961: the per-message line is the dev setting's, off by default.
+    #[test]
+    fn the_per_message_line_appears_only_with_the_dev_setting_on() {
+        let c = BusCounter::default();
+        let m = Message::backend("scan/done", serde_json::Value::Null);
+        assert_eq!(c.note(&m), None, "off by default");
+        c.set_log_each(true);
+        assert_eq!(c.note(&m).as_deref(), Some("bus backend · scan/done"));
+        c.set_log_each(false);
+        assert_eq!(c.note(&m), None);
+    }
+
+    #[test]
+    fn chore_traffic_goes_in_buckets_and_the_rest_at_once_with_progress_latest_wins_per_task() {
+        let m = |t: &str, id: i64| Message::backend(t, serde_json::json!({ "id": id }));
+        let mut b = ChoreBucket::default();
+        let t0 = Instant::now();
+        let out = b.sift(vec![m("task/started", 1), m("task/progress", 1), m("task/progress", 1), m("task/progress", 2), m("a/done", 0)], t0);
+        assert_eq!(out.iter().map(|x| x.topic.as_str()).collect::<Vec<_>>(), vec!["a/done"], "a reply goes at once; the chores wait for their bucket");
+        assert!(b.due_in(t0).is_some_and(|d| d <= CHORE_BUCKET));
+        let out = b.sift(vec![m("task/progress", 1), m("rendered/ready", 7)], t0 + Duration::from_millis(100));
+        assert!(out.is_empty(), "still filling");
+        let out = b.sift(vec![m("task/done", 1)], t0 + Duration::from_millis(260));
+        let topics: Vec<(&str, i64)> = out.iter().map(|x| (x.topic.as_str(), x.payload["id"].as_i64().unwrap())).collect();
+        assert_eq!(out.iter().filter(|x| x.topic == "task/progress").count(), 2, "one progress per task, the latest: {topics:?}");
+        assert!(out.iter().any(|x| x.topic == "task/started") && out.iter().any(|x| x.topic == "task/done") && out.iter().any(|x| x.topic == "rendered/ready"), "{topics:?}");
+        assert!(b.due_in(t0 + Duration::from_millis(260)).is_none(), "the bucket is empty after it went");
+    }
+
+    #[test]
+    fn a_silent_page_is_held_from_and_gets_everything_once_it_answers() {
+        let outbox = Outbox::new();
+        let m = |t: &str, i: i64| Message::backend(t, serde_json::json!({ "i": i }));
+        let calls = std::cell::Cell::new(0usize);
+        // the page is silent for the first three looks, then answers
+        let silent = || {
+            calls.set(calls.get() + 1);
+            Some(if calls.get() <= 3 { 9000 } else { 100 })
+        };
+        let naps = std::cell::Cell::new(0i64);
+        let nap = || {
+            naps.set(naps.get() + 1);
+            outbox.push(m("health/sample", naps.get())); // replaceable: only the newest survives
+            outbox.push(m("quality/ranked", naps.get())); // a result: all survive
+        };
+        let (out, _peak, n) = hold_while_silent(vec![m("a/done", 0)], &outbox, silent, nap, 100);
+        assert_eq!(n, 3, "it waited exactly while the page was silent");
+        assert_eq!(out.iter().filter(|x| x.topic == "quality/ranked").count(), 3, "no result is lost");
+        assert_eq!(out.iter().filter(|x| x.topic == "health/sample").count(), 1, "the replaceable fact is the newest only");
+        assert!(out.iter().any(|x| x.topic == "a/done"));
+        // a page that never beat (still loading) is not held at all; a page silent for ever is held at most max_naps
+        let (out2, _, n2) = hold_while_silent(vec![m("a/done", 1)], &outbox, || None, || {}, 100);
+        assert_eq!((out2.len(), n2), (1, 0));
+        let (_, _, n3) = hold_while_silent(vec![m("a/done", 2)], &outbox, || Some(1_000_000), || {}, 7);
+        assert_eq!(n3, 7, "the hold has an end");
+    }
+
+    #[test]
+    fn the_pages_pulse_is_none_until_it_beats_then_counts_the_silence() {
+        // (the pulse is process-wide: this test only reads its own beat)
+        page_beat();
+        assert!(page_silent_ms().is_some_and(|s| s < 1000));
     }
 
     #[test]

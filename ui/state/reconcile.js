@@ -35,7 +35,7 @@
     // The Grid view's synthetic stack (#839) is derived from the photos, never one of data.stacks: there is nothing here to follow or to
     // lose (the screen moves the cursor when a photo leaves it).
     if (lib0.stack === S.GRID_KEY) return view;
-    if (!lib0.stack && !lib0.photo && !lib0.selection.stacks.length && !lib0.selection.photos.length) return view;
+    if (!lib0.stack && !lib0.photo && !lib0.selection.stacks.length && !lib0.selection.photos.length && !lib0.selection.picked.length) return view;
 
     const stackOf = data.stackOf;
     let { stack, level, photo } = lib0;
@@ -157,8 +157,12 @@
 
     const keptStacks = selection.stacks.filter((k) => data.stacks[k]);
     const keptPhotos = selection.photos.filter((p) => stackOf[k(p)]);
+    // #1042: the grid's picked photos go with a stack that went; a photo that left a stack that stayed is only ever read through the shown
+    // photos, so it lingers harmlessly (an undo brings it back picked)
+    const keptSet = new Set(keptStacks);
+    const keptPicked = keptStacks.length === selection.stacks.length ? selection.picked : selection.picked.filter((p) => keptSet.has(stackOf[k(p)]));
     if (keptStacks.length !== selection.stacks.length || keptPhotos.length !== selection.photos.length) {
-      selection = Object.assign({}, selection, { stacks: keptStacks, photos: keptPhotos });
+      selection = Object.assign({}, selection, { stacks: keptStacks, photos: keptPhotos, picked: keptPicked });
     }
 
     if (stack === lib0.stack && level === lib0.level && photo === lib0.photo && selection === lib0.selection && drawerOrder === lib0.drawerOrder && full === lib0.full) return view;

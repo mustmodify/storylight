@@ -106,9 +106,12 @@ async function enterCollection(c, focusFrame) {
   removeLoupe(); // the old collection's drawer, preview and stack column go at once, whether or not the new one's stacks are cached (#849)
   openCollection = c;
   openGrouping = null;
+  if (flagFilter !== filterOfCollection(c)) setFlagFilter(filterOfCollection(c)); // the filter is the collection's own, not the last one's (#1044)
   armRememberedView(c); // a collection left in the Grid view opens in it again, once its shortlist and stacks are read (#839)
   sortKeys.collection = SORT_DEFAULTS.collection; // a collection opens by shoot time
   selectedGroupings.clear();
+  updateGroupingMergeBar(); // the old collection's "2 stacks selected · Merge" goes now, not when the new stacks are drawn (#1044)
+  unmountCompactHeader(); // and its docked header: the new one is mounted with the new stacks
   SL.dispatch({ type: "fact/quality.loaded", scores: {} });
   userScrolled = false; // re-enable auto-follow of the growing edge for this scan
   restoredLocation = true; // an explicit open supersedes any pending restore
@@ -445,6 +448,7 @@ function noteDroppedScan(what, path) {
 Bus.on("stacking/", (p, m) => {
   const path = p && p.path;
   if (!path) return;
+  if (m.topic === "stacking/merged") return applyStackingMerged(p); // a later pass joined stacks (#1031): not a job's own fact
   const w = stackingWaits.get(path);
   const last = stackingEnded.get(path) || 0;
   const late = (p.job || 0) <= last;

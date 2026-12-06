@@ -1533,7 +1533,7 @@ mod tests {
         let mut m = measured();
         m.blown = Some(BlownArea { blown: 0.2, near_white: 0.3, largest_blown: 0.15, largest_near_white: 0.2 });
         let preview_only = report(m.clone());
-        let clip = crate::RawClip { r: 0.01, g1: 0.02, g2: 0.02, b: 0.005, all: 0.004, any: 0.03, largest_all: 0.001, largest_any: 0.01 };
+        let clip = crate::RawClip { r: 0.01, g1: 0.02, g2: 0.02, b: 0.005, all: 0.004, any: 0.03, largest_all: 0.001, largest_any: 0.01, ..Default::default() };
         m.raw_blown = Some(crate::rawcheck::RawBlown::Measured { clip });
         let r = report(m);
         let light = sec(&r, "light");

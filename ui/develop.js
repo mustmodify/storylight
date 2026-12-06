@@ -21,6 +21,7 @@ const DEVELOP_TABS = [
   { id: "light", label: "Light", tip: "Exposure, contrast and the tone curve" },
   { id: "detail", label: "Detail", tip: "Texture, clarity, haze and sharpening" },
   { id: "masks", label: "Masks", tip: "Change part of the picture: a selection by brightness, with its own sliders" },
+  { id: "remove", label: "Remove", tip: "Take out dust, a blemish or a wire: click the spot, or brush over it" },
   { id: "other", label: "Other", tip: "Vignette" },
 ];
 const DEV_TAB_KEY = "sl.develop.tab";
@@ -163,6 +164,7 @@ const DEVELOP_SECTIONS = [
     tab: "detail",
     title: "Noise reduction",
     note: "Like sharpening, judge it zoomed in.",
+    extrasAfter: "trained",
     rows: [
       { k: "noise_luminance", label: "Luminance", tip: "smooths grain, keeps edges", min: 0, max: 100, def: 0 },
       { k: "noise_color", label: "Color", tip: "evens out coloured speckle, keeps brightness", min: 0, max: 100, def: RAW_COLOR_NR_DEFAULT, rawDef: RAW_COLOR_NR_DEFAULT },
@@ -258,6 +260,9 @@ Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
 // The masks (#147, ui/masks.js): not in DEVELOP_EXTRA_DEFAULTS, which the Shape group's Reset clears. Only
 // ever replaced, never edited in place: the undo snapshot is a shallow copy of this object.
 developState.masks = [];
+// The photo's spots (#913, Remove): the stored edit's `removals`, carried like the masks. Without it the page saved [] over the agent's spots and the
+// first slider move told the fills job there were none. Only ever replaced; no slider, no Reset and no Shape group touches it.
+developState.removals = [];
 // The remembered colour profile (#124). Deliberately NOT in
 // DEVELOP_EXTRA_DEFAULTS: everything in there is reset by `applyDevelop` and
 // the group Reset, and a profile should survive both — it says which picture
@@ -269,6 +274,9 @@ developState.profile = null;
 // The photo's own lens-correction choice (#688): null follows the setting "Apply lens corrections to new photos".
 // Like the profile it is not in DEVELOP_EXTRA_DEFAULTS: the Shape group's Reset leaves it alone.
 developState.lens_correction = null;
+// Trained denoise (#933): this photo's raw is cleaned by the trained model, in the background. Not in DEVELOP_EXTRA_DEFAULTS: no group Reset
+// switches it off. Off by default; only the checkbox (or a paste of its group) turns it on.
+developState.trained_denoise = false;
 // What Auto proposed for this photo and the strength it was applied at (#71): `{ proposed: { slider: value }, strength }` or
 // null. Not in DEVELOP_EXTRA_DEFAULTS (a group Reset does not run through there); carried back unchanged by every save of
 // the edit, replaced by the stored edit on open and on every change to the photo, and cleared by a Reset of a section or
@@ -433,7 +441,7 @@ async function setProfile(name, fromHistory = false) {
     slog(`colour profile: ${name}`);
     // This open may have overtaken the photo's first one, which then skipped
     // its histogram and the neighbours' edit reads; do them here.
-    refreshHistogram();
+    refreshHistogram("profile");
     if (typeof prefetchNeighbors === "function") prefetchNeighbors();
   } catch (e) {
     if (e === OPEN_SUPERSEDED) return;
@@ -457,7 +465,8 @@ function noteProfile(res) {
   // off the open path; a newer photo's open makes the answer stale.
   const ask = ++profilesAsk;
   if (res?.profiles_pending && res.camera_model) {
-    invoke("list_profiles", { model: res.camera_model })
+    Bus.request("camera.profiles.list", { model: res.camera_model })
+      .then((r) => r.profiles)
       .then((names) => {
         if (ask !== profilesAsk || !Array.isArray(names)) return;
         availableProfiles = names;
@@ -475,6 +484,9 @@ function noteProfile(res) {
   // the previous photo's choice onto this one.
   developState.profile = res?.edit?.profile ?? null;
   developState.lens_correction = res?.edit?.lens_correction ?? null;
+  developState.trained_denoise = res?.edit?.trained_denoise === true;
+  changeTrained.on = developState.trained_denoise; // the backend drew this photo with that already
+  refreshTrained();
   lensProfile = res?.lens_profile ?? null;
   lensOn = !!res?.lens_on;
   paintLensRow();
@@ -753,7 +765,7 @@ async function wbSample(x, y) {
   const path = currentDevelopPath;
   let r;
   try {
-    r = await invoke("wb_sample", { path, x, y });
+    r = await Bus.request("develop.wb.eyedropper.get", { path, x, y });
   } catch (err) {
     setWbNote(String(err)); // the reason the spot cannot be judged, in words
     return;
@@ -895,6 +907,108 @@ function syncLens() {
   invoke("set_lens_correction", { path: currentDevelopPath, on: want }).catch((e) => slog(`set_lens_correction failed: ${e}`, "warn"));
   paintLensRow();
 }
+
+// ---- Trained denoise (#933 S7a) ----
+// The checkbox under Noise reduction. The backend starts and stops the work by itself when the saved edit says so (deep_worker::watch_edits: a
+// tick, a paste, an undo or a tool all arrive the same way); this side saves, shows how it stands, and, when it is switched OFF, loads the photo
+// again so the original is on the screen (about a second; a result already made stays in the cache, so switching on again is instant).
+// Its state is held on the functions that own it (as `setProfile.seq` is), not in top-level variables: `paintTrained.info` is what the backend last
+// said about the open photo (raw? model? how far), `changeTrained.on` what the photo's switch was when the backend was last in step with it (an undo
+// is noticed by the difference), `refreshTrained.timer` the poll while it works and `refreshTrained.idle` how many polls found it not started.
+
+function trainedExtrasHtml() {
+  return `<div class="dev-trained">
+      <label title="Cleans noise with a trained model. Runs in the background."><input type="checkbox" id="trained-denoise"> Trained denoise</label>
+      <div class="dev-note">Cleans noise with a trained model. Runs in the background.</div>
+      <div class="dev-note" id="trained-line"></div>
+    </div>`;
+}
+
+function paintTrained() {
+  const box = document.getElementById("trained-denoise");
+  if (!box) return;
+  const on = !!developState.trained_denoise;
+  const why = !paintTrained.info.raw ? "Raw photos only" : !paintTrained.info.model ? "Model not installed" : "";
+  box.checked = on;
+  box.disabled = !!why && !on;
+  // The whole block is hidden while the model file is not on this machine (JW ticked it with no model and nothing happened); it comes back by itself
+  // once the model is bundled (the backend then says model: true). A photo whose saved edit already has it ON keeps it, so it can be switched off.
+  const block = box.closest(".dev-trained");
+  if (block) block.hidden = !paintTrained.info.model && !on;
+  const line = document.getElementById("trained-line");
+  if (!line) return;
+  const states = { working: "Working on it…", waiting: "Waiting its turn…", ready: "Done", idle: why || "Starting…" };
+  line.textContent = on ? states[paintTrained.info.state] || "" : why;
+}
+
+/// Ask how the open photo's trained denoise stands and, while it works, ask again every couple of seconds (stops when it is done or the photo changes).
+async function refreshTrained() {
+  clearTimeout(refreshTrained.timer);
+  const path = currentDevelopPath;
+  if (!path) return;
+  try {
+    paintTrained.info = (await invoke("trained_denoise_state", { path })) || paintTrained.info;
+  } catch {
+    return;
+  }
+  if (path !== currentDevelopPath) return;
+  paintTrained();
+  if (!developState.trained_denoise || !paintTrained.info.raw || !paintTrained.info.model || paintTrained.info.state === "ready") {
+    refreshTrained.idle = 0;
+    return;
+  }
+  refreshTrained.idle = paintTrained.info.state === "idle" ? refreshTrained.idle + 1 : 0;
+  if (refreshTrained.idle < 5) refreshTrained.timer = setTimeout(refreshTrained, 2000);
+}
+
+/// The person ticked or unticked it: one undo step, saved at once, and shown as it stands.
+async function setTrained(on) {
+  if (!currentDevelopPath || !developEditLoaded) return;
+  commitUndoSnapshot({ ...developState });
+  developState.trained_denoise = on;
+  await changeTrained(on);
+}
+
+/// The switch is now `on` for the open photo (a tick, or an undo or redo or paste putting it there).
+async function changeTrained(on) {
+  const path = currentDevelopPath;
+  if (!path) return;
+  changeTrained.on = on;
+  paintTrained();
+  if (on) {
+    saveDevelop();
+    refreshTrained();
+    return;
+  }
+  // off: the stored edit says so BEFORE the photo is loaded again (the load reads it), then the original comes back
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try {
+    await trackWrite(path, Bus.request("develop.edit.set", { path, edit: { ...developState } }));
+    if (path !== currentDevelopPath) return;
+    await setProfile(developState.profile ?? null, true);
+  } catch (e) {
+    slog(`Trained denoise: could not switch off: ${e}`, "warn");
+  }
+  refreshTrained();
+}
+
+function syncTrained() {
+  if (!currentDevelopPath || !!developState.trained_denoise === changeTrained.on) return;
+  changeTrained(!!developState.trained_denoise);
+}
+
+function wireTrained(host) {
+  const box = host.querySelector("#trained-denoise");
+  if (!box) return;
+  box.onchange = () => setTrained(box.checked);
+  paintTrained();
+  refreshTrained();
+}
+
+paintTrained.info = { raw: true, model: true, state: "idle" };
+changeTrained.on = false;
+refreshTrained.idle = 0;
 
 function wireGeometry(host) {
   const lens = host.querySelector("#lens-correction");
@@ -1477,12 +1591,19 @@ listen("viewport://pointer", (ev) => {
     paletteClose();
     return;
   }
+  if (typeof removeActive === "function" && (removeActive() || removeTool.drag)) return; // the Remove tool has the photo (ui/remove.js listens for the same event)
   if (wbEyedropperOn) {
     onWbPointer(ev.payload);
     return;
   }
   if (typeof huePick !== "undefined" && huePick) {
     onHuePointer(ev.payload);
+    return;
+  }
+  // a double-click on a polygon's edge adds a point there, not a zoom (#936)
+  if (kind === "dblclick" && typeof polyInsertAt === "function" && maskHandlesActive() && polyInsertAt(ev.payload)) return;
+  if (typeof renderMasksPanel !== "undefined" && renderMasksPanel.poly) {
+    onPolyPointer(ev.payload);
     return;
   }
   onViewportPointer(ev.payload);
@@ -1593,7 +1714,7 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
-      <div class="info-row" id="info-quality-row" hidden><span class="info-k">Quality</span><span class="info-v info-warn" id="info-quality"></span></div>
+      <div class="info-row" id="info-quality-row"><span class="info-k">Quality</span><span class="info-v" id="info-quality">–</span></div>
       ${row("Color label", `<span id="info-label">${esc(labelOf(frame.path) || "none")}</span>`)}
       ${verifyFailedOf(frame.path) ? row("Copy check", `<span class="info-warn" title="The copy made at import did not match what came off the card. It is still the file you have; Copy again is on the Import screen.">Did not match the card (${esc(verifyFailedOf(frame.path))})</span>`) : ""}
       ${row("Caption", `<textarea id="info-caption" class="info-caption" rows="2" maxlength="2000" placeholder="Add a caption" title="A line about this photo: kept in the catalog, searchable, and written to the sidecar for Lightroom"></textarea>`)}
@@ -1644,8 +1765,12 @@ function paintInfoQuality() {
   const frame = developContext && developContext.frames[developContext.index];
   const q = frame && typeof qualityOf === "function" ? qualityOf(frame) : null;
   const issues = ((q && q.issues) || []).filter((i) => i && i.detail);
-  row.hidden = !issues.length;
-  if (!issues.length) return;
+  const v = $("info-quality");
+  v.classList.toggle("info-warn", issues.length > 0);
+  if (!issues.length) {
+    v.textContent = "–"; // the row keeps its line when there is nothing to say (#973)
+    return;
+  }
   const s = q.score;
   const shown = typeof s === "number" ? `${Number.isInteger(s) ? s : s.toFixed(1)}/4 — ` : "";
   $("info-quality").textContent = shown + issues.map((i) => i.detail).join("; ");
@@ -1660,7 +1785,7 @@ function paintInfoQuality() {
 
 // The caption's catalog side, one function each for every place that shows or edits it (the Info card here, preview-view's
 // caption in ui/previewview.js): read it, write it (one undo step), and hear when it changed any other way.
-const captionFetch = (path) => invoke("photo_caption_get", { path }).then((c) => c || "");
+const captionFetch = (path) => Bus.request("photo.caption.get", { path }).then((r) => r.caption || "");
 function captionWrite(path, text) {
   return Bus.request("photo.caption.set", { paths: [path], caption: text || null }).catch((e) => slog(`caption: ${e}`, "warn"));
 }
@@ -1779,7 +1904,8 @@ function renderTechCard(path) {
     paintTechCard();
     return Promise.resolve();
   }
-  return invoke("photo_shot_info", { path })
+  return Bus.request("photo.shot.get", { path })
+    .then((r) => r.rows)
     .then((rows) => {
       if (ask !== techAsk) return; // the photo changed while this was reading
       techRows = Array.isArray(rows) ? rows : [];
@@ -1861,6 +1987,7 @@ function renderTechOrderEditor() {
 /// the flag filter it cannot hide anything from you: the photo is unaffected
 /// and the other five groups are one click away.
 function setDevelopTab(id) {
+  if (id === "remove" && developTab !== "remove") removeTool.from = developTab; // Esc in the Remove tab goes back to where you were
   developTab = DEVELOP_TABS.some((t) => t.id === id) ? id : "light";
   try { localStorage.setItem(DEV_TAB_KEY, developTab); } catch (_) {}
   // A bypass belongs to the group you were looking at. Leaving it armed while
@@ -1869,6 +1996,7 @@ function setDevelopTab(id) {
   const wasBypassed = bypassTab !== null;
   bypassTab = null;
   buildDevelopPanel();
+  removeGuides(); // the spots' outlines are on the photo while the Remove tab is open, and only then (#913)
   if (wasBypassed) pushDevelop(); // put the held-back group back in the picture
 }
 
@@ -1886,6 +2014,7 @@ const EXTRA_TAB = "shape";
 /// reading — the group no longer affects the photo.
 function tabDirty(tabId) {
   if (tabId === "masks") return (developState.masks || []).length > 0;
+  if (tabId === "remove") return (developState.removals || []).length > 0;
   const slider = DEVELOP_SECTIONS.some(
     (s) => s.tab === tabId && s.rows.some((r) => developState[r.k] !== r.def)
   );
@@ -2028,7 +2157,7 @@ const AUTO_PART_ROWS = [
 function autoBarHtml() {
   const rows = AUTO_PART_ROWS.map(([k, name, note]) => `<label class="hrow auto-part"><input type="checkbox" data-auto-part="${k}"> <span>${esc(name)}<small>${esc(note)}</small></span></label>`).join("");
   return `<div class="auto-split">
-      <button type="button" class="hbtn auto-go" id="dev-auto-go">${HEADER_ICONS.wand}<span>Auto</span></button>
+      <button type="button" class="hbtn auto-go" id="dev-auto-go"><span class="auto-icon">${HEADER_ICONS.wand}</span><span>Auto</span></button>
       <div class="hmenu" data-menu="develop-auto">
         <button type="button" class="hbtn auto-caret" id="menu-develop-auto" aria-haspopup="true" aria-expanded="false" title="What Auto changes">${HEADER_ICONS.caret || "\u25be"}</button>
         <div class="hcard" id="card-develop-auto" role="group" aria-label="What Auto changes" hidden>
@@ -2045,7 +2174,7 @@ function autoBarHtml() {
 function renderAutoBar() {
   const host = $("dev-autobar");
   if (!host) return;
-  const show = developTab !== "info" && developTab !== "masks";
+  const show = developTab !== "info" && developTab !== "masks" && developTab !== "remove";
   host.hidden = !show;
   if (!show) {
     host.innerHTML = "";
@@ -2076,7 +2205,13 @@ function paintAutoBar() {
   const go = $("dev-auto-go");
   const any = autoPartsAny();
   go.disabled = !any;
-  go.title = any ? "Run Auto on this photo with the parts ticked in its card (the arrow)" : AUTO_WORDS.nothing;
+  // working or failed (#1009): the wand's own slot shows it (CSS on these two attributes), so nothing on the page moves
+  const busy = autoBusyHas(currentDevelopPath);
+  const why = busy ? null : autoFailedWhy(currentDevelopPath);
+  if (go.getAttribute("aria-busy") !== String(busy)) go.setAttribute("aria-busy", String(busy));
+  if (go.getAttribute("data-failed") !== String(!!why)) go.setAttribute("data-failed", String(!!why));
+  const tip = !any ? AUTO_WORDS.nothing : busy ? AUTO_WORDS.working : why ? AUTO_WORDS.failed(why) : "Run Auto on this photo with the parts ticked in its card (the arrow)";
+  if (go.title !== tip) go.title = tip;
   const slider = $("dev-auto-card-strength");
   if (slider && document.activeElement !== slider) slider.value = String(autoFixStrength);
   $("dev-auto-card-out").textContent = `${autoFixStrength}%`;
@@ -2190,6 +2325,11 @@ function buildDevelopPanel() {
     renderMasksPanel(host); // ui/masks.js: the masks are not slider rows
     return;
   }
+  if (developTab === "remove") {
+    renderRemovePanel(host); // ui/remove.js: the spots are not slider rows
+    if (typeof maskModels !== "undefined" && !maskModels) loadMaskModels().then(() => developTab === "remove" && renderRemovePanel(host)); // the Remove model's state, for the download line
+    return;
+  }
   if (typeof maskOverlayOff === "function") maskOverlayOff(); // leaving the Masks tab takes the red overlay off
   // `si` must stay the index into DEVELOP_SECTIONS, not into the filtered list:
   // the reset buttons and the collapse toggles address sections by it.
@@ -2229,6 +2369,7 @@ function buildDevelopPanel() {
           ${s.extras === "mixer" ? mixerExtrasHtml() : ""}
           ${s.extras === "grading" ? gradingExtrasHtml() : ""}
           ${rows}
+          ${s.extrasAfter === "trained" ? trainedExtrasHtml() : ""}
         </div>
       </section>`;
     })
@@ -2245,6 +2386,10 @@ function buildDevelopPanel() {
       developState[k] = v;
       const fmt = row.fmt || ((x) => `${x > 0 && row.min < 0 ? "+" : ""}${Math.round(x)}`);
       host.querySelector(`[data-out="${k}"]`).textContent = fmt(v);
+      if (!devSpan.at) {
+        devSpan.at = performance.now(); // #920: when, and which control, the next frame is for
+        devSpan.key = k;
+      }
       pushDevelop();
     });
     // Persist on release only — input fires per drag pixel, change once.
@@ -2270,6 +2415,7 @@ function buildDevelopPanel() {
   wireGeometry(host);
   wireWbEyedropper(host);
   wireAuto(host);
+  wireTrained(host);
   wireColourPickers(host);
 
   host.querySelectorAll("[data-toggle]").forEach((h) => {
@@ -2393,6 +2539,28 @@ function dropPeek(path) {
   peekInflight.delete(k);
 }
 
+/// Take every spot off the open photo (#1049, the palette's "clear spots"): the agent's develop.remove.run with an empty list, one undo step. Says how many
+/// went, or that there were none.
+async function clearOpenSpots() {
+  const path = currentDevelopPath;
+  if (!path) return false;
+  const edit = await peekEdit(path);
+  const n = edit && Array.isArray(edit.removals) ? edit.removals.length : 0;
+  if (!n) {
+    showKeyHint("This photo has no spots removed");
+    return false;
+  }
+  try {
+    await Bus.request("develop.remove.run", { path, spots: [], mode: "set", actor: "user" });
+  } catch (e) {
+    showKeyHint(`Couldn't clear the spots: ${String(e).replace(/^Error: /, "")}`);
+    return false;
+  }
+  dropPeek(path);
+  showKeyHint(`Cleared ${n} spot${n === 1 ? "" : "s"} (Ctrl+Z brings ${n === 1 ? "it" : "them"} back)`);
+  return true;
+}
+
 /// The photo's stored edit (null: none), from the cache when it is fresh.
 function peekEdit(path) {
   const k = peekKey(path);
@@ -2400,7 +2568,8 @@ function peekEdit(path) {
   if (hit && Date.now() - hit.at < PEEK_TTL_MS) return Promise.resolve(hit.edit);
   if (peekInflight.has(k)) return peekInflight.get(k);
   const epoch = peekEpoch;
-  const p = invoke("develop_peek", { path })
+  const p = Bus.request("develop.edit.get", { path })
+    .then((r) => r.edit)
     .then((edit) => {
       const e = edit == null ? null : edit;
       if (epoch === peekEpoch && !writePending(path)) {
@@ -2565,9 +2734,13 @@ function applyDevelop(edit) {
     developState[k] = edit && edit[k] != null ? edit[k] : DEVELOP_EXTRA_DEFAULTS[k];
   });
   developState.lens_correction = edit && edit.lens_correction != null ? edit.lens_correction : null;
+  developState.trained_denoise = !!(edit && edit.trained_denoise === true);
+  syncTrained(); // an undo, a redo or a paste may have switched it
   developState.auto = edit && edit.auto && typeof edit.auto === "object" ? edit.auto : null;
   syncLens();
   developState.masks = edit && Array.isArray(edit.masks) ? edit.masks.map((m) => JSON.parse(JSON.stringify(m))) : [];
+  developState.removals = edit && Array.isArray(edit.removals) ? edit.removals.map((m) => JSON.parse(JSON.stringify(m))) : [];
+  if (typeof removeSpotsChanged === "function") removeSpotsChanged(); // an open, an undo or the agent's spots: the outlines follow the list (#913)
   if (typeof maskOverlayOff === "function") maskOverlayOff(); // the red overlay is for setting a mask up on this photo
   if (developTab === "masks" && document.getElementById("develop-controls")) buildDevelopPanel();
   DEVELOP_SECTIONS.forEach((s) =>
@@ -2730,7 +2903,10 @@ function resetDevelop() {
 let devRendering = false;
 // loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let devPending = false;
+// The frame spans (#920): when and which control first moved since the last frame was sent, and the last frame's own times, which go with the next set_params.
+const devSpan = { at: 0, key: "", prev: null };
 async function pushDevelop() {
+  const enteredAt = performance.now();
   // Every way a value can move — a drag, an aspect preset, a quarter-turn, a
   // reset, an undo — ends up here, so the crop readout, the crop diagram and
   // the nav dots all refresh from one place rather than from each call site.
@@ -2749,12 +2925,20 @@ async function pushDevelop() {
   devRendering = true;
   try {
     const t0 = performance.now();
+    // the frame spans (#920): from the control moving to this call, and the last frame's numbers with it
+    const inputAt = devSpan.at || enteredAt;
+    const slider = devSpan.key;
+    devSpan.at = 0;
+    devSpan.key = "";
+    const spans = devSpan.prev;
+    devSpan.prev = null;
     // effectiveEdit(), not developState: a group being held back renders at its
     // defaults while the sliders keep showing what they are set to.
-    const res = await invoke("set_params", { edit: effectiveEdit() });
-    statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${(
-      performance.now() - t0
-    ).toFixed(1)} ms`;
+    const res = await invoke("set_params", { edit: effectiveEdit(), slider, spans });
+    const roundTrip = performance.now() - t0;
+    const handlerMs = Number(res.handler_ms);
+    if (Number.isFinite(handlerMs)) devSpan.prev = { input_ms: t0 - inputAt, rt_ms: roundTrip, handler_ms: handlerMs };
+    statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${roundTrip.toFixed(1)} ms`;
   } catch (e) {
     if (!String(e).includes("viewport not ready")) statsEl.textContent = `Render failed: ${e}`;
   } finally {
@@ -2785,11 +2969,13 @@ let histogramAgain = false;
 function scheduleHistogram() {
   clearTimeout(histogramTimer);
   histogramRetries = 0;
-  if (++histogramFrames % 3 === 0 && !histogramBusy) refreshHistogram();
-  histogramTimer = setTimeout(refreshHistogram, 150);
+  if (++histogramFrames % 3 === 0 && !histogramBusy) refreshHistogram("third", true); // a drag's frames read a sample (1/16 of the GPU work); the trailing read below is exact (#1024)
+  histogramTimer = setTimeout(() => refreshHistogram("trailing"), 150);
 }
 
-async function refreshHistogram() {
+// `why` says which of the page's own triggers asked (third, trailing, again, retry, ready, open, profile): it goes to the app with the
+// read and is counted there (#1024), so the log says who asks for the reads that hold the render thread.
+async function refreshHistogram(why = "other", sampled = false) {
   const canvas = $("histogram");
   if (!canvas || !currentDevelopPath) return;
   if (histogramBusy) {
@@ -2800,10 +2986,14 @@ async function refreshHistogram() {
   histogramBusy = true;
   let h;
   let refused = false;
+  let superseded = false;
   try {
-    h = await invoke("histogram");
-  } catch {
+    h = await invoke("histogram", { why, sampled });
+  } catch (e) {
     refused = true;
+    // The app dropped a read that was overtaken (the photo changed under it): not a failure, and nothing to retry on a timer: the
+    // trailing read after the next frame, or the open's own, follows (#1024).
+    superseded = String(e) === "superseded";
   } finally {
     histogramBusy = false;
   }
@@ -2813,16 +3003,16 @@ async function refreshHistogram() {
     // this request was out, it asked for another read: do it now. One slow retry covers a viewport that was not there at all.
     if (histogramAgain) {
       histogramAgain = false;
-      refreshHistogram();
-    } else if (histogramRetries++ < 1) {
-      histogramTimer = setTimeout(refreshHistogram, 5000);
+      refreshHistogram("again");
+    } else if (!superseded && histogramRetries++ < 1) {
+      histogramTimer = setTimeout(() => refreshHistogram("retry"), 5000);
     }
     return;
   }
   drawHistogram(canvas, h);
   if (histogramAgain) {
     histogramAgain = false;
-    refreshHistogram();
+    refreshHistogram("again");
   }
 }
 
@@ -2833,7 +3023,7 @@ if (window.Bus) {
     if (!currentDevelopPath) return;
     clearTimeout(histogramTimer);
     histogramRetries = 0;
-    refreshHistogram();
+    refreshHistogram("ready");
   });
 }
 

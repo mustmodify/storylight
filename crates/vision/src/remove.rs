@@ -282,6 +282,46 @@ pub fn fill(filler: &mut dyn Filler, w: u32, h: u32, spot: &SpotMask, extra_feat
     Ok(Some(Filled { window: win, rgb: o, alpha }))
 }
 
+/// The file form of a fill, for a cache that outlives the session: a magic, the window, the 8-bit window and the weights. `None` (a spot
+/// with nothing inside the picture) is its own short record, so a cache can remember that too.
+pub fn fill_to_bytes(f: &Option<Filled>) -> Vec<u8> {
+    let Some(f) = f else { return b"SLF0".to_vec() };
+    let n = (f.window.size * f.window.size) as usize;
+    let mut b = Vec::with_capacity(16 + n * 7);
+    b.extend_from_slice(b"SLF1");
+    for v in [f.window.x, f.window.y, f.window.size] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(f.rgb.as_raw());
+    for a in &f.alpha {
+        b.extend_from_slice(&a.to_le_bytes());
+    }
+    b
+}
+
+/// [`fill_to_bytes`] back. `None` for anything that is not a whole record of the right size (a torn or foreign file is a miss, never a panic);
+/// `Some(None)` for the record of a spot with nothing to fill.
+pub fn fill_from_bytes(b: &[u8]) -> Option<Option<Filled>> {
+    if b == b"SLF0" {
+        return Some(None);
+    }
+    if b.len() < 16 || &b[..4] != b"SLF1" {
+        return None;
+    }
+    let u = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().expect("four bytes"));
+    let (x, y, size) = (u(4), u(8), u(12));
+    if size == 0 || size > 8192 {
+        return None;
+    }
+    let n = (size as usize) * (size as usize);
+    if b.len() != 16 + n * 3 + n * 4 {
+        return None;
+    }
+    let rgb = RgbImage::from_raw(size, size, b[16..16 + n * 3].to_vec())?;
+    let alpha = b[16 + n * 3..].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().expect("four bytes"))).collect();
+    Some(Some(Filled { window: Window { x, y, size }, rgb, alpha }))
+}
+
 /// The box (x0, y0, x1, y1), inclusive, of the pixels that are on; `None` for an empty mask.
 pub fn mask_bbox(mask: &GrayImage) -> Option<(u32, u32, u32, u32)> {
     let mut b: Option<(u32, u32, u32, u32)> = None;

@@ -100,9 +100,15 @@ pub fn color_word_slot(word: &str) -> Option<u8> {
 /// The most characters a colour label's name may have (#665).
 pub const LABEL_NAME_MAX: usize = 40;
 
+/// The catalog's folder: `%APPDATA%\Storylight`. Under a test it is a temp folder of the test's own (#1053 part 2), so a test that reaches the default catalog opens
+/// a scratch one, never the person's.
 pub fn appdata_dir() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight")
+    storylight_ingest::localdata::roaming_dir().join("Storylight")
+}
+
+/// The person's own catalog folder even under a test: for `Catalog::open_default_real` alone.
+fn real_appdata_dir() -> PathBuf {
+    storylight_ingest::localdata::roaming_dir_for_real_catalog().join("Storylight")
 }
 
 /// How deep a library walk goes below its start folder.
@@ -226,8 +232,8 @@ pub struct SearchHit {
     pub member: Option<String>,
     /// Found by a loose (typo) match, not an exact one (#697).
     pub fuzzy: bool,
-    /// For a collection: what its palette tile shows (#754), read in the same query, so there is no call per tile.
-    /// None for a stack or a photo.
+    /// What its palette tile shows (#754, #943), read in the same query, so there is no call per tile: a collection's cover, first
+    /// date and counts; a stack's first frame, that frame's date and its member count; a photo's own picture and date (one photo).
     pub facts: Option<CollectionHitFacts>,
 }
 
@@ -270,6 +276,14 @@ pub struct StoredStack {
 #[derive(Debug, Clone)]
 pub struct NewDraftStack {
     pub name: Option<String>,
+    pub files: Vec<String>,
+}
+
+/// Draft stacks to join into one (#1031): the stacks as the caller saw them (uuid and files, in the caller's order of the earlier stack first) and the files of the
+/// joined stack in capture order. The first stack's uuid survives.
+#[derive(Debug, Clone)]
+pub struct DraftMerge {
+    pub stacks: Vec<(String, Vec<String>)>,
     pub files: Vec<String>,
 }
 
@@ -396,7 +410,7 @@ impl Actor {
     }
 }
 
-/// A correlation id for a chain of related mutations/tasks — a **v4 GUID**, the
+/// A correlation id for a chain of related commands/tasks — a **v4 GUID**, the
 /// same id shape the catalog already uses for collections and stacks. **In-memory
 /// only** (design §5 — a sequence can't be trusted across a restart, so it is
 /// never persisted); the fan-out/completion and cancellation layers (§5/§6) key
@@ -799,6 +813,14 @@ impl CatalogTx<'_> {
             .query_row("SELECT 1 FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
+    }
+
+    /// The stored display-oriented size of one photo, `None` when none is stored yet (the camera-data pass has not reached it). The paste of spots compares shapes (#913).
+    pub fn photo_dims(&self, path: &str) -> Result<Option<(u32, u32)>> {
+        Ok(self
+            .tx
+            .query_row("SELECT width, height FROM photos WHERE path=?1 AND width > 0 AND height > 0", [pathkey::canon(path)], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)))
+            .optional()?)
     }
 
     /// Record that message `msg_id` is the last thing to change `field`
@@ -1503,6 +1525,10 @@ struct WriterGuard<'a> {
     checkpointer: &'a checkpoint::Checkpointer,
     /// The flight recorder's span (#763): how long the write connection was held.
     _held: storylight_flight::Guard,
+    /// Who took the writer and where (#1014); the last holder to let go is what a slow wait names.
+    hold: timing::Hold,
+    /// A hold over 100 ms is reported when this drops, after the lock is let go (it is the last field).
+    report: timing::HoldReport,
 }
 
 impl std::ops::Deref for WriterGuard<'_> {
@@ -1521,6 +1547,7 @@ impl std::ops::DerefMut for WriterGuard<'_> {
 impl Drop for WriterGuard<'_> {
     fn drop(&mut self) {
         self.checkpointer.note_write();
+        self.report = self.hold.release();
     }
 }
 
@@ -1664,6 +1691,14 @@ impl Catalog {
         Self::open_at(&catalog_path(), Some(&dir.join("label-defaults.json")))
     }
 
+    /// The person's real catalog, even from a test or an example: the two catalog examples that act on it on purpose (`add_collection`, `decode_errors`) call this.
+    /// A source scan (`localdata` tests in storylight-ingest) pins the name to them.
+    pub fn open_default_real() -> Result<(Self, Option<String>)> {
+        let dir = real_appdata_dir();
+        std::fs::create_dir_all(&dir).ok();
+        Self::open_at(&dir.join("catalog.slcat"), Some(&dir.join("label-defaults.json")))
+    }
+
     /// Open a COPY of a catalog for a tool or a probe: refuses the live catalog (`catalog_path()`), because opening migrates
     /// and writes, and the app may be running. Copy `catalog.slcat` (`VACUUM INTO` is the safe way) and pass that.
     pub fn open_copy(db_path: &Path) -> Result<(Self, Option<String>)> {
@@ -1685,10 +1720,16 @@ impl Catalog {
         Self::open_at(db_path, None)
     }
 
+    /// The time each step of the last open took, in order, drained: the app logs them after the open (#946: the 7 s open was one step, `quick_check`).
+    pub fn take_open_steps() -> Vec<(&'static str, f64)> {
+        std::mem::take(&mut *OPEN_STEPS.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     /// Testable core of `open_default`. `label_defaults` is the app-level
     /// default label names file (seeded with built-ins when absent).
     pub fn open_at(db_path: &Path, label_defaults: Option<&Path>) -> Result<(Self, Option<String>)> {
         let mut recovery = None;
+        let mut step = std::time::Instant::now();
         let mut damaged: Option<DamageNote> = None;
 
         // A corrupt catalog is set aside, never silently zeroed (the old
@@ -1706,20 +1747,32 @@ impl Catalog {
                     db_path.display()
                 )
             })?;
+            note_open_step("first-page check", &mut step);
             if let Some(why) = verdict {
-                let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-                let aside = db_path.with_extension(format!("slcat.corrupt-{ts}"));
-                Self::set_aside(db_path, &aside).map_err(|e| {
-                    anyhow::anyhow!(
+                // The marker goes down BEFORE the first move, carrying the name the set-aside will use (#965). A kill anywhere in the set-aside then
+                // leaves the marker and the catalog in place, and the next open judges it damaged whatever the catalog shows on its own (it may have
+                // lost only its log) and redoes the set-aside under the SAME name, so the catalog and its -wal and -shm end up side by side.
+                let (marked_why, marked_aside) = read_failed_check_marker(db_path);
+                let had_marker = marked_why.is_some();
+                let aside = marked_aside.filter(|a| !a.exists()).unwrap_or_else(|| db_path.with_extension(format!("slcat.corrupt-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"))));
+                let ts = aside.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once(".corrupt-")).map(|(_, ts)| ts.to_string()).unwrap_or_default();
+                let _ = Self::record_failed_check(db_path, &format!("{}\naside={}", marked_why.as_deref().unwrap_or(&why).trim(), aside.display()));
+                if let Err((e, restored)) = Self::set_aside(db_path, &aside) {
+                    if restored && !had_marker {
+                        let _ = std::fs::remove_file(failed_check_marker(db_path)); // nothing moved and nothing was marked before: leave it as it was
+                    }
+                    return Err(anyhow::anyhow!(
                         "Storylight's catalog at {} is damaged ({why}) and could not be set aside ({e:#}). Nothing was deleted. Close anything that has the file open and start again.",
                         db_path.display()
-                    )
-                })?;
+                    ));
+                }
+                let _ = std::fs::remove_file(failed_check_marker(db_path)); // the marker's work is done; the set-aside copy is kept
                 recovery = Some(format!("catalog failed its integrity check ({why}); set aside as {} and rebuilt fresh", aside.display()));
-                damaged = Some(DamageNote { why, aside: aside.to_string_lossy().into_owned(), at: ts.to_string() });
+                damaged = Some(DamageNote { why, aside: aside.to_string_lossy().into_owned(), at: ts });
             }
         }
 
+        Self::set_aside_strays(db_path);
         let conn = Connection::open(db_path)
             .with_context(|| format!("open catalog at {}", db_path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -1740,7 +1793,9 @@ impl Catalog {
         // the steps this catalog has not seen, stamps each after it commits,
         // and refuses a catalog from a newer build (finding #12).
         let mut conn = conn;
+        note_open_step("pragmas", &mut step);
         schema::migrate(&mut conn, db_path)?;
+        note_open_step("migrate", &mut step);
         // The files an older build left beside the catalog (.bak1-3, .pre-v<N>) go into catalog-backups\ (#88).
         let adopted = backup::adopt_old(db_path, chrono::Local::now().naive_local());
         if adopted > 0 {
@@ -1749,13 +1804,13 @@ impl Catalog {
 
         // The read pool opens after the write connection has established WAL +
         // the -shm file, so the read-only connections can attach to it.
+        note_open_step("backups", &mut step);
         let readers = ReadPool::open(db_path, READ_POOL_SIZE)?;
+        note_open_step("read pool", &mut step);
         let checkpointer = std::sync::Arc::new(checkpoint::Checkpointer::new(db_path));
         let thread = {
             let cp = checkpointer.clone();
-            std::thread::Builder::new()
-                .name("storylight-checkpoint".into())
-                .spawn(move || cp.run(BUSY_TIMEOUT))
+            storylight_threads::spawn_named("storylight-checkpoint", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || cp.run(BUSY_TIMEOUT))
                 .expect("spawn the checkpoint thread")
         };
         let cat = Self {
@@ -1960,19 +2015,32 @@ impl Catalog {
         Ok(())
     }
 
-    /// `Ok(None)`: the catalog is sound. `Ok(Some(why))`: it is damaged (SQLite says the file is corrupt or not a database, or
-    /// `quick_check` finds a problem). `Err`: it could not be checked (a lock that did not clear, an unreadable file), which is
-    /// no verdict on the catalog.
+    /// The verdict at OPEN (#949): only what is found without reading the file. A catalog a check left a marker for on the last launch
+    /// ([`Catalog::record_failed_check`]) is damaged; a file SQLite will not read its first page of is damaged (`NotADatabase`, `Corrupt`);
+    /// one that could not be read for another reason (locked, a disk error) is `Err`. The whole-file `quick_check` is NOT run here: it
+    /// took 7.4 s on a 319 MB catalog and held the splash back; it runs after the launch ([`Catalog::background_check`]).
+    /// `Ok(None)`: no sign of damage. `Ok(Some(why))`: damaged.
     fn integrity_verdict(db_path: &Path) -> Result<Option<String>> {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
         let damaged = |e: &rusqlite::Error| matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseCorrupt | NotADatabase));
+        let marked = read_failed_check_marker(db_path).0;
         let conn = Connection::open(db_path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        // `quick_check`, not `integrity_check`, on every open (finding #24):
-        // it runs on launch, and the full check is O(DB) — it re-walks index vs.
-        // content for the whole file. `quick_check` skips that cross-verification
-        // (the expensive part) while still catching structural corruption, which
-        // is what the rebuild-fresh recovery path below actually acts on.
+        match conn.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0)) {
+            Ok(_) => Ok(marked.map(|why| format!("found on the last launch: {}", why.trim()))),
+            Err(e) if damaged(&e) => Ok(Some(e.to_string())),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The whole-file check (#949), for a thread after the launch: `PRAGMA quick_check` on a connection of its own (`quick_check`, not
+    /// `integrity_check`, finding #24: it skips the index cross-verification and still finds the structural damage the rebuild acts on).
+    /// `Ok(None)`: sound. `Ok(Some(why))`: damaged. Reads the whole file: seconds on a large catalog, so never on the launch path.
+    pub fn background_check(db_path: &Path) -> Result<Option<String>> {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        let damaged = |e: &rusqlite::Error| matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseCorrupt | NotADatabase));
+        let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         match conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)) {
             Ok(v) if v == "ok" => Ok(None),
             Ok(v) => Ok(Some(format!("quick_check: {v}"))),
@@ -1981,33 +2049,107 @@ impl Catalog {
         }
     }
 
+    /// A background check found damage: leave a marker beside the catalog, so the NEXT open sets it aside and rebuilds, as an open that
+    /// found the damage itself would (the live catalog cannot be moved while it is open). The marker is a small text file with the verdict;
+    /// the open removes it once the damaged catalog is set aside. Nothing is deleted here.
+    pub fn record_failed_check(db_path: &Path, why: &str) -> std::io::Result<()> {
+        std::fs::write(failed_check_marker(db_path), why)
+    }
+
     /// Move the damaged catalog and its -wal and -shm to `aside` (and `aside-wal`, `aside-shm`). Nothing is deleted; if the
     /// catalog itself cannot be moved nothing has changed.
-    fn set_aside(db_path: &Path, aside: &Path) -> Result<()> {
+    /// On failure the error says whether everything moved so far was put back (then nothing has changed).
+    fn set_aside(db_path: &Path, aside: &Path) -> std::result::Result<(), (anyhow::Error, bool)> {
         let beside = |p: &Path, suffix: &str| {
             let mut s = p.as_os_str().to_owned();
             s.push(suffix);
             PathBuf::from(s)
         };
-        std::fs::rename(db_path, aside).with_context(|| format!("move {} to {}", db_path.display(), aside.display()))?;
+        // The log and the shared-memory file go FIRST, the catalog last (#965): a kill between the moves then leaves the catalog in place, and
+        // the failed-check marker the caller wrote first makes the next open redo the set-aside under the same name (the catalog may pass its
+        // check alone, having lost only its log). The other order left a log beside NO catalog, which a fresh catalog's open could replay.
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         for suffix in ["-wal", "-shm"] {
             let from = beside(db_path, suffix);
             if from.exists() {
-                std::fs::rename(&from, beside(aside, suffix)).with_context(|| format!("move {}", from.display()))?;
+                let to = Self::free_name(&beside(aside, suffix));
+                if let Err(e) = std::fs::rename(&from, &to) {
+                    let restored = Self::move_back(&moved);
+                    return Err((anyhow::Error::new(e).context(format!("move {}", from.display())), restored));
+                }
+                moved.push((from, to));
             }
+        }
+        let aside = Self::free_name(aside);
+        if let Err(e) = std::fs::rename(db_path, &aside) {
+            let restored = Self::move_back(&moved); // the catalog could not be moved: put its log back, so nothing has changed
+            return Err((anyhow::Error::new(e).context(format!("move {} to {}", db_path.display(), aside.display())), restored));
         }
         Ok(())
     }
 
+    /// `path` if nothing is there, else `path.2`, `path.3`, ...: a set-aside never replaces what is already under a name (on Windows a rename
+    /// replaces its target, and a redo may find the first try's log under the very name it wants; #965).
+    fn free_name(path: &Path) -> PathBuf {
+        if !path.exists() {
+            return path.to_path_buf();
+        }
+        (2..)
+            .map(|n| {
+                let mut s = path.as_os_str().to_owned();
+                s.push(format!(".{n}"));
+                PathBuf::from(s)
+            })
+            .find(|p| !p.exists())
+            .expect("an unused name")
+    }
+
+    /// Put files moved by [`Self::set_aside`] back where they were (best effort: a failure leaves them where they are, and nothing is deleted).
+    /// Returns whether every one went back.
+    fn move_back(moved: &[(PathBuf, PathBuf)]) -> bool {
+        moved.iter().rev().fold(true, |all, (from, to)| std::fs::rename(to, from).is_ok() && all)
+    }
+
+    /// A -wal or -shm beside a catalog that is not there (a kill during an older build's set-aside, or a copied-away catalog) would be replayed into
+    /// the fresh catalog the open is about to make. They are moved aside under a name that says so, never deleted (#965).
+    fn set_aside_strays(db_path: &Path) {
+        if db_path.exists() {
+            return;
+        }
+        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        for suffix in ["-wal", "-shm"] {
+            let mut s = db_path.as_os_str().to_owned();
+            s.push(suffix);
+            let from = PathBuf::from(s);
+            if from.exists() {
+                let mut to = from.as_os_str().to_owned();
+                to.push(format!(".stray-{ts}"));
+                if let Err(e) = std::fs::rename(&from, PathBuf::from(&to)) {
+                    eprintln!("catalog: could not set aside the stray {}: {e}", from.display());
+                }
+            }
+        }
+    }
+
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
     /// goes through here; the mutex serializes writers (WAL permits only one).
+    #[track_caller]
     fn writer(&self) -> WriterGuard<'_> {
+        let site = std::panic::Location::caller();
         let asked = timing::requested();
         let line = timing::WriterWait::join();
+        let waiting_since = std::time::Instant::now();
         let guard = self.lock_conn();
         drop(line);
+        timing::note_wait(waiting_since.elapsed()); // #1005
         timing::acquired(asked);
-        WriterGuard { guard, checkpointer: &self.checkpointer, _held: storylight_flight::span("catalog.write", "catalog") }
+        WriterGuard {
+            guard,
+            checkpointer: &self.checkpointer,
+            _held: storylight_flight::span("catalog.write", "catalog"),
+            hold: timing::Hold::begin(site),
+            report: timing::HoldReport::none(site),
+        }
     }
 
     /// The write connection's guard, recovered if a panic inside a transaction
@@ -2062,7 +2204,9 @@ impl Catalog {
 
     /// Every meta entry whose key starts with `prefix`: `(key, value)`, by key.
     pub fn meta_prefixed(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        let conn = self.writer();
+        // A read: on a reader connection, never the writer (#1014 1b: it held the writer 311 ms at startup, and an early flag press waited behind it).
+        // It sees what `meta_set` committed; nothing here reads a write of its own that is still open.
+        let conn = self.reader();
         let mut st = conn.prepare("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
         let rows = st.query_map([prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -2318,50 +2462,6 @@ impl Catalog {
         let path = &pathkey::canon_keep_case(path);
         self.writer()
             .execute("UPDATE collections SET name=?2 WHERE path=?1", params![path, name])?;
-        Ok(())
-    }
-
-    /// Point a collection row at a moved folder.
-    /// Point a collection at a new folder, moving everything keyed by the old
-    /// location with it.
-    ///
-    /// The photo rows, develop edits and recents are keyed by absolute path,
-    /// so relinking only `collections.path` left every flag and edit stranded
-    /// under a folder that no longer exists — they silently "disappeared"
-    /// (CODE-REVIEW-FINDINGS.md #15). One transaction, so a failure part-way
-    /// cannot leave the collection moved and its photos behind (#13).
-    pub fn collection_relink(&self, old_path: &str, new_path: &str) -> Result<()> {
-        let old_path = &pathkey::canon_keep_case(old_path);
-        let new_path = &pathkey::canon_keep_case(new_path);
-        let old_prefix = pathkey::dir_prefix(old_path);
-        let new_prefix = pathkey::dir_prefix(new_path);
-
-        let mut conn = self.writer();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // #630
-        tx.execute(
-            "UPDATE collections SET path=?2 WHERE path=?1",
-            params![old_path, new_path],
-        )?;
-        // Re-root every path-keyed row. `substr` past the old prefix keeps the
-        // rest of the path (subfolders and filename) intact.
-        for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path"), ("auto_runs", "path")]
-        {
-            tx.execute(
-                &format!(
-                    "UPDATE OR IGNORE {table}
-                     SET {column} = ?2 || substr({column}, length(?1) + 1)
-                     WHERE substr({column}, 1, length(?1)) = ?1"
-                ),
-                // NOT canon()'d again: `dir_prefix` already returns the
-                // canonical form *with* the trailing separator, and canon()
-                // strips trailing separators — which would delete the very
-                // boundary that stops this from also re-rooting a sibling
-                // collection whose name starts the same way (finding #8).
-                params![old_prefix.as_str(), new_prefix.as_str()],
-            )?;
-        }
-        tx.commit()?;
         Ok(())
     }
 
@@ -2861,6 +2961,21 @@ impl Catalog {
         Ok(out)
     }
 
+    /// The stored display-oriented dimensions of exactly these photos (#1050: the Export screen's size estimate). A photo with none stored yet (the EXIF
+    /// pass has not reached it) is simply absent. One prepared read; the keys are the canonical paths.
+    pub fn dims_of(&self, paths: &[String]) -> Result<BTreeMap<String, (u32, u32)>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT width, height FROM photos WHERE path = ?1 AND width > 0 AND height > 0")?;
+        let mut out = BTreeMap::new();
+        for p in paths {
+            let key = pathkey::canon(p);
+            if let Some(wh) = st.query_row([key.as_str()], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?))).ok() {
+                out.insert(key, wh);
+            }
+        }
+        Ok(out)
+    }
+
     /// Is a collection mostly portrait? `(portrait, landscape)` counts from the
     /// stored display-oriented dimensions (#141).
     ///
@@ -2888,7 +3003,30 @@ impl Catalog {
             )?,
             None => conn.query_row(COLS, [], row)?,
         };
-        Ok((p.unwrap_or(0), l.unwrap_or(0)))
+        let (mut p, mut l) = (p.unwrap_or(0), l.unwrap_or(0));
+        // #925: a photo is counted by the shape it SHOWS, not the camera's: a crop and the quarter turns of its edit move it between the two
+        let crops = self.crops_under(dir)?;
+        if !crops.is_empty() {
+            for (path, (w, h)) in self.dims_under(dir)? {
+                let Some(c) = crops.get(&path) else { continue };
+                let raw_portrait = h > w;
+                let (mut sw, mut sh) = (w as f32, h as f32);
+                if (c[4] as i32) % 2 == 1 {
+                    std::mem::swap(&mut sw, &mut sh);
+                }
+                sw *= 1.0 - c[0] - c[2];
+                sh *= 1.0 - c[1] - c[3];
+                let shown_portrait = sh > sw;
+                if raw_portrait && !shown_portrait {
+                    p = p.saturating_sub(1);
+                    l += 1;
+                } else if !raw_portrait && shown_portrait {
+                    l = l.saturating_sub(1);
+                    p += 1;
+                }
+            }
+        }
+        Ok((p, l))
     }
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.
@@ -2986,15 +3124,31 @@ impl Catalog {
     /// which *is* the depth-1 catalog-write serialization the task design wants —
     /// so the closure only ever sees `&CatalogTx`, never `&Catalog`, making a
     /// re-entrant-lock deadlock unrepresentable.
+    #[track_caller]
     pub fn transaction<T>(&self, f: impl FnOnce(&CatalogTx) -> Result<T>) -> Result<T> {
         let mut conn = self.writer();
+        // The three phases are timed (#1051) and left for the writer guard's report when it lets go (a hold over 100 ms names them): the wait at BEGIN
+        // for another connection's write lock, the closure, and the commit (SQLite runs the WAL autocheckpoint inside it).
+        let t0 = std::time::Instant::now();
         // IMMEDIATE: take the write lock at BEGIN, where the busy timeout waits for it. A
         // deferred transaction takes it at its first write, and when that comes after a read
         // SQLite gives up at once (BUSY, no waiting) rather than risk a deadlock (#630).
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        let (begin, t1) = (ms(t0.elapsed()), std::time::Instant::now());
         let ctx = CatalogTx { tx };
-        let out = f(&ctx)?;
-        ctx.tx.commit()?;
+        let out = f(&ctx);
+        let (body, t2) = (ms(t1.elapsed()), std::time::Instant::now());
+        let out = match out {
+            Ok(out) => out,
+            Err(e) => {
+                timing::set_phases(timing::Phases { begin_ms: begin, body_ms: body, commit_ms: 0.0 });
+                return Err(e);
+            }
+        };
+        let committed = ctx.tx.commit();
+        timing::set_phases(timing::Phases { begin_ms: begin, body_ms: body, commit_ms: ms(t2.elapsed()) });
+        committed?;
         self.committed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(out)
     }
@@ -3026,6 +3180,7 @@ impl Catalog {
     /// A chunk that fails ends the write; the earlier chunks stay committed, which is fine
     /// for rows that arrive a few at a time anyway (EXIF, stats, capture times, loose
     /// placement).
+    #[track_caller]
     fn in_chunks<T>(&self, rows: &[T], size: usize, mut write: impl FnMut(&CatalogTx, &T) -> Result<()>) -> Result<()> {
         for (i, chunk) in rows.chunks(size.max(1)).enumerate() {
             if i > 0 {
@@ -3112,6 +3267,38 @@ impl Catalog {
             .query_row("SELECT id FROM collections WHERE path=?1", [&collection_path], |r| r.get(0))
             .context("collection not registered")?;
         self.in_chunks(stacks, ADD_CHUNK, |tx, stack| tx.insert_draft_stacks(coll, std::slice::from_ref(stack)))
+    }
+
+    /// Join draft stacks (the subject merge, #1031), one short transaction for each merge, so a press waits behind one join and never behind all of them. Each merge is
+    /// re-checked inside its own transaction: every stack must still be there, still a draft, unnamed, and hold the same files as when the merge was worked out; if
+    /// anything changed (the user kept, named, split or dragged from one) that merge is dropped whole and nothing of it is written. Returns how many merges were made.
+    pub fn merge_draft_stacks(&self, merges: &[DraftMerge]) -> Result<usize> {
+        let mut made = 0;
+        for m in merges {
+            let Some((first, _)) = m.stacks.first() else { continue };
+            let same = |now: &[String], then: &[String]| {
+                let key = |v: &[String]| -> std::collections::BTreeSet<String> { v.iter().map(|f| f.to_ascii_lowercase()).collect() };
+                key(now) == key(then)
+            };
+            made += self.transaction(|tx| {
+                let mut intact = m.stacks.len() >= 2;
+                for (uuid, then) in &m.stacks {
+                    match tx.stack_snap(uuid)? {
+                        Some(now) if now.draft && now.name.is_none() && same(&now.files, then) => {}
+                        _ => {
+                            intact = false;
+                            break;
+                        }
+                    }
+                }
+                if !intact {
+                    return Ok(0);
+                }
+                tx.update_stack(Some(first), Some(&m.files), Actor::Algorithm, None)?;
+                Ok(1)
+            })?;
+        }
+        Ok(made)
     }
 
     /// Record photos the grouping scan handled but left out of every stack as
@@ -5372,6 +5559,18 @@ pub(crate) mod seed_hook {
 mod open_copy_tests {
     use super::*;
 
+    /// #1053 part 2 (incident 4152, the 11-21 case): under a test the default catalog is a scratch one in the test's own temp folder, never the person's
+    /// `%APPDATA%\Storylight\catalog.slcat`; the real one is reached only by `open_default_real`.
+    #[test]
+    fn under_test_the_default_catalog_is_a_scratch_one() {
+        let temp = std::env::temp_dir();
+        assert!(appdata_dir().starts_with(&temp), "{}", appdata_dir().display());
+        assert!(catalog_path().starts_with(&temp), "{}", catalog_path().display());
+        let (cat, _) = Catalog::open_default().unwrap();
+        drop(cat);
+        assert!(catalog_path().is_file(), "the scratch catalog was made where the test can see it");
+    }
+
     /// A tool opens a copy of a catalog, never the live one (#756). The "live" path here is a stand-in file in a
     /// temp folder, so the test cannot touch the real catalog whatever it does.
     #[test]
@@ -5402,6 +5601,31 @@ mod open_copy_tests {
 mod tests {
     use super::{pathkey, prefix_upper};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// #965: the set-aside never REPLACES a file that is already under a name it wants (on Windows a rename replaces its target): a redo finds the
+    /// first try's log under the aside name, and a log made since beside the catalog; the first stays byte for byte and the new one goes to a free name.
+    #[test]
+    fn the_set_aside_never_replaces_a_file_already_under_the_aside_name() {
+        let d = std::env::temp_dir().join(format!("sl-set-aside-no-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (db, aside) = (d.join("c.slcat"), d.join("c.slcat.corrupt-1"));
+        std::fs::write(&db, b"the catalog").unwrap();
+        std::fs::write(d.join("c.slcat-wal"), b"a log made since").unwrap();
+        std::fs::write(d.join("c.slcat.corrupt-1-wal"), b"the first try's log").unwrap();
+        std::fs::write(&aside, b"an earlier catalog").unwrap();
+        super::Catalog::set_aside(&db, &aside).map_err(|e| e.0).unwrap();
+        let read = |n: &str| std::fs::read(d.join(n)).ok();
+        assert_eq!(read("c.slcat.corrupt-1-wal").as_deref(), Some(&b"the first try's log"[..]), "the first try's log is untouched");
+        assert_eq!(read("c.slcat.corrupt-1").as_deref(), Some(&b"an earlier catalog"[..]), "and so is a catalog already under the name");
+        let mut moved: Vec<Vec<u8>> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("c.slcat.corrupt-1")).map(|e| std::fs::read(e.path()).unwrap()).collect();
+        moved.sort();
+        for want in [&b"the catalog"[..], &b"a log made since"[..], &b"the first try's log"[..], &b"an earlier catalog"[..]] {
+            assert!(moved.iter().any(|m| m == want), "{:?} survives under some set-aside name", String::from_utf8_lossy(want));
+        }
+        assert!(!db.exists() && !d.join("c.slcat-wal").exists(), "both moved off the live names");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     static LOCK_HELD_AT_READ: AtomicUsize = AtomicUsize::new(0);
     static LOCK_FREE_AT_READ: AtomicUsize = AtomicUsize::new(0);
@@ -5584,6 +5808,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #1050: the dimensions of exactly the asked photos, by canonical path; one with none stored is absent.
+    #[test]
+    fn dims_of_reads_the_stored_dimensions_of_the_asked_photos_only() {
+        let (cat, dir) = bulk_catalog("dimsof", 3);
+        let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
+        let row = |i: usize, w: Option<u32>, h: Option<u32>| super::ExifRow { path: path(i), model: Some("m".into()), exif_json: Some("{}".into()), captured_at: Some(1_700_000_000), width: w, height: h };
+        cat.set_exif_rows(&[row(0, Some(6000), Some(4000)), row(1, Some(4000), Some(6000)), row(2, None, None)]).unwrap();
+        let got = cat.dims_of(&[path(0), path(1), path(2), "c:/nowhere/x.cr3".into()]).unwrap();
+        assert_eq!(got.len(), 2, "the photo with no dimensions and the unknown path are absent: {got:?}");
+        assert_eq!(got[&path(0)], (6000, 4000));
+        assert_eq!(got[&path(1)], (4000, 6000), "display-oriented: a portrait stays a portrait");
+        assert!(cat.dims_of(&[]).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #387: replacing a collection's draft stacks writes the new set in chunks without
     /// showing it, then swaps it in with one short transaction, so a reader (the grid
     /// opening, a sheet, an undo) sees the old set whole or the new set whole, never half.
@@ -5656,6 +5895,83 @@ mod tests {
             "1 stays in the kept stack, and b (both members placed) is not made"
         );
         assert!(stacks.iter().any(|p| !p.draft && p.files.len() == 3), "the kept stack is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1031: the subject merge joins draft stacks and re-checks inside its write: a stack the user kept, named or changed between working the merge out and writing it
+    /// makes that merge drop whole (nothing of it written), the others still go.
+    #[test]
+    fn merge_draft_stacks_joins_and_never_overwrites_a_hand_edit() {
+        let (cat, dir) = bulk_catalog("merge-drafts", 12);
+        let c = "c:/bench/shoot";
+        let f = |i: usize| format!("img_{i:05}.cr3");
+        let mk = |files: &[usize]| super::NewDraftStack { name: None, files: files.iter().map(|i| f(*i)).collect() };
+        cat.replace_draft_stacks(c, &[mk(&[0, 1]), mk(&[2, 3]), mk(&[4, 5]), mk(&[6, 7]), mk(&[8, 9])]).unwrap();
+        let st = cat.stacks_of(c).unwrap();
+        let pair = |a: usize, b: usize| super::DraftMerge {
+            stacks: vec![(st[a].uuid.clone(), st[a].files.clone()), (st[b].uuid.clone(), st[b].files.clone())],
+            files: st[a].files.iter().chain(st[b].files.iter()).cloned().collect(),
+        };
+        let plan = [pair(0, 1), pair(2, 3)];
+        // between the work and the write: the user names stack 2 and drags a photo out of stack 3 into a kept stack
+        cat.transaction(|tx| tx.stack_set_name(&st[2].uuid, Some("my birds"))).unwrap();
+        cat.update_stack(None, Some(&[f(7)]), super::Actor::User, Some(c)).unwrap();
+        assert_eq!(cat.merge_draft_stacks(&plan).unwrap(), 1, "only the untouched merge is made");
+        let now = cat.stacks_of(c).unwrap();
+        assert!(now.iter().any(|s| s.uuid == st[0].uuid && s.files == vec![f(0), f(1), f(2), f(3)]), "0 and 1 joined under the earlier uuid");
+        assert!(!now.iter().any(|s| s.uuid == st[1].uuid), "the later one is gone");
+        let named = now.iter().find(|s| s.uuid == st[2].uuid).unwrap();
+        assert_eq!((named.name.as_deref(), named.files.clone()), (Some("my birds"), vec![f(4), f(5)]), "the named stack is as the user left it");
+        assert!(now.iter().any(|s| s.uuid == st[3].uuid && s.files == vec![f(6)]), "the stack the user took a photo from is as it is now");
+        assert!(now.iter().any(|s| !s.draft && s.files == vec![f(7)]), "and the kept one stands");
+        assert!(now.iter().all(|s| s.draft || s.files == vec![f(7)]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1031: how long the writer is held by one join of the subject merge in a 300-stack collection (Alderbrook has 290 stacks and 7 joins; here 100 joins): the
+    /// number is printed (run with --nocapture) and bounded.
+    #[test]
+    fn merge_draft_stacks_holds_the_writer_for_a_few_milliseconds() {
+        let (cat, dir) = bulk_catalog("merge-hold", 600);
+        let c = "c:/bench/shoot";
+        let f = |i: usize| format!("img_{i:05}.cr3");
+        let drafts: Vec<super::NewDraftStack> = (0..300).map(|k| super::NewDraftStack { name: None, files: vec![f(2 * k), f(2 * k + 1)] }).collect();
+        cat.replace_draft_stacks(c, &drafts).unwrap();
+        let st = cat.stacks_of(c).unwrap();
+        let plan: Vec<super::DraftMerge> = (0..100)
+            .map(|k| {
+                let (a, b) = (&st[3 * k], &st[3 * k + 1]);
+                super::DraftMerge { stacks: vec![(a.uuid.clone(), a.files.clone()), (b.uuid.clone(), b.files.clone())], files: a.files.iter().chain(b.files.iter()).cloned().collect() }
+            })
+            .collect();
+        let mut holds: Vec<f64> = Vec::new();
+        let t = std::time::Instant::now();
+        for m in &plan {
+            let one = std::time::Instant::now();
+            assert_eq!(cat.merge_draft_stacks(std::slice::from_ref(m)).unwrap(), 1);
+            holds.push(one.elapsed().as_secs_f64() * 1000.0);
+        }
+        holds.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let (median, longest) = (holds[holds.len() / 2], holds[holds.len() - 1]);
+        println!("merge_draft_stacks: 100 joins of 300 stacks: {:.1} ms in all, a join held the writer {median:.1} ms (median), {longest:.1} ms (longest)", t.elapsed().as_secs_f64() * 1000.0);
+        // the median, not the longest: one slow join on a loaded machine (other tests, other builds) is not what is measured
+        assert!(median < 50.0, "{median} ms");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #913 3c: the paste of spots reads each target's size inside its change. One primary-key read each: the time for 1,000 targets is printed (--nocapture) and bounded.
+    #[test]
+    fn photo_dims_is_one_cheap_read_and_none_without_a_stored_size() {
+        let (cat, dir) = bulk_catalog("dims-hold", 1000);
+        let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
+        cat.transaction(|tx| tx.set_exif(&path(0), None, None, None, Some(6000), Some(4000))).unwrap();
+        let t = std::time::Instant::now();
+        let dims = cat.transaction(|tx| (0..1000).map(|i| tx.photo_dims(&path(i))).collect::<anyhow::Result<Vec<_>>>()).unwrap();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        println!("photo_dims: 1000 reads in one transaction held the writer {ms:.1} ms");
+        assert_eq!(dims[0], Some((6000, 4000)));
+        assert!(dims[1..].iter().all(|d| d.is_none()), "no size stored: None");
+        assert!(ms < 50.0, "{ms} ms");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6048,5 +6364,212 @@ mod backup_tests {
         rusqlite::Connection::open(&empty_db).unwrap().execute_batch("CREATE TABLE other(x)").unwrap();
         assert!(backup::verify(&empty_db).unwrap_err().to_string().contains("missing"), "a database without a catalog's tables");
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// The steps of the last `open_at`, with their milliseconds ([`Catalog::take_open_steps`]).
+static OPEN_STEPS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+
+/// Record how long the step that just ended took, and start timing the next.
+fn note_open_step(name: &'static str, since: &mut std::time::Instant) {
+    OPEN_STEPS.lock().unwrap_or_else(|e| e.into_inner()).push((name, since.elapsed().as_secs_f64() * 1000.0));
+    *since = std::time::Instant::now();
+}
+
+/// The marker a failed background check leaves beside the catalog ([`Catalog::record_failed_check`]).
+/// The failed-check marker's text: the reason (None when there is no marker) and, when a set-aside was started, the name it chose (the line
+/// `aside=<path>`).
+fn read_failed_check_marker(db_path: &Path) -> (Option<String>, Option<PathBuf>) {
+    let Ok(text) = std::fs::read_to_string(failed_check_marker(db_path)) else { return (None, None) };
+    let aside = text.lines().find_map(|l| l.strip_prefix("aside=")).map(|p| PathBuf::from(p.trim()));
+    let why = text.lines().filter(|l| !l.starts_with("aside=")).collect::<Vec<_>>().join("\n");
+    (Some(why), aside)
+}
+
+fn failed_check_marker(db_path: &Path) -> PathBuf {
+    let mut s = db_path.as_os_str().to_owned();
+    s.push(".check-failed");
+    PathBuf::from(s)
+}
+
+#[cfg(test)]
+mod slow_write_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    static SEEN: Mutex<Vec<timing::SlowWrite>> = Mutex::new(Vec::new());
+
+    /// #1005: a thread that waits over 100 ms for the writer is reported through the hook, with its own name; one that gets the lock at once
+    /// is not. The hook is the process's, set only here.
+    #[test]
+    fn a_slow_wait_for_the_writer_is_reported_with_the_waiting_threads_name() {
+        timing::set_slow_write_hook(|s| SEEN.lock().unwrap().push(s.clone()));
+        let dir = std::env::temp_dir().join(format!("sl-slow-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
+        let cat = Arc::new(cat);
+        let _ = cat.writer(); // no wait: nothing is reported
+        assert!(SEEN.lock().unwrap().iter().all(|s| s.thread != "slow-writer-waiter"));
+        let held = cat.writer();
+        let c2 = cat.clone();
+        // The waiter says it is about to ask; the 250 ms count from then, so a thread that is slow to start (a loaded machine) still waits the whole time.
+        let (asking, about_to_ask) = std::sync::mpsc::channel();
+        let waiter = std::thread::Builder::new().name("slow-writer-waiter".into()).spawn(move || { asking.send(()).unwrap(); let _g = c2.writer(); }).unwrap();
+        about_to_ask.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        drop(held);
+        waiter.join().unwrap();
+        let seen = SEEN.lock().unwrap().clone();
+        let mine: Vec<_> = seen.iter().filter(|s| s.thread == "slow-writer-waiter").collect();
+        assert_eq!(mine.len(), 1, "{seen:?}");
+        assert!(mine[0].waited_ms >= 200.0, "{:?}", mine[0]);
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    static HELD: Mutex<Vec<timing::SlowHold>> = Mutex::new(Vec::new());
+
+    fn open_tmp(tag: &str) -> (Arc<Catalog>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sl-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
+        (Arc::new(cat), dir)
+    }
+
+    /// #1014: a slow wait names the LAST holder (its thread, the call site and how long it held), read after the hand-over; a hold over 100 ms
+    /// is reported once through the hold hook, after the writer is let go, and a short one is not. The hooks are the process's, set only here.
+    #[test]
+    fn a_slow_wait_names_the_last_holder_and_a_slow_hold_is_reported() {
+        timing::set_slow_write_hook(|s| SEEN.lock().unwrap().push(s.clone()));
+        timing::set_slow_hold_hook(|s| HELD.lock().unwrap().push(s.clone()));
+        let (cat, dir) = open_tmp("holder");
+        let (c1, c2) = (cat.clone(), cat.clone());
+        let (taken, has_it) = std::sync::mpsc::channel();
+        let (go, let_go) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::Builder::new()
+            .name("holder-1014".into())
+            .spawn(move || {
+                let _g = c1.writer();
+                taken.send(()).unwrap();
+                let_go.recv().unwrap();
+            })
+            .unwrap();
+        has_it.recv().unwrap();
+        let (asking, about_to_ask) = std::sync::mpsc::channel();
+        let waiter = std::thread::Builder::new().name("waiter-1014".into()).spawn(move || { asking.send(()).unwrap(); let _g = c2.writer(); }).unwrap();
+        about_to_ask.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        go.send(()).unwrap();
+        holder.join().unwrap();
+        waiter.join().unwrap();
+        let seen = SEEN.lock().unwrap().clone();
+        let mine: Vec<_> = seen.iter().filter(|s| s.thread == "waiter-1014").collect();
+        assert_eq!(mine.len(), 1, "{seen:?}");
+        let last = mine[0].last_holder.as_ref().expect("a wait over 100 ms names the last holder");
+        assert_eq!(last.thread, "holder-1014", "{last:?}");
+        assert!(last.site.starts_with("lib.rs:"), "{last:?}");
+        assert!(last.held_ms >= 200.0, "it held while the waiter waited: {last:?}");
+        let held = HELD.lock().unwrap().clone();
+        let mine: Vec<_> = held.iter().filter(|h| h.thread == "holder-1014").collect();
+        assert_eq!(mine.len(), 1, "one slow hold, reported once: {held:?}");
+        assert!(mine[0].held_ms >= 200.0 && mine[0].site == last.site, "{:?} vs {last:?}", mine[0]);
+        assert!(held.iter().all(|h| h.thread != "waiter-1014"), "the waiter's own hold was short: {held:?}");
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1051: a transaction names where its time went: the wait at BEGIN IMMEDIATE for another connection's lock, the closure, and the commit; and a bare
+    /// hold of the writer right after it on the same thread reports zeros, not that transaction's phases.
+    #[test]
+    fn a_transaction_times_its_begin_body_and_commit_and_a_bare_hold_after_it_reports_none() {
+        use super::timing::{Phases, MY_LAST_PHASES};
+        let dir = std::env::temp_dir().join(format!("sl-phases-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.slcat");
+        let (cat, _) = super::Catalog::open_at(&file, None).unwrap();
+        // the closure's time is the body
+        cat.transaction(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            Ok(())
+        })
+        .unwrap();
+        let p = MY_LAST_PHASES.with(|c| c.get()).expect("the hold was let go");
+        assert!(p.body_ms >= 150.0 && p.begin_ms < 100.0 && p.commit_ms < 100.0, "{p:?}");
+        // a bare hold right after it, on the same thread: zeros
+        let _ = cat.meta_take("never-set");
+        assert_eq!(MY_LAST_PHASES.with(|c| c.get()), Some(Phases::default()), "a hold that was not a transaction reports no phases");
+        // another connection holds the write lock: the wait is the begin
+        let other = rusqlite::Connection::open(&file).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            gone.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        go.send(()).unwrap();
+        cat.transaction(|_| Ok(())).unwrap();
+        holder.join().unwrap();
+        let p = MY_LAST_PHASES.with(|c| c.get()).unwrap();
+        assert!(p.begin_ms >= 100.0 && p.body_ms < 100.0, "the wait at BEGIN is named: {p:?}");
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1014 step 1b: a plain read of the meta table does not take the writer. JW's log showed `holder=startup site=lib.rs:2171` holding it 311 ms for
+    /// `meta_prefixed`, which an early flag press would have waited behind. With the writer held by another thread the read returns at once; it
+    /// reads a committed row (`meta_set` is durable before it returns, so the reader pool sees it); and a note written and taken again is gone.
+    #[test]
+    fn meta_prefixed_does_not_wait_for_the_writer() {
+        let (cat, dir) = open_tmp("meta-read");
+        cat.meta_set("pending-reset:a", "one").unwrap();
+        cat.meta_set("pending-reset:b", "two").unwrap();
+        cat.meta_set("other", "x").unwrap();
+        let c1 = cat.clone();
+        let (taken, has_it) = std::sync::mpsc::channel();
+        let (go, let_go) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::Builder::new()
+            .name("holder-1014b".into())
+            .spawn(move || {
+                let _g = c1.writer();
+                taken.send(()).unwrap();
+                let_go.recv().unwrap();
+            })
+            .unwrap();
+        has_it.recv().unwrap();
+        let (done, answered) = std::sync::mpsc::channel();
+        let c2 = cat.clone();
+        let reader = std::thread::Builder::new().name("reader-1014b".into()).spawn(move || done.send(c2.meta_prefixed("pending-reset:").unwrap()).unwrap()).unwrap();
+        let got = answered.recv_timeout(std::time::Duration::from_secs(2));
+        go.send(()).unwrap(); // let the writer go either way, so the threads end
+        holder.join().unwrap();
+        reader.join().unwrap();
+        let rows = got.expect("meta_prefixed answered while another thread held the writer");
+        assert_eq!(rows, vec![("pending-reset:a".to_string(), "one".to_string()), ("pending-reset:b".to_string(), "two".to_string())]);
+        assert_eq!(cat.meta_take("pending-reset:a").unwrap().as_deref(), Some("one"));
+        assert_eq!(cat.meta_prefixed("pending-reset:").unwrap(), vec![("pending-reset:b".to_string(), "two".to_string())], "a taken note is gone");
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1014: the site a hold reports is the catalog method that asked for the writer, also when the write went through `in_chunks` or
+    /// `transaction`, not the helper inside them.
+    #[test]
+    fn a_chunked_write_reports_the_catalog_method_not_the_chunk_helper() {
+        let (cat, dir) = open_tmp("site");
+        let src = include_str!("lib.rs");
+        let line_after = |needle: &str| src.lines().position(|l| l.contains(needle)).expect(needle) as u32 + 2;
+        cat.set_stats_rows(&[StatsRow { path: "e:/a.cr3".into(), stats_json: "{}".into() }]).unwrap();
+        let site = || timing::MY_LAST_SITE.with(|c| c.get()).expect("a write was made on this thread");
+        let site_str = |l: &std::panic::Location<'_>| format!("{}:{}", l.file().rsplit(['/', '\\']).next().unwrap(), l.line());
+        assert_eq!(site_str(site()), format!("lib.rs:{}", line_after("pub fn set_stats_rows")), "set_stats_rows, not in_chunks");
+        cat.transaction(|_| Ok(())).unwrap();
+        let here = site_str(site());
+        assert!(here.starts_with("lib.rs:") && here != format!("lib.rs:{}", line_after("pub fn set_stats_rows")), "the transaction's own caller, this test: {here}");
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

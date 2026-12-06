@@ -125,9 +125,7 @@ fn a_failed_backup_keeps_every_earlier_one() {
 }
 
 /// #383: an edit read from a sidecar is stored under the canonical (lowercased) key,
-/// like every other path key. A keep-case row is invisible to `collection_relink`,
-/// which matches the lowercased prefix byte for byte, so the seeded edit stayed
-/// behind under the dead path.
+/// like every other path key (a keep-case row is invisible to a path-prefix rewrite, which matches the lowercased prefix byte for byte).
 #[test]
 fn seeded_edits_are_stored_under_the_canonical_key() {
     let dir = scratch_dir("seed-key");

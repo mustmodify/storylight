@@ -46,15 +46,68 @@ function scheduleDrawerLayout() {
 // scrollable grid. DOM order is preserved (no reflow reorder) -> selection stays
 // intuitive. A trailing partial row is left-aligned at the target height, not
 // stretched. Runs only against the single open drawer.
-// `loupeSize` is an accessor over view.library.size (ui/state/page.js); the remembered size, else small
+// `loupeSize` is an accessor over view.library.size (ui/state/page.js): the size in use by the open stack. It starts at small; a stack opens at the
+// largest size that shows all its photos unless the user chose a size for that stack (#1036, below).
 loupeSize = "s";
-try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
-/// Set the open stack's photo size (S, M or L) and remember it: the View card's Size choice comes through here (#808).
+/// Where a size the user picked for one stack is kept (page-local), by the stack's key.
+const STACK_SIZE_KEY = "stackSize:";
+/// The size the user chose for the stack `key` (`"s"`, `"m"` or `"l"`), or `null` when they never did.
+function stackSizeChosen(key) {
+  try {
+    const v = localStorage.getItem(STACK_SIZE_KEY + key);
+    return v === "s" || v === "m" || v === "l" ? v : null;
+  } catch (e) {
+    return null;
+  }
+}
+/// Set the open stack's photo size (S, M or L) and remember it for that stack: the View card's Size choice comes through here (#808, #1036).
 function setLoupeSize(size) {
   loupeSize = size;
-  try { localStorage.setItem("loupeSize", loupeSize); } catch (e) {}
+  try { if (openGrouping) localStorage.setItem(STACK_SIZE_KEY + openGrouping, size); } catch (e) {}
   paintViewCard();
   layoutDrawer();
+}
+
+/// Do `count` photos of the shapes `ars` fit in the open drawer at `size` without scrolling? Counted as the default layout lays them out (a cell the
+/// shape of the median photo, `DRAWER_ACROSS[size]` across, fewer when a cell would be narrower than the stack card, never taller than what is visible):
+/// rows of cells, each with the line under its photo, one gap between rows, against the height the scroller shows under the header.
+function drawerSizeFits(grid, size, count, ars) {
+  const GAP = 8;
+  const cs = getComputedStyle(grid);
+  const W = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+  const scroll = grid.closest(".loupe-scroll");
+  if (!scroll || W <= 0 || !count) return false;
+  const visible = scroll.clientHeight - 40;
+  const availH = Math.max(160, visible - TILE_LINE);
+  const tileAt = (k) => (W - GAP * (k - 1)) / k;
+  const minW = stackColumnCardWidth();
+  let n = DRAWER_ACROSS[size] || DRAWER_ACROSS.s;
+  while (n > 1 && tileAt(n) < minW) n--;
+  const sorted = ars.slice().sort((a, b) => a - b);
+  const medAr = count % 2 ? sorted[(count - 1) / 2] : (sorted[count / 2 - 1] + sorted[count / 2]) / 2;
+  const cellH = Math.min(tileAt(n) / medAr, availH);
+  const rows = Math.ceil(count / n);
+  return rows * (cellH + TILE_LINE) + GAP * (rows - 1) <= visible + 0.5;
+}
+
+/// #1036 (JW 337): a stack the user never sized opens at the largest of L, M, S at which all its photos fit; one they sized opens at that size. Called
+/// when a stack opens and when the window is resized, never while they work in it: the count is the stack's whole (a flag that hides photos does not
+/// resize), and a size they pick is kept for that stack and wins from then on.
+function drawerAutoSize() {
+  const key = openGrouping;
+  if (!key || !stackOpen() || previewViewIsOpen() || winnowState.on) return;
+  const grid = document.querySelector(".stack-loupe .frame-grid");
+  if (!grid) return;
+  let want = stackSizeChosen(key);
+  if (!want) {
+    const figs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE");
+    const ars = figs.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
+    want = ["l", "m"].find((sz) => drawerSizeFits(grid, sz, figs.length, ars)) || "s";
+  }
+  if (want !== loupeSize) {
+    loupeSize = want;
+    paintViewCard();
+  }
 }
 
 /// Keep the View card's choices equal to the state: the drawer's size, and whether winnow-view is on (the W key moves the second).
@@ -212,10 +265,14 @@ function unseatPhotos(grid) {
 /// `win` is the view's width, `over` the column's width less its content width (padding, scrollbar), `gap` between tiles. Pure, so a window sweep is a loop.
 const FRAME_COLUMNS_MAX = 24; // (#842: a bound on the loop, far above what a window holds)
 const FRAME_SHARE_FULL = 0.45, FRAME_SHARE_NARROW = 0.4, FRAME_WIN_FULL = 2000, FRAME_WIN_NARROW = 1200;
-function frameColumnPlan({ room, over, card, s, gap, win }) {
+function frameColumnPlan({ room, over, card, s, gap, win, mine }) {
   const k = Math.max(0, Math.min(1, (win - FRAME_WIN_NARROW) / (FRAME_WIN_FULL - FRAME_WIN_NARROW)));
   const share = FRAME_SHARE_NARROW + (FRAME_SHARE_FULL - FRAME_SHARE_NARROW) * (Number.isFinite(k) ? k : 1);
-  const w = Math.max(Math.floor(room * share), Math.ceil(over + Math.max(0, s))); // outer width: the share, and never under today's one column
+  const floor = Math.ceil(over + Math.max(0, s)); // never under today's one column
+  let w = Math.max(Math.floor(room * share), floor); // outer width: the share, and never under today's one column
+  // #932: a width the user dragged this stack to, kept as a share of the VIEW's width (so it still fits after the window is resized): within the
+  // floor above and leaving the picture at least FC_MIN_PANE of the view
+  if (mine > 0 && win > 0) w = frameColumnDragged(mine, win, room, floor);
   const inner = w - over;
   const min = card > 0 ? Math.floor(card) : Math.floor(s);
   let n = 1;
@@ -223,6 +280,47 @@ function frameColumnPlan({ room, over, card, s, gap, win }) {
   // count is capped whatever the numbers are
   if (min > 0 && inner > 0) while (n < FRAME_COLUMNS_MAX && (n + 1) * min + n * gap <= inner) n++;
   return { n, c: Math.max(0, Math.floor((inner - (n - 1) * gap) / n)), w, share };
+}
+
+// ---- the frame column's width, dragged and remembered per stack (#932) -----------------------------------------------------------------
+/// The picture pane keeps at least this share of the view's width.
+const FC_MIN_PANE = 0.4;
+/// The column's outer width for a stored/dragged share `mine` of the view's width `win`: clamped to [floor, room less the picture's share].
+function frameColumnDragged(mine, win, room, floor) {
+  const hi = Math.max(floor, Math.floor(room - FC_MIN_PANE * win));
+  return Math.max(floor, Math.min(hi, Math.round(mine * win)));
+}
+/// A width in pixels as a share of the view's width (what is stored): four decimals.
+const frameColumnShareOf = (px, win) => (win > 0 ? Math.round((px / win) * 10000) / 10000 : 0);
+// The remembered shares, per stack (its uuid, else its key), in the browser's storage like the drawer's size (a per-viewer convenience).
+// The newest 300 are kept.
+const FC_STORE = "frameColShares";
+const FC_STORE_MAX = 300;
+function frameColumnSharesRead() {
+  try { const m = JSON.parse(localStorage.getItem(FC_STORE) || "{}"); return m && typeof m === "object" ? m : {}; } catch (e) { return {}; }
+}
+function frameColumnShareGet(id) {
+  const v = id ? frameColumnSharesRead()[id] : 0;
+  return typeof v === "number" && v > 0 && v < 1 ? v : 0;
+}
+function frameColumnShareSet(id, share) {
+  if (!id) return;
+  try {
+    const m = frameColumnSharesRead();
+    delete m[id]; // re-inserted last: the newest are kept
+    if (share > 0 && share < 1) m[id] = share;
+    const keys = Object.keys(m);
+    for (const k of keys.slice(0, Math.max(0, keys.length - FC_STORE_MAX))) delete m[k];
+    localStorage.setItem(FC_STORE, JSON.stringify(m));
+  } catch (e) {}
+}
+/// The open stack's id for that store.
+const frameColumnStackId = () => (typeof openLoupeG !== "undefined" && openLoupeG ? openLoupeG.uuid || openLoupeG.key || "" : "");
+/// The share to lay out with: the one being dragged (kept on the handle: DOM bookkeeping), else the stack's remembered one.
+function frameColumnShareNow() {
+  const h = typeof document !== "undefined" ? document.getElementById("fc-handle") : null;
+  const live = h && h.dataset.live ? parseFloat(h.dataset.live) : 0;
+  return live > 0 ? live : frameColumnShareGet(frameColumnStackId());
 }
 
 /// The Bento (#900): every photo the Filter lets through, no stacks, packed as a bento grid of tiles of different sizes. The rule, kept simple:
@@ -291,7 +389,7 @@ function layoutDrawer() {
     // room from the drawer's CSS left, not its box: the slide-in's transform moves the box, not the place it is going to
     const winW = views.library.getBoundingClientRect().width;
     const card = parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0;
-    const plan = frameColumnPlan({ room: views.library.getBoundingClientRect().right - (parseFloat(getComputedStyle(loupe3).left) || lr.left), over, card, s: Math.floor(sc - over), gap: SC_GAP_X, win: winW });
+    const plan = frameColumnPlan({ room: views.library.getBoundingClientRect().right - (parseFloat(getComputedStyle(loupe3).left) || lr.left), over, card, s: Math.floor(sc - over), gap: SC_GAP_X, win: winW, mine: frameColumnShareNow() });
     // always set: the column is the share, not the stack column's width, even for one across (the whole stack looks the same at one window size)
     loupe3.style.setProperty("--fc-w", `${Math.ceil(plan.w)}px`);
     placePreviewView(); // the picture starts where the (now wider) frame column ends
@@ -446,7 +544,10 @@ function fitDrawerTiles(grid) {
 }
 
 window.addEventListener("resize", () => {
-  if (stackOpen()) scheduleDrawerLayout();
+  if (stackOpen()) {
+    drawerAutoSize();
+    scheduleDrawerLayout();
+  }
 });
 
 // (openLoupeG, the open stack, is the whole stack data.stacks[view.library.stack], not its best-of-stack winner: ui/state/page.js. It is
@@ -524,12 +625,31 @@ function reorderOpenDrawer() {
 
 // Subscribe once: the backend publishes quality/ranked when a collection's scores
 // are ready (app/src-tauri/src/library_cmds.rs). Bus-triggered ranking.
-if (window.Bus) window.Bus.on("quality/ranked", (p) => {
-  if (!p || !p.collection) return;
-  if (p.frames) qualityPartial(p.collection, p.frames);
-  else if (p.done) qualityDone(p.collection);
-  else refreshRanking(p.collection);
-});
+// #945: a 4,097-photo pass sent 57 of these a second and each one was a repaint of every card and badge: the page stopped answering. The scores
+// of the frames messages gather here and are painted once per QUALITY_PAINT_MS (the backend sends at most four a second too); `done` paints what waits first.
+if (window.Bus) {
+  const QUALITY_PAINT_MS = 200;
+  const waiting = new Map(); // collection path -> { file name: score } not yet painted
+  let timer = 0;
+  const paintWaiting = () => {
+    if (timer) clearTimeout(timer);
+    timer = 0;
+    const all = [...waiting];
+    waiting.clear();
+    for (const [path, frames] of all) qualityPartial(path, frames);
+  };
+  window.slQualityPaintNow = paintWaiting;
+  window.Bus.on("quality/ranked", (p) => {
+    if (!p || !p.collection) return;
+    if (p.frames) {
+      waiting.set(p.collection, Object.assign(waiting.get(p.collection) || {}, p.frames));
+      if (!timer) timer = setTimeout(paintWaiting, QUALITY_PAINT_MS);
+    } else if (p.done) {
+      paintWaiting();
+      qualityDone(p.collection);
+    } else refreshRanking(p.collection);
+  });
+}
 // A library walk ended (#324): one notice with the count, and the lists show what it found.
 if (window.Bus) window.Bus.on("library/collections.found", (p) => {
   if (!p) return;
@@ -545,7 +665,7 @@ if (window.Bus) window.Bus.on("library/collections.found", (p) => {
 // raw: re-read the open collection's scores. ensureQuality skips a pass already
 // in flight.
 if (window.Bus) window.Bus.on("quality/stale", (p) => {
-  if (p && openCollection && openCollection.path === p.collection) ensureQuality(p.collection);
+  if (p && openCollection && openCollection.path === p.collection) noteQualityStale(p.collection, p.frames); // gathered into one request (#994)
 });
 
 /// The stack Ctrl+Right (dir 1) or Ctrl+Left (dir -1) goes to from `fromKey`: the next one in the grid's order, among
@@ -607,8 +727,16 @@ function sayStackEnd(dir) {
   const sub = document.querySelector(".stack-loupe:not(.leaving) .loupe-sub");
   if (!sub) return;
   const was = sub.innerHTML;
-  sub.textContent = text.toLowerCase();
-  setTimeout(() => { if (sub.isConnected && sub.textContent === text.toLowerCase()) sub.innerHTML = was; }, 1500);
+  // the line keeps its width while the new words show (they may run a little over into the free room), so the header does not shift (#973)
+  const lower = text.toLowerCase();
+  const w = sub.getBoundingClientRect().width;
+  sub.style.cssText += `;display:inline-block;width:${w}px;white-space:nowrap`;
+  sub.textContent = lower;
+  setTimeout(() => {
+    if (!sub.isConnected || sub.textContent !== lower) return;
+    sub.innerHTML = was;
+    sub.style.display = sub.style.width = sub.style.whiteSpace = "";
+  }, 1500);
 }
 
 /// Ctrl+Right / Ctrl+Left: to the next / previous stack from the drawer, preview-view or full-view (#657). The drawer
@@ -677,7 +805,7 @@ function photoToCopy() {
     return frame ? { path: frame.path } : {};
   }
   // the collection: one selected photo, or one selected stack (the picture on its tile)
-  const keys = [...selectedGroupings];
+  const keys = [...stackKeysSelectedNow()];
   if (keys.length > 1) return { many: true };
   const g = keys.length ? groupings.find((x) => x.key === keys[0]) : null;
   if (!g || !g.frames.length) return {};
@@ -913,6 +1041,7 @@ function expandStack(g0, stackEl, keep) {
         ${headerMenuHtml("filter-grid", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()))}
         ${headerMenuHtml("view-stack", "View", "view", collectionViewCardHtml({ view: SL.getState().view.library.view === "bento" ? "bento" : "grid", name: "view-collection-drawer" }) + '<div class="hsep"></div>' + viewCardHtml({ size: loupeSize, modes: false }))}`
           : `${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
+        ${headerMenuHtml("filter-grid", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()))}
         ${headerMenuHtml("view-stack", "View", "view", viewCardHtml({ size: loupeSize, winnow: winnowState.on }))}
         <span style="flex:1"></span>
         ${headerMenuHtml("stack-utilities", "Utilities", "utilities", stackUtilitiesCardHtml(g))}`}
@@ -947,13 +1076,14 @@ function expandStack(g0, stackEl, keep) {
   loupe.querySelector('[data-act="close-stack"]').onclick = () => closeLoupeByUser(); // #899: the X left of the » closes the stack outright, from preview-view too
   loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupeByUser());
   wireHeaderMenus(loupe);
+  // the Filter is the collection's single flag filter, in a stack's header as in the Grid view's (#956): a Filter that hides photos says so in the header
+  loupe.querySelector("#card-filter-grid").onchange = () => {
+    const letters = [...loupe.querySelector("#card-filter-grid").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
+    setFlagFilter(filterForLetters(letters));
+  };
   if (synth) {
-    // the Grid view's Sort is the collection's, and so is its Filter (a Filter that hides photos says so in the header)
+    // the Grid view's Sort is the collection's
     loupe.querySelector("#card-sort-grid").onchange = (e) => e.target.dataset.sort && setSortKey("collection", e.target.dataset.sort);
-    loupe.querySelector("#card-filter-grid").onchange = () => {
-      const letters = [...loupe.querySelector("#card-filter-grid").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
-      setFlagFilter(filterForLetters(letters));
-    };
   } else {
     loupe.querySelector("#card-sort-stack").onchange = (e) => e.target.dataset.sort && setSortKey("stack", e.target.dataset.sort);
   }
@@ -1007,6 +1137,7 @@ function expandStack(g0, stackEl, keep) {
   } // !synth
   wireFrameFigures(gd, panel);
   probeDrawerAspects(panel); // learn each frame's true aspect from its thumbnail
+  drawerAutoSize(); // #1036: the largest size at which all the photos fit, unless the user chose one for this stack
   layoutDrawer(); // initial justified layout (defaults until aspects load)
   if (entryFrom) flyFramesFrom(loupe, entryFrom); // the photos fly out of the clicked card to their tiles (#886)
   paintQualityBadges(); // show sharpness marks if the pass has already run

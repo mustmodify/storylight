@@ -6,6 +6,8 @@
 const homeNow = () => SL.getState().data.home;
 SL.render((next, prev) => {
   if (next.data.home === prev.data.home) return;
+  // a plan the page patched in place (#1041) is already on screen: only a new plan, or new counts, are drawn
+  if (homeRun.skip && next.data.home.data === homeRun.skip && next.data.home.counts === prev.data.home.counts) { homeRun.skip = null; return; }
   if (onScreen("home") && next.data.home.data) {
     renderHome();
     // First real screen is up — dismiss the startup light-field (idempotent).
@@ -33,44 +35,216 @@ function homeCountsDerived() {
 /// Import first, then recent collections, then stacks, then recent photos, in
 /// priority order — only as many as fit the current window. Square shape gives
 /// cohesion; each type is styled differently within it.
-/// How long the last visit's tiles wait before they are drawn while this visit's are read.
-const HOME_STAND_IN_MS = 150;
+/// Welcome's tiles are planned ONCE per run (#971, #1012): the first `home_data` of the run (asked during the splash) is the plan, and every later visit
+/// draws that plan as it is, with no new draw and no stand-in swap. The seed alone did not keep it: the draw reads what moved since (collections opened,
+/// photos moved, covers), so the same seed gave other tiles. A new launch plans anew.
+/// A later visit only asks what is GONE from the plan (`home_gone`: a removed collection or file, or a collection that became Archived, Sensitive or
+/// Locked): when nothing is gone nothing is redrawn; when something is, the plan is drawn again once (the easy version of JW's 247, not tile by tile).
+/// A collection or stack made during the run therefore waits for the next launch.
+/// `slotSize`: the size of a slot whose tile was replaced (#1041), so the replacement fills the same box. `fillers`: the filler photos as last drawn (a
+/// path, or "" for an empty slot), so a later full draw keeps each where it was. `skip`: the plan the page patched on screen already.
+const homeRun = { seed: 0, plan: null, checking: false, again: false, slotSize: new Map(), fillers: null, skip: null, dirty: false, factTimer: 0 };
+function homeRunSeed() {
+  if (!homeRun.seed) homeRun.seed = 1 + Math.floor(Math.random() * (2 ** 52 - 1));
+  return homeRun.seed;
+}
+
+/// The collections and photos the plan draws, for the gone check: only what Welcome shows.
+function homePlanPaths(d) {
+  const colls = new Set();
+  const photos = new Set();
+  for (const c of d.recent_collections || []) {
+    colls.add(c.path);
+    for (const p of [...(c.sample || []), ...(c.stacks || [])]) photos.add(p);
+  }
+  for (const s of d.random_stacks || []) {
+    colls.add(s.collection);
+    for (const p of s.sample || []) photos.add(p);
+  }
+  for (const p of d.recent_photos || []) {
+    colls.add(p.collection);
+    photos.add(p.path);
+  }
+  return { collections: [...colls].filter(Boolean), photos: [...photos].filter(Boolean) };
+}
+
+/// Ask what is gone from the plan, and put the reserve in the place of each tile that is (#1041): only those tiles change. Never twice at once; a
+/// fact that arrives while it asks makes it ask again, so a change made just after the question is not missed.
+async function homeCheckGone() {
+  if (homeRun.checking) { homeRun.again = true; return; }
+  homeRun.checking = true;
+  try {
+    do {
+      homeRun.again = false;
+      homeRun.dirty = false;
+      const d = homeRun.plan;
+      if (!d) break;
+      const gone = await invoke("home_gone", homePlanPaths(d));
+      if (Array.isArray(gone) && gone.length && homeRun.plan === d) homeApplyGone(gone);
+    } while (homeRun.again);
+  } catch (e) {
+    // a failed check leaves the plan as it is
+  } finally {
+    homeRun.checking = false;
+  }
+}
+
+/// The facts that can pull something out of Welcome: a collection archived, made sensitive, locked, removed or renamed; a photo moved or removed.
+/// The check runs on the FACT (it comes after the change is written), not on the visit: at 21:06:02.185 on 12-13 the visit's check ran 12 ms before the
+/// archive was written and nothing asked again. Showing: after 150 ms (one question for a burst); not showing: the next visit asks (the dirty flag).
+function homeFact() {
+  homeRun.dirty = true;
+  clearTimeout(homeRun.factTimer);
+  homeRun.factTimer = setTimeout(() => { if (homeRun.plan && onScreen("home")) homeCheckGone(); }, 150);
+}
+if (window.Bus) for (const topic of ["collection.privacy.changed", "collection.changed", "photo.collection.changed", "photo.remove.changed"]) window.Bus.on(topic, homeFact);
+
+/// The plan with what is gone taken out, each gone tile's place filled from the reserve (#1041). Pure: gives { plan, changes, slotSize, fillers }, where
+/// `changes` names the tiles that differ ({ kind: "coll" | "stack", i } or { kind: "filler", from, to }) and `fillers` is the filler list after (a path, or "" for an
+/// empty slot). A collection's tile is replaced by the next reserve collection, a stack's by the next reserve stack, a filler by the next reserve photo, else a photo
+/// of a collection that is shown and not already on screen, else it stays empty. A photo gone from a collection's strip takes that tile alone to be drawn again.
+function homePatchPlan(plan, goneList, fillers, sizeOfGone) {
+  const gone = new Set((goneList || []).map(pathKey));
+  const isGone = (p) => !!p && gone.has(pathKey(p));
+  const res = { plan: { ...plan }, changes: [], slotSize: new Map(), fillers: fillers ? [...fillers] : null };
+  const reserve = {
+    collections: [...((plan.reserve && plan.reserve.collections) || [])],
+    stacks: [...((plan.reserve && plan.reserve.stacks) || [])],
+    photos: [...((plan.reserve && plan.reserve.photos) || [])],
+  };
+  const next = (list, ok) => { while (list.length) { const r = list.shift(); if (ok(r)) return r; } return null; };
+  res.plan.recent_collections = (plan.recent_collections || []).map((c, i) => {
+    if (c.blank) return c;
+    if (isGone(c.path)) {
+      res.slotSize.set(i, sizeOfGone(i, c));
+      res.changes.push({ kind: "coll", i });
+      const r = next(reserve.collections, (x) => !isGone(x.path) && !(x.sample || []).some(isGone));
+      return r || { ...c, blank: true, name: "", sample: [], stacks: [] };
+    }
+    const sample = (c.sample || []).filter((x) => !isGone(x));
+    const stacks = (c.stacks || []).filter((x) => !isGone(x));
+    if (sample.length !== (c.sample || []).length || stacks.length !== (c.stacks || []).length) {
+      res.changes.push({ kind: "coll", i });
+      return { ...c, sample, stacks };
+    }
+    return c;
+  });
+  res.plan.random_stacks = (plan.random_stacks || []).map((s, i) => {
+    if (s.blank) return s;
+    if (!isGone(s.collection) && !(s.sample || []).some(isGone)) return s;
+    res.changes.push({ kind: "stack", i });
+    const r = next(reserve.stacks, (x) => !isGone(x.collection) && !(x.sample || []).some(isGone));
+    return r || { ...s, blank: true, name: "", count: 2, sample: [] };
+  });
+  // the photos: the filler list as drawn, then the pool the plan keeps
+  const onScreen = new Set((res.fillers || []).filter(Boolean).map(pathKey));
+  for (const c of res.plan.recent_collections) {
+    (c.sample || []).slice(0, 2).forEach((x) => onScreen.add(pathKey(x)));
+    (c.stacks || []).slice(0, 6).forEach((x) => onScreen.add(pathKey(x)));
+  }
+  for (const s of res.plan.random_stacks) (s.sample || []).forEach((x) => onScreen.add(pathKey(x)));
+  const pool = (plan.recent_photos || []).filter((ph) => !isGone(ph.path) && !isGone(ph.collection));
+  const added = [];
+  const replacement = () => {
+    const r = next(reserve.photos, (x) => !isGone(x.path) && !isGone(x.collection) && !onScreen.has(pathKey(x.path)));
+    if (r) { added.push(r); onScreen.add(pathKey(r.path)); return r.path; }
+    for (const c of res.plan.recent_collections) {
+      if (c.blank) continue;
+      for (const x of [...(c.sample || []), ...(c.stacks || [])]) {
+        if (x && !onScreen.has(pathKey(x))) { onScreen.add(pathKey(x)); return x; }
+      }
+    }
+    return "";
+  };
+  if (res.fillers) {
+    res.fillers = res.fillers.map((p) => {
+      if (!p || (!isGone(p) && !isGone(((plan.recent_photos || []).find((ph) => ph.path === p) || {}).collection))) return p;
+      const to = replacement();
+      res.changes.push({ kind: "filler", from: p, to });
+      return to;
+    });
+  }
+  res.plan.recent_photos = pool.concat(added);
+  res.plan.reserve = { collections: reserve.collections, stacks: reserve.stacks, photos: reserve.photos };
+  return res;
+}
+
+/// Put what is gone out of Welcome, in place (#1041). The plan changes; if Welcome is drawn, only the tiles that changed are replaced (the same box, no other
+/// tile touched); if not, the next draw has the changed plan.
+function homeApplyGone(goneList) {
+  const host = $("home-body");
+  const drawn = !!host && !!host.querySelector(".home-tile");
+  const fillers = homeRun.fillers || (drawn ? [...host.querySelectorAll(".home-photo")].map((e) => e.dataset.path) : null);
+  const res = homePatchPlan(homeRun.plan, goneList, fillers, (i, c) => homeRun.slotSize.get(i) || collectionTileSize(c));
+  if (!res.changes.length && JSON.stringify(res.plan.recent_photos) === JSON.stringify(homeRun.plan.recent_photos)) return false;
+  for (const [i, s] of res.slotSize) homeRun.slotSize.set(i, s);
+  if (res.fillers) homeRun.fillers = res.fillers;
+  homeRun.plan = res.plan;
+  if (drawn && onScreen("home")) {
+    const sizeOf = (i, c) => homeRun.slotSize.get(i) || collectionTileSize(c);
+    for (const ch of res.changes) {
+      const sel = ch.kind === "filler" ? `.home-photo[data-path="${CSS.escape(ch.from)}"]` : `.home-tile[data-t="${ch.kind}"][data-i="${ch.i}"]`;
+      const old = host.querySelector(sel);
+      if (!old) continue;
+      const spec = ch.kind === "coll" ? { type: "coll", i: ch.i, c: res.plan.recent_collections[ch.i] }
+        : ch.kind === "stack" ? { type: "stack", i: ch.i, p: res.plan.random_stacks[ch.i] }
+        : { type: "filler", path: ch.to };
+      const box = document.createElement("template");
+      box.innerHTML = homeTileHtml(spec, sizeOf, res.plan).trim();
+      const fresh = box.content.firstElementChild;
+      // the same box: whatever the old tile had grown to (a portrait shoot's taller tile) the new one fills
+      if (old.getAttribute("style")) fresh.setAttribute("style", old.getAttribute("style"));
+      for (const k of ["wport", "hport"]) if (old.dataset[k] != null) fresh.dataset[k] = old.dataset[k];
+      for (const c of [...old.classList]) if (/^(sized|tier-)/.test(c)) fresh.classList.add(c);
+      old.replaceWith(fresh);
+      homeWireTile(fresh, res.plan, true);
+    }
+  }
+  homeRun.skip = res.plan;
+  SL.dispatch({ type: "fact/home.loaded", home: res.plan });
+  return true;
+}
+
 async function showHome() {
   showView("home");
   const host = $("home-body");
-  // Always refetch, so a stack or collection just created in the library shows up without a manual refresh. Each visit has its own seed (#919):
-  // Welcome's mix of recent, less recent and older shoots is drawn anew with it, and the same seed gives the same tiles.
-  const fresh = invoke("home_data", { seed: Math.floor(Math.random() * 2 ** 52) });
-  let arrived = false;
-  const landed = fresh.then(() => { arrived = true; }, () => { arrived = true; });
-  if (!homeNow().data) host.innerHTML = '<div class="home-empty">Loading…</div>';
-  // Home shows tiles from every collection, so it needs the whole catalog's
-  // undecodable list — not the per-collection slice the library view uses.
-  invoke("library_undecodable", { path: null })
-    .then((m) => {
-      undecodable = m || {};
-      if (onScreen("home")) renderHome();
-    })
-    .catch(() => {});
-  // The whole-catalog image-count population for the tile-size histogram.
-  // Fetched, not awaited, so the screen paints immediately; the tiles re-size to
-  // their real bins when it lands. Cached across visits (only recomputed here).
-  invoke("collection_image_counts")
-    .then((rows) => SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] }))
-    .catch(() => {});
-  // The last visit's tiles stand in while this visit's draw is read, but only after a beat: a draw that comes at once is drawn alone, so the
-  // tiles do not change under him once he is looking.
-  if (homeNow().data) {
-    await Promise.race([landed, new Promise((r) => setTimeout(r, HOME_STAND_IN_MS))]);
-    if (!arrived && onScreen("home")) renderHome();
+  if (homeRun.plan) {
+    // a later visit of the run: the plan stands (#1012). It is drawn only if the page does not already hold it.
+    if (homeNow().data !== homeRun.plan) SL.dispatch({ type: "fact/home.loaded", home: homeRun.plan });
+    if (!host.querySelector(".home-tile") && onScreen("home")) renderHome();
+    homeLoadAround();
+    homeCheckGone(); // (the fallback: the facts ask too, while Welcome shows; a fact that came while it did not leaves homeRun.dirty)
+    return;
   }
+  const fresh = invoke("home_data", { seed: homeRunSeed() });
+  if (!homeNow().data) host.innerHTML = '<div class="home-empty">Loading…</div>';
+  homeLoadAround();
   try {
-    SL.dispatch({ type: "fact/home.loaded", home: await fresh });
+    const plan = await fresh;
+    homeRun.plan = plan;
+    SL.dispatch({ type: "fact/home.loaded", home: plan });
   } catch (e) {
     if (!homeNow().data) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
     try { window.SLLoading && window.SLLoading.finish(); } catch (_) {} // don't strand the splash on error
     return;
   }
+}
+
+/// What a visit reads besides the plan: Home shows tiles from every collection, so it needs the whole catalog's undecodable list (not the per-collection
+/// slice the library uses), and the image counts of every collection for the tile sizes. Fetched, not awaited, so the screen paints at once.
+function homeLoadAround() {
+  invoke("library_undecodable", { path: null })
+    .then((m) => {
+      // redrawn only if the list is not the one already drawn from: a visit that finds nothing changed draws nothing (#1012)
+      const next = m || {};
+      const changed = JSON.stringify(next) !== JSON.stringify(undecodable);
+      undecodable = next;
+      if (changed && onScreen("home")) renderHome();
+    })
+    .catch(() => {});
+  invoke("collection_image_counts")
+    .then((rows) => SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] }))
+    .catch(() => {});
 }
 
 // Rebuild on resize so the column count and fillers match the window — but
@@ -483,10 +657,10 @@ function renderHome() {
   // validated tile is never wrongly dropped on first paint.
   const hasFrame = (...lists) => lists.some((l) => (l || []).some(homeShowable));
   const essential = [{ type: "import" }];
-  d.recent_collections.forEach((c, i) => { if (hasFrame(c.sample, c.stacks)) essential.push({ type: "coll", i, c }); });
+  d.recent_collections.forEach((c, i) => { if (c.blank || hasFrame(c.sample, c.stacks)) essential.push({ type: "coll", i, c }); });
   // Skip single-image "stacks" — a stack of one isn't a stack, and it reads as a
   // stray photo. Keep the original index so the click wiring still resolves.
-  d.random_stacks.forEach((p, i) => { if (p.count > 1 && hasFrame(p.sample)) essential.push({ type: "stack", i, p }); });
+  d.random_stacks.forEach((p, i) => { if (p.blank || (p.count > 1 && hasFrame(p.sample))) essential.push({ type: "stack", i, p }); });
 
   // Geometry. The COLUMNS are `1fr` in CSS, so the browser divides the real
   // content width among them — the grid can never overflow the right edge, at any
@@ -508,7 +682,7 @@ function renderHome() {
   const collSize = new Map(); // memoize per collection index
   const sizeOf = (i, c) => {
     let s = collSize.get(i);
-    if (!s) { s = collectionTileSize(c); collSize.set(i, s); }
+    if (!s) { s = homeRun.slotSize.get(i) || collectionTileSize(c); collSize.set(i, s); }
     return s;
   };
   // Footprints of the always-shown tiles (import, collections, stacks) in render
@@ -552,9 +726,17 @@ function renderHome() {
   // never drawn (and the grid still fills, since only good ones are counted).
   const shown = [...essential];
   const good = pool.filter((p) => thumbStatus.get(p) === "ok");
-  for (let i = 0; i < fillersNeeded && i < good.length; i++) {
+  // (#1041) the fillers as last drawn keep their places, in order; the pool fills what is left
+  const kept = (homeRun.fillers || []).filter((p) => p === "" || (homeShowable(p) && thumbStatus.get(p) !== "bad"));
+  const keptSet = new Set(kept.filter(Boolean));
+  kept.slice(0, fillersNeeded).forEach((p) => shown.push({ type: "filler", path: p }));
+  let drawnFillers = Math.min(kept.length, fillersNeeded);
+  for (let i = 0; drawnFillers < fillersNeeded && i < good.length; i++) {
+    if (keptSet.has(good[i])) continue;
     shown.push({ type: "filler", path: good[i] });
+    drawnFillers++;
   }
+  homeRun.fillers = shown.filter((x) => x.type === "filler").map((x) => x.path);
 
   // Validate every image Welcome will actually paint — fillers AND the covers,
   // nominees and stack sheets — then re-render once when they resolve. This is
@@ -578,83 +760,82 @@ function renderHome() {
   host.style.setProperty("--home-cols", cols);
   host.style.setProperty("--home-unit", unit + "px");
   host.style.setProperty("--home-gap", gap + "px");
-  host.innerHTML =
-    `<div class="home-grid">` +
-    shown
-      .map((t) => {
-        if (t.type === "import") {
-          // an import that was cut off (the app closed or crashed mid-copy) is said here: the Import screen has the
-          // one-click Finish (it needs the card), and nothing is copied unasked (#551)
-          const cut = (homeNow().data && homeNow().data.unfinished_imports) || 0;
+  host.innerHTML = `<div class="home-grid">` + shown.map((x) => homeTileHtml(x, sizeOf, d)).join("") + `</div>`;
+  host.querySelectorAll(".home-tile").forEach((el) => homeWireTile(el, d, false));
+  homeRun.skip = null;
+
+  // Orientation is decided per collection in the wiring (probeOrientation), which grows mostly-portrait tiles taller once their
+  // sample thumbnails report real dimensions; the dense grid re-packs itself.
+}
+
+/// One Welcome tile's markup, from the plan: `x` is { type: "import" } | { type: "coll", i, c } | { type: "stack", i, p } | { type: "filler", path }. A blank (a place
+/// whose tile went with nothing left to put in it, #1041) keeps its box and shows nothing.
+function homeTileHtml(x, sizeOf, d) {
+  if (x.type === "import") {
+    // an import that was cut off (the app closed or crashed mid-copy) is said here: the Import screen has the
+    // one-click Finish (it needs the card), and nothing is copied unasked (#551)
+    const cut = (d && d.unfinished_imports) || 0;
           return `<div class="home-tile home-import" data-t="import"${cut ? ` title="${cut === 1 ? "An import didn't finish" : `${cut} imports didn't finish`}: open Import to finish ${cut === 1 ? "it" : "them"} (the card is needed)"` : ""}>
             <div class="art"><span class="big">+</span></div>
             <div class="cap">Import photos${cut ? `<br><small class="home-unfinished">${cut === 1 ? "1 import didn't finish" : `${cut} imports didn't finish`}</small>` : ""}</div></div>`;
-        }
-        if (t.type === "coll") {
-          const z = sizeOf(t.i, t.c);
-          return collectionTile(t.c, t.i, homeStyle, 4, {
-            tier: z.tier, thumbs: z.thumbs, w: z.wL, h: z.hL, wport: z.wP, hport: z.hP,
-          });
-        }
-        if (t.type === "stack") {
-          const p = t.p;
-          // Same scattered treatment as the catalog stacks (shared stackSheets),
-          // seeded from the stack's identity so it's stable across visits.
-          const seed = strHash(`${p.collection}|${p.name || ""}|${p.count}`);
-          const sheets = stackSheets(homeFrames(p.sample), seed);
-          return `<div class="home-tile home-stack" data-t="stack" data-i="${t.i}">
-            <div class="art">${sheets}</div>
-            <div class="cap">${esc(p.name || (p.count === 1 ? "1 image" : p.count + " images"))}</div></div>`;
-        }
-        // 1x1 filler: a single frame of film — sprocket bands top & bottom, the
-        // image inset and the whole frame scaled to ~80% of the cell (JW asked
-        // for this look back). The `.holes` bands are painted by CSS.
-        return `<div class="home-tile home-photo" data-t="filler" data-path="${esc(t.path)}">
-          <div class="art"><div class="holes"></div><div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(t.path))}" alt=""></div><div class="holes"></div></div></div>`;
-      })
-      .join("") +
-    `</div>`;
+  }
+  if (x.type === "coll") {
+    const z = sizeOf(x.i, x.c);
+    if (x.c.blank) return `<div class="home-tile home-blank" data-t="coll" data-i="${x.i}" style="grid-column:span ${z.wL};grid-row:span ${z.hL}"></div>`;
+    return collectionTile(x.c, x.i, homeStyle, 4, { tier: z.tier, thumbs: z.thumbs, w: z.wL, h: z.hL, wport: z.wP, hport: z.hP });
+  }
+  if (x.type === "stack") {
+    const p = x.p;
+    if (p.blank) return `<div class="home-tile home-blank" data-t="stack" data-i="${x.i}"></div>`;
+    // Same scattered treatment as the catalog stacks (shared stackSheets), seeded from the stack's identity so it's stable across visits.
+    const seed = strHash(`${p.collection}|${p.name || ""}|${p.count}`);
+    const sheets = stackSheets(homeFrames(p.sample), seed);
+    return `<div class="home-tile home-stack" data-t="stack" data-i="${x.i}">
+      <div class="art">${sheets}</div>
+      <div class="cap">${esc(p.name || (p.count === 1 ? "1 image" : p.count + " images"))}</div></div>`;
+  }
+  if (!x.path) return `<div class="home-tile home-blank" data-t="filler" data-path=""></div>`;
+  // 1x1 filler: a single frame of film — sprocket bands top & bottom, the image inset and the whole frame scaled to ~80% of the cell. The `.holes` bands are painted by CSS.
+  return `<div class="home-tile home-photo" data-t="filler" data-path="${esc(x.path)}">
+    <div class="art"><div class="holes"></div><div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(x.path))}" alt=""></div><div class="holes"></div></div></div>`;
+}
 
-  const openColl = async (path, focusFrame) => {
-    const c = await invoke("library_describe", { path }).catch(() => null);
-    if (c) enterCollection(c, focusFrame);
-  };
-  host.querySelectorAll(".home-tile").forEach((el) => {
-    const t = el.dataset.t;
-    const i = Number(el.dataset.i);
-    // how recently its collection was shot (#919), for the mix line of screen_get and the checks
-    const tier = t === "coll" ? (d.recent_collections[i] || {}).tier : t === "stack" ? (d.random_stacks[i] || {}).tier : t === "filler" ? ((d.recent_photos || []).find((ph) => ph.path === el.dataset.path) || {}).tier : "";
-    if (tier) el.dataset.tier = tier;
-    if (t === "import") el.onclick = () => showView("import");
-    else if (t === "coll") {
-      const coll = d.recent_collections[i];
-      el.onclick = () => openColl(coll.path);
-      wireSlideshow(el, homeFrames(coll.sample));
-      if (!el.classList.contains("tier-small"))
-        probeOrientation(el, (coll.sample || []).filter(homeShowable), Number(el.dataset.wport || 0), Number(el.dataset.hport || 0), coll.portrait);
-    } else if (t === "filler") {
-      el.onclick = () => { if (!openHomePhotoInFullView(el.dataset.path)) openInDevelop(el.dataset.path); }; // looking at a photo is not editing it (#928)
-      // A filler is disposable: if its thumbnail can't load, drop the whole tile
-      // rather than leave a broken-image glyph in the grid. The dense layout
-      // re-packs to close the hole.
-      const im = el.querySelector("img");
-      if (im) {
-        if (im.complete && im.naturalWidth === 0) el.remove();
-        else im.addEventListener("error", () => el.remove(), { once: true });
-      }
-    }
-    else if (t === "stack") {
-      const p = d.random_stacks[i];
-      const ps = homeFrames(p.sample);
-      const anchor = ps[0] && ps[0].split(/[\\/]/).pop();
-      el.onclick = () => openColl(p.collection, anchor);
-      wireStackScrub(el, ps);
-    }
-  });
+async function homeOpenColl(path, focusFrame) {
+  const c = await invoke("library_describe", { path }).catch(() => null);
+  if (c) enterCollection(c, focusFrame);
+}
 
-  // Orientation is decided per collection in the wiring loop above
-  // (probeOrientation), which grows mostly-portrait tiles taller once their
-  // sample thumbnails report real dimensions; the dense grid re-packs itself.
+/// What a tile does: its tier, its click, its slideshow, its orientation probe. `fixed`: the tile stands in the box of the one it replaced, so it is not grown
+/// by the probe (the others would move).
+function homeWireTile(el, d, fixed) {
+  const t = el.dataset.t;
+  const i = Number(el.dataset.i);
+  if (el.classList.contains("home-blank")) return;
+  // how recently its collection was shot (#919), for the mix line of screen_get and the checks
+  const tier = t === "coll" ? (d.recent_collections[i] || {}).tier : t === "stack" ? (d.random_stacks[i] || {}).tier : t === "filler" ? ((d.recent_photos || []).find((ph) => ph.path === el.dataset.path) || {}).tier : "";
+  if (tier) el.dataset.tier = tier;
+  if (t === "import") el.onclick = () => showView("import");
+  else if (t === "coll") {
+    const coll = d.recent_collections[i];
+    el.onclick = () => homeOpenColl(coll.path);
+    wireSlideshow(el, homeFrames(coll.sample));
+    if (!fixed && !el.classList.contains("tier-small"))
+      probeOrientation(el, (coll.sample || []).filter(homeShowable), Number(el.dataset.wport || 0), Number(el.dataset.hport || 0), coll.portrait);
+  } else if (t === "filler") {
+    el.onclick = () => { if (!openHomePhotoInFullView(el.dataset.path)) openInDevelop(el.dataset.path); }; // looking at a photo is not editing it (#928)
+    // A filler is disposable: if its thumbnail can't load, drop the whole tile rather than leave a broken-image glyph in the grid. The dense layout re-packs to close the hole.
+    const im = el.querySelector("img");
+    if (im) {
+      if (im.complete && im.naturalWidth === 0) el.remove();
+      else im.addEventListener("error", () => el.remove(), { once: true });
+    }
+  } else if (t === "stack") {
+    const p = d.random_stacks[i];
+    const ps = homeFrames(p.sample);
+    const anchor = ps[0] && ps[0].split(/[\\/]/).pop();
+    el.onclick = () => homeOpenColl(p.collection, anchor);
+    wireStackScrub(el, ps);
+  }
 }
 
 tabs.home.onclick = () => showHome(); // showHome always refetches
@@ -704,14 +885,15 @@ function paletteSelection() {
     const byFile = new Map(open.frames.map((f) => [f.filename, f.path]));
     return { stacks: [], frames: withBracketMates(files).map((f) => byFile.get(f)).filter(Boolean) };
   }
-  return { stacks: [...selectedGroupings], frames: [] };
+  return { stacks: [...stackKeysSelectedNow()], frames: [] }; // the cards that have a picked photo shown now (#1042)
 }
 
 /// The stack a stack command means by ".": the open one, else the selected ones.
 function paletteStacks() {
   const open = paletteOpenStack();
   if (open) return [open];
-  return groupings.filter((g) => selectedGroupings.has(g.key));
+  const now = stackKeysSelectedNow();
+  return groupings.filter((g) => now.has(g.key));
 }
 
 /// Border the tiles for these photo paths and scroll the first into view; none clears.
@@ -782,13 +964,26 @@ function paletteGoTo(path) {
 /// Enter on an "elsewhere" row (docs/design/command-palette.md section 3a): a photo opens its
 /// collection and its stack, a stack opens the collection and the stack, a collection opens
 /// as it is, with no filter (JW, 2026-10-11, #753; enterCollection clears one left from before). `hit` is a library_search row.
+/// How long a search hit on a photo waits for its collection's stacks before the photo is shown on its own (#942).
+const PALETTE_FOCUS_WAIT_MS = 1500;
+
 async function paletteGoElsewhere(hit, text) {
   const c = await invoke("library_describe", { path: hit.collection }).catch(() => null);
   if (!c) return false;
   if (hit.kind === "collection") {
     await enterCollection(c);
   } else {
-    await enterCollection(c, hit.kind === "photo" ? hit.name : hit.member || undefined);
+    const focus = hit.kind === "photo" ? hit.name : hit.member || undefined;
+    const entering = enterCollection(c, focus); // not awaited: it returns when the collection's scan is done, minutes for one never grouped (#942)
+    if (hit.kind === "photo" && hit.path) {
+      // The photo's stack opens when its collection's stacks are known; a collection with none yet (its first scan is running) would
+      // leave JW on a grid with nothing selected, so after a moment the photo is shown on its own and the stack request is dropped.
+      const settled = await Promise.race([entering.then(() => true), new Promise((r) => setTimeout(() => r(false), PALETTE_FOCUS_WAIT_MS))]);
+      if (!settled && pendingFocus.has(c.path) && openCollection && pathKey(openCollection.path) === pathKey(c.path)) {
+        pendingFocus.delete(c.path);
+        openPhotoAloneInFullView(hit.path);
+      }
+    }
   }
   return true;
 }

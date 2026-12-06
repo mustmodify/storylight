@@ -7,6 +7,7 @@
 //! `Viewport` is the window; `PipelineParams` is what an edit becomes.
 
 pub mod acr3_curve;
+pub mod dxc;
 pub mod auto;
 pub mod auto_texture;
 pub mod builtin_vibes;
@@ -15,7 +16,9 @@ pub mod base_tone;
 pub mod lr_tone;
 pub mod color;
 pub mod dcp;
+pub mod deep;
 pub mod dngpack;
+pub mod fills;
 pub mod hdr;
 pub mod hdr_regions;
 pub mod hsl_grade;
@@ -24,6 +27,7 @@ pub mod lensfun;
 pub mod look;
 pub mod masks;
 pub mod noise;
+pub mod spot_guides;
 pub mod rcd;
 pub mod smooth;
 mod cancel;
@@ -33,41 +37,8 @@ pub use cancel::{CancelFlag, Cancelled};
 /// The texture format an offscreen viewport draws into (`Viewport::new_offscreen`).
 pub use wgpu::TextureFormat;
 
-/// Drop the calling thread to below-normal OS priority. Used for startup/index
-/// chores (the DCP scan warm-up) so they yield their core to any interactive
-/// open — principle 4 (chores yield to actions) and principle 2 (a good
-/// neighbour to the machine). Non-fatal if it fails; the thread just keeps
-/// normal priority.
-#[cfg(windows)]
-pub fn lower_current_thread_priority() {
-    use windows::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-    };
-    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; calling
-    // SetThreadPriority on it is always valid.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn lower_current_thread_priority() {}
-
-/// Return the calling thread to normal OS priority, for a thread that is below
-/// normal for some of its work ([`lower_current_thread_priority`]) and normal
-/// for the rest (a decoder that takes an entry the user is waiting for after one
-/// they are not). Non-fatal if it fails.
-#[cfg(windows)]
-pub fn restore_current_thread_priority() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL};
-    // SAFETY: as in lower_current_thread_priority.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn restore_current_thread_priority() {}
+/// The thread priority functions: the one copy is in `storylight-threads` (#983 D2b); library had its own.
+pub use storylight_threads::{lower_current_thread_priority, restore_current_thread_priority};
 
 use std::num::NonZeroIsize;
 use std::path::Path;
@@ -453,6 +424,23 @@ fn rasters_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) 
     (texture, view)
 }
 
+/// The hi tier of the masks' rasters (#861): [`masks::HI_LAYERS`] layers of [`masks::HI_RASTER_SIZE`] square, one byte a texel (8 MB). A raster
+/// is kept in a layer's top left corner at its own size.
+fn hi_rasters_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mask-rasters-hi"),
+        size: wgpu::Extent3d { width: masks::HI_RASTER_SIZE, height: masks::HI_RASTER_SIZE, depth_or_array_layers: masks::HI_LAYERS as u32 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    (texture, view)
+}
+
 /// The fade field's texture: [`masks::FADE_SIZE`] square, one byte a texel, all clear (#855).
 fn fade_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -564,7 +552,7 @@ fn build_mips(
 /// working image or a full-resolution window, or None if the GPU refuses it
 /// (see [`allocate_texture`]); the caller shows what it has instead.
 fn allocate_image(device: &wgpu::Device, w: u32, h: u32, mips: u32) -> Option<wgpu::Texture> {
-    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
     allocate_texture(device, "detail-image", w, h, mips, wgpu::TextureFormat::Rgba16Float, usage)
         .inspect_err(|e| eprintln!("full-resolution window {w}x{h} not allocated, showing the working image: {e}"))
         .ok()
@@ -681,8 +669,14 @@ fn union_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [x0, y0, x1 - x0, y1 - y0]
 }
 
+/// What a frame cost on this thread, split where the time can go (#920): the whole call, and of it the wait for the window's next
+/// texture (the previous frame's GPU work, with a frame latency of 1), the queue submits, and the present. Encoding is the rest.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct RenderStats {
     pub cpu_encode_ms: f32,
+    pub acquire_ms: f32,
+    pub submit_ms: f32,
+    pub present_ms: f32,
 }
 
 /// Timing splits from `load_image`, for the shell's perf log lines.
@@ -779,6 +773,11 @@ fn gets_base_look(prof: &color::ColorProfile) -> bool {
 }
 
 impl DecodedRaw {
+    /// The sensor frame the deep-denoise cache holds, in photosites: the extent `demosaic_window` and `demosaic_strip` address (2w x 2h).
+    pub fn frame_extent(&self) -> (u32, u32) {
+        (self.w * 2, self.h * 2)
+    }
+
     /// Not one to cache: a later decode, once the profile index is ready, may
     /// use a different profile.
     pub fn is_provisional(&self) -> bool {
@@ -791,6 +790,18 @@ impl DecodedRaw {
     /// Bayer plane.
     pub fn clip_inputs(&self) -> Option<(&[u16], usize, usize, [usize; 4], [u32; 3], [[usize; 2]; 2])> {
         Some((&self.bayer, self.full_w as usize, self.full_h as usize, self.crop, self.white, self.pattern?))
+    }
+
+    /// #933 (the mean restore): the Bayer plane as the sensor recorded it, for a worker that wants the SIGNED values (the demosaic floors every
+    /// photosite at zero after the black level, which biases a shadow's mean upward): `(samples, width, height, black, 1 / range, red site, blue site)`
+    /// with the sites as `(x, y)` in a 2 x 2 cell. `None` for a mosaic that is not a plain 2 x 2 Bayer of integers.
+    pub fn signed_mosaic(&self) -> Option<(&[u16], usize, usize, f32, f32, (usize, usize), (usize, usize))> {
+        if !self.bayer_2x2 || self.uniform.black_range[2] > 0.5 {
+            return None;
+        }
+        let u = &self.uniform;
+        let site = |v: u32| ((v & 1) as usize, (v >> 1) as usize);
+        Some((&self.bayer, self.full_w as usize, self.full_h as usize, u.black_range[0], u.black_range[1], site(u.cfa_dims[0]), site(u.cfa_dims[1])))
     }
 
     /// Heap bytes held: the Bayer plane and the look table (the rest is a few
@@ -1053,7 +1064,7 @@ struct DemosaicUniform {
     pp_to_srgb: [[f32; 4]; 3],
     hsm_dims: [u32; 4],  // hue, sat, value, offset into the look buffer
     look_dims: [u32; 4],
-    curve: [u32; 4],     // point count, offset, has_look, unused
+    curve: [u32; 4],     // point count, offset, has_look, w = 1: store the normalised camera RGB, not the developed pixel (#933)
     window: [u32; 4],    // demosaic_full_cs: sensor window origin + size
 }
 
@@ -1215,6 +1226,8 @@ struct DemosaicPass {
     pipeline: wgpu::ComputePipeline,
     /// `demosaic_full_cs`: a window of the sensor at full resolution.
     full_pipeline: wgpu::ComputePipeline,
+    /// `develop_cs`: normalised camera RGB texels (half-float bits in an Rgba16Uint texture) developed as a window is (#933).
+    develop_pipeline: wgpu::ComputePipeline,
     bind_layout: wgpu::BindGroupLayout,
     params_buf: wgpu::Buffer,
     /// Hue/sat map, look table and tone curve, packed end to end. Grown on
@@ -1359,6 +1372,14 @@ impl DemosaicPass {
             compilation_options: Default::default(),
             cache: None,
         });
+        let develop_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("demosaic-develop-pipeline"),
+            layout: Some(&layout),
+            module: &shader,
+            entry_point: Some("develop_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
 
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("demosaic-params"),
@@ -1375,7 +1396,7 @@ impl DemosaicPass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, full_pipeline, bind_layout, params_buf, look_buf, look_len: 1, rcd: std::cell::OnceCell::new() }
+        Self { pipeline, full_pipeline, develop_pipeline, bind_layout, params_buf, look_buf, look_len: 1, rcd: std::cell::OnceCell::new() }
     }
 }
 
@@ -1670,6 +1691,7 @@ impl SmoothPass {
                 tex(5, true, d2),
                 uniform_entry(6, false),
                 tex(7, true, wgpu::TextureViewDimension::D2Array),
+                tex(11, true, wgpu::TextureViewDimension::D2Array),
                 tex(8, false, d2),
                 tex(20, false, d2),
                 tex(21, false, d2),
@@ -1725,6 +1747,7 @@ struct SmoothInputs<'a> {
     base: &'a wgpu::TextureView,
     masks: &'a wgpu::Buffer,
     rasters: &'a wgpu::TextureView,
+    rasters_hi: &'a wgpu::TextureView,
     lr: &'a wgpu::TextureView,
     /// The working image's size and mip count: a grid texel's input is read at the mip whose texel is as big.
     width: u32,
@@ -1733,6 +1756,117 @@ struct SmoothInputs<'a> {
 }
 
 /// The plane Smooth's field is written into: the grid's side, rgba16float, red = log2 of the broad luminance, green = the feathered weight; all zero = none.
+/// The blend of a fill patch over the pixels under it (fills.wgsl). Made the first time a photo has a fill.
+struct FillPass {
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+impl FillPass {
+    fn new(device: &wgpu::Device) -> Self {
+        let tex = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fills-layout"),
+            entries: &[
+                tex(0),
+                tex(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fills"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/fills.wgsl").into()) });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fills-layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("fills"),
+            layout: Some(&pl),
+            module: &shader,
+            entry_point: Some("fills_blend_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        FillPass { pipeline, layout }
+    }
+}
+
+/// What `set_fills` wrote into the working image: the patches (kept to draw into a 100 % window as it is built) and, for each, a
+/// copy of the pixels it covered before, to put back.
+struct AppliedFills {
+    key: u64,
+    patches: Vec<fills::FillPatch>,
+    saved: Vec<(u32, u32, wgpu::Texture)>,
+}
+
+/// One readback of [`Viewport::crop_unedited`], waiting for the GPU on the crop worker's thread.
+struct CropJob {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    /// Kept alive until the copy is done.
+    scratch: wgpu::Texture,
+    w: u32,
+    h: u32,
+    padded: u32,
+    done: Box<dyn FnOnce(Result<(u32, u32, Vec<f32>)>) + Send>,
+}
+
+/// The one long-lived thread that waits for crops' readbacks (#913 3b-2), so the render thread never does and no thread is made per crop.
+fn crop_worker() -> &'static std::sync::mpsc::Sender<CropJob> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<CropJob>> = std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<CropJob>();
+        storylight_threads::spawn_named("fill-crop", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
+                for job in rx {
+                    let CropJob { device, buffer, scratch, w, h, padded, done } = job;
+                    let answer = (|| -> Result<(u32, u32, Vec<f32>)> {
+                        let slice = buffer.slice(..);
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        slice.map_async(wgpu::MapMode::Read, move |r| {
+                            let _ = tx.send(r);
+                        });
+                        device.poll(wgpu::PollType::Wait).map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+                        rx.recv().map_err(|e| anyhow!("readback never answered: {e}"))??;
+                        let data = slice.get_mapped_range();
+                        let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
+                        for y in 0..h as usize {
+                            let texels: &[half::f16] = bytemuck::cast_slice(&data[y * padded as usize..y * padded as usize + w as usize * 8]);
+                            for p in texels.chunks_exact(4) {
+                                rgb.extend([p[0].to_f32(), p[1].to_f32(), p[2].to_f32()]);
+                            }
+                        }
+                        drop(data);
+                        buffer.unmap();
+                        Ok((w, h, rgb))
+                    })();
+                    drop(scratch);
+                    // a caller's closure that panics must not end the one thread every later crop needs
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || done(answer)));
+                }
+            })
+            .expect("the crop worker thread starts");
+        tx
+    })
+}
+
+/// A `w` x `h` Rgba16Float texture that can be copied from and to, read by a shader.
+fn fill_scratch(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::TextureFormat) -> Option<wgpu::Texture> {
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+    allocate_texture(device, label, w, h, 1, format, usage).ok()
+}
+
 fn smooth_plane(device: &wgpu::Device) -> Option<(wgpu::Texture, wgpu::TextureView)> {
     let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC; // (COPY_SRC: the tests read the field back)
     let t = allocate_texture(device, "smooth-plane", SMOOTH_SIDE, SMOOTH_SIDE, 1, wgpu::TextureFormat::Rgba16Float, usage).ok()?;
@@ -1797,6 +1931,7 @@ fn build_smooth(device: &wgpu::Device, queue: &wgpu::Queue, pass: &SmoothPass, p
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(inp.base) },
                 wgpu::BindGroupEntry { binding: 6, resource: inp.masks.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(inp.rasters) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(inp.rasters_hi) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(inp.lr) },
                 wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(read(0)) },
                 wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(read(1)) },
@@ -1859,6 +1994,7 @@ const CONVERT_BAND_BYTES: usize = 8 * 1024 * 1024;
 
 /// 256 buckets x 4 channels (R, G, B, luma), matching histogram.wgsl's
 /// `buckets` storage buffer layout exactly.
+#[derive(Clone)]
 pub struct HistogramData {
     pub r: [u32; 256],
     pub g: [u32; 256],
@@ -1945,6 +2081,17 @@ impl HistogramPass {
                     },
                     count: None,
                 },
+                // The hi tier of the mask rasters (#861), as the display's binding 11.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 // Lightroom's measured slider effects (`lr_tone`), read with textureLoad.
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
@@ -1974,10 +2121,10 @@ impl HistogramPass {
         let pipeline = std::sync::Arc::new(std::sync::OnceLock::new());
         {
             let (device, bind_layout, pipeline) = (device.clone(), bind_layout.clone(), pipeline.clone());
-            std::thread::Builder::new()
-                .name("histogram-pipeline".into())
-                .spawn(move || {
+            storylight_threads::spawn_named("histogram-pipeline", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
+                    let t = std::time::Instant::now();
                     let _ = pipeline.set(histogram_pipeline(&device, &bind_layout));
+                    report_stage(&InitStage { name: "histogram pipeline compile (own thread)".into(), ms: t.elapsed().as_secs_f64() * 1000.0 });
                     // Say so (#627), so a caller that was refused waits for this instead of asking again on a timer.
                     if let Some(hook) = HISTOGRAM_READY.get() {
                         hook();
@@ -2059,7 +2206,7 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
 /// thirty-two vec4s (the HSL and grading rows, `hsl_grade::HslGrade::rows`, are eleven of them, after the sharpening row; the last five are the lens
 /// correction, `lens::LensCorrection::rows`).
-const PARAMS_FLOATS: usize = 84 + hsl_grade::ROW_FLOATS;
+const PARAMS_FLOATS: usize = 96 + hsl_grade::ROW_FLOATS;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -2094,8 +2241,9 @@ pub struct Pane {
     pub label: Option<String>,
     /// Device pixels per font pixel; the band is [`LABEL_BAND_UNITS`] of them tall.
     pub label_px: f32,
-    /// The zoom percentage (#624), drawn over the picture in the pane's bottom-right corner at half strength on a dim backing: digits,
-    /// '%' and '.' only, at most [`LABEL_MAX`] characters. None for none. The photo is a native window above the page, so no page element
+    /// The zoom percentage (#624) and, after it, a word on how much detail the picture holds (#958: '824% · full res', 'preview ▸ full res…'),
+    /// drawn over the picture in the pane's bottom-right corner on a dim backing: digits, lowercase letters, 'R' and the symbols of
+    /// [`badge_code`], at most [`BADGE_MAX`] characters. None for none. The photo is a native window above the page, so no page element
     /// can sit over it; this is drawn by the display shader, in the pane's own draw.
     pub badge: Option<String>,
     /// Device pixels per font pixel of the badge's text (the digits are seven of them tall).
@@ -2175,6 +2323,64 @@ pub const LABEL_MAX: usize = 12;
 /// Label band height in font pixels: 7 for the glyphs, 2 above and below.
 pub const LABEL_BAND_UNITS: f32 = 11.0;
 
+/// Glyphs a badge can hold: twelve floats of four 6-bit codes (24 bits each, which an f32 holds exactly).
+pub const BADGE_MAX: usize = 48;
+
+/// The badge font's code for a character: 0-9 digits, 10 '×', 11 space, 12 '%', 13 '.', 14 '·', 15 '▸', 16 '…', 17 '(', 18 ')', 19 'R',
+/// 20-45 'a'-'z', 46 '+', 47 '-'. (63 ends the text.) None for a character the font lacks: it is drawn as a space (display.wgsl's FONT).
+fn badge_code(ch: char) -> Option<u32> {
+    Some(match ch {
+        '0'..='9' => ch as u32 - '0' as u32,
+        '×' => 10,
+        ' ' => 11,
+        '%' => 12,
+        '.' => 13,
+        '·' => 14,
+        '▸' => 15,
+        '…' => 16,
+        '(' => 17,
+        ')' => 18,
+        'R' => 19,
+        'a'..='z' => 20 + (ch as u32 - 'a' as u32),
+        '+' => 46,
+        '-' => 47,
+        _ => return None,
+    })
+}
+
+/// What the zoom badge says after the percent (#958). 'preview' means the rendered level of the picture (the working image, as in
+/// full view's chip), not the preview view. One place for the words, so they are changed in one.
+pub const BADGE_FULL_RES: &str = " · full res";
+pub const BADGE_LOADING: &str = " · preview ▸ full res…";
+/// The raw window was refused (the GPU could not hold it). No button: the photo is a native window over the page and takes no page
+/// clicks, so zooming again is the retry (Tech Lead, #958).
+pub const BADGE_FAILED: &str = " · preview (zoom again to retry)";
+
+/// The badge's text for a picture the full-resolution window should be showing: the percent and the word for the window's state.
+/// `enlarged`: this pane is shown past the working image; `have_window`: the window is built; `refused`: the GPU refused one.
+fn badge_text(percent: &str, enlarged: bool, have_window: bool, refused: bool) -> String {
+    let word = match (enlarged, have_window, refused) {
+        (false, _, _) => "",
+        (true, true, _) => BADGE_FULL_RES,
+        (true, false, true) => BADGE_FAILED,
+        (true, false, false) => BADGE_LOADING,
+    };
+    format!("{percent}{word}")
+}
+
+/// Pack a badge's text into the shader's six-bit glyph codes, four to a float, [`BADGE_MAX`] at most (the rest cut), 63 after the last.
+fn encode_badge(text: &str) -> [f32; 12] {
+    let mut codes = [63u32; BADGE_MAX];
+    for (slot, ch) in codes.iter_mut().zip(text.chars()) {
+        *slot = badge_code(ch).unwrap_or(11);
+    }
+    let mut out = [0.0f32; 12];
+    for (i, f) in out.iter_mut().enumerate() {
+        *f = codes[i * 4..i * 4 + 4].iter().enumerate().fold(0u32, |acc, (j, c)| acc | (c << (6 * j))) as f32;
+    }
+    out
+}
+
 /// Pack a label into the shader's glyph codes: 0-9 digits, 10 '×', 11 space,
 /// 12 '%', 13 '.', 15 end. Six codes per float, 4 bits each — 24 bits, which an f32 holds
 /// exactly. Anything the font lacks becomes a space; past LABEL_MAX is cut.
@@ -2204,6 +2410,8 @@ struct PaneUniform {
     /// Where the full-resolution window sits on the working image (origin +
     /// size, 0..1); size zero = this draw uses the working image alone.
     detail: [f32; 4],
+    /// The badge's glyphs (#958): [`encode_badge`], read when `label.w` is 2.
+    badge: [f32; 12],
 }
 
 impl PaneUniform {
@@ -2213,6 +2421,7 @@ impl PaneUniform {
         label: [0.0; 4],
         band: [0.0; 4],
         detail: [0.0; 4],
+        badge: [0.0; 12],
     };
 }
 
@@ -2277,6 +2486,25 @@ struct Detail {
     rect: [u32; 4],
     /// How it was demosaiced: a change of the method builds it again.
     method: DemosaicMethod,
+    /// The deep-denoised texels of this window (#933): not asked for yet or not ready, or being written into a new texture a band a frame.
+    deep: DeepWindow,
+}
+
+/// Where the working image's deep-denoised texels stand.
+enum DeepBase {
+    Off,
+    Waiting,
+    Uploading(deep::BandUpload),
+}
+
+/// Where a window's deep-denoised texels stand.
+enum DeepWindow {
+    /// No source, or the window is already the denoised one: nothing to do.
+    Off,
+    /// The source did not have them yet: ask again next frame.
+    Waiting,
+    /// Being written into a second texture; the first stays on screen until the last band.
+    Uploading(deep::BandUpload),
 }
 
 impl Detail {
@@ -2375,6 +2603,17 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
             // The masks' rasters (`Viewport::set_mask_raster`).
             wgpu::BindGroupLayoutEntry {
                 binding: 7,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // The hi tier of the masks' rasters (#861).
+            wgpu::BindGroupLayoutEntry {
+                binding: 11,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -2517,9 +2756,16 @@ pub struct Viewport {
     /// The masks, packed ([`masks::pack`]); a uniform of its own, binding 6 of the display and
     /// histogram groups.
     masks_buf: wgpu::Buffer,
+    /// The Remove tool's guides packed (`spot_guides::pack`), empty for none: written into the mask buffer's tail for the live draw only (#913).
+    spot_guides: Vec<f32>,
     /// The masks' rasters: [`masks::MAX_RASTERS`] layers of [`masks::RASTER_SIZE`] square, one byte each.
     rasters_tex: wgpu::Texture,
     rasters_view: wgpu::TextureView,
+    /// The hi tier of the rasters (#861): [`masks::HI_LAYERS`] layers of [`masks::HI_RASTER_SIZE`] square, a raster at its own size in the corner.
+    rasters_hi_tex: wgpu::Texture,
+    rasters_hi_view: wgpu::TextureView,
+    /// Which raster layers are in the hi tier: slot, and the raster's own width and height (what `masks::pack_tiered` writes).
+    raster_hi: masks::HiSlots,
     /// How dark each place goes while the shown mask is a small selection ([`masks::fade_field`]), written by [`Viewport::mask_coverage`];
     /// `mask_fade_for` is the mask (counting from 1) it was measured for, 0 = none, so a field never fades another mask's photo.
     fade_tex: wgpu::Texture,
@@ -2531,6 +2777,18 @@ pub struct Viewport {
     smooth_view: wgpu::TextureView,
     /// The compute passes that write it, made the first time they are needed (None: not yet, or the GPU refused).
     smooth_pass: Option<SmoothPass>,
+    /// Remove's fills (#913): the blend pass (made with the first fill) and what is written into the working image now.
+    fill_pass: Option<FillPass>,
+    fills: Option<AppliedFills>,
+    /// Where the deep-denoised frame comes from (#933 S2), if this photo has one, and how far the working image has taken it.
+    deep: Option<std::sync::Arc<dyn deep::DeepSource>>,
+    deep_base: DeepBase,
+    /// The working image IS the denoised one now (its swap is done), so a fill drawn over it gets no grain from the photo's noise table: the
+    /// grain the table describes is gone from the picture (#933 with #913, the Tech Lead's 3559 (c)). False again when the source is changed
+    /// or taken away and when a photo is loaded.
+    deep_in_use: bool,
+    /// The camera-RGB staging texture the bands are written into before `develop_cs` develops them: one band tall, the window's width.
+    deep_staging: Option<wgpu::Texture>,
     /// What the plane was last built for (masks, exposure, orientation, rasters, image); None: it must be built before the next draw that needs it.
     smooth_key: Option<u64>,
     /// The plane holds a field (some mask had Smooth when it was built), so it is cleared when none has.
@@ -2562,9 +2820,97 @@ pub struct Viewport {
     /// True when wgpu fell back to a CPU/software adapter — a slow path worth a
     /// warning in the logs.
     pub is_software: bool,
+    /// What each stage of this viewport's start-up cost (#969); [`init_report`] says it as one line.
+    pub init_stages: Vec<InitStage>,
+    /// The wall time of the whole start-up, ms.
+    pub init_total_ms: f64,
     /// Set by the device-lost and uncaptured-error callbacks: see
     /// [`Viewport::lost`].
     lost: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+/// One stage of a viewport's start-up and what it cost (#969, JW 2026-11-21: "can we cache / generate once?"; viewport init was 4.6 s at his
+/// launch, and nothing said where it went).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InitStage {
+    pub name: String,
+    pub ms: f64,
+}
+
+static INIT_STAGE_HOOK: std::sync::OnceLock<Box<dyn Fn(&InitStage) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Registers what is done with each start-up stage the moment it is timed (the app writes one perf line per stage). Once per process; it
+/// is also called from the histogram pipeline's own thread when that compile ends, which is later than `Viewport::new` returns.
+pub fn set_init_stage_hook(hook: impl Fn(&InitStage) + Send + Sync + 'static) {
+    let _ = INIT_STAGE_HOOK.set(Box::new(hook));
+}
+
+fn report_stage(stage: &InitStage) {
+    if let Some(hook) = INIT_STAGE_HOOK.get() {
+        hook(stage);
+    }
+}
+
+/// What the app does on each thread that builds a pass during a viewport's start-up: it returns a guard that is dropped when the thread is
+/// done (the app lowers the thread's priority while the splash is up, so the splash's animation is drawn first: #969).
+static INIT_WORKER_HOOK: std::sync::OnceLock<Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>> = std::sync::OnceLock::new();
+
+pub fn set_init_worker_hook(hook: impl Fn() -> Box<dyn std::any::Any> + Send + Sync + 'static) {
+    let _ = INIT_WORKER_HOOK.set(Box::new(hook));
+}
+
+/// Runs `f` as a named start-up stage on this thread and says what it cost.
+fn staged<T>(name: &str, f: impl FnOnce() -> T) -> (T, InitStage) {
+    let t = std::time::Instant::now();
+    let v = f();
+    let stage = InitStage { name: name.to_string(), ms: t.elapsed().as_secs_f64() * 1000.0 };
+    report_stage(&stage);
+    (v, stage)
+}
+
+/// [`staged`] on a worker thread of the start-up, under the app's worker hook (below normal priority while the splash is up).
+fn staged_worker<T>(name: &str, f: impl FnOnce() -> T) -> (T, InitStage) {
+    let _guard = INIT_WORKER_HOOK.get().map(|h| h());
+    staged(name, f)
+}
+
+/// A scoped thread's result; its panic, if it had one, goes on up this thread (the render thread's keeper survives it).
+fn join_scoped<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
+/// Times a viewport's start-up stage by stage: each `lap` is the time since the one before.
+struct StageClock {
+    begin: std::time::Instant,
+    last: std::time::Instant,
+    stages: Vec<InitStage>,
+}
+
+impl StageClock {
+    fn start() -> Self {
+        let now = std::time::Instant::now();
+        Self { begin: now, last: now, stages: Vec::new() }
+    }
+
+    /// Adds stages that were timed elsewhere (on other threads), without reporting them again.
+    fn add(&mut self, stage: InitStage) {
+        self.stages.push(stage);
+    }
+
+    fn lap(&mut self, name: &str) {
+        let now = std::time::Instant::now();
+        let stage = InitStage { name: name.to_string(), ms: now.duration_since(self.last).as_secs_f64() * 1000.0 };
+        self.last = now;
+        report_stage(&stage);
+        self.stages.push(stage);
+    }
+}
+
+/// The stages as one line, in the style of the catalog's open steps: `viewport init: adapter 12 ms / device 40 ms / ... / total 4600 ms`.
+/// `total_ms` is the wall time: the passes are built at the same time (#969), so it is less than the stages added up.
+pub fn init_report(stages: &[InitStage], total_ms: f64) -> String {
+    let parts: Vec<String> = stages.iter().map(|s| format!("{} {:.0} ms", s.name, s.ms)).collect();
+    format!("viewport init: {} / total {:.0} ms (wall, the passes run side by side)", parts.join(" / "), total_ms)
 }
 
 impl Viewport {
@@ -2573,10 +2919,8 @@ impl Viewport {
     /// # Safety contract
     /// `hwnd` must be a valid window handle that outlives this Viewport.
     pub fn new(hwnd: isize, width: u32, height: u32) -> Result<Self> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
-            ..Default::default()
-        });
+        let mut clock = StageClock::start();
+        let instance = dxc::dx12_instance(); // DX12, DXC when a verified pair is found, no DEBUG shader flags (dxc.rs, #969)
 
         let raw_window = RawWindowHandle::Win32(Win32WindowHandle::new(
             NonZeroIsize::new(hwnd).ok_or_else(|| anyhow!("null hwnd"))?,
@@ -2590,7 +2934,8 @@ impl Viewport {
             })?
         };
 
-        Self::with_gpu(instance, Some(surface), width, height, wgpu::TextureFormat::Bgra8Unorm, true)
+        clock.lap("instance + surface");
+        Self::with_gpu(instance, Some(surface), width, height, wgpu::TextureFormat::Bgra8Unorm, true, clock)
     }
 
     /// A viewport with no window, drawing into a texture of its own (`format`: Rgba8Unorm
@@ -2598,11 +2943,24 @@ impl Viewport {
     /// (docs/design/export.md). It is the Develop view, so what it draws is what Develop
     /// shows at the same pane. Fails, never panics, when the GPU cannot give a device.
     pub fn new_offscreen(width: u32, height: u32, format: wgpu::TextureFormat) -> Result<Self> {
+        let mut clock = StageClock::start();
+        let instance = dxc::dx12_instance(); // DX12, DXC when a verified pair is found, no DEBUG shader flags (dxc.rs, #969)
+        clock.lap("instance + surface");
+        Self::with_gpu(instance, None, width, height, format, false, clock)
+    }
+
+    /// A probe's viewport (#969): offscreen, on an instance with the given flags, so the debug layer's cost can be told from the compiler's.
+    #[cfg(test)]
+    fn offscreen_with_flags(width: u32, height: u32, format: wgpu::TextureFormat, flags: wgpu::InstanceFlags) -> Result<Self> {
+        let mut clock = StageClock::start();
+        // DX12: HDR output's colour space is DXGI-only in wgpu; Vulkan measured 0.65 s / 14 ms warm, kept in reserve (#969).
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
-            ..Default::default()
+            flags,
+            backend_options: wgpu::BackendOptions { dx12: wgpu::Dx12BackendOptions { shader_compiler: dxc::dx12_compiler() }, ..Default::default() },
         });
-        Self::with_gpu(instance, None, width, height, format, false)
+        clock.lap("instance + surface");
+        Self::with_gpu(instance, None, width, height, format, true, clock)
     }
 
     fn with_gpu(
@@ -2612,6 +2970,7 @@ impl Viewport {
         height: u32,
         offscreen_format: wgpu::TextureFormat,
         with_histogram: bool,
+        mut clock: StageClock,
     ) -> Result<Self> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -2620,6 +2979,7 @@ impl Viewport {
         }))
         .context("no suitable GPU adapter")?;
 
+        clock.lap("adapter");
         let info = adapter.get_info();
         let adapter_info = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
         let is_software = matches!(info.device_type, wgpu::DeviceType::Cpu);
@@ -2637,6 +2997,7 @@ impl Viewport {
             ..Default::default()
         }))?;
 
+        clock.lap("device");
         // Trouble from here on is recorded, not panicked on: a lost device (a
         // driver reset) or an uncaptured error (a failed configure, a
         // validation error) leaves this viewport unable to draw, and the owner
@@ -2688,44 +3049,76 @@ impl Viewport {
             None => Some(offscreen_target(&device, &config)),
         };
 
-        let (bind_layout, pipeline) = display_pipeline(&device, format);
+        clock.lap("surface configure");
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("display-sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            // Linear mip filtering: `textureSampleLevel(.., lod)` at a
-            // fractional LOD blends between mip levels, which is what makes
-            // the Texture/Clarity/Dehaze blur samples smooth rather than
-            // stepping visibly between pyramid levels.
-            mipmap_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
+        // The passes' shaders compile at the same time (#969): each on its own thread, so the launch costs about its slowest, not their sum.
+        // The creating thread builds the display pipeline and the buffers meanwhile. Nothing here touches the window's or the page's thread:
+        // this runs on the render thread, which was waiting on all of it anyway.
+        let (main_part, (demosaic, denoise, mipgen, convert, histogram, base_pass)) = std::thread::scope(|scope| {
+            let h_demosaic = scope.spawn(|| staged_worker("demosaic pass", || DemosaicPass::new(&device)));
+            let h_denoise = scope.spawn(|| staged_worker("denoise pass", || DenoisePass::new(&device)));
+            let h_mip = scope.spawn(|| staged_worker("mip pass", || MipGenPass::new(&device)));
+            let h_convert = scope.spawn(|| staged_worker("convert pass", || ConvertPass::new(&device)));
+            let h_hist = with_histogram.then(|| scope.spawn(|| staged_worker("histogram pass (its compile runs on its own thread)", || HistogramPass::new(&device))));
+            let h_base = scope.spawn(|| staged_worker("base pass", || BasePass::new(&device)));
+            let main_part = (|| -> Result<_> {
+                let ((bind_layout, pipeline), display_stage) = staged("display pipeline", || display_pipeline(&device, format));
+                let (resources, buffers_stage) = staged("buffers and textures", || -> Result<_> {
+                    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                        label: Some("display-sampler"),
+                        mag_filter: wgpu::FilterMode::Linear,
+                        min_filter: wgpu::FilterMode::Linear,
+                        // Linear mip filtering: `textureSampleLevel(.., lod)` at a
+                        // fractional LOD blends between mip levels, which is what makes
+                        // the Texture/Clarity/Dehaze blur samples smooth rather than
+                        // stepping visibly between pyramid levels.
+                        mipmap_filter: wgpu::FilterMode::Linear,
+                        ..Default::default()
+                    });
+
+                    let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("params"),
+                        size: PARAMS_FLOATS as u64 * 4,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+
+                    let masks_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("masks"),
+                        size: (masks::BUFFER_FLOATS * 4) as u64,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
+                    let (rasters_tex, rasters_view) = rasters_texture(&device);
+                    let (rasters_hi_tex, rasters_hi_view) = hi_rasters_texture(&device);
+                    let (fade_tex, fade_view) = fade_texture(&device);
+                    let (smooth_tex, smooth_view) = smooth_plane(&device).ok_or_else(|| anyhow!("the GPU refused Smooth's plane"))?;
+                    let lr_view = lr_table_view(&device, &queue);
+                    Ok((sampler, params_buf, masks_buf, rasters_tex, rasters_view, rasters_hi_tex, rasters_hi_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view))
+                });
+                Ok((bind_layout, pipeline, resources?, display_stage, buffers_stage))
+            })();
+            let passes = (join_scoped(h_demosaic), join_scoped(h_denoise), join_scoped(h_mip), join_scoped(h_convert), h_hist.map(join_scoped), join_scoped(h_base));
+            (main_part, passes)
         });
-
-        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("params"),
-            size: PARAMS_FLOATS as u64 * 4,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let masks_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("masks"),
-            size: (masks::BUFFER_FLOATS * 4) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
-        let (rasters_tex, rasters_view) = rasters_texture(&device);
-        let (fade_tex, fade_view) = fade_texture(&device);
-        let (smooth_tex, smooth_view) = smooth_plane(&device).ok_or_else(|| anyhow!("the GPU refused Smooth's plane"))?;
-        let lr_view = lr_table_view(&device, &queue);
-
-        let demosaic = DemosaicPass::new(&device);
-        let denoise = DenoisePass::new(&device);
-        let mipgen = MipGenPass::new(&device);
-        let convert = ConvertPass::new(&device);
-        let histogram = with_histogram.then(|| HistogramPass::new(&device));
+        let (bind_layout, pipeline, resources, display_stage, buffers_stage) = main_part?;
+        let (sampler, params_buf, masks_buf, rasters_tex, rasters_view, rasters_hi_tex, rasters_hi_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view) = resources;
+        // the stages in the order of the report (each was already reported as it ended)
+        clock.add(display_stage);
+        clock.add(buffers_stage);
+        let (demosaic, s1) = demosaic;
+        let (denoise, s2) = denoise;
+        let (mipgen, s3) = mipgen;
+        let (convert, s4) = convert;
+        let (histogram, s5) = match histogram {
+            Some((h, st)) => (Some(h), Some(st)),
+            None => (None, None),
+        };
+        let (base_pass, s6) = base_pass;
+        for st in [Some(s1), Some(s2), Some(s3), Some(s4), s5, Some(s6)].into_iter().flatten() {
+            clock.add(st);
+        }
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("no-detail"),
@@ -2738,10 +3131,11 @@ impl Viewport {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let base_pass = BasePass::new(&device);
         let no_base = no_base_view(&device, &queue);
 
         Ok(Self {
+            init_total_ms: clock.begin.elapsed().as_secs_f64() * 1000.0,
+            init_stages: clock.stages,
             lost,
             surface,
             offscreen,
@@ -2772,13 +3166,23 @@ impl Viewport {
             mask_overlay: 0,
             mask_overlay_style: 0,
             masks_buf,
+            spot_guides: Vec::new(),
             rasters_tex,
             rasters_view,
+            rasters_hi_tex,
+            rasters_hi_view,
+            raster_hi: [None; masks::MAX_RASTERS],
             fade_tex,
             fade_view,
             smooth_tex,
             smooth_view,
             smooth_pass: None,
+            fill_pass: None,
+            fills: None,
+            deep: None,
+            deep_base: DeepBase::Off,
+            deep_in_use: false,
+            deep_staging: None,
             smooth_key: None,
             smooth_live: false,
             mask_fade_for: 0,
@@ -2981,6 +3385,13 @@ impl Viewport {
     /// on an Err). Whether an entirely black result is believable is the caller's call ([`ExportImage::ensure_drawn`]): a lens-cap
     /// frame is black.
     pub fn export_rgb8(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
+        let held = std::mem::take(&mut self.spot_guides); // an export draws with `render`: the Remove tool's guides are for the live window only (#913)
+        let out = self.export_rgb8_held(tile, margin, progress);
+        self.spot_guides = held;
+        out
+    }
+
+    fn export_rgb8_held(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
         self.gpu_ok()?;
         let device = self.device.clone();
         let img = guarded(&device, || self.export_rgb8_unchecked(tile, margin, progress)).map_err(|e| anyhow!("the GPU failed while exporting: {e}"))??;
@@ -3014,6 +3425,8 @@ impl Viewport {
         self.panes.clear();
         let mut done = 0usize;
         let mut times = ExportTimes { tiles: total, ..Default::default() };
+        // a deep-denoised export: the working image is the denoised one before any tile is drawn (the fills and every tap read it)
+        self.settle_deep()?;
         for ty in 0..rows {
             for tx in 0..cols {
                 if !progress(done, total) {
@@ -3037,6 +3450,11 @@ impl Viewport {
                 }];
                 let t_render = Instant::now();
                 self.render()?;
+                // a new 100 % window was built by that draw (waiting for the denoised texels): settle it and draw the tile again over it
+                if self.deep.is_some() && !self.deep_settled() {
+                    self.settle_deep()?;
+                    self.render()?;
+                }
                 let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
                 let t_read = Instant::now();
                 let pixels = self.read_offscreen()?;
@@ -3067,6 +3485,13 @@ impl Viewport {
     /// (full-view, #636). For an offscreen 8-bit viewport; refused when the window is larger than
     /// the GPU's texture side.
     pub fn export_window_rgb8(&mut self, win: [f32; 4]) -> Result<ExportImage> {
+        let held = std::mem::take(&mut self.spot_guides); // never in the 100% window either (#913)
+        let out = self.export_window_rgb8_held(win);
+        self.spot_guides = held;
+        out
+    }
+
+    fn export_window_rgb8_held(&mut self, win: [f32; 4]) -> Result<ExportImage> {
         let (fw, fh) = self.export_frame_size().ok_or_else(|| anyhow!("no image is loaded"))?;
         let (exact_w, exact_h) = self.export_frame_exact().ok_or_else(|| anyhow!("no image is loaded"))?;
         anyhow::ensure!(self.offscreen.is_some(), "an export needs an offscreen viewport");
@@ -3095,6 +3520,12 @@ impl Viewport {
         }];
         let t_render = Instant::now();
         self.render()?;
+        // a deep-denoised photo: that draw built a new 100 % window that waits for the denoised texels (#1039): settle it and draw again over it,
+        // as the tiles of `export_rgb8` do
+        if self.deep.is_some() && !self.deep_settled() {
+            self.settle_deep()?;
+            self.render()?;
+        }
         let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
         let t_read = Instant::now();
         let pixels = self.read_offscreen()?;
@@ -3116,6 +3547,13 @@ impl Viewport {
     ///
     /// Checked like [`Viewport::export_rgb8`] (#858): a GPU error during it or a lost device is an Err.
     pub fn export_fit_rgb8(&mut self, long_edge: u32) -> Result<ExportImage> {
+        let held = std::mem::take(&mut self.spot_guides); // nor in a thumbnail or a fit render (#913)
+        let out = self.export_fit_rgb8_held(long_edge);
+        self.spot_guides = held;
+        out
+    }
+
+    fn export_fit_rgb8_held(&mut self, long_edge: u32) -> Result<ExportImage> {
         self.gpu_ok()?;
         let device = self.device.clone();
         let img = guarded(&device, || self.export_fit_rgb8_inner(long_edge)).map_err(|e| anyhow!("the GPU failed while drawing the fit picture: {e}"))??;
@@ -3172,6 +3610,29 @@ impl Viewport {
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
         let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
         Ok(ExportImage { w, h, rgb, times })
+    }
+
+    /// The Remove tool's guides (#913): draw these spots' outlines over the live picture (`selected` as the chosen one); an empty list takes them away. View state
+    /// like [`Viewport::show_mask`], and never in an export: the guides are written into the mask buffer only for a live draw and cleared again after it.
+    pub fn set_spot_guides(&mut self, guides: &[spot_guides::Guide], selected: Option<usize>) {
+        self.spot_guides = if guides.is_empty() { Vec::new() } else { spot_guides::pack(guides, selected) };
+    }
+
+    /// Whether any guide is to be drawn (a render is wanted when this changes).
+    pub fn has_spot_guides(&self) -> bool {
+        !self.spot_guides.is_empty()
+    }
+
+    fn write_spot_guides(&self, previewing: bool) {
+        if !self.spot_guides.is_empty() && !previewing {
+            self.queue.write_buffer(&self.masks_buf, (masks::SPOT_GUIDES_AT * 4) as u64, bytemuck::cast_slice(&self.spot_guides));
+        }
+    }
+
+    fn clear_spot_guides(&self) {
+        if !self.spot_guides.is_empty() {
+            self.queue.write_buffer(&self.masks_buf, (masks::SPOT_GUIDES_AT * 4) as u64, bytemuck::cast_slice(&[0.0f32; 4]));
+        }
     }
 
     /// Show mask `which` (counting from 1, 0 = none). A different mask starts with no fade until its own coverage is measured, so one
@@ -3325,6 +3786,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base) },
                 wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.rasters_hi_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.fade_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
@@ -3462,8 +3924,10 @@ impl Viewport {
                 self.detail_refused = Some(area(rect));
                 return None;
             };
+            self.fills_into_window(&texture, rect, false);
             let view = texture.create_view(&Default::default());
-            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method });
+            let deep = if self.deep.is_some() { DeepWindow::Waiting } else { DeepWindow::Off };
+            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method, deep });
             self.denoise_window(noise);
             self.rebind();
             rect
@@ -3489,8 +3953,14 @@ impl Viewport {
     /// allocate the texture; the caller shows the working image instead,
     /// rather than wgpu's default of panicking on an uncaptured error.
     fn demosaic_window(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4], method: DemosaicMethod) -> Option<wgpu::Texture> {
+        self.demosaic_window_as(bayer, uniform, rect, method, false)
+    }
+
+    /// [`Self::demosaic_window`], or with `camera` the normalised camera RGB instead of the developed pixels (see `finish` in demosaic.wgsl).
+    fn demosaic_window_as(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4], method: DemosaicMethod, camera: bool) -> Option<wgpu::Texture> {
         let texture = allocate_window(&self.device, rect[2], rect[3])?;
-        let u = DemosaicUniform { window: rect, ..uniform };
+        let mut u = DemosaicUniform { window: rect, ..uniform };
+        u.curve[3] = camera as u32;
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
         let bayer_view = bayer.create_view(&Default::default());
         let out_view = texture.create_view(&Default::default());
@@ -3522,6 +3992,124 @@ impl Viewport {
         }
         self.queue.submit([encoder.finish()]);
         Some(texture)
+    }
+
+    /// #933 S4a: demosaic `rect` (photosites of the 2w x 2h frame: x, y, w, h) with the SAME shader and method Develop's 100% window uses, but stopping
+    /// before the colour chain: the NORMALISED CAMERA RGB (black-subtracted, white = 1, no white balance, no profile), linear f32, `w * h * 3`. That is
+    /// the deep-denoise model's input (the wrapper applies the as-shot white balance and the sRGB curve itself). [`Self::develop_strip`] turns
+    /// the answer back into what the window holds. The texture is freed at once. BLOCKS the calling thread until the GPU is done: never the render
+    /// thread; the task takes its GPU permit around this call. None for an empty/outside rect, no raw loaded, or no memory for the strip.
+    pub fn demosaic_strip(&self, rect: [u32; 4]) -> Option<Vec<f32>> {
+        let img = self.image.as_ref()?;
+        let (bayer, uniform) = img.sensor.clone()?;
+        let extent = [img.width * 2, img.height * 2];
+        if rect[2] == 0 || rect[3] == 0 || rect[0] + rect[2] > extent[0] || rect[1] + rect[3] > extent[1] {
+            return None;
+        }
+        let texture = self.demosaic_window_as(&bayer, uniform, rect, self.demosaic_method, true)?;
+        self.read_texels_f32(&texture)
+    }
+
+    /// #933 S4a2: camera RGB texels (`w * h * 3` linear f32, what [`Self::demosaic_strip`] gives, denoised or not) developed exactly as the 100%
+    /// window's own demosaic develops them (white balance, highlight reconstruction, profile, look), read back as linear sRGB f32 `w * h * 3`:
+    /// the space the cache holds and the window and the working image are drawn from. Blocks like `demosaic_strip`. None if no raw is loaded
+    /// (its colour profile is the one used) or the GPU has no memory for it.
+    pub fn develop_strip(&self, camera: &[f32], w: u32, h: u32) -> Option<Vec<f32>> {
+        let img = self.image.as_ref()?;
+        let (_, uniform) = img.sensor.clone()?;
+        if w == 0 || h == 0 || camera.len() != w as usize * h as usize * 3 {
+            return None;
+        }
+        let mut bits = Vec::with_capacity(w as usize * h as usize * 4);
+        for p in camera.chunks_exact(3) {
+            bits.extend([half::f16::from_f32(p[0]).to_bits(), half::f16::from_f32(p[1]).to_bits(), half::f16::from_f32(p[2]).to_bits(), 0]);
+        }
+        let input = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("deep-strip-camera"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &input, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(&bits),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let output = allocate_window(&self.device, w, h)?;
+        let mut u = DemosaicUniform { window: [0, 0, w, h], ..uniform };
+        u.curve[3] = 0;
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
+        let (in_view, out_view) = (input.create_view(&Default::default()), output.create_view(&Default::default()));
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("deep-develop-bind"),
+            layout: &self.demosaic.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&in_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.demosaic.look_buf.as_entire_binding() },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deep-develop") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("deep-develop"), timestamp_writes: None });
+            pass.set_pipeline(&self.demosaic.develop_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.read_texels_f32(&output)
+    }
+
+    /// The as-shot white-balance multipliers (red, green = 1, blue) of the open raw, the file's own, never the user's; None when no raw is open.
+    pub fn as_shot_wb(&self) -> Option<[f32; 3]> {
+        let (_, u) = self.image.as_ref()?.sensor.clone()?;
+        let g = u.wb[1];
+        (g.is_finite() && g > 0.0).then(|| [u.wb[0] / g, 1.0, u.wb[2] / g])
+    }
+
+    /// Read an Rgba16Float texture back as RGB f32 (`w * h * 3`), waiting for the GPU. None if the map fails.
+    fn read_texels_f32(&self, texture: &wgpu::Texture) -> Option<Vec<f32>> {
+        let (w, h) = (texture.width(), texture.height());
+        let padded = (w * 8).next_multiple_of(256);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deep-strip-readback"),
+            size: padded as u64 * h as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deep-strip-readback") });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        if self.device.poll(wgpu::PollType::Wait).is_err() || !matches!(rx.recv(), Ok(Ok(()))) {
+            return None;
+        }
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity(w as usize * h as usize * 3);
+        for y in 0..h as usize {
+            let line = &data[y * padded as usize..y * padded as usize + w as usize * 8];
+            let texels: &[half::f16] = bytemuck::cast_slice(line);
+            for p in texels.chunks_exact(4) {
+                out.extend([p[0].to_f32(), p[1].to_f32(), p[2].to_f32()]);
+            }
+        }
+        drop(data);
+        buffer.unmap();
+        Some(out)
     }
 
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
@@ -3676,7 +4264,7 @@ impl Viewport {
         let (look_data, _) = pack_look(&prof);
         let uniform = demosaic_uniform(&raw, w, h, &prof);
         let bayer_2x2 = is_bayer_2x2(&raw.camera.cfa);
-        let white = rawread::channel_whites(&raw);
+        let white = rawread::clip_points(&raw); // the clip counts of Develop's decode use the real top, as the raw check does (#1000)
         let crop = raw
             .crop_area
             .or(raw.active_area)
@@ -3876,7 +4464,7 @@ impl Viewport {
             h,
             mip_levels,
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         )
         .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
 
@@ -3945,6 +4533,11 @@ impl Viewport {
         let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
         self.smooth_key = None; // a new image: the field is built again if a mask needs it
+        self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
+        self.deep = None; // and so did the deep-denoised frame
+        self.deep_staging = None;
+        self.deep_base = DeepBase::Off;
+        self.deep_in_use = false;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -3957,6 +4550,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.rasters_hi_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
@@ -4036,7 +4630,7 @@ impl Viewport {
             h,
             mip_levels,
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         )
         .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
         self.convert_into(&texture, d)?;
@@ -4055,6 +4649,11 @@ impl Viewport {
         let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
         self.smooth_key = None; // a new image: the field is built again if a mask needs it
+        self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
+        self.deep = None; // and so did the deep-denoised frame
+        self.deep_staging = None;
+        self.deep_base = DeepBase::Off;
+        self.deep_in_use = false;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -4067,6 +4666,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.rasters_hi_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
@@ -4247,6 +4847,7 @@ impl Viewport {
             img_aspect * (c.w / c.h.max(1e-6))
         };
 
+        let acquire_start = Instant::now();
         let frame = match &self.surface {
             Some(surface) => Some(match surface.get_current_texture() {
                 Ok(f) => f,
@@ -4257,6 +4858,8 @@ impl Viewport {
             }),
             None => None,
         };
+        let acquire_ms = acquire_start.elapsed().as_secs_f32() * 1000.0;
+        let mut submit_ms = 0.0_f32;
         let view = match (&frame, &self.offscreen) {
             (Some(f), _) => f.texture.create_view(&Default::default()),
             (None, Some(t)) => t.create_view(&Default::default()),
@@ -4280,6 +4883,7 @@ impl Viewport {
         // Noise reduction for everything shown outside a full-resolution
         // window (a no-op unless a noise slider moved or a photo opened).
         if !previewing {
+            self.step_deep();
             self.ensure_denoised();
         }
         let geometry = FrameGeometry::new(&self.params, img_aspect, orient as u32, self.lens);
@@ -4289,6 +4893,8 @@ impl Viewport {
         // Indices into `draws` of pictures shown bigger than the working
         // image, and the part of it (0..1) each one shows.
         let mut enlarged: Vec<(usize, [f32; 4])> = Vec::new();
+        // The draws that carry a badge, with the percent the page sent: the word after it is settled once the window is.
+        let mut badged: Vec<(usize, String)> = Vec::new();
         for pane in &panes {
             let [rx, ry, rw, rh] = pane.rect;
             let (px, py) = ((rx * vw).round().max(0.0), (ry * vh).round().max(0.0));
@@ -4323,12 +4929,13 @@ impl Viewport {
             // The zoom percentage (#624): the shader draws it inside this pane's own draw, over the photo. The backing is the text and
             // one font pixel round it; the badge sits two font pixels in from the picture's bottom-right corner.
             if let (Some(text), true) = (pane.badge.as_deref().filter(|t| !t.is_empty()), pane.badge_px >= 1.0) {
-                let [a, b] = encode_label(text);
-                let (n, s) = (text.chars().count().min(LABEL_MAX) as f32, pane.badge_px);
+                let (n, s) = (text.chars().count().min(BADGE_MAX) as f32, pane.badge_px);
                 let (bw, bh) = ((n * 6.0 - 1.0) * s + 2.0 * s, 9.0 * s);
                 let (bx, by) = ((px + pw - bw - 2.0 * s).max(px), (py + ih - bh - 2.0 * s).max(py));
-                photo.label = [a, b, s, 2.0];
+                photo.label = [0.0, 0.0, s, 2.0];
                 photo.band = [bx, by, bw, bh];
+                photo.badge = encode_badge(text);
+                badged.push((draws.len(), text.to_string()));
             }
             draws.push(([px, py, pw, ih], scale, photo));
             if let (Some(text), true) = (&pane.label, band >= 1.0) {
@@ -4354,11 +4961,25 @@ impl Viewport {
                 }
             }
         }
+        // The word after the percent, now that the window's state is known (a uniform update, nothing that waits). The badge's backing
+        // grows with the text; the pane's own corner is where it sits.
+        for (i, percent) in &badged {
+            let (is_enlarged, have) = (enlarged.iter().any(|(e, _)| e == i), draws[*i].2.detail[2] > 0.0);
+            let text = badge_text(percent, is_enlarged, have, self.detail_refused.is_some());
+            let (draw_rect, uniform) = (draws[*i].0, &mut draws[*i].2);
+            let s = uniform.label[2];
+            let n = text.chars().count().min(BADGE_MAX) as f32;
+            let (bw, bh) = ((n * 6.0 - 1.0) * s + 2.0 * s, 9.0 * s);
+            let [px, py, pw, ph] = draw_rect;
+            uniform.band = [(px + pw - bw - 2.0 * s).max(px), (py + ph - bh - 2.0 * s).max(py), bw, bh];
+            uniform.badge = encode_badge(&text);
+        }
 
         let mut cleared = false;
         for ([px, py, pw, ph], (sx, sy), u) in &draws {
             let (px, py, pw, ph, sx, sy) = (*px, *py, *pw, *ph, *sx, *sy);
             self.write_params(orient, sx, sy, previewing, img_aspect, u);
+            self.write_spot_guides(previewing);
             self.update_smooth();
 
             let mut encoder = self
@@ -4393,14 +5014,19 @@ impl Viewport {
                     pass.draw(0..3, 0..1);
                 }
             }
+            let submit_start = Instant::now();
             self.queue.submit([encoder.finish()]);
+            submit_ms += submit_start.elapsed().as_secs_f32() * 1000.0;
             cleared = true;
         }
+        self.clear_spot_guides(); // queue-ordered after the draws above: nothing else (an export, a thumbnail, the 100% window) ever sees them
+        let present_start = Instant::now();
         if let Some(frame) = frame {
             frame.present();
         }
+        let present_ms = present_start.elapsed().as_secs_f32() * 1000.0;
 
-        Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0 })
+        Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0, acquire_ms, submit_ms, present_ms })
     }
 
     /// Set the lens correction for the open photo (#604), from the profile its
@@ -4417,6 +5043,394 @@ impl Viewport {
             let aspect = img.width as f32 / (img.height as f32).max(1.0);
             lens::LensCorrection::new(&p.correction, p.lens_crop, p.camera_crop, aspect)
         });
+    }
+
+    /// The photo's noise as measured when it loaded (noise.rs): per photosite, per brightness band, before any slider. For grain that
+    /// matches it (fills.rs). `None` with no photo loaded.
+    pub fn noise_table(&self) -> Option<noise::NoiseTable> {
+        self.image.as_ref().map(|i| i.noise)
+    }
+
+    /// The working image's size in pixels, its EXIF orientation, and how many photosites a pixel covers on a side (2 for a raw, 1 for
+    /// a JPEG/TIFF/PNG): what the fills of a photo are made and drawn against.
+    pub fn working_frame(&self) -> Option<(u32, u32, u32, f32)> {
+        self.image.as_ref().map(|i| (i.width, i.height, i.orientation, if i.raw { 2.0 } else { 1.0 }))
+    }
+
+    /// Blend `r` (a rendered patch, in `target`'s own pixels) over `target`, whose pixels under it `saved` already holds a copy of.
+    /// Recorded into `encoder`; the order of the encoder is the order of the writes.
+    fn blend_fill(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture, saved: &wgpu::Texture, r: &fills::Rendered) {
+        let Some(pass) = &self.fill_pass else { return };
+        let Some(fill) = fill_scratch(&self.device, "fill-patch", r.w, r.h, wgpu::TextureFormat::Rgba32Float) else { return };
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &fill, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice::<f32, u8>(&r.rgba),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r.w * 16), rows_per_image: Some(r.h) },
+            wgpu::Extent3d { width: r.w, height: r.h, depth_or_array_layers: 1 },
+        );
+        let origin = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fill-origin"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&origin, 0, bytemuck::bytes_of(&[r.x, r.y, 0u32, 0u32]));
+        let out = target.create_view(&wgpu::TextureViewDescriptor { base_mip_level: 0, mip_level_count: Some(1), ..Default::default() });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fills-bind"),
+            layout: &pass.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&saved.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&fill.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&out) },
+                wgpu::BindGroupEntry { binding: 3, resource: origin.as_entire_binding() },
+            ],
+        });
+        let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fills"), timestamp_writes: None });
+        cp.set_pipeline(&pass.pipeline);
+        cp.set_bind_group(0, &bind, &[]);
+        cp.dispatch_workgroups(r.w.div_ceil(8), r.h.div_ceil(8), 1);
+    }
+
+    /// Copy the `w` x `h` rectangle at (`x`, `y`) of `from` (mip 0) into a new scratch texture; `None` if the GPU refuses it.
+    fn save_rect(&self, encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32) -> Option<wgpu::Texture> {
+        let saved = fill_scratch(&self.device, "fill-saved", w, h, wgpu::TextureFormat::Rgba16Float)?;
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo { texture: from, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: &saved, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        Some(saved)
+    }
+
+    /// A part of the working image as it was developed, BEFORE any fill (#913) and before any Develop slider: `rect` is `[x, y, w, h]`
+    /// of the stored frame (clipped to it), and the answer is `w * h * 3` linear floats (rgb, unclamped) through `done`. The render
+    /// thread only records copies (the rectangle of mip 0, then the originals each applied fill saved put back over it, so a second
+    /// spot never sees the first spot's fill) and starts the readback; a helper thread waits for the GPU and calls `done`, which is
+    /// where the caller's own thread picks the answer up. `None` and `done` never called if there is no picture or the rectangle
+    /// misses it.
+    pub fn crop_unedited(&self, rect: [u32; 4], done: impl FnOnce(Result<(u32, u32, Vec<f32>)>) + Send + 'static) -> Option<()> {
+        let img = self.image.as_ref()?;
+        let (x0, y0) = (rect[0].min(img.width), rect[1].min(img.height));
+        let (x1, y1) = ((rect[0] + rect[2]).min(img.width), (rect[1] + rect[3]).min(img.height));
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let (w, h) = (x1 - x0, y1 - y0);
+        let scratch = fill_scratch(&self.device, "fill-crop", w, h, wgpu::TextureFormat::Rgba16Float)?;
+        let padded = (w * 8 + 255) & !255; // Rgba16Float: 8 bytes a texel
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fill-crop-readback"),
+            size: u64::from(padded) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fill-crop") });
+        let copy = |encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, fx: u32, fy: u32, tx: u32, ty: u32, cw: u32, ch: u32| {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { texture: from, mip_level: 0, origin: wgpu::Origin3d { x: fx, y: fy, z: 0 }, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyTextureInfo { texture: &scratch, mip_level: 0, origin: wgpu::Origin3d { x: tx, y: ty, z: 0 }, aspect: wgpu::TextureAspect::All },
+                wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
+            );
+        };
+        copy(&mut encoder, &img.texture, x0, y0, 0, 0, w, h);
+        if let Some(applied) = &self.fills {
+            // the last applied saved a copy that may hold an earlier fill; the first saved the true original: put them back newest first
+            for (sx, sy, saved) in applied.saved.iter().rev() {
+                let (sw, sh) = (saved.width(), saved.height());
+                let (ix0, iy0) = ((*sx).max(x0), (*sy).max(y0));
+                let (ix1, iy1) = ((sx + sw).min(x1), (sy + sh).min(y1));
+                if ix1 > ix0 && iy1 > iy0 {
+                    copy(&mut encoder, saved, ix0 - sx, iy0 - sy, ix0 - x0, iy0 - y0, ix1 - ix0, iy1 - iy0);
+                }
+            }
+        }
+        encoder.copy_texture_to_buffer(
+            scratch.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        let job = CropJob { device: self.device.clone(), buffer, scratch, w, h, padded, done: Box::new(done) };
+        crop_worker().send(job).ok()?;
+        Some(())
+    }
+
+    /// Remove's fills (#913): write the patches of the photo's spots into the working image, before any tone or colour, replacing
+    /// the ones written before (an empty list puts every pixel back as it was). `key` names the list (the app's hash of the spots
+    /// and the photo): the same key again does nothing. The patches are made at the working image's resolution and drawn here at
+    /// the working scale, with grain from the photo's noise table; a 100 % window gets the same patches drawn at its own scale as
+    /// it is built (`ensure_detail`). Nothing is read back and nothing waits on the GPU: a few small copies and one blend per patch,
+    /// then the mips and the base plane are made again, and the denoised copy and Smooth's field follow on the next frame.
+    /// Returns how many patches were drawn.
+    pub fn set_fills(&mut self, key: u64, patches: Vec<fills::FillPatch>) -> usize {
+        if self.fills.as_ref().is_some_and(|f| f.key == key) || (self.fills.is_none() && patches.is_empty()) {
+            return self.fills.as_ref().map_or(0, |f| f.saved.len());
+        }
+        let Some(img) = &self.image else { return 0 };
+        if self.fill_pass.is_none() && !patches.is_empty() {
+            self.fill_pass = Some(FillPass::new(&self.device));
+        }
+        let (w, h, orientation, site) = (img.width, img.height, img.orientation, if img.raw { 2.0 } else { 1.0 });
+        // a denoised working image has none of the grain the table describes: the fill matches the picture, not the table
+        let table = if self.deep_in_use { noise::NoiseTable { spread: [0.0; noise::BANDS] } } else { img.noise.at_site(site) };
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fills") });
+        // put back what the last list covered, the last patch first (a later patch saved what an earlier one had written)
+        if let Some(old) = self.fills.take() {
+            for (x, y, saved) in old.saved.iter().rev() {
+                let (sw, sh) = (saved.width(), saved.height());
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo { texture: saved, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::TexelCopyTextureInfo { texture: &img.texture, mip_level: 0, origin: wgpu::Origin3d { x: *x, y: *y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                    wgpu::Extent3d { width: sw, height: sh, depth_or_array_layers: 1 },
+                );
+            }
+        }
+        let mut saved = Vec::new();
+        let mut drawn = Vec::new();
+        for patch in patches {
+            let Some(r) = patch.render(orientation, w, h, &table) else { continue };
+            let Some(before) = self.save_rect(&mut encoder, &img.texture, r.x, r.y, r.w, r.h) else { continue };
+            self.blend_fill(&mut encoder, &img.texture, &before, &r);
+            saved.push((r.x, r.y, before));
+            drawn.push(patch);
+        }
+        self.queue.submit([encoder.finish()]);
+        let n = saved.len();
+        self.fills = Some(AppliedFills { key, patches: drawn, saved });
+        // everything that reads the working image reads it again: the blur pyramid, the base plane, the denoised copy, Smooth's field
+        let img = self.image.as_mut().expect("checked above");
+        let levels = img.texture.mip_level_count();
+        build_mips(&self.device, &self.mipgen, &img.texture, w, h, levels, &self.queue);
+        if self.edge_aware {
+            img.base = build_base(&self.device, &self.queue, &self.base_pass, &img.texture, w, h);
+        }
+        if let Some(d) = img.denoised.as_mut() {
+            d.noise = [-1.0, -1.0]; // not the sliders' value: the next frame's ensure_denoised runs it again
+        }
+        self.smooth_key = None;
+        // a window already built holds the photo as it was: drop it, and the next frame builds it again with the fills on it
+        self.drop_detail();
+        self.rebind();
+        n
+    }
+
+    /// Give the viewport the deep-denoised frame of the open photo (or take it away with `None`): the working image and each 100% window then take
+    /// their texels from it as the source has them ready, a band a frame ([`Viewport::step_deep`]). Taking it away does not put the demosaic back:
+    /// the caller loads the photo again, which is the one way back (#933: switching Deep denoise off is a reload).
+    pub fn set_deep_source(&mut self, source: Option<std::sync::Arc<dyn deep::DeepSource>>) {
+        self.deep_base = if source.is_some() { DeepBase::Waiting } else { DeepBase::Off };
+        self.deep_in_use = false; // until the new source's working image has swapped in
+        if let Some(d) = self.detail.as_mut() {
+            d.deep = if source.is_some() { DeepWindow::Waiting } else { DeepWindow::Off };
+        }
+        if source.is_none() {
+            self.deep_staging = None;
+        }
+        self.deep = source;
+    }
+
+    /// Whether the working image and the window show the deep-denoised frame yet (false while a band upload is under way or the source is not ready).
+    pub fn deep_settled(&self) -> bool {
+        matches!(self.deep_base, DeepBase::Off) && self.detail.as_ref().map_or(true, |d| matches!(d.deep, DeepWindow::Off))
+    }
+
+    /// Finish the deep-denoised uploads at once, a band after a band, for a caller that is not a frame loop (an export, which draws a tile only when
+    /// the texture it samples is the denoised one). Runs on the calling thread: never the render thread's frame (CONTRIBUTING 6b); a source that
+    /// does not answer is an Err after the bands it would take, not a wait. Nothing to do without a source.
+    pub fn settle_deep(&mut self) -> Result<()> {
+        if self.deep.is_none() {
+            return Ok(());
+        }
+        let bands = |h: u32| h.div_ceil(deep::BAND_ROWS) as usize;
+        let cap = 2 * (self.image.as_ref().map_or(0, |i| bands(i.height)) + self.detail.as_ref().map_or(0, |d| bands(d.rect[3]))) + 16;
+        for _ in 0..cap {
+            if self.deep_settled() {
+                return Ok(());
+            }
+            self.step_deep();
+            self.gpu_ok()?;
+            let _ = self.device.poll(wgpu::PollType::Poll); // retire what is finished, so the submissions do not pile up
+        }
+        anyhow::ensure!(self.deep_settled(), "the denoised picture did not come in: its source did not answer");
+        Ok(())
+    }
+
+    /// Whether the working image is now the deep-denoised one (false when the source was taken away, was not this photo's size, or has not come in).
+    pub fn deep_base_applied(&self) -> bool {
+        self.deep_in_use
+    }
+
+    /// One frame's share of the deep-denoised uploads: at most one band into each texture being filled, and the swap of a texture whose last
+    /// band is in. Never waits, never reads a file.
+    fn step_deep(&mut self) {
+        let Some(src) = self.deep.clone() else { return };
+        // the 100% window first: its swap puts the deep texels BEFORE the fills (they draw over the denoised picture, not under it)
+        let rect = self.detail.as_ref().map(|d| d.rect);
+        if let (Some(rect), Some(state)) = (rect, self.detail.as_mut().map(|d| std::mem::replace(&mut d.deep, DeepWindow::Off))) {
+            let next = match state {
+                DeepWindow::Waiting => match src.window(rect) {
+                    Some(data) => match allocate_window(&self.device, rect[2], rect[3]).and_then(|t| deep::BandUpload::new(t, data, rect[2], rect[3])) {
+                        Some(up) => DeepWindow::Uploading(up),
+                        None => DeepWindow::Off, // the GPU refused the second texture: the window stays as demosaiced
+                    },
+                    None => DeepWindow::Waiting,
+                },
+                DeepWindow::Uploading(mut up) => {
+                    let (tex, w) = (up.texture.clone(), up.width());
+                    let last = up.step_with(|y0, rows, texels| self.develop_band(&tex, w, y0, rows, texels));
+                    if last {
+                        self.swap_deep_window(up.texture, rect);
+                        DeepWindow::Off
+                    } else {
+                        DeepWindow::Uploading(up)
+                    }
+                }
+                DeepWindow::Off => DeepWindow::Off,
+            };
+            if let Some(d) = self.detail.as_mut() {
+                if d.rect == rect {
+                    d.deep = next;
+                }
+            }
+        }
+        let state = std::mem::replace(&mut self.deep_base, DeepBase::Off);
+        self.deep_base = match state {
+            DeepBase::Waiting => match (src.base(), self.image.as_ref()) {
+                (Some((w, h, data)), Some(img)) if w == img.width && h == img.height => {
+                    let up = allocate_image(&self.device, w, h, img.texture.mip_level_count()).and_then(|t| deep::BandUpload::new(t, data, w, h));
+                    up.map_or(DeepBase::Off, DeepBase::Uploading)
+                }
+                (Some(_), _) => DeepBase::Off, // not this photo's size: ignore it
+                (None, _) => DeepBase::Waiting,
+            },
+            DeepBase::Uploading(mut up) => {
+                let (tex, w) = (up.texture.clone(), up.width());
+                    let last = up.step_with(|y0, rows, texels| self.develop_band(&tex, w, y0, rows, texels));
+                if last {
+                    self.swap_deep_base(up.texture);
+                    DeepBase::Off
+                } else {
+                    DeepBase::Uploading(up)
+                }
+            }
+            DeepBase::Off => DeepBase::Off,
+        };
+    }
+
+    /// Develop one band of camera-RGB texels (half-float bits, RGBA, `rows * w * 4` values) into rows `y0..y0 + rows` of `dst` with the open photo's
+    /// own colour chain, as `develop_cs` does for a strip: one write of the band into a staging texture, one compute pass, one submit. Bounded: the
+    /// band is at most [`deep::BAND_ROWS`] rows; nothing waits.
+    fn develop_band(&mut self, dst: &wgpu::Texture, w: u32, y0: u32, rows: u32, texels: &[u16]) {
+        let Some((_, uniform)) = self.image.as_ref().and_then(|i| i.sensor.clone()) else {
+            // not a raw (a picture already in linear light): the band's colours are the picture's, copied as they are
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: dst, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: y0, z: 0 }, aspect: wgpu::TextureAspect::All },
+                bytemuck::cast_slice(texels),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(rows) },
+                wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+            );
+            return;
+        };
+        let staging = {
+            if self.deep_staging.as_ref().is_none_or(|t| t.width() != w) {
+                self.deep_staging = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("deep-band-camera"),
+                    size: wgpu::Extent3d { width: w, height: deep::BAND_ROWS, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba16Uint,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                }));
+            }
+            self.deep_staging.clone().expect("made above")
+        };
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &staging, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(texels),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(rows) },
+            wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+        );
+        let mut u = DemosaicUniform { window: [0, y0, w, rows], ..uniform };
+        u.curve[3] = 0;
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
+        let (in_view, out_view) = (staging.create_view(&Default::default()), dst.create_view(&wgpu::TextureViewDescriptor { mip_level_count: Some(1), ..Default::default() }));
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("deep-band-bind"),
+            layout: &self.demosaic.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&in_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.demosaic.look_buf.as_entire_binding() },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deep-band-develop") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("deep-band-develop"), timestamp_writes: None });
+            pass.set_pipeline(&self.demosaic.develop_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), rows.div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// The window's second texture is complete: the fills go onto it, it replaces the demosaiced one on screen, and the noise pass runs over it again.
+    fn swap_deep_window(&mut self, texture: wgpu::Texture, rect: [u32; 4]) {
+        self.fills_into_window(&texture, rect, true);
+        let Some(d) = self.detail.as_mut() else { return };
+        d.view = texture.create_view(&Default::default());
+        d.texture = texture;
+        if let Some(n) = d.denoised.as_mut() {
+            n.noise = [-1.0, -1.0]; // not the sliders' value: the next frame's denoise_window runs the pass over the new texels
+        }
+        self.rebind();
+    }
+
+    /// The working image's second texture is complete (mip 0 written): its pyramid is built, it replaces the demosaic, and everything made from the old
+    /// one is made again. The fills' saved originals are the OLD texels: they are drawn again over the new ones, so taking a fill back gives the
+    /// denoised picture.
+    fn swap_deep_base(&mut self, texture: wgpu::Texture) {
+        let Some(img) = self.image.as_mut() else { return };
+        let (w, h) = (img.width, img.height);
+        let levels = texture.mip_level_count();
+        build_mips(&self.device, &self.mipgen, &texture, w, h, levels, &self.queue);
+        img.view = texture.create_view(&Default::default());
+        img.texture = texture;
+        if self.edge_aware {
+            img.base = build_base(&self.device, &self.queue, &self.base_pass, &img.texture, w, h);
+        }
+        if let Some(d) = img.denoised.as_mut() {
+            d.noise = [-1.0, -1.0];
+        }
+        self.deep_in_use = true; // the fills below are drawn again over the denoised picture, without the table's grain
+        self.smooth_key = None;
+        let redo = self.fills.take().map(|f| (f.key, f.patches));
+        if let Some((key, patches)) = redo {
+            // set_fills puts back the saved originals of the list it replaces; there is none now, so they are not drawn onto the new texture
+            self.set_fills(key, patches);
+        }
+        self.rebind();
+    }
+
+    /// Draw the fills into a freshly demosaiced 100 % window: `texture` covers `rect` (photosites: x, y, w, h) of the 2w x 2h frame.
+    fn fills_into_window(&self, texture: &wgpu::Texture, rect: [u32; 4], denoised: bool) {
+        let (Some(fills), Some(img)) = (&self.fills, &self.image) else { return };
+        if fills.patches.is_empty() || self.fill_pass.is_none() {
+            return;
+        }
+        let (fw, fh) = (img.width * 2, img.height * 2);
+        // `denoised`: the texture is the deep-denoised window, which has none of the grain the table describes (#933 with #913, 3559 (c))
+        let table = if denoised { noise::NoiseTable { spread: [0.0; noise::BANDS] } } else { img.noise.at_site(1.0) };
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fills-window") });
+        for patch in &fills.patches {
+            let Some(r) = patch.render(img.orientation, fw, fh, &table).and_then(|r| r.clip(rect)) else { continue };
+            let Some(before) = self.save_rect(&mut encoder, texture, r.x, r.y, r.w, r.h) else { continue };
+            self.blend_fill(&mut encoder, texture, &before, &r);
+        }
+        self.queue.submit([encoder.finish()]);
     }
 
     /// Write the Params uniform (`PARAMS_FLOATS`) both `render` and `histogram` read.
@@ -4439,6 +5453,30 @@ impl Viewport {
             return;
         }
         self.raster_tags[layer] = tag.to_string();
+        // #861: a raster over 1024 on its long side (a precise-edges matte, stored 2048) is kept at its own size in the hi tier, when there is a
+        // slot for it: no resample, bilinear in the shader as on the CPU. Over the tier's layers, or over its size, it is resampled to a 1024 layer.
+        let hi_slot = if w.max(h) > masks::RASTER_SIZE && w.max(h) <= masks::HI_RASTER_SIZE {
+            let taken: Vec<u32> = self.raster_hi.iter().enumerate().filter(|(l, _)| *l != layer).filter_map(|(_, s)| s.map(|(slot, _, _)| slot)).collect();
+            (0..masks::HI_LAYERS as u32).find(|slot| !taken.contains(slot))
+        } else {
+            None
+        };
+        if let Some(slot) = hi_slot {
+            self.raster_hi[layer] = Some((slot, w, h));
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.rasters_hi_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: slot },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &alpha[..(w as usize) * (h as usize)],
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            return;
+        }
+        self.raster_hi[layer] = None;
         let n = masks::RASTER_SIZE;
         let mut out = vec![0u8; (n * n) as usize];
         for ty in 0..n {
@@ -4458,6 +5496,11 @@ impl Viewport {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n), rows_per_image: Some(n) },
             wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
         );
+    }
+
+    /// The hi slot layer `layer`'s raster is kept in (#861), `None` when it is in the 1024 array (or nothing is there).
+    pub fn mask_raster_slot(&self, layer: usize) -> Option<u32> {
+        self.raster_hi.get(layer).copied().flatten().map(|(slot, _, _)| slot)
     }
 
     /// What layer `layer` of the masks' rasters holds, by the tag it was set with ("" when nothing).
@@ -4497,6 +5540,7 @@ impl Viewport {
             base,
             masks: &self.masks_buf,
             rasters: &self.rasters_view,
+            rasters_hi: &self.rasters_hi_view,
             lr: &self.lr_view,
             width: img.width,
             height: img.height,
@@ -4508,7 +5552,7 @@ impl Viewport {
     }
 
     fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
-        let (view, outline, label, band, detail) = (u.view, u.outline, u.label, u.band, u.detail);
+        let (view, outline, label, band, detail, badge) = (u.view, u.outline, u.label, u.band, u.detail, u.badge);
         let p = &self.params;
         // One photosite (one pixel, for a non-raw) in texture coordinates,
         // which span the working image. Sharpening's radius is in photosites,
@@ -4555,8 +5599,8 @@ impl Viewport {
             p.blacks, p.curve_highlights, p.curve_lights, p.curve_darks,
             // curve_vig
             p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
-            // vig_misc: y and z are unused padding, kept so every later float
-            // stays at its position
+            // vig_misc: y is the histogram's sample stride (histogram.wgsl; `histogram_submit` writes it on every read, 0 here: no
+            // draw reads it), z is unused padding, kept so every later float stays at its position
             p.vignette_roundness, 0.0, 0.0, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
@@ -4576,6 +5620,10 @@ impl Viewport {
             detail[0], detail[1], detail[2], detail[3],
             // sharpen: amount, radius in texture coordinates (u, v), masking
             sharpen_amount, radius_u, radius_v, p.sharpen_masking,
+            // badge: the zoom badge's glyphs, six-bit codes four to a float (#958)
+            badge[0], badge[1], badge[2], badge[3],
+            badge[4], badge[5], badge[6], badge[7],
+            badge[8], badge[9], badge[10], badge[11],
         ];
         // The lens rows go after the array: the preview is the camera's own
         // finished JPEG, which a profile must not touch.
@@ -4597,7 +5645,7 @@ impl Viewport {
         };
         data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * (self.mask_overlay_style | if self.mask_overlay != 0 && self.mask_fade_for == self.mask_overlay { masks::OVERLAY_FADE } else { 0 })) as f32 }, exif, exif_aspect]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
-        self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack(&self.masks)));
+        self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack_tiered(&self.masks, &self.raster_hi)));
     }
 
     /// Compute a 256-bucket RGB+luma histogram of the current image under the
@@ -4608,6 +5656,43 @@ impl Viewport {
     /// render-hot-path frame during a drag). Fails while the histogram shader is
     /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
+        if let Submitted::Answer(empty) = self.histogram_submit(1)? {
+            return Ok(empty);
+        }
+        let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
+        read_histogram(&self.device, &hp.staging_buf, 1)
+    }
+
+    /// The same read without the wait (#1024): the pass is recorded and submitted here, and the wait for the GPU and the copy out happen on
+    /// the one histogram worker thread, which then calls `done` (on that thread; or at once, on this one, when there is nothing to read
+    /// and the answer is the empty histogram). The render thread never sleeps on the GPU for it. The caller keeps ONE read out at a time:
+    /// the staging buffer is shared, and a second submit while it is mapped would be a validation error.
+    ///
+    /// `sampled` (#1024 cut 2) counts one texel in every [`HISTOGRAM_SAMPLE_STRIDE`] x [`HISTOGRAM_SAMPLE_STRIDE`] block, a point sample of the
+    /// full-size image, about 1/16 of the GPU work; the counts are scaled by the block's area, so a sampled and an exact histogram have the
+    /// same total and scale. It is for the frames of a drag; a histogram at rest, the MCP tools and Auto read the exact one.
+    pub fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(Result<HistogramData>) + Send>) -> Result<()> {
+        let scale = match self.histogram_submit(if sampled { HISTOGRAM_SAMPLE_STRIDE } else { 1 })? {
+            Submitted::Answer(empty) => {
+                done(Ok(empty));
+                return Ok(());
+            }
+            Submitted::Read { scale } => scale,
+        };
+        let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
+        let job = HistogramJob { device: self.device.clone(), staging: hp.staging_buf.clone(), scale, done };
+        histogram_worker().send(job).map_err(|_| anyhow!("the histogram worker is gone"))
+    }
+
+    /// The first half of a histogram read: the params, the compute pass, the copy to the staging buffer, the submit. `Answer` is the result
+    /// when there is nothing to read (no pass or no photo: zeros); `Read` means a read is on its way to the staging buffer, its counts to be
+    /// multiplied by `scale`. The stride is written on EVERY read (1 for an exact one), never left to a later write. An image under 16 blocks
+    /// wide or high is read exactly whatever was asked: it costs nothing, and a sample of it could land on no texel.
+    fn histogram_submit(&mut self, stride: u32) -> Result<Submitted> {
+        let stride = match &self.image {
+            Some(img) if img.width.min(img.height) >= 16 * stride => stride,
+            _ => 1,
+        };
         // The params and Smooth's field first (the field is built with the viewport's own `&mut`): the histogram reads both as they are uploaded here.
         let prepared = self.image.as_ref().map(|img| {
             let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
@@ -4617,13 +5702,15 @@ impl Viewport {
         });
         if let Some((orient, aspect)) = prepared {
             self.write_params(orient, 1.0, 1.0, false, aspect, &PaneUniform::WHOLE);
+            // the sample stride, in vig_misc.y (byte 84): the next frame's write_params puts the 0 back, queue-ordered after this pass
+            self.queue.write_buffer(&self.params_buf, 84, bytemuck::bytes_of(&(stride as f32)));
             self.update_smooth();
         }
         let Some(hp) = &self.histogram else {
-            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let Some(img) = &self.image else {
-            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let Some(pipeline) = hp.pipeline.get() else {
             return Err(anyhow!("the histogram shader is still compiling"));
@@ -4641,7 +5728,7 @@ impl Viewport {
         self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
-            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let mut encoder = self
             .device
@@ -4653,7 +5740,7 @@ impl Viewport {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+            pass.dispatch_workgroups(w.div_ceil(16 * stride), h.div_ceil(16 * stride), 1);
         }
         encoder.copy_buffer_to_buffer(
             &hp.buckets_buf,
@@ -4663,22 +5750,58 @@ impl Viewport {
             (1024 * std::mem::size_of::<u32>()) as u64,
         );
         self.queue.submit([encoder.finish()]);
-
-        let slice = hp.staging_buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.device
-            .poll(wgpu::PollType::Wait)
-            .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
-        let buckets: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
-        hp.staging_buf.unmap();
-
-        let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
-        out.r.copy_from_slice(&buckets[0..256]);
-        out.g.copy_from_slice(&buckets[256..512]);
-        out.b.copy_from_slice(&buckets[512..768]);
-        out.luma.copy_from_slice(&buckets[768..1024]);
-        Ok(out)
+        Ok(Submitted::Read { scale: stride * stride })
     }
+}
+
+/// What the first half of a histogram read left: the answer, or a read on its way.
+enum Submitted {
+    Answer(HistogramData),
+    Read { scale: u32 },
+}
+
+/// A sampled histogram read counts one texel in every this many, each way (#1024): 16 times less GPU work.
+pub const HISTOGRAM_SAMPLE_STRIDE: u32 = 4;
+
+/// One histogram read waiting on the GPU (#1024): the device, the staging buffer the pass was copied to, and who to tell.
+struct HistogramJob {
+    device: wgpu::Device,
+    staging: wgpu::Buffer,
+    /// What the counts are multiplied by: the area of a sampled block (1 for an exact read).
+    scale: u32,
+    done: Box<dyn FnOnce(Result<HistogramData>) + Send>,
+}
+
+/// The one long-lived thread that waits for histogram readbacks, so the render thread never does and no thread is made per read.
+fn histogram_worker() -> &'static std::sync::mpsc::Sender<HistogramJob> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<HistogramJob>> = std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<HistogramJob>();
+        storylight_threads::spawn_named("histogram-read", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
+            for job in rx {
+                let HistogramJob { device, staging, scale, done } = job;
+                let answer = read_histogram(&device, &staging, scale);
+                // a caller's closure that panics must not end the one thread every later read needs
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || done(answer)));
+            }
+        });
+        tx
+    })
+}
+
+/// Wait for the GPU, then copy the 1024 buckets out of the staging buffer and unmap it.
+fn read_histogram(device: &wgpu::Device, staging: &wgpu::Buffer, scale: u32) -> Result<HistogramData> {
+    let slice = staging.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::Wait).map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+    let buckets: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&slice.get_mapped_range()).iter().map(|n| n * scale).collect();
+    staging.unmap();
+    let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
+    out.r.copy_from_slice(&buckets[0..256]);
+    out.g.copy_from_slice(&buckets[256..512]);
+    out.b.copy_from_slice(&buckets[512..768]);
+    out.luma.copy_from_slice(&buckets[768..1024]);
+    Ok(out)
 }
 
 /// EXIF orientation (1..8) read from the raw's metadata. The RawImage's own
@@ -4715,7 +5838,9 @@ fn demosaic_uniform(
     u.wb = [wr * gain, gain, wb_ * gain, 0.0];
     // A float raw's samples reach the GPU as half floats (`DecodedRaw::bayer`).
     let float = matches!(raw.data, rawler::RawImageData::Float(_)) as u32 as f32;
-    u.black_range = [black, 1.0 / range, float, 0.0];
+    // an R5's data is linear above its stated white (#1000): the clip test of highlight reconstruction starts at its real top instead
+    let top = if float > 0.5 { 0.0 } else { rawread::top_in_units(&raw.camera.make, &raw.camera.model, white, black) };
+    u.black_range = [black, 1.0 / range, float, top];
     u.cfa_dims = [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h];
     u
 }
@@ -4956,10 +6081,17 @@ fn smoothstep01(e0: f32, e1: f32, x: f32) -> f32 {
 ///
 /// Mirrored exactly in `demosaic.wgsl`; the GPU/CPU parity tests enforce it.
 pub(crate) fn reconstruct_highlights(cam: [f32; 3], raw: [f32; 3]) -> [f32; 3] {
+    reconstruct_highlights_at(cam, raw, 1.0)
+}
+
+/// [`reconstruct_highlights`] with the clip point `top` in the same units as `raw` (1.0 = the stated white). A body whose data is linear above its stated white
+/// (the R5, #1000) passes its real top, so a channel between the stated white and the top keeps its own value. A `top` not above 1.0 is 1.0.
+pub(crate) fn reconstruct_highlights_at(cam: [f32; 3], raw: [f32; 3], top: f32) -> [f32; 3] {
+    let top = if top > 1.0 { top } else { 1.0 };
     let peak = cam[0].max(cam[1]).max(cam[2]);
     let mut out = cam;
     for c in 0..3 {
-        let w = smoothstep01(0.95, 1.0, raw[c]);
+        let w = smoothstep01(0.95 * top, top, raw[c]);
         out[c] = cam[c] * (1.0 - w) + peak * w;
     }
     out
@@ -4998,6 +6130,7 @@ pub fn demosaic_half_with(
     let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
     let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
     let range = (white - black).max(1.0);
+    let top = rawread::top_in_units(&raw.camera.make, &raw.camera.model, white, black); // #1000: the R5's real top, 0.0 for any other body
 
     // White balance from camera as-shot multipliers, normalized to green.
     let wb = raw.wb_coeffs;
@@ -5042,7 +6175,7 @@ pub fn demosaic_half_with(
             let cam = if matches!(raw.data, RawImageData::Float(_)) {
                 [r * wr, gval * wg, b * wb_]
             } else {
-                reconstruct_highlights([r * wr, gval * wg, b * wb_], [r, gval, b])
+                reconstruct_highlights_at([r * wr, gval * wg, b * wb_], [r, gval, b], top)
             };
             let srgb = profile.apply(cam);
             out[i] = srgb[0];
@@ -5060,6 +6193,7 @@ mod tests {
 
     mod lens_correction;
     mod float_raw;
+    mod look_fingerprint;
     mod non_raw_open;
     mod raw_reads;
     mod slider_strips;
@@ -5152,6 +6286,115 @@ mod tests {
         eprintln!("skipping: no {what}");
     }
 
+    /// #969: a viewport's start-up says where its time went, stage by stage, in the order the stages run, and as one line.
+    #[test]
+    fn the_report_names_each_stage_in_order_with_its_total() {
+        let stages = [
+            InitStage { name: "adapter".into(), ms: 12.4 },
+            InitStage { name: "device".into(), ms: 40.0 },
+            InitStage { name: "display pipeline".into(), ms: 2500.6 },
+        ];
+        assert_eq!(
+            init_report(&stages, 2600.2),
+            "viewport init: adapter 12 ms / device 40 ms / display pipeline 2501 ms / total 2600 ms (wall, the passes run side by side)"
+        );
+        assert_eq!(init_report(&[], 0.0), "viewport init:  / total 0 ms (wall, the passes run side by side)");
+        let mut clock = StageClock::start();
+        clock.lap("first");
+        clock.lap("second");
+        let names: Vec<&str> = clock.stages.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["first", "second"]);
+        assert!(clock.stages.iter().all(|s| s.ms >= 0.0));
+    }
+
+    /// #969: the passes of a start-up are built side by side: three stages are all in flight at the same moment, each still named with
+    /// its own cost (what the stage log shows). #978: that is asked of the stages themselves (each waits until the other two are in),
+    /// not of the wall clock, which a busy machine stretches past any limit.
+    #[test]
+    fn staged_workers_run_side_by_side_and_each_names_its_cost() {
+        let inside = std::sync::atomic::AtomicUsize::new(0);
+        let peak = std::sync::atomic::AtomicUsize::new(0);
+        let stages: Vec<InitStage> = std::thread::scope(|scope| {
+            let hs: Vec<_> = ["a", "b", "c"]
+                .into_iter()
+                .map(|n| {
+                    let (inside, peak) = (&inside, &peak);
+                    scope.spawn(move || {
+                        staged_worker(n, || {
+                            use std::sync::atomic::Ordering::SeqCst;
+                            peak.fetch_max(inside.fetch_add(1, SeqCst) + 1, SeqCst);
+                            // stay until the other two are in too (side by side), or give up after 10 s (one after the other)
+                            let t0 = std::time::Instant::now();
+                            while inside.load(SeqCst) < 3 && t0.elapsed() < std::time::Duration::from_secs(10) {
+                                std::thread::sleep(std::time::Duration::from_millis(1));
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                            inside.fetch_sub(1, SeqCst);
+                        })
+                        .1
+                    })
+                })
+                .collect();
+            hs.into_iter().map(join_scoped).collect()
+        });
+        assert_eq!(stages.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert!(stages.iter().all(|s| s.ms >= 140.0), "each stage names its own cost: {stages:?}");
+        assert_eq!(peak.load(std::sync::atomic::Ordering::SeqCst), 3, "the three stages were not all in flight at once: they ran one after the other");
+    }
+
+    /// #969 probe, run by hand (`-- --ignored --nocapture`) with Storylight CLOSED: what the instance's debug flags cost a viewport's
+    /// start-up, on this machine's own GPU. A debug build's default instance has the debug layer and unoptimised shader compiles on; a
+    /// release build's does not. Alternates the two, so the first run's cold driver cache shows apart from the flags' own cost.
+    #[test]
+    #[ignore = "a probe: needs the GPU, prints timings; run by hand with Storylight closed"]
+    fn probe_what_the_debug_flags_cost_the_viewports_start_up() {
+        let release_like = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
+        let debugging = wgpu::InstanceFlags::debugging();
+        for round in 1..=2 {
+            for (name, flags) in [("release-like flags", release_like), ("debugging flags", debugging)] {
+                let Ok(vp) = Viewport::offscreen_with_flags(64, 64, wgpu::TextureFormat::Rgba8Unorm, flags) else {
+                    no_gpu("DX12 adapter");
+                    return;
+                };
+                eprintln!("PROBE round {round} {name}: {}", init_report(&vp.init_stages, vp.init_total_ms));
+            }
+        }
+    }
+
+    /// #969: a real viewport (needs a GPU) records every stage of its start-up, the passes one by one, and the histogram's compile reports
+    /// itself from its own thread when it ends.
+    #[test]
+    fn a_viewport_records_every_stage_of_its_start_up() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        {
+            let seen = seen.clone();
+            set_init_stage_hook(move |s| seen.lock().unwrap().push(s.name.clone()));
+        }
+        let Ok(vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm) else {
+            no_gpu("DX12 adapter");
+            return;
+        };
+        let names: Vec<&str> = vp.init_stages.iter().map(|s| s.name.as_str()).collect();
+        let want = ["instance + surface", "adapter", "device", "surface configure", "display pipeline", "buffers and textures", "demosaic pass", "denoise pass", "mip pass", "convert pass", "base pass"];
+        let mut at = 0;
+        for w in want {
+            let i = names[at..].iter().position(|n| n.starts_with(w)).unwrap_or_else(|| panic!("no stage {w:?} (in order) in {names:?}"));
+            at += i + 1;
+        }
+        // an offscreen viewport (an export's) never builds a histogram pass (`new_offscreen` passes with_histogram = false), so it has no such
+        // stage; the old per-lap log recorded a 0 ms "histogram pass" for it that was not a pass at all. A viewport that has one logs it:
+        assert!(!names.iter().any(|n| n.starts_with("histogram")), "no histogram stage on an offscreen viewport: {names:?}");
+        let with_hist = Viewport::offscreen_with_flags(64, 64, wgpu::TextureFormat::Rgba8Unorm, wgpu::InstanceFlags::debugging()).expect("a second viewport");
+        assert!(with_hist.init_stages.iter().any(|s| s.name.starts_with("histogram pass")), "a viewport that builds the histogram pass logs it");
+        assert!(init_report(&vp.init_stages, vp.init_total_ms).contains("display pipeline"), "the report names the display pipeline");
+        assert!(vp.init_stages.iter().all(|s| s.ms.is_finite() && s.ms >= 0.0));
+        let sum: f64 = vp.init_stages.iter().map(|s| s.ms).sum();
+        assert!(vp.init_total_ms <= sum + 50.0, "the wall time ({:.0} ms) is not more than the stages added up ({sum:.0} ms)", vp.init_total_ms);
+        // the hook heard them too (it is once-per-process, so another test may have set it first: then only the report above is the pin)
+        let heard = seen.lock().unwrap().clone();
+        assert!(heard.is_empty() || heard.iter().any(|n| n == "adapter"), "{heard:?}");
+    }
+
     /// #349: with the GPU required, a missing adapter fails the test instead of passing it; without, it is a skip.
     #[test]
     #[should_panic(expected = "STORYLIGHT_REQUIRE_GPU")]
@@ -5165,10 +6408,7 @@ mod tests {
     }
 
     fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
-            ..Default::default()
-        });
+        let instance = dxc::dx12_instance(); // DX12, DXC when a verified pair is found, no DEBUG shader flags (dxc.rs, #969)
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
@@ -5389,6 +6629,7 @@ mod tests {
         );
         let no_base = no_base_view(device, queue);
         let no_rasters = rasters_texture(device);
+        let no_rasters_hi = hi_rasters_texture(device);
         let no_lr = lr_table_view(device, queue);
         let no_fade = fade_texture(device).1;
         let no_masks = device.create_buffer(&wgpu::BufferDescriptor {
@@ -5448,6 +6689,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&no_base) },
                 wgpu::BindGroupEntry { binding: 6, resource: no_masks.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&no_rasters.1) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&no_rasters_hi.1) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&no_lr) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&no_fade) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&no_base) },
@@ -6018,9 +7260,9 @@ mod tests {
         static TEST_DRAWS: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
     }
 
-    /// The uniform rows of [`hsl_grade::HslGrade`] as overrides of the test Params: they start at float 60, after the sharpening row.
+    /// The uniform rows of [`hsl_grade::HslGrade`] as overrides of the test Params: they start at float 72, after the sharpening row and the badge glyphs (#958).
     fn hsl_overrides(g: &hsl_grade::HslGrade) -> Vec<(usize, f32)> {
-        g.rows().iter().enumerate().map(|(i, v)| (60 + i, *v)).collect()
+        g.rows().iter().enumerate().map(|(i, v)| (72 + i, *v)).collect()
     }
 
     /// #79: the shader's HSL and colour grading is `HslGrade::apply`, for several panels and colours (display-linear, not a raw so nothing else
@@ -7304,11 +8546,13 @@ mod tests {
             invert: false,
             amount: 0.8,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo: 0.3, lo_feather: 0.1, hi: 0.9, hi_feather: 0.1 } }],
+            points: Vec::new(),
             local: masks::Local { exposure: 0.4, highlights: -0.3, saturation: 0.2, ..Default::default() },
         }, masks::Mask {
             invert: false,
             amount: 0.7,
-            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Radial { cx: 0.4, cy: 0.5, rx: 0.35, ry: 0.3, feather: 0.5 } }],
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Radial { cx: 0.4, cy: 0.5, rx: 0.35, ry: 0.3, feather: 0.5, angle: 0.0 } }],
+            points: Vec::new(),
             local: masks::Local { exposure: -0.3, contrast: 0.2, ..Default::default() },
         }];
         // A crop on whole photosites (256 and 128 of 2048), so a pixel of the frame is a
@@ -7367,6 +8611,51 @@ mod tests {
         assert!(vp.export_window_rgb8([0.5, 0.5, 0.0, 0.2]).is_err(), "an empty window is refused");
         let edge = vp.export_window_rgb8([0.9, 0.9, 0.5, 0.5]).expect("a window off the edge is cut at the edge");
         assert_eq!((edge.w, edge.h), (fw - (0.9 * fw as f32).floor() as u32, fh - (0.9 * fh as f32).floor() as u32));
+    }
+
+    /// A deep source that hands any window, and the working image of `w` x `h`, a flat red (camera RGB 1, 0, 0).
+    struct RedAnywhere(u32, u32);
+    impl crate::deep::DeepSource for RedAnywhere {
+        fn window(&self, rect: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            let n = rect[2] as usize * rect[3] as usize;
+            Some(std::sync::Arc::new((0..n).flat_map(|_| [0x3c00u16, 0, 0, 0x3c00]).collect()))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            let n = self.0 as usize * self.1 as usize;
+            Some((self.0, self.1, std::sync::Arc::new((0..n).flat_map(|_| [0x3c00u16, 0, 0, 0x3c00]).collect())))
+        }
+    }
+
+    /// #1039: the 100% window of a photo with a deep-denoised frame shows the frame's texels, not the demosaic: the draw that builds the window
+    /// waits for the texels, so the window settles them and draws again (as the tiles of a full export do). Without a source the same window
+    /// is the demosaic, so the red is the source's.
+    #[test]
+    fn the_export_window_shows_the_deep_texels() {
+        let Ok(mut vp) = Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        let mean = |img: &ExportImage| -> [f64; 3] {
+            let n = (img.w * img.h) as f64;
+            let mut m = [0.0f64; 3];
+            for p in img.rgb.chunks_exact(3) {
+                for c in 0..3 {
+                    m[c] += p[c] as f64 / n;
+                }
+            }
+            m
+        };
+        let plain = mean(&vp.export_window_rgb8([0.25, 0.25, 0.25, 0.25]).expect("window"));
+        assert!(!(plain[0] > 200.0 && plain[1] < 40.0 && plain[2] < 40.0), "the control is not red: {plain:?}");
+        let (bw, bh) = vp.export_frame_size().map(|(w, h)| (w / 2, h / 2)).expect("a frame"); // the working image is the 2 x 2 mean of the frame
+        vp.set_deep_source(Some(std::sync::Arc::new(RedAnywhere(bw, bh))));
+        vp.settle_deep().expect("the working image takes the source's base");
+        let deep = mean(&vp.export_window_rgb8([0.25, 0.25, 0.25, 0.25]).expect("window with the source"));
+        assert!(deep[0] > 200.0 && deep[1] < 40.0 && deep[2] < 40.0, "the window shows the source's red, not the demosaic: {deep:?}");
+        // a second window, elsewhere: the same
+        let again = mean(&vp.export_window_rgb8([0.5, 0.5, 0.25, 0.25]).expect("another window"));
+        assert!(again[0] > 200.0 && again[1] < 40.0 && again[2] < 40.0, "{again:?}");
     }
 
     /// #650: an 8-bit grey picture `w` x `h` (`grey(x, y)` a byte) developed with these Highlights
@@ -7500,11 +8789,153 @@ mod tests {
         Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
     }
 
+    /// #938: a flat colour picture developed after `setup`.
+    fn develop_flat(w: u32, h: u32, rgb: [u8; 3], setup: impl FnOnce(&mut Viewport)) -> Option<ExportImage> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect();
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        setup(&mut vp);
+        Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    fn turn_mask(amount: f32, hue: f32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo: 0.0, lo_feather: 0.0, hi: 1.0, hi_feather: 0.0 } }],
+            points: Vec::new(),
+            local: masks::Local { hue, ..Default::default() },
+        }
+    }
+
+    fn srgb_to_lin(b: u8) -> f32 {
+        let v = b as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    }
+
+    /// OKLCH of a linear colour: (L, chroma, hue degrees).
+    fn lch(c: [f32; 3]) -> (f32, f32, f32) {
+        let l = masks::oklab_from_linear(c);
+        (l[0], (l[1] * l[1] + l[2] * l[2]).sqrt(), l[2].atan2(l[1]).to_degrees().rem_euclid(360.0))
+    }
+
+    /// #938: +180 on a red patch is the complement at the same OKLCH lightness and chroma; 0 is no rotation; the angle adds.
+    #[test]
+    fn rotating_the_hue_in_oklch_keeps_lightness_and_chroma() {
+        let red = [1.0f32, 0.0, 0.0];
+        let (l0, c0, h0) = lch(red);
+        let (l1, c1, h1) = lch(masks::rotate_hue(red, 180.0));
+        assert!((l1 - l0).abs() < 1e-3 && (c1 - c0).abs() < 1e-3, "lightness {l0} -> {l1}, chroma {c0} -> {c1}");
+        assert!(((h1 - h0).rem_euclid(360.0) - 180.0).abs() < 0.05, "hue {h0} -> {h1}: the complement");
+        assert_eq!(masks::rotate_hue([0.3, 0.5, 0.2], 0.0), [0.3, 0.5, 0.2], "0 degrees is exactly no change");
+        let c = [0.4f32, 0.2, 0.1];
+        let twice = masks::rotate_hue(masks::rotate_hue(c, 40.0), 50.0);
+        let once = masks::rotate_hue(c, 90.0);
+        assert!((0..3).all(|i| (twice[i] - once[i]).abs() < 1e-4), "{twice:?} vs {once:?}");
+        let grey = masks::rotate_hue([0.2, 0.2, 0.2], 120.0);
+        assert!((0..3).all(|i| (grey[i] - 0.2).abs() < 1e-4), "a grey has no hue to turn: {grey:?}");
+    }
+
+    /// #938: the hue goes in the tail vec4 of its mask's block, second slot, and nothing else moves.
+    #[test]
+    fn a_masks_hue_packs_into_the_tail_vec4_and_moves_nothing_else() {
+        let a = masks::pack(&[turn_mask(1.0, 0.0)]);
+        let b = masks::pack(&[turn_mask(1.0, 120.0)]);
+        let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+        assert_eq!(diff, vec![masks::BLOCK_TAIL + 1], "only the tail's second float changes");
+        assert_eq!(b[masks::BLOCK_TAIL + 1], 120.0);
+        assert_eq!(a.len(), b.len(), "the buffer does not grow");
+    }
+
+    /// #938: through the real shader a mask's Hue turns the colour like the CPU rotation, half the angle at half strength, and 0 changes nothing.
+    #[test]
+    fn a_masks_hue_turns_the_picture_like_the_cpu_rotation_at_every_alpha() {
+        let rgb = [180u8, 90, 90];
+        let Some(base) = develop_flat(32, 32, rgb, |_| {}) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let at = |img: &ExportImage| [img.rgb[0], img.rgb[1], img.rgb[2]];
+        let lin = |p: [u8; 3]| [srgb_to_lin(p[0]), srgb_to_lin(p[1]), srgb_to_lin(p[2])];
+        let enc = |c: [f32; 3]| c.map(|v| (base_tone::srgb_encode(v.max(0.0).min(1.0)) * 255.0).round() as i32);
+        let none = develop_flat(32, 32, rgb, |vp| vp.masks = vec![turn_mask(1.0, 0.0)]).unwrap();
+        assert_eq!(none.rgb, base.rgb, "a mask with hue 0 changes nothing");
+        for (amount, hue, turned) in [(1.0f32, 180.0f32, 180.0f32), (0.5, 180.0, 90.0), (1.0, -60.0, -60.0)] {
+            let got = develop_flat(32, 32, rgb, |vp| vp.masks = vec![turn_mask(amount, hue)]).unwrap();
+            let want = enc(masks::rotate_hue(lin(at(&base)), turned));
+            let g = at(&got);
+            assert!((0..3).any(|i| (g[i] as i32 - at(&base)[i] as i32).abs() > 10), "the hue turn must change the picture: {g:?} vs {:?}", at(&base));
+            assert!((0..3).all(|i| (g[i] as i32 - want[i]).abs() <= 2), "amount {amount} hue {hue}: got {g:?}, want {want:?} (a {turned} degree turn)");
+        }
+    }
+
+    /// #938, measure only (env STORYLIGHT_HUE_COST = a file to write the numbers to): the GPU's wall per frame of a 1920x1080 view of a 4096x2731 picture with one full mask, Hue 45 against 0
+    /// (the other sliders as they are), 20 frames each, p50 and p95. A no-op without the variable.
+    #[test]
+    fn what_a_masks_hue_costs_a_frame() {
+        let Some(out) = std::env::var_os("STORYLIGHT_HUE_COST") else { return };
+        let Ok(mut vp) = Viewport::new_offscreen(1920, 1080, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let (w, h) = (4096u32, 2731u32);
+        let px: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i % 241) as u8, 90, 255]).collect();
+        vp.load_decoded_image(&DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 }).expect("load");
+        let mut rows = Vec::new();
+        for round in 0..2 {
+            for hue in [0.0f32, 45.0] {
+                let mut m = turn_mask(1.0, hue);
+                m.local.exposure = 0.05; // the mask is live either way
+                vp.masks = vec![m];
+                let mut ms = Vec::new();
+                for i in 0..(8 + 20) {
+                    vp.params.exposure_ev = (i % 5) as f32 * 0.01; // a different frame each time
+                    let t = Instant::now();
+                    vp.render().expect("render");
+                    vp.device.poll(wgpu::PollType::Wait).expect("poll");
+                    if i >= 8 {
+                        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+                ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                rows.push(format!("round {round} hue {hue:>4}: p50 {:.2} ms  p95 {:.2} ms", ms[ms.len() / 2], ms[(ms.len() as f64 * 0.95) as usize - 1]));
+            }
+        }
+        std::fs::write(out, format!("{} adapter\n{}\n", if vp.is_software { "software" } else { "hardware" }, rows.join("\n"))).unwrap();
+    }
+
+    /// #938: the pin. These renders (colours, a mask with sliders but no Hue) were taken BEFORE the shader learned to turn hue, and a mask whose hue is 0
+    /// must keep drawing exactly these bytes, so every existing edit is byte-identical.
+    #[test]
+    fn a_mask_with_hue_zero_draws_the_same_bytes_as_before_hue_existed() {
+        let mut hash = 0xcbf29ce484222325u64;
+        for rgb in [[180u8, 90, 90], [40, 160, 220], [250, 240, 60], [20, 20, 25]] {
+            let Some(img) = develop_flat(32, 32, rgb, |vp| {
+                let mut m = turn_mask(0.8, 0.0);
+                m.local.saturation = 0.3;
+                m.local.exposure = 0.2;
+                m.local.temp = 0.1;
+                vp.masks = vec![m];
+            }) else {
+                crate::tests::no_gpu("GPU adapter");
+                return;
+            };
+            for b in img.rgb {
+                hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
+            }
+        }
+        eprintln!("HUE0 PIN {hash:#x}");
+        // the pin was printed by the code as it was before the shader learned to turn hue
+        assert_eq!(hash, 0x785df0419c3c5b25, "a hue-0 mask no longer draws the bytes it drew before Hue existed");
+    }
+
     fn lum_mask(lo: f32, lof: f32, hi: f32, hif: f32, exposure: f32) -> masks::Mask {
         masks::Mask {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo, lo_feather: lof, hi, hi_feather: hif } }],
+            points: Vec::new(),
             local: masks::Local { exposure, ..Default::default() },
         }
     }
@@ -7843,6 +9274,7 @@ mod tests {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert, kind: masks::Kind::Mask { target } }],
+            points: Vec::new(),
             local: masks::Local { exposure, ..Default::default() },
         }
     }
@@ -7984,6 +9416,7 @@ mod tests {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Hue { center, width, feather, min_sat } }],
+            points: Vec::new(),
             local: masks::Local { exposure, ..Default::default() },
         }
     }
@@ -8095,6 +9528,7 @@ mod tests {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind }],
+            points: Vec::new(),
             local: masks::Local { exposure, ..Default::default() },
         }
     }
@@ -8114,7 +9548,7 @@ mod tests {
         let aspect = w as f32 / h as f32;
         for (what, kind) in [
             ("linear", masks::Kind::Linear { x0: 0.2, y0: 0.1, x1: 0.8, y1: 0.7 }),
-            ("radial", masks::Kind::Radial { cx: 0.45, cy: 0.5, rx: 0.4, ry: 0.25, feather: 0.6 }),
+            ("radial", masks::Kind::Radial { cx: 0.45, cy: 0.5, rx: 0.4, ry: 0.25, feather: 0.6, angle: 0.0 }),
         ] {
             let m = gradient_mask(kind, 1.0);
             let m2 = m.clone();
@@ -8140,6 +9574,45 @@ mod tests {
         }
     }
 
+    /// #936: a turned radial and a polygon (a 100-point one among them) on the GPU are the CPU mirror's, pixel for pixel, on a picture
+    /// that is not square. Needs a graphics device; the render cost is measured at closure.
+    #[test]
+    fn the_gpu_turned_radial_and_polygon_match_the_cpu_mirror() {
+        let (w, h) = (128u32, 64u32);
+        let aspect = w as f32 / h as f32;
+        let star: Vec<[f32; 2]> = (0..100).map(|i| {
+            let t = i as f32 / 100.0 * std::f32::consts::TAU;
+            let r = if i % 2 == 0 { 0.4 } else { 0.22 };
+            [0.5 + r * t.cos() / aspect, 0.5 + r * t.sin()]
+        }).collect();
+        let cases: Vec<(&str, Vec<masks::Component>, Vec<[f32; 2]>)> = vec![
+            ("turned radial", vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Radial { cx: 0.45, cy: 0.5, rx: 0.4, ry: 0.15, feather: 0.6, angle: 33.0 } }], vec![]),
+            ("triangle", vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Polygon { start: 0, count: 3, feather: 0.2 } }], vec![[0.1, 0.9], [0.5, 0.1], [0.9, 0.8]]),
+            ("100-point star", vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Polygon { start: 0, count: 100, feather: 0.1 } }], star),
+        ];
+        for (what, components, points) in cases {
+            let m = masks::Mask { invert: false, amount: 1.0, components, points, local: masks::Local { exposure: 1.0, ..Default::default() } };
+            let m2 = m.clone();
+            let Some(img) = develop_with(w, h, |_, _| 100, move |vp| vp.masks = vec![m2]) else {
+                crate::tests::no_gpu("GPU adapter");
+                return;
+            };
+            let (mut worst, mut partial) = (0, 0);
+            for y in (0..h).step_by(2) {
+                for x in (0..w).step_by(2) {
+                    let a = m.alpha(masks::Pixel::default().at([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32], aspect));
+                    if a > 0.05 && a < 0.95 {
+                        partial += 1;
+                    }
+                    let got = img.rgb[((y * w + x) * 3) as usize] as i32;
+                    worst = worst.max((got - lit_byte(100, a, 1.0)).abs());
+                }
+            }
+            eprintln!("{what}, GPU against the CPU mirror: worst {worst} levels over {partial} eased samples");
+            assert!(worst <= 2, "{what} differs from the CPU mirror by {worst} levels");
+        }
+    }
+
     /// #151: a stored raster is a mask: the GPU's bilinear read of a layer is the CPU mirror's, and a
     /// mask built on it lights the picture where the raster says.
     #[test]
@@ -8154,6 +9627,7 @@ mod tests {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Raster { layer: 2 } }],
+            points: Vec::new(),
             local: masks::Local { exposure: 1.0, ..Default::default() },
         };
         let (m2, a2) = (m.clone(), alpha.clone());
@@ -8185,6 +9659,137 @@ mod tests {
         assert!(worst <= 3, "raster mask differs from the CPU mirror by {worst} levels");
     }
 
+    /// A mask lighting its raster's layer `layer` by one stop (so the picture shows the raster).
+    fn light_by_raster(layer: u32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Raster { layer } }],
+            points: Vec::new(),
+            local: masks::Local { exposure: 1.0, ..Default::default() },
+        }
+    }
+
+    /// #861: a sky raster 2048 wide whose twig is two texels wide (a dark line in the sky, columns 1023 and 1024), shown at the picture's own
+    /// 2048 px: how much of the lit sky's brightness the twig keeps out (1 = the twig stays as dark as the picture with no mask).
+    fn twig_contrast(vp_setup: impl FnOnce(&mut Viewport)) -> Option<f64> {
+        let (w, h) = (2048u32, 1024u32);
+        let plain = develop_with(w, h, |_, _| 100, |_| {})?;
+        let lit = develop_with(w, h, |_, _| 100, vp_setup)?;
+        let at = |img: &ExportImage, x: u32| -> f64 { (200..800).map(|y| img.rgb[((y * w + x) * 3) as usize] as f64).sum::<f64>() / 600.0 };
+        let (base, sky) = (at(&plain, 100), at(&lit, 300));
+        let twig = (at(&lit, 1023) + at(&lit, 1024)) / 2.0;
+        assert!(sky - base > 20.0, "the sky is lit: {sky} against {base}");
+        Some((sky - twig) / (sky - base))
+    }
+
+    /// #861 (Tech Lead 3949: 2048 for precise edges): a raster with a two-texel twig keeps it (>= 80% of the contrast) when it is stored 2048
+    /// wide, where the same twig stored at 1024 (the app's bilinear cut of it) is half lost.
+    #[test]
+    fn a_two_texel_twig_in_a_2048_raster_keeps_its_contrast_and_at_1024_it_does_not() {
+        let twig2048: Vec<u8> = (0..1024u32).flat_map(|_| (0..2048u32).map(|x| if x == 1023 || x == 1024 { 0 } else { 255 })).collect();
+        // the app's cut to a long side of 1024: a 2 x 2 average (the bilinear cut of an exact halving)
+        let twig1024: Vec<u8> = (0..512u32)
+            .flat_map(|_| {
+                let row = &twig2048;
+                (0..1024usize).map(move |x| ((row[2 * x] as u32 + row[2 * x + 1] as u32 + 1) / 2) as u8)
+            })
+            .collect();
+        let hi = twig_contrast(|vp| {
+            vp.set_mask_raster(0, "twig", 2048, 1024, &twig2048);
+            vp.masks = vec![light_by_raster(0)];
+        });
+        let Some(hi) = hi else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let lo = twig_contrast(|vp| {
+            vp.set_mask_raster(0, "twig", 1024, 512, &twig1024);
+            vp.masks = vec![light_by_raster(0)];
+        })
+        .expect("render");
+        eprintln!("twig contrast: stored 2048 {hi:.3}, stored 1024 {lo:.3}");
+        assert!(lo < 0.6, "the 1024 raster loses the twig: {lo}");
+        assert!(hi >= 0.8, "the 2048 raster keeps the twig: {hi}");
+    }
+
+    /// #861: a raster over 1024 takes the lowest free hi slot; a third finds none and stays in the 1024 array; a layer given a small raster
+    /// again gives its slot back, and the next big one takes it.
+    #[test]
+    fn hi_slots_are_taken_in_order_given_back_and_a_third_hi_raster_has_none() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let big = vec![255u8; 2048 * 1366];
+        let small = vec![255u8; 1024 * 683];
+        vp.set_mask_raster(0, "p0", 2048, 1366, &big);
+        vp.set_mask_raster(1, "p1", 2048, 1366, &big);
+        vp.set_mask_raster(2, "p2", 2048, 1366, &big);
+        vp.set_mask_raster(3, "old", 1024, 683, &small);
+        assert_eq!([0, 1, 2, 3].map(|l| vp.mask_raster_slot(l)), [Some(0), Some(1), None, None], "two hi slots, then the 1024 array");
+        vp.set_mask_raster(0, "p0-small", 1024, 683, &small);
+        assert_eq!(vp.mask_raster_slot(0), None, "a small raster on the layer gives its slot back");
+        vp.set_mask_raster(2, "p2", 2048, 1366, &big);
+        assert_eq!(vp.mask_raster_slot(2), Some(0), "and the next big one takes it");
+        vp.set_mask_raster(1, "p1-again", 2048, 1366, &big);
+        assert_eq!(vp.mask_raster_slot(1), Some(1), "a layer set again keeps its own slot");
+        assert_eq!(vp.mask_raster_tag(2), "p2");
+    }
+
+    /// #861 (measure, ignored): what `set_mask_raster` costs the calling thread (the render thread, from `sync_mask_rasters`): a 2048 raster
+    /// in the hi tier (a copy at its own size) against a 1024 raster in the 1024 tier (the CPU resample to the square, as it always was).
+    #[test]
+    #[ignore]
+    fn set_mask_raster_cost_hi_against_low() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let med = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        for (w, h, what) in [(1024u32, 683u32, "low 1024 x 683 (today)"), (2048, 1366, "hi 2048 x 1366"), (2048, 2048, "hi 2048 x 2048")] {
+            let alpha: Vec<u8> = (0..w * h).map(|i| (i * 7 % 251) as u8).collect();
+            let mut ms = Vec::new();
+            for k in 0..15 {
+                let t = std::time::Instant::now();
+                vp.set_mask_raster(k % 2, &format!("t{k}"), w, h, &alpha);
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            let max = ms.iter().cloned().fold(0.0, f64::max);
+            eprintln!("set_mask_raster {what}: median {:.2} ms, max {max:.2} ms", med(&mut ms));
+        }
+    }
+
+    /// #861: a raster 2048 on its long side goes to the hi tier; two of them hold two different rasters at once (A lights the left half, B the
+    /// right half), a third beyond the tier's layers (C, the top half) is still drawn (resampled to a 1024 layer, as every raster was before),
+    /// and a 1024 raster beside them (D, nothing lit) is not disturbed.
+    #[test]
+    fn two_hi_rasters_a_third_hi_that_falls_back_and_a_low_one_are_each_drawn_by_their_own_alpha() {
+        let half = |left: bool, rw: u32, rh: u32| -> Vec<u8> { (0..rh).flat_map(|_| (0..rw).map(move |x| if (x < rw / 2) == left { 255 } else { 0 })).collect() };
+        let top = |rw: u32, rh: u32| -> Vec<u8> { (0..rh).flat_map(|y| (0..rw).map(move |_| if y < rh / 2 { 255 } else { 0 })).collect() };
+        let (w, h) = (64u32, 32u32);
+        let Some(img) = develop_with(w, h, |_, _| 100, |vp| {
+            vp.set_mask_raster(0, "A", 2048, 1024, &half(true, 2048, 1024));
+            vp.set_mask_raster(1, "B", 2048, 1024, &half(false, 2048, 1024));
+            vp.set_mask_raster(2, "C", 2048, 1024, &top(2048, 1024)); // the third hi: no slot, drawn from a 1024 layer
+            vp.set_mask_raster(3, "D", 1024, 512, &vec![0u8; 1024 * 512]);
+            vp.masks = (0..4).map(light_by_raster).collect();
+        }) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let at = |x: u32, y: u32| img.rgb[((y * w + x) * 3) as usize] as i32;
+        // (x, y): left/right quarter points, upper/lower: A or B lights one stop everywhere in its half, C adds one stop in the top half
+        let (lt, lb, rt, rb) = (at(16, 6), at(16, 26), at(48, 6), at(48, 26));
+        eprintln!("left top {lt}, left bottom {lb}, right top {rt}, right bottom {rb}");
+        assert!((lt - rt).abs() <= 2 && (lb - rb).abs() <= 2, "A and B light their halves alike: {lt} {rt} / {lb} {rb}");
+        assert_eq!(lb, lit_byte(100, 1.0, 1.0), "one stop where only A or B says so");
+        assert_eq!(lt, lit_byte(100, 1.0, 2.0), "two stops where C says so as well");
+    }
+
     /// #749 slice 3: Auto Texture is a raster mask carrying a Texture local of the slider's top (+500), the raster being amount / 500. That is only the
     /// amount the plan says if a mask of alpha `a` with a local Texture of +500 renders the same as the global slider at 500 `a`, so the picture is textured
     /// (a flat one would pass for nothing) and the two are compared pixel by pixel. If this ever fails, fix the raster's mapping, not the shader.
@@ -8203,6 +9808,7 @@ mod tests {
                 invert: false,
                 amount: 1.0,
                 components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Raster { layer: 0 } }],
+                points: Vec::new(),
                 local: masks::Local { texture: crate::TEXTURE_MAX, ..Default::default() },
             };
             let got = develop_with(w, h, grey, move |vp| {
@@ -8499,6 +10105,67 @@ mod tests {
         r
     }
 
+    /// A raw that is a dark field with one small bright disc (a lamp) in the middle, its edge soft over about 1.5 photosites as a lens makes it,
+    /// every photosite of the disc at the sensor's white. The white balance multipliers are a daylight camera's, so the disc clips in all three
+    /// channels and the rim is where the three colours' photosites are sampled at different places.
+    fn lamp_raw(side: u32, radius: f32) -> DecodedRaw {
+        let mut r = synthetic_raw_wh(side, side);
+        r.uniform.wb = [2.1, 1.0, 1.4, 1.0];
+        let c = side as f32 / 2.0 - 0.5;
+        r.bayer = (0..side * side)
+            .map(|i| {
+                let (x, y) = ((i % side) as f32, (i / side) as f32);
+                let d = ((x - c).powi(2) + (y - c).powi(2)).sqrt();
+                (200.0 + 3800.0 * ((radius - d) / 1.5 + 0.5).clamp(0.0, 1.0)) as u16
+            })
+            .collect();
+        r
+    }
+
+    /// The share of the pixels in the ring around the lamp's edge (`radius - 3` to `radius + 4`) that are green or cyan: green over red by 20 levels
+    /// or more, the colour MHC leaves round a small bright light (#1001). The lamp is white and the field grey, so no pixel there should be.
+    fn green_cyan_rim_share(img: &ExportImage, radius: f32) -> f32 {
+        let c = img.w as f32 / 2.0 - 0.5;
+        let (mut ring, mut bad) = (0usize, 0usize);
+        for y in 0..img.h {
+            for x in 0..img.w {
+                let d = (((x as f32 - c).powi(2)) + ((y as f32 - c).powi(2))).sqrt();
+                if d < radius - 3.0 || d > radius + 4.0 {
+                    continue;
+                }
+                let i = ((y * img.w + x) * 3) as usize;
+                ring += 1;
+                if img.rgb[i + 1] as i32 - img.rgb[i] as i32 >= 20 {
+                    bad += 1;
+                }
+            }
+        }
+        bad as f32 / ring.max(1) as f32
+    }
+
+    /// #1001: through the full-size draw a small white lamp has (almost) no green or cyan rim with RCD, and has more with Malvar-He-Cutler.
+    /// This is what every full-size band gets once the middle band takes the RCD setting (the app's `full_draw_demosaic`), and what the
+    /// flagged fit-size exports get from E (#1020).
+    #[test]
+    fn a_small_white_lamp_has_no_green_or_cyan_rim_through_the_full_size_draw_with_rcd() {
+        let Ok(mut vp) = Viewport::new_offscreen(128, 128, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let radius = 9.0;
+        vp.load_decoded(&lamp_raw(128, radius)).expect("load");
+        let mut shares = Vec::new();
+        for method in [DemosaicMethod::Mhc, DemosaicMethod::Rcd] {
+            vp.params = PipelineParams::default();
+            vp.demosaic_method = method;
+            let img = vp.export_rgb8(64, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("full-size draw");
+            shares.push(green_cyan_rim_share(&img, radius));
+        }
+        eprintln!("green/cyan rim share: MHC {:.4}, RCD {:.4}", shares[0], shares[1]);
+        assert!(shares[1] < 0.01, "RCD leaves {:.2}% of the lamp's rim green or cyan", shares[1] * 100.0);
+        assert!(shares[0] > shares[1], "and Malvar-He-Cutler leaves more ({:.2}%), so the test sees the rim at all", shares[0] * 100.0);
+    }
+
     /// The mean display luma (levels of 255) of the columns `from..to` (fractions of the width) of an export.
     fn band_level(img: &ExportImage, from: f32, to: f32) -> f32 {
         let (x0, x1) = ((from * img.w as f32) as u32, (to * img.w as f32) as u32);
@@ -8583,6 +10250,322 @@ mod tests {
         }
     }
 
+    /// Read mip 0 of an Rgba16Float texture back as raw f16 bits, `w * h * 4` of them.
+    fn read_rgba16(vp: &Viewport, texture: &wgpu::Texture) -> Vec<u16> {
+        let (w, h) = (texture.width(), texture.height());
+        let row = (w * 8).next_multiple_of(256);
+        let buf = vp.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-deep-readback"),
+            size: row as u64 * h as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = vp.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        vp.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+        vp.device.poll(wgpu::PollType::Wait).expect("poll");
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            let line = &data[y * row as usize..y * row as usize + w as usize * 8];
+            out.extend(line.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+        }
+        out
+    }
+
+    /// #933 S4a: a strip read back by `demosaic_strip` is what Develop's own window demosaic makes of the same photosites. The strip is demosaiced on its
+    /// own (its edges clamp), the window is a bigger rect cropped; away from the strip's edges they must agree within 1 code (8-bit sRGB), here on the
+    /// synthetic raw; STORYLIGHT_STRIP_RAW names a real raw on E: for the same check (ignored test below).
+    fn strip_vs_window_max_code_diff(vp: &mut Viewport, strip: [u32; 4], window: [u32; 4], margin: u32) -> (f32, usize) {
+        let cam = vp.demosaic_strip(strip).expect("strip");
+        let s = vp.develop_strip(&cam, strip[2], strip[3]).expect("developed");
+        let img = vp.image.as_ref().expect("loaded");
+        let (bayer, uniform) = img.sensor.clone().expect("sensor");
+        let tex = vp.demosaic_window(&bayer, uniform, window, vp.demosaic_method).expect("window");
+        let w = read_rgba16(vp, &tex);
+        let code = |v: f32| {
+            let l = v.clamp(0.0, 1.0);
+            255.0 * if l <= 0.003_130_8 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }
+        };
+        let (mut worst, mut n) = (0.0f32, 0usize);
+        for y in margin..strip[3] - margin {
+            for x in margin..strip[2] - margin {
+                let si = ((y * strip[2] + x) * 3) as usize;
+                let (wx, wy) = (strip[0] + x - window[0], strip[1] + y - window[1]);
+                let wi = ((wy * window[2] + wx) * 4) as usize;
+                for c in 0..3 {
+                    let d = (code(s[si + c]) - code(half::f16::from_bits(w[wi + c]).to_f32())).abs();
+                    worst = worst.max(d);
+                }
+                n += 1;
+            }
+        }
+        (worst, n)
+    }
+
+    /// #933 S4a2: the strip is the demosaic BEFORE the colour chain: with white balance (2, 1, 1.5) the window is the strip times it, and the strip
+    /// is not the window; `develop_strip` puts the chain back.
+    #[test]
+    fn the_camera_strip_is_the_demosaic_before_the_colour_chain() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU strip");
+            return;
+        };
+        let mut raw = synthetic_raw(512);
+        raw.uniform.wb = [2.0, 1.0, 1.5, 0.0];
+        vp.load_decoded(&raw).expect("load");
+        assert_eq!(vp.as_shot_wb(), Some([2.0, 1.0, 1.5]));
+        let rect = [64, 100, 300, 140];
+        let cam = vp.demosaic_strip(rect).expect("strip");
+        let img = vp.image.as_ref().expect("loaded");
+        let (bayer, uniform) = img.sensor.clone().expect("sensor");
+        let tex = vp.demosaic_window(&bayer, uniform, [0, 0, 512, 512], vp.demosaic_method).expect("window");
+        let win = read_rgba16(&vp, &tex);
+        let (mut worst, mut differs) = (0.0f32, 0usize);
+        for y in 8..rect[3] - 8 {
+            for x in 8..rect[2] - 8 {
+                let si = ((y * rect[2] + x) * 3) as usize;
+                let wi = (((rect[1] + y) * 512 + rect[0] + x) * 4) as usize;
+                for (c, m) in [2.0f32, 1.0, 1.5].into_iter().enumerate() {
+                    let w = half::f16::from_bits(win[wi + c]).to_f32();
+                    worst = worst.max((cam[si + c] * m - w).abs() / w.abs().max(0.05));
+                    if (cam[si + c] - w).abs() > 0.01 * w.abs().max(0.05) {
+                        differs += 1;
+                    }
+                }
+            }
+        }
+        assert!(worst < 3e-3, "strip x white balance is the window: worst relative difference {worst}");
+        assert!(differs > 1000, "and the strip itself is not the developed pixel ({differs} values differ)");
+    }
+
+    #[test]
+    fn a_demosaiced_strip_matches_the_window_demosaic_of_the_same_photosites() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU strip");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        let (worst, n) = strip_vs_window_max_code_diff(&mut vp, [64, 100, 300, 140], [0, 0, 512, 512], 8);
+        assert!(n > 30_000, "compared {n}");
+        assert!(worst <= 1.0, "a strip differs from the window by {worst} codes");
+        assert!(vp.demosaic_strip([0, 0, 0, 10]).is_none() && vp.demosaic_strip([500, 0, 20, 10]).is_none(), "an empty or outside rect is None");
+    }
+
+    /// A real raw: STORYLIGHT_STRIP_RAW (a copy on E:, read only). Prints and checks the worst difference in codes.
+    #[test]
+    #[ignore = "GPU, a real raw named by STORYLIGHT_STRIP_RAW"]
+    fn a_demosaiced_strip_of_a_real_raw_matches_the_window_demosaic() {
+        let Some(mut vp) = test_viewport(256, 256) else { return };
+        let path = std::env::var("STORYLIGHT_STRIP_RAW").expect("STORYLIGHT_STRIP_RAW");
+        vp.load_image(std::path::Path::new(&path)).expect("load");
+        let img = vp.image.as_ref().expect("loaded");
+        let (fw, fh) = (img.width * 2, img.height * 2);
+        let (sx, sy, sw, sh) = (fw / 4, fh / 3, 1024.min(fw / 2), 640.min(fh / 3));
+        let (worst, n) = strip_vs_window_max_code_diff(&mut vp, [sx, sy, sw, sh], [sx.saturating_sub(64), sy.saturating_sub(64), sw + 128, sh + 128], 16);
+        eprintln!("strip {sw}x{sh} of {fw}x{fh}: {n} texels compared, worst difference {worst:.3} codes");
+        assert!(worst <= 1.0);
+    }
+
+    /// A source with the same texels for any window of a size, and no working image.
+    struct FixedWindow(std::sync::Mutex<Option<Vec<u16>>>);
+    impl crate::deep::DeepSource for FixedWindow {
+        fn window(&self, rect: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            let d = self.0.lock().unwrap().clone()?;
+            (d.len() == rect[2] as usize * rect[3] as usize * 4).then(|| std::sync::Arc::new(d))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            None
+        }
+    }
+
+    /// #933 S2a + X: the 100% window takes its texels from the source in bands (camera RGB, developed on the way in), shows the demosaic until the
+    /// last band is in, then the source's, and a source that hands over the demosaic's own camera RGB changes nothing (within the half float's
+    /// rounding).
+    #[test]
+    fn the_window_takes_the_deep_texels_in_bands_and_the_demosaic_itself_changes_nothing() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load"); // working image 1024 x 1024, extent 2048
+        vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.45, 0.45, 0.1, 0.1], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
+        drawn(&mut vp);
+        let (rect, before) = {
+            let d = vp.detail.as_ref().expect("zoomed in: a window");
+            (d.rect, read_rgba16(&vp, &d.texture))
+        };
+        assert!(rect[3] > crate::deep::BAND_ROWS, "the window is more than one band tall ({} rows) so the upload is banded", rect[3]);
+        // the source hands over the demosaic's own camera RGB for this window
+        let cam = vp.demosaic_strip(rect).expect("camera strip");
+        let cam_bits: Vec<u16> = cam.chunks_exact(3).flat_map(|p| [f16b(p[0]), f16b(p[1]), f16b(p[2]), 0x3c00]).collect();
+        let src = std::sync::Arc::new(FixedWindow(std::sync::Mutex::new(None)));
+        vp.set_deep_source(Some(src.clone()));
+        drawn(&mut vp);
+        assert!(!vp.deep_settled(), "the source is not ready: the window waits");
+        *src.0.lock().unwrap() = Some(cam_bits);
+        let first = vp.detail.as_ref().unwrap().texture.clone();
+        let mut frames = 0;
+        while !matches!(vp.detail.as_ref().unwrap().deep, DeepWindow::Off) {
+            drawn(&mut vp);
+            frames += 1;
+            assert!(frames < 100, "the upload ends");
+            if let DeepWindow::Uploading(up) = &vp.detail.as_ref().unwrap().deep {
+                assert!(!up.is_done() || frames > 1);
+                assert!(vp.detail.as_ref().unwrap().texture == first, "until the last band is in, the demosaic is what is on screen");
+            }
+        }
+        assert!(frames as u32 >= rect[3].div_ceil(crate::deep::BAND_ROWS), "one band a frame: {frames} frames for {} rows", rect[3]);
+        assert!(vp.detail.as_ref().unwrap().texture != first, "the second texture replaced the first");
+        let after = read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture);
+        let worst = before.chunks_exact(4).zip(after.chunks_exact(4)).flat_map(|(a, b)| (0..3).map(move |c| {
+            let (x, y) = (half::f16::from_bits(a[c]).to_f32(), half::f16::from_bits(b[c]).to_f32());
+            (x - y).abs() / x.abs().max(0.02)
+        })).fold(0.0f32, f32::max);
+        assert!(worst < 3e-3, "the demosaic's own camera RGB in: the window is the same but for half-float rounding: worst relative {worst}");
+        // other texels in: the window shows them, developed (identity profile here: as they are)
+        let mut changed = vec![0u16; before.len()];
+        for t in changed.chunks_exact_mut(4) {
+            t[0] = 0x3c00; // red 1.0
+            t[3] = 0x3c00;
+        }
+        *src.0.lock().unwrap() = Some(changed.clone());
+        vp.set_deep_source(Some(src.clone()));
+        for _ in 0..100 {
+            drawn(&mut vp);
+            if matches!(vp.detail.as_ref().unwrap().deep, DeepWindow::Off) {
+                break;
+            }
+        }
+        assert_eq!(read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture), changed, "the source's texels are in the window");
+    }
+
+    /// #933 X, Tech Lead's condition 1 and 2(b): what ONE band costs the render thread with the develop dispatch included (write the band into
+    /// the staging texture, set the params, the compute pass, the submit: `develop_band`'s whole call), at the 24 MP window and at the 45 MP frame's
+    /// working image, and the time the GPU takes for it. A measurement: `--ignored --nocapture`.
+    #[test]
+    #[ignore = "GPU measurement"]
+    fn what_a_developed_band_costs_the_render_thread() {
+        let Some(mut vp) = test_viewport(256, 256) else { return };
+        vp.load_decoded(&synthetic_raw_wh(5464, 8192)).expect("load");
+        for (name, w, h, base) in [("24 MP window", 4899u32, 4899u32, false), ("45 MP working image", 2732, 4096, true)] {
+            let dst = if base { allocate_image(&vp.device, w, h, 1) } else { allocate_window(&vp.device, w, h) }.expect("texture");
+            let texels = vec![0x3000u16; w as usize * crate::deep::BAND_ROWS as usize * 4];
+            let (mut calls, mut gpu) = (Vec::new(), Vec::new());
+            for (y0, rows) in crate::deep::band_ranges(h, crate::deep::BAND_ROWS) {
+                let t = std::time::Instant::now();
+                vp.develop_band(&dst, w, y0, rows, &texels[..rows as usize * w as usize * 4]);
+                calls.push(t.elapsed().as_secs_f32() * 1000.0);
+                let t = std::time::Instant::now();
+                vp.device.poll(wgpu::PollType::Wait).ok();
+                gpu.push(t.elapsed().as_secs_f32() * 1000.0);
+            }
+            let stat = |v: &mut Vec<f32>| {
+                v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                (v[v.len() / 2], v[v.len() - 1])
+            };
+            let (first_call, first_gpu) = (calls[0], gpu[0]);
+            let (c50, cmax) = stat(&mut calls[1..].to_vec());
+            let (g50, gmax) = stat(&mut gpu[1..].to_vec());
+            eprintln!("{name}: {} bands: the first band: call {first_call:.2} ms, GPU {first_gpu:.2} ms; the rest: develop_band on the calling thread p50 {c50:.2} ms max {cmax:.2}; the GPU then needs p50 {g50:.2} ms max {gmax:.2}", calls.len());
+        }
+    }
+
+    fn f16b(v: f32) -> u16 {
+        half::f16::from_f32(v).to_bits()
+    }
+
+    /// One camera colour for every texel, window and working image alike (the working image's size given).
+    struct ConstCam([u16; 3], u32, u32);
+    impl crate::deep::DeepSource for ConstCam {
+        fn window(&self, r: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            Some(std::sync::Arc::new((0..r[2] * r[3]).flat_map(|_| [self.0[0], self.0[1], self.0[2], 0x3c00]).collect()))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            Some((self.1, self.2, std::sync::Arc::new((0..self.1 * self.2).flat_map(|_| [self.0[0], self.0[1], self.0[2], 0x3c00]).collect())))
+        }
+    }
+
+    /// #933 S5: an export (the tiles) takes every tile from the deep source: the working image first, then each tile's 100 % window settled
+    /// before it is drawn, edge tiles included. Without that the export draws the demosaic under a window that is still waiting.
+    #[test]
+    fn an_export_takes_every_tile_from_the_deep_source_edge_tiles_included() {
+        let Ok(mut vp) = Viewport::new_offscreen(100, 100, wgpu::TextureFormat::Rgba8Unorm) else { return crate::tests::no_gpu("GPU adapter") };
+        let mut raw = synthetic_raw(512);
+        raw.uniform.wb = [1.0, 1.0, 1.0, 0.0];
+        vp.load_decoded(&raw).expect("load");
+        let plain = vp.export_rgb8(200, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+        assert_eq!((plain.w, plain.h), (512, 512));
+        // the pin (the Code Reviewer's condition 3): with no deep source the raw export is main's, byte for byte (recorded on 70c03628)
+        let pin = plain.rgb.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
+        eprintln!("PIN raw={pin:#018x}");
+        assert_eq!(pin, 0x89c8a9b5121bdde0, "the flag-off raw export is main's picture");
+        vp.set_deep_source(Some(std::sync::Arc::new(ConstCam([f16b(0.2), f16b(0.1), f16b(0.05)], raw.w, raw.h))));
+        let deep = vp.export_rgb8(200, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+        assert!(vp.deep_base_applied(), "the working image was the deep one");
+        let at = |x: u32, y: u32| [deep.rgb[((y * 512 + x) * 3) as usize], deep.rgb[((y * 512 + x) * 3) as usize + 1], deep.rgb[((y * 512 + x) * 3) as usize + 2]];
+        let centre = at(256, 256);
+        assert_ne!(plain.rgb, deep.rgb, "the deep source is what was drawn, not the demosaic");
+        // every tile, the last column and row (112 px) and the corner included, is the source's one colour
+        for (x, y) in [(10, 10), (250, 10), (450, 10), (511, 10), (10, 450), (511, 511), (300, 511), (205, 205)] {
+            let p = at(x, y);
+            assert!((0..3).all(|c| (p[c] as i32 - centre[c] as i32).abs() <= 1), "({x},{y}) is {p:?}, the source's colour is {centre:?}");
+        }
+        let worst = deep.rgb.chunks_exact(3).map(|p| (0..3).map(|c| (p[c] as i32 - centre[c] as i32).abs()).max().unwrap()).max().unwrap();
+        assert!(worst <= 1, "every pixel of every tile is the source's colour: worst {worst} codes off");
+    }
+
+    /// #933 X, the Code Reviewer's and Tech Lead's condition: the cache holds camera RGB and the viewport develops it with the photo's CURRENT
+    /// profile. The same source, under one profile and then another (a channel-swapping matrix, white balance too), shows the colours of each; the
+    /// working image and the 100% window both.
+    #[test]
+    fn the_deep_colours_follow_the_profile_and_the_white_balance() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        let cam = [f16b(0.2), f16b(0.1), f16b(0.05)];
+        let show = |vp: &mut Viewport, raw: &DecodedRaw| -> ([f32; 3], [f32; 3]) {
+            vp.load_decoded(raw).expect("load");
+            vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.45, 0.45, 0.1, 0.1], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
+            drawn(vp);
+            vp.set_deep_source(Some(std::sync::Arc::new(ConstCam(cam, raw.w, raw.h))));
+            for _ in 0..200 {
+                drawn(vp);
+                if vp.deep_settled() {
+                    break;
+                }
+            }
+            assert!(vp.deep_settled());
+            let at = |t: &wgpu::Texture| {
+                let d = read_rgba16(vp, t);
+                let i = (d.len() / 8) & !3; // a texel in the middle
+                [0, 1, 2].map(|c| half::f16::from_bits(d[i + c]).to_f32())
+            };
+            (at(&vp.detail.as_ref().expect("window").texture), at(&vp.image.as_ref().expect("image").texture))
+        };
+        let mut plain = synthetic_raw(2048);
+        plain.uniform.wb = [1.0, 1.0, 1.0, 0.0];
+        let (win1, base1) = show(&mut vp, &plain);
+        for t in [win1, base1] {
+            assert!((t[0] - 0.2).abs() < 2e-3 && (t[1] - 0.1).abs() < 2e-3 && (t[2] - 0.05).abs() < 2e-3, "identity profile: the camera colour as it is: {t:?}");
+        }
+        let mut other = synthetic_raw(2048);
+        other.uniform.wb = [2.0, 1.0, 1.5, 0.0];
+        other.uniform.cam_to_srgb = [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0]]; // red <- green, green <- blue, blue <- red
+        let (win2, base2) = show(&mut vp, &other);
+        // wb first (0.4, 0.1, 0.075), then the matrix: (0.1, 0.075, 0.4)
+        for t in [win2, base2] {
+            assert!((t[0] - 0.1).abs() < 2e-3 && (t[1] - 0.075).abs() < 2e-3 && (t[2] - 0.4).abs() < 4e-3, "the other profile and white balance: the colours follow: {t:?}");
+        }
+    }
+
     /// The noise-reduction wiring in a real Viewport (review of 0fbd733 #6):
     /// the working image's copy appears with noise reduction on; zoomed in, the
     /// full-resolution window gets one too; a slider change re-runs both into
@@ -8659,6 +10642,61 @@ mod tests {
         assert!(pass.pipeline.get().is_some(), "...and the pipeline is there by then, so a read is no longer refused");
     }
 
+    /// #913: the Remove tool's guides are drawn over the live picture (a circle's ring, the chosen spot yellow with a dot at its centre), change nothing
+    /// away from the spots, and go with an empty list.
+    #[test]
+    fn the_spot_guides_are_drawn_over_the_photo_and_go_when_the_list_is_empty() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        drawn(&mut vp);
+        let plain = vp.read_offscreen().expect("the photo alone");
+        let at = |buf: &[u8], x: usize, y: usize| {
+            let i = (y * 256 + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2]]
+        };
+        let ring = |buf: &[u8], cx: usize, cy: usize| (cx - 2..=cx + 2).any(|x| (cy - 2..=cy + 2).any(|y| at(buf, x, y).iter().all(|c| *c > 245)));
+        let yellow = |buf: &[u8], cx: usize, cy: usize| (cx - 2..=cx + 2).any(|x| (cy - 2..=cy + 2).any(|y| { let p = at(buf, x, y); p[0] > 240 && p[1] > 190 && p[2] < 110 }));
+        // a circle at the middle, radius 0.1 of the long edge: 25.6 px on a 256 px picture; a second one, not chosen, at the upper left; chosen: the first
+        let spots = [spot_guides::Guide::Circle { cx: 0.5, cy: 0.5, r: 0.1 }, spot_guides::Guide::Circle { cx: 0.2, cy: 0.2, r: 0.05 }];
+        vp.set_spot_guides(&spots, Some(0));
+        drawn(&mut vp);
+        let with = vp.read_offscreen().expect("the photo with guides");
+        assert!(yellow(&with, 128, 128), "the chosen spot has its dot at the centre");
+        assert!(yellow(&with, 128 + 26, 128) || yellow(&with, 128, 128 - 26), "and its ring is the chosen colour");
+        assert!(ring(&with, 51 + 13, 51), "the other spot has a white ring (radius 12.8 px at 51, 51)");
+        assert!(!ring(&with, 230, 230) && at(&with, 240, 20) == at(&plain, 240, 20), "and nothing is drawn away from the spots");
+        vp.set_spot_guides(&[], None);
+        drawn(&mut vp);
+        assert_eq!(vp.read_offscreen().unwrap(), plain, "an empty list draws nothing");
+    }
+
+    /// #913: the guides never reach an export, whatever was drawn before it: the same viewport exports the same bytes with the guides set and drawn
+    /// as without.
+    #[test]
+    fn the_spot_guides_never_reach_an_export() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        busy_params(&mut vp);
+        drawn(&mut vp);
+        let plain = vp.export_rgb8(256, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+        let fit_plain = vp.export_fit_rgb8(128).expect("fit");
+        drawn(&mut vp);
+        let again = vp.export_rgb8(256, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export again");
+        let diff = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+        assert_eq!(diff(&again.rgb, &plain.rgb), 0, "control: a second draw with no guides changes nothing");
+        vp.set_spot_guides(&[spot_guides::Guide::Circle { cx: 0.5, cy: 0.5, r: 0.2 }, spot_guides::Guide::Brush { points: vec![[0.1, 0.1], [0.9, 0.9]], size: 0.05 }], Some(1));
+        drawn(&mut vp);
+        let with = vp.export_rgb8(256, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export with guides set");
+        assert_eq!(with.rgb, plain.rgb, "an export with the guides on is byte-identical to one with them off");
+        assert_eq!(vp.export_fit_rgb8(128).expect("fit").rgb, fit_plain.rgb, "and so is the fit render (a thumbnail)");
+    }
+
     /// #624: the zoom percentage is drawn over the photo, in the pane's bottom-right corner, and only there: the pixels outside its rectangle
     /// are the photo exactly as without it, the digits are lighter than the photo under them and the backing around them darker.
     #[test]
@@ -8726,6 +10764,122 @@ mod tests {
         vp.panes = vec![pane(None)];
         drawn(&mut vp);
         assert_eq!(vp.read_offscreen().unwrap(), plain, "no badge draws nothing");
+    }
+
+    /// #958: the word after the percent follows the full-resolution window's state, and every word fits the badge.
+    #[test]
+    fn the_badge_word_follows_the_full_resolution_windows_state() {
+        assert_eq!(badge_text("824%", true, true, false), "824% · full res");
+        assert_eq!(badge_text("824%", true, false, false), "824% · preview ▸ full res…");
+        assert_eq!(badge_text("824%", true, false, true), "824% · preview (zoom again to retry)");
+        assert_eq!(badge_text("47%", false, false, false), "47%", "a picture not past the working image says only the percent");
+        assert_eq!(badge_text("47%", false, false, true), "47%", "...whatever the window did for another pane");
+        for word in [BADGE_FULL_RES, BADGE_LOADING, BADGE_FAILED] {
+            let text = format!("4.9%{word}");
+            assert!(text.chars().count() <= BADGE_MAX, "{text:?} fits in {BADGE_MAX} glyphs");
+            assert!(text.chars().all(|c| badge_code(c).is_some()), "{text:?} has a glyph for every character");
+        }
+    }
+
+    /// The glyph bitmaps of display.wgsl's FONT, parsed from the shader source: seven rows a glyph, five bits a row, leftmost pixel in bit 4.
+    fn wgsl_font() -> Vec<[u32; 7]> {
+        let src = include_str!("shaders/display.wgsl");
+        let body = &src[src.find("var<private> FONT").expect("the font")..];
+        let body = &body[body.find("array<u32,").unwrap()..];
+        let body = &body[body.find('(').unwrap()..body.find(");").unwrap()];
+        let rows: Vec<u32> = body
+            .lines()
+            .map(|l| l.split("//").next().unwrap())
+            .flat_map(|l| l.split(',').map(str::trim).filter(|t| t.starts_with("0x")).map(|t| u32::from_str_radix(t.trim_start_matches("0x").trim_end_matches('u'), 16).unwrap()).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(rows.len() % 7, 0, "whole glyphs of seven rows");
+        rows.chunks(7).map(|c| [c[0], c[1], c[2], c[3], c[4], c[5], c[6]]).collect()
+    }
+
+    /// #958: the badge is free text now, up to BADGE_MAX glyphs of six bits each (four to a float, twelve floats), so it can say '824% · full res'
+    /// or 'preview ▸ full res…'. Every character the words need has its own code, and the shader's font has a glyph for each code.
+    #[test]
+    fn the_badge_text_packs_into_six_bit_codes_and_every_code_has_a_glyph() {
+        let decode = |t: &str| -> Vec<u32> {
+            let f = encode_badge(t);
+            (0..BADGE_MAX).map(|i| ((f[i / 4] as u32) >> (6 * (i % 4))) & 63).collect()
+        };
+        assert_eq!(&decode("4.9%")[..5], &[4, 13, 9, 12, 63], "digits, point, percent, then the end code");
+        assert_eq!(BADGE_MAX, 48);
+        let long = "824% · preview ▸ full res… (zoom again to retry) and some more words";
+        assert_eq!(decode(long).iter().filter(|&&c| c != 63).count(), BADGE_MAX, "cut at BADGE_MAX glyphs, never spilling past the twelve floats");
+        // every character the badge's words use, none of them a blank by accident
+        let font = wgsl_font();
+        for ch in "0123456789×%.·▸…()+-Rabcdefghijklmnopqrstuvwxyz".chars() {
+            let code = badge_code(ch).unwrap_or_else(|| panic!("{ch:?} has no badge code"));
+            assert!((code as usize) < font.len(), "{ch:?} (code {code}) has a glyph in the shader's font ({} glyphs)", font.len());
+            assert!(font[code as usize].iter().any(|&r| r != 0), "{ch:?} is not blank");
+        }
+        assert_eq!(badge_code(' '), Some(11));
+        assert_eq!(badge_code('Q'), None, "a character the font lacks has no code (it is drawn as a space)");
+        assert_eq!(decode("a Q")[..4], [20, 11, 11, 63], "...and encodes as a space");
+        // no two letters look alike
+        let letters: Vec<char> = ('a'..='z').chain(['R']).collect();
+        for (i, a) in letters.iter().enumerate() {
+            for b in &letters[i + 1..] {
+                assert_ne!(font[badge_code(*a).unwrap() as usize], font[badge_code(*b).unwrap() as usize], "{a} and {b} are drawn the same");
+            }
+        }
+    }
+
+    /// #958, offscreen: every glyph the badge gained is drawn as its bitmap. Twelve to a badge at three device pixels a font pixel; each lit font
+    /// pixel is white, each unlit one is the photo darkened by the backing, so a lit pixel is at least 250 on every channel and an unlit one is not.
+    #[test]
+    fn every_new_badge_glyph_is_drawn_as_its_bitmap() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        drawn(&mut vp);
+        let font = wgsl_font();
+        let s = 3usize;
+        let groups = ["abcdefghijkl", "mnopqrstuvwx", "yzR·▸…()+-  ", "824% · full"];
+        for text in groups {
+            vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.0, 0.0, 1.0, 1.0], outline: None, label: None, label_px: 0.0, badge: Some(text.to_string()), badge_px: s as f32 }];
+            drawn(&mut vp);
+            let img = vp.read_offscreen().expect("the photo with the badge");
+            let n = text.chars().count();
+            let (bw, bh) = ((n * 6 - 1) * s + 2 * s, 9 * s);
+            let (bx, by) = (256 - bw - 2 * s, 256 - bh - 2 * s);
+            for (gi, ch) in text.chars().enumerate() {
+                let rows = font[badge_code(ch).expect("a code") as usize];
+                for cy in 0..7usize {
+                    for cx in 0..5usize {
+                        let (x, y) = (bx + s + gi * 6 * s + cx * s + s / 2, by + s + cy * s + s / 2);
+                        let i = (y * 256 + x) * 4;
+                        let lit = img[i] >= 250 && img[i + 1] >= 250 && img[i + 2] >= 250;
+                        let want = (rows[cy] >> (4 - cx)) & 1 == 1;
+                        assert_eq!(lit, want, "glyph {ch:?} (#{gi} of {text:?}) font pixel ({cx}, {cy}): lit {lit}, its bitmap says {want}");
+                    }
+                }
+            }
+        }
+        // a long badge draws its last glyph too (the old label held twelve): 26 glyphs at two device pixels
+        let text = "824% · preview ▸ full res…";
+        let (mut wide, s2) = (Viewport::new_offscreen(512, 256, wgpu::TextureFormat::Rgba8Unorm).expect("a second viewport"), 2usize);
+        wide.load_decoded(&synthetic_raw(512)).expect("load");
+        drawn(&mut wide);
+        wide.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.0, 0.0, 1.0, 1.0], outline: None, label: None, label_px: 0.0, badge: Some(text.to_string()), badge_px: s2 as f32 }];
+        drawn(&mut wide);
+        let img = wide.read_offscreen().expect("wide");
+        let n = text.chars().count();
+        let (bw, bh) = ((n * 6 - 1) * s2 + 2 * s2, 9 * s2);
+        let (bx, by) = (512 - bw - 2 * s2, 256 - bh - 2 * s2);
+        let last = font[badge_code('…').unwrap() as usize];
+        let (gi, cy) = (n - 1, 6usize);
+        let lit_at = |cx: usize| {
+            let (x, y) = (bx + s2 + gi * 6 * s2 + cx * s2 + s2 / 2, by + s2 + cy * s2 + s2 / 2);
+            let i = (y * 512 + x) * 4;
+            img[i] >= 250 && img[i + 1] >= 250 && img[i + 2] >= 250
+        };
+        assert_eq!(last[cy], 0x15, "the ellipsis is three dots on the bottom row");
+        assert!(lit_at(0) && !lit_at(1) && lit_at(2) && !lit_at(3) && lit_at(4), "the last of 26 glyphs is drawn: three dots");
     }
 
     /// The badge's glyphs: '%' and '.' have codes, and every other character the font lacks is a space.
@@ -8830,6 +10984,38 @@ mod tests {
                 eprintln!("denoise {name} {amounts:?} on {w}x{h}: {:.1} ms per rebuild", t.elapsed().as_secs_f32() * 1000.0 / 5.0);
             }
         }
+        }
+    }
+
+    /// #933 S2 (Tech Lead's check): how much the DEFAULT Color noise reduction (25) changes a picture that is already deep-denoised, in 8-bit display
+    /// codes (white-balanced, sRGB encoded), and what it changes in the noisy original for reference. Two raw f32 files, 512 x 512 x 3 sensor values
+    /// (E:\research\933\color_check_data.py makes them from a tile of a high-ISO raw): STORYLIGHT_CC_NOISY and STORYLIGHT_CC_DEEP. The noise table is
+    /// measured on the noisy tile, as the app measures it from the as-shot pixels. A measurement, not a check.
+    #[test]
+    #[ignore = "GPU measurement on a raw's tile"]
+    fn what_default_color_nr_does_to_a_deep_denoised_tile() {
+        let Some(vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm).ok() else { return };
+        let read = |name: &str| -> Vec<[f32; 3]> {
+            let b = std::fs::read(std::env::var(name).unwrap_or_else(|_| panic!("{name}"))).unwrap();
+            let f: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            f.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect()
+        };
+        let (noisy, deep) = (read("STORYLIGHT_CC_NOISY"), read("STORYLIGHT_CC_DEEP"));
+        let wb = [1343.0f32 / 1024.0, 1.0, 2796.0 / 1024.0];
+        let luma: Vec<f32> = noisy.iter().map(|p| 0.2126 * p[0] * wb[0] + 0.7152 * p[1] * wb[1] + 0.0722 * p[2] * wb[2]).collect();
+        let table = noise::measure(&luma, 512, 512, 1.0);
+        let code = |v: f32, c: usize| {
+            let l = (v * wb[c]).clamp(0.0, 1.0);
+            255.0 * if l <= 0.003_130_8 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }
+        };
+        for (name, img) in [("deep-denoised tile", &deep), ("noisy tile (the app today)", &noisy)] {
+            for color in [0.25f32, 0.0] {
+                let out = run_denoise_shaped(&vp.device, &vp.queue, img, 512, 512, DenoisePass::shape([0.0, color]), &table, 1.0);
+                let mut d: Vec<f32> = (0..img.len()).flat_map(|i| (0..3).map(move |c| (i, c))).map(|(i, c)| (code(out[i][c], c) - code(img[i][c], c)).abs()).collect();
+                d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let mean = d.iter().sum::<f32>() / d.len() as f32;
+                eprintln!("{name}, Color {:>3}: change vs input in codes: mean {mean:.2}, p50 {:.2}, p99 {:.2}, max {:.2}", (color * 100.0) as u32, d[d.len() / 2], d[d.len() * 99 / 100], d[d.len() - 1]);
+            }
         }
     }
 
@@ -9176,6 +11362,85 @@ mod tests {
     /// The GPU pass must match the CPU demosaic math for every CFA layout:
     /// black subtraction, range normalization, clamping at both ends, green
     /// averaging, and WB gains.
+    #[test]
+    fn an_r5_channel_between_the_stated_white_and_the_real_top_keeps_its_own_value() {
+        // R is above the stated white (1.0) but under the real top 1.074; G sits exactly at the stated white (real light, not clipped); B is low
+        let raw = [1.05f32, 1.0, 0.6];
+        let cam = [raw[0] * 2.0, raw[1], raw[2] * 1.5];
+        let old = reconstruct_highlights(cam, raw);
+        assert!(old[0] == cam[0] && old[1] > cam[1], "the old rule lifts a channel at the stated white to the peak: {old:?}");
+        let new = reconstruct_highlights_at(cam, raw, 1.074);
+        assert_eq!(new[1], cam[1], "the real top leaves it alone: {new:?}");
+        // below the lift zone (0.95 * top) nothing is lifted at all
+        let low = reconstruct_highlights_at([0.9, 0.5, 0.4], [0.9, 0.5, 0.4], 1.074);
+        assert_eq!(low, [0.9, 0.5, 0.4]);
+        // a ramp in one channel from 0.9 to the top: strictly increasing output until the lift zone, then lifts only in the last 5%
+        let mut last = -1.0f32;
+        for i in 0..=100 {
+            let r = 0.9 + (1.074 - 0.9) * i as f32 / 100.0;
+            let out = reconstruct_highlights_at([r * 2.0, 0.8, 0.7], [r, 0.8, 0.7], 1.074);
+            assert!(out[0] >= last, "the ramp never falls: {r} -> {}", out[0]);
+            last = out[0];
+            if r < 0.95 * 1.074 {
+                assert_eq!(out[1], 0.8, "below 0.95 of the top nothing is lifted: r {r}");
+            }
+        }
+        // top = 1.0 is bit-identical to the old rule
+        for raw in [[1.0f32, 1.0, 1.0], [0.97, 0.9, 1.1], [0.2, 0.3, 0.4]] {
+            let cam = [raw[0] * 2.0, raw[1], raw[2] * 1.4];
+            assert_eq!(reconstruct_highlights_at(cam, raw, 1.0), reconstruct_highlights(cam, raw));
+        }
+    }
+
+    /// The GPU pass must match the CPU math also with a real top (black_range.w) above 1.0.
+    #[test]
+    fn gpu_demosaic_matches_cpu_math_with_a_real_top() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let (full_w, full_h) = (8u32, 6u32);
+        let (w, h) = (full_w / 2, full_h / 2);
+        let data: Vec<u16> = (0..full_w * full_h).map(|i| (i * 137 % 5000) as u16).collect();
+        let (black, range, top) = (100.0f32, 3900.0f32, 1.15f32);
+        let (wr, wg, wb_) = (2.1f32, 1.0f32, 1.4f32);
+        let cfa = rawler::CFA::new("RGGB");
+        let (r_off, b_off) = cfa_quad_offsets(&cfa);
+        let uniform = DemosaicUniform {
+            wb: [wr, wg, wb_, 0.0],
+            black_range: [black, 1.0 / range, 0.0, top],
+            cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), w, h],
+            cam_to_srgb: color::ColorProfile::passthrough().to_uniform_rows(),
+            ..<DemosaicUniform as bytemuck::Zeroable>::zeroed()
+        };
+        let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
+        let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+        let px = |dx: u32, dy: u32, x: u32, y: u32| data[((y * 2 + dy) * full_w + x * 2 + dx) as usize];
+        let mut lifted_between = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let r = norm(px(r_off.0, r_off.1, x, y));
+                let b = norm(px(b_off.0, b_off.1, x, y));
+                let mut gsum = 0.0;
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    if (dx, dy) != (r_off.0, r_off.1) && (dx, dy) != (b_off.0, b_off.1) {
+                        gsum += norm(px(dx, dy, x, y));
+                    }
+                }
+                let g = gsum * 0.5;
+                if [r, g, b].iter().any(|v| *v > 1.0 && *v < 0.95 * top) {
+                    lifted_between += 1;
+                }
+                let expect = reconstruct_highlights_at([r * wr, g * wg, b * wb_], [r, g, b], top);
+                let i = ((y * w + x) * 4) as usize;
+                for c in 0..3 {
+                    assert!((gpu[i + c] - expect[c]).abs() <= 0.002, "pixel ({x},{y}) ch{c}: gpu {} vs cpu {}", gpu[i + c], expect[c]);
+                }
+            }
+        }
+        assert!(lifted_between > 0, "the data has samples between the stated white and the real top, or the test proves nothing");
+    }
+
     #[test]
     fn gpu_demosaic_matches_cpu_math() {
         let Some((device, queue)) = gpu_device() else {
@@ -10175,6 +12440,248 @@ mod orientation_agreement_tests {
                     assert_eq!(stored.get_pixel(px, py), upright.get_pixel(u, v), "tag {o}: upright ({u},{v}) samples stored ({px},{py})");
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fills_tests {
+    use super::*;
+    use crate::fills::FillPatch;
+
+    /// A `w` x `h` grey picture (sRGB byte `grey`) of EXIF `orientation`, loaded into an offscreen viewport with no grain in its noise table.
+    fn grey_viewport(w: u32, h: u32, orientation: u32, grey: u8) -> Option<Viewport> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [grey, grey, grey, 255]).collect();
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        vp.image.as_mut().expect("loaded").noise = noise::NoiseTable { spread: [0.0; noise::BANDS] };
+        Some(vp)
+    }
+
+    fn develop(vp: &mut Viewport, w: u32, h: u32) -> ExportImage {
+        vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export")
+    }
+
+    fn white_patch(rect: [f32; 4], seed: u64) -> FillPatch {
+        FillPatch { rect, w: 8, h: 8, rgb: vec![0.8; 8 * 8 * 3], alpha: vec![1.0; 64], seed }
+    }
+
+    fn px(img: &ExportImage, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * img.w + x) * 3) as usize;
+        [img.rgb[i], img.rgb[i + 1], img.rgb[i + 2]]
+    }
+
+    /// #913 3b-1: a fill is written into the working image: the box it covers is the fill, nothing outside it changes, and an empty
+    /// list puts every pixel back exactly. The same list again (same key) does nothing; a later patch draws over an earlier one.
+    #[test]
+    fn a_fill_is_written_where_its_box_is_and_taken_back_exactly() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        let before = develop(&mut vp, 64, 64);
+        assert_eq!(vp.set_fills(1, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]), 1);
+        let with = develop(&mut vp, 64, 64);
+        assert_ne!(px(&with, 24, 24), px(&before, 24, 24), "inside the box the fill is there");
+        assert!(px(&with, 24, 24)[0] > px(&before, 24, 24)[0] + 40, "lighter: {:?} vs {:?}", px(&with, 24, 24), px(&before, 24, 24));
+        for (x, y) in [(5, 5), (60, 60), (10, 40), (40, 10), (50, 24)] {
+            assert_eq!(px(&with, x, y), px(&before, x, y), "outside the box ({x},{y}) is as it was");
+        }
+        assert_eq!(vp.set_fills(1, vec![white_patch([0.0, 0.0, 0.1, 0.1], 9)]), 1, "the same key: nothing is redone");
+        assert_eq!(develop(&mut vp, 64, 64).rgb, with.rgb, "and the picture is the same");
+        // two overlapping patches: the later one is on top, and both come off
+        let dark = FillPatch { rgb: vec![0.001; 8 * 8 * 3], ..white_patch([0.3, 0.3, 0.45, 0.45], 2) };
+        assert_eq!(vp.set_fills(2, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1), dark]), 2);
+        let two = develop(&mut vp, 64, 64);
+        assert!(px(&two, 24, 24)[0] < px(&before, 24, 24)[0], "the later, dark patch is over the white one: {:?}", px(&two, 24, 24));
+        assert_eq!(vp.set_fills(3, Vec::new()), 0);
+        assert_eq!(develop(&mut vp, 64, 64).rgb, before.rgb, "an empty list puts every pixel back exactly");
+    }
+
+    /// A source whose working image is `w` x `h` texels all of one linear grey, as f16 bits, and no window.
+    struct FlatBase(u32, u32, u16);
+    impl crate::deep::DeepSource for FlatBase {
+        fn window(&self, _: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            None
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            let n = (self.0 * self.1) as usize;
+            Some((self.0, self.1, std::sync::Arc::new((0..n).flat_map(|_| [self.2, self.2, self.2, 0x3c00]).collect())))
+        }
+    }
+
+    fn settle(vp: &mut Viewport) {
+        for _ in 0..50 {
+            vp.step_deep();
+            if vp.deep_settled() {
+                return;
+            }
+        }
+        panic!("the deep upload did not finish");
+    }
+
+    /// #933 S2b: the working image is replaced by the source's (mip pyramid included), and what is made from it (the export here) follows.
+    #[test]
+    fn the_working_image_is_replaced_by_the_deep_one() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        let before = develop(&mut vp, 64, 64);
+        // linear 0.5 as f16 is 0x3800: sRGB code 188
+        vp.set_deep_source(Some(std::sync::Arc::new(FlatBase(64, 64, 0x3800))));
+        assert!(!vp.deep_settled());
+        settle(&mut vp);
+        let after = develop(&mut vp, 64, 64);
+        assert!(px(&before, 10, 10)[0] < 70, "it was grey 60: {:?}", px(&before, 10, 10));
+        let g = px(&after, 10, 10)[0];
+        assert!((g as i32 - 188).abs() <= 2, "now linear 0.5, sRGB 188: {g}");
+        // a source of another size is ignored
+        vp.set_deep_source(Some(std::sync::Arc::new(FlatBase(32, 32, 0x3c00))));
+        settle(&mut vp);
+        assert_eq!(develop(&mut vp, 64, 64).rgb, after.rgb, "a wrong-sized working image changes nothing");
+    }
+
+    /// #933 S2b, the Code Reviewer's condition: a fill is applied, the deep image swapped in, and the fill taken back gives the DENOISED pixels,
+    /// not the ones from before; the fill itself is still on the picture meanwhile.
+    #[test]
+    fn a_fill_taken_back_after_the_deep_swap_gives_the_denoised_pixels() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        assert_eq!(vp.set_fills(1, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]), 1);
+        vp.set_deep_source(Some(std::sync::Arc::new(FlatBase(64, 64, 0x3800))));
+        settle(&mut vp);
+        let with = develop(&mut vp, 64, 64);
+        assert!(px(&with, 24, 24)[0] > 215, "the fill is still on the picture: {:?}", px(&with, 24, 24));
+        assert!((px(&with, 5, 5)[0] as i32 - 188).abs() <= 2, "outside it, the deep picture: {:?}", px(&with, 5, 5));
+        assert_eq!(vp.set_fills(2, Vec::new()), 0);
+        let back = develop(&mut vp, 64, 64);
+        for (x, y) in [(24, 24), (5, 5), (40, 40)] {
+            assert!((px(&back, x, y)[0] as i32 - 188).abs() <= 2, "({x},{y}) taken back is the denoised grey, not 60: {:?}", px(&back, x, y));
+        }
+    }
+
+    /// The spread of a flat white patch's 8-bit values over the box it covers (the grain makes it vary; no grain leaves it flat). The box is inside the patch: a rect is [x0, y0, x1, y1] in fractions, so [0.25, 0.25, 0.5, 0.5] on 64 px is 16..32.
+    fn patch_spread(img: &ExportImage, x0: u32, y0: u32, n: u32) -> f32 {
+        let v: Vec<f32> = (y0..y0 + n).flat_map(|y| (x0..x0 + n).map(move |x| (x, y))).map(|(x, y)| px(img, x, y)[0] as f32).collect();
+        let m = v.iter().sum::<f32>() / v.len() as f32;
+        (v.iter().map(|a| (a - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt()
+    }
+
+    /// #933 with #913 (the Tech Lead's 3559 (c)): when the denoised base is in use, a fill gets no grain from the photo's noise table (the
+    /// base has none left to match), and without it the fill still has its grain. A fill drawn before the swap is drawn again without it.
+    #[test]
+    fn a_fill_on_the_denoised_base_has_no_grain_and_on_the_original_it_has() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        vp.image.as_mut().expect("loaded").noise = noise::NoiseTable { spread: [0.05; noise::BANDS] };
+        // a bright fill (linear 0.8) so the grain shows in 8-bit codes
+        assert_eq!(vp.set_fills(1, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]), 1);
+        let on_original = patch_spread(&develop(&mut vp, 64, 64), 18, 18, 12);
+        assert!(on_original > 1.0, "on the original the fill has the photo's grain: spread {on_original}");
+        vp.set_deep_source(Some(std::sync::Arc::new(FlatBase(64, 64, 0x3800))));
+        settle(&mut vp);
+        let after = develop(&mut vp, 64, 64);
+        let on_denoised = patch_spread(&after, 18, 18, 12);
+        assert!(on_denoised < 0.5, "on the denoised base the same fill is drawn again with no grain: spread {on_denoised}");
+        // a list set AFTER the swap gets none either
+        assert_eq!(vp.set_fills(2, vec![white_patch([0.25, 0.25, 0.5, 0.5], 3)]), 1);
+        let later = patch_spread(&develop(&mut vp, 64, 64), 18, 18, 12);
+        assert!(later < 0.5, "a fill made after the swap: spread {later}");
+        // taking the denoised base away (a reload is the one way back) puts the grain back for the next list
+        vp.set_deep_source(None);
+        vp.load_decoded_image(&DecodedImage { samples: Samples::Rgba8((0..64 * 64).flat_map(|_| [60u8, 60, 60, 255]).collect()), w: 64, h: 64, full_w: 64, full_h: 64, orientation: 1, decode_ms: 0.0 }).expect("load");
+        vp.image.as_mut().expect("loaded").noise = noise::NoiseTable { spread: [0.05; noise::BANDS] };
+        assert_eq!(vp.set_fills(3, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]), 1);
+        assert!(patch_spread(&develop(&mut vp, 64, 64), 18, 18, 12) > 1.0, "back on the original: the grain again");
+    }
+
+    /// The fill is before tone: an Exposure change after it lights the fill as it lights the picture.
+    #[test]
+    fn the_fill_takes_the_tone_the_picture_takes() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        vp.set_fills(1, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]);
+        let flat = develop(&mut vp, 64, 64);
+        vp.params.exposure_ev = -1.0;
+        let dim = develop(&mut vp, 64, 64);
+        assert!(px(&dim, 24, 24)[0] < px(&flat, 24, 24)[0] && px(&dim, 5, 5)[0] < px(&flat, 5, 5)[0], "both the fill and the picture follow Exposure");
+        assert!(px(&dim, 24, 24)[0] > px(&dim, 5, 5)[0] + 20, "and the fill is still the lighter of the two after the change: {:?} vs {:?}", px(&dim, 24, 24), px(&dim, 5, 5));
+    }
+
+    /// The patch is in the UPRIGHT picture: on a picture stored turned (orientation 6) the fill still shows where it was placed.
+    #[test]
+    fn a_fill_lands_where_it_was_placed_on_a_turned_picture() {
+        for o in [6u32, 8, 3] {
+            let (w, h) = (64u32, 32u32);
+            let Some(mut vp) = grey_viewport(w, h, o, 60) else { return crate::tests::no_gpu("GPU adapter") };
+            let (uw, uh) = if o >= 5 { (h, w) } else { (w, h) }; // the developed picture's size
+            let before = develop(&mut vp, uw, uh);
+            assert_eq!((before.w, before.h), (uw, uh), "orientation {o}");
+            // upright top-right corner area
+            vp.set_fills(1, vec![white_patch([0.7, 0.05, 0.95, 0.3], 1)]);
+            let with = develop(&mut vp, uw, uh);
+            let (x, y) = ((uw as f32 * 0.82) as u32, (uh as f32 * 0.17) as u32);
+            assert!(px(&with, x, y)[0] > px(&before, x, y)[0] + 40, "orientation {o}: lit at the upright top right ({x},{y})");
+            for (x, y) in [(uw / 10, uh / 10), (uw / 10, uh * 9 / 10), (uw * 9 / 10, uh * 9 / 10), (uw / 2, uh / 2)] {
+                assert_eq!(px(&with, x, y), px(&before, x, y), "orientation {o}: ({x},{y}) is untouched");
+            }
+        }
+    }
+
+    /// The noise table the grain is matched to is there once a photo is loaded, and its frame is what the fills are made against.
+    #[test]
+    fn the_viewport_hands_out_the_photos_noise_table_and_frame() {
+        let Some(vp) = grey_viewport(64, 32, 6, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        assert!(vp.noise_table().is_some());
+        assert_eq!(vp.working_frame(), Some((64, 32, 6, 1.0)));
+    }
+
+    /// #913 3b-2: the crop the model is shown is the picture as developed, before the fills: with two overlapping fills on it, a crop
+    /// over both is the original grey everywhere, and one beside them is too; nothing is read on the calling thread's GPU wait.
+    #[test]
+    fn a_crop_for_the_model_never_shows_a_fill() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        let crop = |vp: &Viewport, rect: [u32; 4]| -> (u32, u32, Vec<f32>) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let caller = std::thread::current().id();
+            vp.crop_unedited(rect, move |r| {
+                let _ = tx.send((std::thread::current().id(), r));
+            })
+            .expect("a crop inside the picture");
+            let (on, r) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("answered");
+            assert_ne!(on, caller, "the answer is made on the crop worker, the caller never waits on the map");
+            r.expect("read")
+        };
+        let (w, h, plain) = crop(&vp, [0, 0, 64, 64]);
+        assert_eq!((w, h, plain.len()), (64, 64, 64 * 64 * 3));
+        let grey = plain[0];
+        assert!(grey > 0.03 && grey < 0.07, "sRGB 60 is about 0.045 in linear light: {grey}");
+        let dark = FillPatch { rgb: vec![0.001; 8 * 8 * 3], ..white_patch([0.3, 0.3, 0.45, 0.45], 2) };
+        vp.set_fills(7, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1), dark]);
+        for rect in [[0, 0, 64, 64], [14, 14, 30, 30], [40, 2, 10, 10], [20, 20, 5, 5]] {
+            let (w, h, got) = crop(&vp, rect);
+            assert_eq!((w, h), (rect[2], rect[3]));
+            let worst = got.iter().map(|v| (v - grey).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1e-3, "crop {rect:?} still shows a fill: off by {worst}");
+        }
+        assert!(vp.crop_unedited([100, 100, 5, 5], |_| {}).is_none(), "a rectangle outside the picture is not read");
+    }
+
+    /// Cost of `set_fills` on the render thread, the number the plan (3b-1, answer 3) is waiting for: a working image of 12 MP (a 24 MP
+    /// raw's) and 22.5 MP (a 45 MP raw's), one patch, then again after a change. The CPU time of the call is what the render thread
+    /// waits for; the GPU time adds a wait for the queue and is the work the next frame sits behind. Under 16 ms is one frame. Not run
+    /// by default: it makes two big images (run it with --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn the_cost_of_set_fills_at_24_and_45_mp() {
+        for (label, w, h) in [("24 MP raw (4000 x 3000 working)", 4000u32, 3000u32), ("45 MP raw (5400 x 4150 working)", 5400, 4150)] {
+            let Some(mut vp) = grey_viewport(w, h, 1, 90) else { return crate::tests::no_gpu("GPU adapter") };
+            let patch = |seed| white_patch([0.40, 0.40, 0.42, 0.43], seed);
+            for round in 0..3u64 {
+                let t = Instant::now();
+                let n = vp.set_fills(round + 1, vec![patch(round)]);
+                let cpu = t.elapsed().as_secs_f32() * 1000.0;
+                vp.device.poll(wgpu::PollType::Wait).expect("poll");
+                let gpu = t.elapsed().as_secs_f32() * 1000.0;
+                eprintln!("{label}: set_fills round {round} ({n} patch): {cpu:.2} ms on the CPU, {gpu:.2} ms until the GPU is done");
+            }
+            let t = Instant::now();
+            vp.set_fills(99, Vec::new());
+            vp.device.poll(wgpu::PollType::Wait).expect("poll");
+            eprintln!("{label}: taking them all back: {:.2} ms", t.elapsed().as_secs_f32() * 1000.0);
         }
     }
 }

@@ -37,8 +37,8 @@ shortcuts and MCP live entirely on the command side.
 
 | Piece | Where | State |
 |---|---|---|
-| Change requests | `app/src-tauri/src/mutations/{flag,stack,order,name,cover,develop}.rs`, one bus request topic each (`flag/set`, `stack/update`, `stack/name`, `stack/order`, `stack/reset`, `cover/set`, `develop/set`), registered in `mutations/mod.rs::init` | each receiver reads old state, writes new, stamps `last_change`, pushes a `NewHistory { topic, changes: <JSON shaped per topic> }` row, publishes its fact |
-| Undo/redo | `mutations/history.rs::step` | **one `match` on the topic with six arms** (lines 103–285), each re-implementing the same four steps: check every target's `last_change` message id (JW's rule), check the stored state still matches, write the other side, put the previous message id back, mark the row. ~30 lines per arm, copy-pasted with variations; a new change kind means a seventh arm |
+| Change requests | `app/src-tauri/src/commands/{flag,stack,order,name,cover,develop}.rs`, one bus request topic each (`flag/set`, `stack/update`, `stack/name`, `stack/order`, `stack/reset`, `cover/set`, `develop/set`), registered in `commands/mod.rs::init` | each receiver reads old state, writes new, stamps `last_change`, pushes a `NewHistory { topic, changes: <JSON shaped per topic> }` row, publishes its fact |
+| Undo/redo | `commands/history.rs::step` | **one `match` on the topic with six arms** (lines 103–285), each re-implementing the same four steps: check every target's `last_change` message id (JW's rule), check the stored state still matches, write the other side, put the previous message id back, mark the row. ~30 lines per arm, copy-pasted with variations; a new change kind means a seventh arm |
 | History rows | `crates/catalog` `history` table: `scope, msg_id, topic, actor, label, changes, undone` | `changes` is opaque JSON only the matching arm can read |
 | Conflict rule | `last_change(path, field)` per photo/stack/collection | JW's design, kept as is |
 | MCP tools | `crates/mcp-proxy/tools.json` (33 hand-written tools) + a `match name` in `mcp.rs` (~1,000 lines) | `update_frame` → `flag/set`, `update_stack` → `stack/update` by hand; the query tools (`list_frames`, `get_sheet`…) are not mutations and stay |
@@ -121,9 +121,9 @@ the column in v15 touches five readers.
 | Reader | Today | After |
 |---|---|---|
 | `Catalog::rekey_grouping_keys` (lib.rs ~1195–1265, the #509 one-time pass behind meta `grouping_keys_history_rekeyed`) | rewrites `changes` for topic `stack/name` so old grouping keys match the new spelling | **the history half is deleted in the same change**: old rows are not migrated (JW), so there is nothing to re-key; the names-table half stays. The `grouping_keys_history_rekeyed` meta key and its test (`history.rs` ~638) go with it. |
-| `mutations/history.rs::step` | six arms parse `changes` | the generic step reads `op`/`inverse` (§3.2) |
+| `commands/history.rs::step` | six arms parse `changes` | the generic step reads `op`/`inverse` (§3.2) |
 | `mcp.rs::list_history` (MCP `list_history`; the album skill uses it since #230 to see which photos have Develop edits) | reads `label`, `actor`, `topic`, `undone`, `created_at`; **not** `changes` | unchanged; `topic` is kept as the command id (`develop.set`), and the row gains `op` so a later skill can read which keys changed |
-| history tests (`mutations/history.rs` tests, `crates/catalog/tests/*` that build `NewHistory`) | construct `changes` JSON per topic | construct `Op`s; the test names in §5 cover them |
+| history tests (`commands/history.rs` tests, `crates/catalog/tests/*` that build `NewHistory`) | construct `changes` JSON per topic | construct `Op`s; the test names in §5 cover them |
 | `Catalog::collection_adopt_files` (lib.rs, the move/adopt path; found by the builder in Phase A) | rewrites photo paths inside history rows with SQL `replace()` on `changes`, library scope and the `image:<path>` Develop scope | the same `replace()` on `op`, `inverse` and `prev`, matching the path as a **quoted JSON string** so `img_1.tif` never touches `img_1.tiff` |
 
 Per-image Develop history is the same table with scope `image:<path>`; it
@@ -325,7 +325,7 @@ inverse, prev ids, label, actor, scope), stamps `last_change` for every
 target with `msg_id` → publish `facts()` → reply `{ changes, label, … }` as
 today. A panic inside `run` is caught by the bus receiver already.
 
-Registration: `mutations::init` becomes a loop over `COMMANDS` registering
+Registration: `commands::init` becomes a loop over `COMMANDS` registering
 `bus().receive(spec.id, …)` per row (one receiver per topic, as the bus
 requires; the mailbox-per-topic ordering guarantee is unchanged). The
 `history/undo` and `history/redo` rows run the generic step from §3.2 and
@@ -542,12 +542,12 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 
 | File | Change |
 |---|---|
-| `crates/catalog/src/ops.rs` (new) | `Op`, `apply`, `targets`, `facts`, `label`; `normalize` moved here from `mutations/develop.rs` |
+| `crates/catalog/src/ops.rs` (new) | `Op`, `apply`, `targets`, `facts`, `label`; `normalize` moved here from `commands/develop.rs` |
 | `crates/catalog/src/schema.rs`, `lib.rs` | v15: `history` gets `op`, `inverse`, `prev`, `effects_undo`, `effects_redo` (JSON), drops `changes`; `NewHistory` updated; `HistoryEntry` carries the parsed Ops; the history half of `rekey_grouping_keys` and the `grouping_keys_history_rekeyed` meta key are deleted |
 | `app/src-tauri/src/commands/mod.rs` (new) | `CommandSpec`, `Run`, `Ctx`, `COMMANDS`, `execute`, `list` |
-| `app/src-tauri/src/mutations/{flag,stack,order,name,cover,develop}.rs` | keep request parsing and `publish_changed`; delete the catalog writes and the undo halves; each exports its `CommandSpec` row |
-| `app/src-tauri/src/mutations/history.rs` | the generic `step`; `handle` unchanged in shape |
-| `app/src-tauri/src/mutations/mod.rs` | `init` registers one receiver per `COMMANDS` row |
+| `app/src-tauri/src/commands/{flag,stack,order,name,cover,develop}.rs` | keep request parsing and `publish_changed`; delete the catalog writes and the undo halves; each exports its `CommandSpec` row |
+| `app/src-tauri/src/commands/history.rs` | the generic `step`; `handle` unchanged in shape |
+| `app/src-tauri/src/commands/mod.rs` | `init` registers one receiver per `COMMANDS` row |
 | `app/src-tauri/src/mcp.rs` | tools = `tools.json` + generated; mutation arms → `commands::execute`; `command_list`, `command_run` |
 | `crates/mcp-proxy/tools.json` | the verb_noun mutation tools are removed; the query/dev tools stay; generated command tools are appended at runtime from the specs |
 | `docs/` skill and MCP docs citing `update_frame`, `create_stack`, `update_stack`, `delete_stack`, `undo`, `redo` | updated to the generated names in the same change |
@@ -564,7 +564,7 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 3. `batch_inverse_is_reversed_order`.
 4. `targets_cover_every_key_the_old_arms_checked` — pins the key strings `stack::key`, `name::key`, `order::key`, `cover::key` so the conflict rule's keys do not drift.
 
-`mutations/history.rs` (rewrite the existing tests against the generic step; keep their names where the behaviour is the same):
+`commands/history.rs` (rewrite the existing tests against the generic step; keep their names where the behaviour is the same):
 5. undo/redo round-trips for each kind (today's tests, now one parametrised loop).
 6. `a_state_change_outside_the_history_is_a_conflict` — rename a stack directly, undo → Conflict, entry dropped (today's per-arm checks, now generic).
 7. `undo_after_the_photo_moved_is_a_conflict` and `undoing_a_dissolve_after_a_member_moved_is_a_conflict_not_a_ghost` (existing).

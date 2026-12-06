@@ -1,69 +1,60 @@
 // ---------------------------------------------------------------------------
-// loading.js — the startup light-field. A chore, by the four principles, so it
-// only runs while the app is loading and yields to reduced-motion. On the first
-// Home render the app calls SLLoading.finish(), which plays a short resolve and
-// fades the overlay away to reveal the app.
+// This is the page's first script file, ahead of startup-gate.js: read window.__TAURI__.core.invoke at each call,
+// never keep it from load, or the startup gate (installed after this file) is bypassed.
+// loading.js — the startup light-field: decoration on the launch's load work (#968 names that work). It only runs while the app is loading,
+// yields to reduced-motion, and eases to a still when its own frames are slow. On the first Home render the app calls SLLoading.finish(), which
+// plays a short resolve and fades the overlay away to reveal the app.
 //
 // One launch picks a random mode (aurora / caustics / waves / prism) and a
-// random dark theme. The design source of truth is the intro prototype; this is
-// its port into the app, with the reveal done by fading the overlay rather than
-// crossfading to a gel background (the app chrome is still the charcoal theme —
-// see TODO #137: adopt the light-field as the app background).
+// random dark theme (the theme is picked by the inline script inside
+// #sl-loading, so the very first paint is already in it; see index.html).
+//
+// JW 2026-11-21: "I want an image to appear immediately and for the animation to
+// start immediately and for it to work well. If we have to slow down loading so
+// that the animation isn't jerky, do that." So:
+//   - the first paint is a still of the field in CSS (#sl-loading[data-theme]),
+//     there before any script has run;
+//   - the field is drawn in a worker on an OffscreenCanvas (fieldProgram below),
+//     so the page's own start-up work (Home's render, its thumbnails, the bus)
+//     cannot make it skip a frame: the worker's frames go to the compositor
+//     without the page's thread. Where a worker can't be made, the same program
+//     runs on the page's thread, as before;
+//   - the backend holds the GPU viewport and every chore until the page says the
+//     splash has gone (`splash_done`, app/src-tauri/src/splash.rs);
+//   - each launch logs how the splash ran (first frame, frame gaps), so JW's own
+//     launches measure it.
 // ---------------------------------------------------------------------------
-(function () {
-  "use strict";
-  const host = document.getElementById("sl-loading");
-  if (!host) return;
-  const canvas = document.getElementById("sl-field");
-  const ctx = canvas.getContext("2d", { alpha: false });
-  const statusEl = document.getElementById("sl-status");
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // ---- theme + mode (random per launch) --------------------------------
+/// The light field: its state, its four modes and its frame loop, written so it runs unchanged in a worker (`inWorker`,
+/// driven by messages; `scope` is the worker's global) or on the page's thread (`scope` is the window). It uses nothing
+/// from the page: its source is sent to the worker as text.
+function fieldProgram(scope, inWorker) {
+  "use strict";
   const PALS = {
     darkroom: { bg: "#080610", accent: "#b98cff", gelA: "#ff2f6e", gelB: "#3b6bff", ray: "#c9b3ff", mote: "#ffd9a8" },
     bluehour: { bg: "#050c16", accent: "#5fd0c4", gelA: "#13b8a6", gelB: "#4657d8", ray: "#a9d8ff", mote: "#dff3ff" },
     ember:    { bg: "#0f0a0d", accent: "#f0916b", gelA: "#ff5a3c", gelB: "#a52c66", ray: "#ffcba8", mote: "#ffe0c2" },
   };
-  const MODES = ["aurora", "caustics", "waves", "prism"];
-  const palKey = ["darkroom", "bluehour", "ember"][(Math.random() * 3) | 0];
-  window.slSplashTheme = palKey;   // this launch's pick: the app's aurora follows it (#137)
-  const mode = MODES[(Math.random() * MODES.length) | 0];
-  const cfg = Object.assign({ amount: 1.0, speed: 1.0 }, PALS[palKey]);
-  host.style.background = cfg.bg;
-  host.style.setProperty("--sl-accent", cfg.accent);
+  let cfg = Object.assign({ amount: 1.0, speed: 1.0 }, PALS.darkroom);
+  let mode = "aurora";
+  let canvas = null, ctx = null;
 
-  // ---- helpers ---------------------------------------------------------
   function hex(h) { h = h.replace("#", ""); if (h.length === 3) h = h.split("").map((x) => x + x).join(""); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; }
   function rgba(c, a) { const [r, g, b] = hex(c); return `rgba(${r},${g},${b},${a})`; }
-  function rnd(s) { const x = Math.sin(s * 127.1) * 43758.5; return x - Math.floor(x); }
+  function mkCanvas() { return typeof OffscreenCanvas === "function" ? new OffscreenCanvas(1, 1) : scope.document.createElement("canvas"); }
 
-  let W, H, DPR;
-  const lo = document.createElement("canvas"), loctx = lo.getContext("2d");
+  let W = 800, H = 600, DPR = 1;
+  const lo = mkCanvas(), loctx = lo.getContext("2d");
   let LW, LH, loData;
-  // Budget the backing store by AREA, not by the display's pixel ratio. Every
-  // mode here fills the whole canvas several times per frame (gradients in
-  // aurora/prism, ~48 additive full-width strokes in waves), so cost scales with
-  // the backing store and nothing else. On a 4K panel at 175% that store is
-  // 3839x2159 = 8.3 MP, and `waves` measured **23 fps** there against 60 fps at
-  // 2.7 MP — a third of the refresh rate, on an idle machine, before the app's
-  // own startup work competes for the same GPU. Nothing in a soft light field
-  // needs device pixels (the wordmark is DOM text, which stays crisp either
-  // way), so cap the area and let CSS scale the canvas up.
-  const MAX_PX = 2.6e6;
-  function resize() {
-    DPR = Math.min(2, devicePixelRatio || 1);
-    W = Math.max(1, innerWidth || 800); H = Math.max(1, innerHeight || 600);
-    const over = Math.sqrt(MAX_PX / (W * H * DPR * DPR));
-    if (over < 1) DPR = Math.max(0.6, DPR * over);
-    canvas.width = W * DPR; canvas.height = H * DPR; ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  function resize(w, h, dpr) {
+    W = w; H = h; DPR = dpr;
+    canvas.width = Math.max(1, Math.round(W * DPR)); canvas.height = Math.max(1, Math.round(H * DPR)); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     buildMote();
     LW = 200; LH = Math.max(60, Math.min(400, Math.round(LW * H / W) || 120)); lo.width = LW; lo.height = LH; loData = loctx.createImageData(LW, LH);
-    // Setting the canvas size cleared it. A splash that is animating redraws on its next frame; one that
-    // is still (stood down, reduced motion) has none, so draw it again now or it stays black (SHL-34).
-    if (!raf && !done) drawMode();
+    // Setting the canvas size cleared it. A field that is animating redraws on its next frame; one that is still (stood
+    // down, reduced motion) has none, so draw it again now or it stays black (SHL-34).
+    if (!raf && ctx) drawMode();
   }
-  addEventListener("resize", resize);
 
   // ---- envelope / phases ----------------------------------------------
   const REST = { motion: 0.32 };
@@ -79,8 +70,8 @@
   // ---- motes -----------------------------------------------------------
   let motes = [], moteSprite = null, tintKey = "", tintC = null;
   function seedMotes() { motes = []; for (let i = 0; i < 100; i++) motes.push({ x: Math.random(), y: Math.random(), r: 0.4 + Math.random() * 1.6, spd: 0.2 + Math.random() * 0.9, wob: Math.random() * 6.28, tw: 0.5 + Math.random() * 2, ph: Math.random() * 6.28, wd: Math.random() * 0.42 }); }
-  function buildMote() { const s = 64, c = document.createElement("canvas"); c.width = c.height = s; const g = c.getContext("2d"); const gr = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2); gr.addColorStop(0, "rgba(255,255,255,1)"); gr.addColorStop(0.25, "rgba(255,255,255,.7)"); gr.addColorStop(1, "rgba(255,255,255,0)"); g.fillStyle = gr; g.fillRect(0, 0, s, s); moteSprite = c; tintKey = ""; }
-  function tint(c) { if (c === tintKey && tintC) return tintC; const [r, g, b] = hex(c); const s = 64, cv = document.createElement("canvas"); cv.width = cv.height = s; const x = cv.getContext("2d"); x.drawImage(moteSprite, 0, 0); x.globalCompositeOperation = "source-in"; x.fillStyle = `rgb(${r},${g},${b})`; x.fillRect(0, 0, s, s); tintKey = c; tintC = cv; return cv; }
+  function buildMote() { const s = 64, c = mkCanvas(); c.width = c.height = s; const g = c.getContext("2d"); const gr = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2); gr.addColorStop(0, "rgba(255,255,255,1)"); gr.addColorStop(0.25, "rgba(255,255,255,.7)"); gr.addColorStop(1, "rgba(255,255,255,0)"); g.fillStyle = gr; g.fillRect(0, 0, s, s); moteSprite = c; tintKey = ""; }
+  function tint(c) { if (c === tintKey && tintC) return tintC; const [r, g, b] = hex(c); const s = 64, cv = mkCanvas(); cv.width = cv.height = s; const x = cv.getContext("2d"); x.drawImage(moteSprite, 0, 0); x.globalCompositeOperation = "source-in"; x.fillStyle = `rgb(${r},${g},${b})`; x.fillRect(0, 0, s, s); tintKey = c; tintC = cv; return cv; }
   seedMotes();
 
   // ---- shared ----------------------------------------------------------
@@ -188,17 +179,375 @@
 
   function drawMode() { if (mode === "aurora") drawAurora(); else if (mode === "caustics") drawCaustics(); else if (mode === "waves") drawWaves(); else drawPrism(); }
 
-  // ---- loop ------------------------------------------------------------
-  let raf = 0;
+
+
+  // ---- loop, and how well it ran ----------------------------------------
+  // A worker's requestAnimationFrame follows the display like the page's; setTimeout is the fallback where it has none.
+  const nextFrame = (f) => (typeof scope.requestAnimationFrame === "function" ? scope.requestAnimationFrame(f) : scope.setTimeout(() => f(performance.now()), 16));
+  const stopFrame = (h) => (typeof scope.cancelAnimationFrame === "function" ? scope.cancelAnimationFrame(h) : scope.clearTimeout(h));
+  let raf = 0, frames = 0, firstAt = 0, prevAt = 0;
+
+  // ---- the ease to a still (#966; replaces #136's second-health-sample stand-down) -------------------------------------------
+  // The field watches its OWN frames. If the median gap over the last 2 s is over 100 ms (at least 8 frames) it eases to its still over 0.6 s and
+  // stops drawing (an empty frame goes on measuring); it resumes when the median is under 40 ms over 2 s. Between the two it stays as it is.
+  // A slow machine is slow however its score reads, and what it costs shows up where it matters: in the frames.
+  function makeCalm() {
+    const w = [];
+    let still = false, eases = 0, resumes = 0;
+    const median = () => { const g = w.map((x) => x[1]).sort((a, b) => a - b); return g[g.length >> 1]; };
+    return {
+      push(at, gap) {
+        w.push([at, gap]);
+        while (w.length && at - w[0][0] > 2000) w.shift();
+        if (!still) { if (w.length >= 8 && median() > 100) { still = true; eases++; w.length = 0; } }
+        else if (at - w[0][0] >= 1800 && median() < 40) { still = false; resumes++; w.length = 0; }
+        return still;
+      },
+      state() { return { still, eases, resumes }; },
+    };
+  }
+  const calm = makeCalm();
+  let ease = 1;                                        // 1 moving, 0 still: moves by 0.6 s
+  const gaps = [], hitches = [];                        // hitches: [when, gap ms] of each gap over 50 ms, the first 40
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000); last = now; const k = 1 - Math.pow(0.0015, dt);
+    const at = performance.timeOrigin + now;           // the same clock in a worker and on the page
+    let wantStill = calm.state().still;
+    if (!firstAt) firstAt = at;
+    else {
+      const gap = at - prevAt;
+      if (gaps.length < 4000) gaps.push(gap);
+      if (gap > 50 && hitches.length < 40) hitches.push([prevAt, gap]);
+      wantStill = calm.push(at, gap);
+    }
+    prevAt = at; frames++;
+    const real = (now - last) / 1000, dt = Math.min(0.05, real); last = now;
+    ease = Math.max(0, Math.min(1, ease + (wantStill ? -real : real) / 0.6)); const k = 1 - Math.pow(0.0015, dt);
     env.motion += (env.target.motion - env.motion) * k; env.presence += (env.target.presence - env.presence) * k;
     if (phase === "intro" && env.motion > 0.98) setPhase("sustain");
     if (phase === "warp") { warp = Math.min(1, warp + dt / 0.85); if (warp >= 1) setPhase("done"); }
     const boost = (phase === "warp") ? (mode === "aurora" ? 6 : mode === "prism" ? 3 : mode === "waves" ? 2 : 0) : 0;
-    t += dt * cfg.speed * (0.25 + 0.75 * env.motion) + dt * warp * boost;
-    drawMode();
-    raf = requestAnimationFrame(frame);
+    t += (dt * cfg.speed * (0.25 + 0.75 * env.motion) + dt * warp * boost) * ease;
+    if (ease > 0) drawMode();                            // eased to a still: no drawing, the frames go on being timed
+    raf = nextFrame(frame);
+  }
+  function stats() {
+    const s = gaps.slice().sort((a, b) => a - b), q = (p) => (s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : 0);
+    return { frames, firstAt, lastAt: prevAt, median: q(0.5), p95: q(0.95), worst: s.length ? s[s.length - 1] : 0, over50: s.filter((g) => g > 50).length, hitches: hitches.slice(), calm: calm.state() };
+  }
+
+  const api = {
+    init(o) {
+      canvas = o.canvas; ctx = canvas.getContext("2d", { alpha: false });
+      cfg = Object.assign({ amount: 1.0, speed: 1.0 }, PALS[o.theme] || PALS.darkroom); mode = o.mode;
+      resize(o.w, o.h, o.dpr);
+      if (o.still) { setPhase("sustain"); env.motion = 1; env.presence = 1; drawMode(); return; }
+      // Alive and fully visible from frame one: no motion ramp, no fade-in.
+      setPhase("intro"); env.motion = 1; env.presence = 1;
+      last = performance.now(); raf = nextFrame(frame);
+    },
+    resize(o) { resize(o.w, o.h, o.dpr); },
+    phase(o) { if (o.p === "warp") warp = 0; setPhase(o.p); },
+    still() { stopFrame(raf); raf = 0; drawMode(); },          // one static frame: a still light field, not a blank hole
+    stop() { stopFrame(raf); raf = 0; },
+    frames() { return frames; },
+    calm() { return calm.state(); },
+    newCalm: makeCalm,                                   // (for the checks)
+    stats,
+  };
+  if (inWorker) {
+    // The page asks; the worker answers with what it was asked for. Its frame count goes to the page every 250 ms.
+    scope.onmessage = (e) => {
+      const m = e.data || {};
+      if (m.type === "stats") scope.postMessage({ type: "stats", stats: stats() });
+      else if (api[m.type]) api[m.type](m);
+    };
+    scope.setInterval(() => scope.postMessage({ type: "frames", frames }), 250);
+  }
+  return api;
+}
+
+/// The splash's three dark themes and their accent colours (the first paint's CSS in index.html has the same three).
+const SL_THEMES = ["darkroom", "bluehour", "ember"];
+const SL_ACCENT = { darkroom: "#b98cff", bluehour: "#5fd0c4", ember: "#f0916b" };
+
+/// The words of the startup notices, keyed by id, in one table (#966; docs/design/startup-notices.md). A backend source sends an id
+/// and any argument (the drive letter); the words live here. EVERY WORD IS A DRAFT FOR JW: they change here and nowhere else.
+const SL_NOTICE_WORDS = {
+  busy: { level: "warn", text: () => "Your computer is busy, so this may take a while. Closing other programs will help: Storylight is slowing down so it doesn't make things worse." },
+  "catalog-rebuilt": { level: "warn", text: () => "Last time the catalog failed its check, so Storylight set it aside and is rebuilding it. Your photos are not touched." },
+  "drive-offline": { level: "warn", ack: true, text: (a) => `Drive ${(a && a.drive) || "?"}: isn't connected. Its collections will show when it is.` },
+};
+/// A notice for the card from its id: { id, text, level } (an id with no words is not a notice).
+function slNotice(id, args) {
+  const w = SL_NOTICE_WORDS[id];
+  return w ? { id, level: w.level, text: w.text(args || {}), ack: !!w.ack } : null;
+}
+
+/// The checklist's lines (#967): what the launch is waiting on. Past 5 s the splash fades the list in so the user can see whether progress is being
+/// made or the app is stuck, and ask about the slow step. Each line's hover text says what the step is doing and why it can be slow. EVERY WORD IS A
+/// DRAFT FOR JW. "develop" is listed only while the backend reports it (the GPU viewport loads during the splash: store question 204, 24a).
+const SL_STEPS = [
+  { id: "catalog", label: "Opening the catalog", hint: "Checking the catalog is intact and bringing it up to date; slow after a crash or on the first launch of a new version." },
+  { id: "services", label: "Starting background services", hint: "Starting the programs that run behind the screen (the sidecar writer, the log keeper, the helper pipe); quick unless the machine is busy." },
+  { id: "window", label: "Preparing the window", hint: "Waiting for the window to make the surface the pictures are drawn on; slow while the machine is busy." },
+  { id: "home", label: "Reading Home", hint: "Asking the catalog for Home's collections and counts; slow while the catalog is busy." },
+  { id: "pictures", label: "Drawing Home's first pictures", hint: "Loading the pictures on Home's visible tiles; slow the first time, after the picture cache was cleared, or from a slow drive." },
+  { id: "develop", label: "Getting Develop ready", hint: "Starting the graphics that Develop draws with; slow the first time on this computer." },
+];
+
+/// The card's title on the splash (the Tech Lead's to pick; #1029).
+const SL_TITLE = "Starting up";
+
+/// The checklist on the splash: one line per step with its state (waiting, running, done, failed) and its time. `update` takes the steps
+/// as { id, state, ms }; a step it is not given is shown waiting, except "develop", which is listed only when given. `show(true)` fades it in.
+function makeChecklist(owner = "splash:steps") {
+  let last = [], visible = false, closed = false;
+  const anchor = new Map(); // a step's start, fixed when first seen, so an unchanged step is an unchanged entry
+  function draw() {
+    if (closed || !visible) { StatusModel.sync(owner, []); return; }
+    const now = StatusModel.now();
+    const by = new Map(last.map((s) => [s.id, s]));
+    const list = [{ id: `${owner}:task`, kind: "task", text: SL_TITLE, state: "running" }];
+    for (const def of SL_STEPS) {
+      const s = by.get(def.id);
+      if (!s && def.id === "develop") continue;
+      const state = s ? s.state : "waiting";
+      const e = { id: `${owner}:${def.id}`, kind: "step", text: def.label, state, hint: def.hint };
+      if (s && state !== "waiting") {
+        if (!anchor.has(def.id)) anchor.set(def.id, Math.round(now - s.ms));
+        e.started = anchor.get(def.id);
+        if (state !== "running") e.done = e.started + Math.round(s.ms);
+      }
+      list.push(e);
+    }
+    StatusModel.sync(owner, list);
+  }
+  return {
+    update(steps) { last = steps || []; draw(); },
+    show(on) { visible = !!on; draw(); },
+    /// The splash is over: its rows go.
+    close() { closed = true; draw(); },
+  };
+}
+
+/// The startup notice card (#966): one card on the splash that holds what is less than ideal about this launch, from any part of it.
+/// A notice is { id, text, detail, level } ("info" or "warn", the amber mark); a source updates or clears its own by id. At most three show: a
+/// fourth replaces the oldest info one (the oldest of all if none is info). The card fades in (300 ms) with its first notice and out when it
+/// has none; its background is solid, so the field behind it does not show through (the CSS in index.html).
+/// JW 2026-11-21 (236): a notice that is no longer true (the machine is not busy, the catalog is rebuilt) FADES OUT `linger` ms (2 s) after its source clears
+/// it, and comes back at once if the source says it again; one that `ack` (a drive that is offline) stays until the user acknowledges it with OK,
+/// whatever its source says. `pending()` lists the unacknowledged ones, which outlive the splash (slCarryOverHome).
+function makeNoticeCard(owner = "splash:notices", linger = 2000) {
+  const list = [];
+  const leaving = new Map();
+  function drop(id) {
+    clearTimeout(leaving.get(id)); leaving.delete(id);
+    const at = list.findIndex((x) => x.id === id);
+    if (at >= 0) { list.splice(at, 1); paint(); }
+  }
+  /// The list to the model, as warnings (the card draws them in its free section; ui/status-card.js).
+  function paint() {
+    StatusModel.sync(owner, list.map((n) => ({ id: `${owner}:${n.id}`, kind: "warning", text: n.text, state: "running", ack: n.ack, hint: n.detail, onAck: () => drop(n.id) })));
+  }
+  return {
+    notice(n) {
+      if (!n || !n.id) return;
+      const rec = { id: String(n.id), text: String(n.text || ""), detail: n.detail ? String(n.detail) : "", level: n.level === "warn" ? "warn" : "info", ack: !!n.ack };
+      clearTimeout(leaving.get(rec.id)); leaving.delete(rec.id); // said again: it stays
+      const at = list.findIndex((x) => x.id === rec.id);
+      if (at >= 0) list[at] = rec;
+      else {
+        if (list.length >= 3) { const old = list.findIndex((x) => x.level === "info"); list.splice(old >= 0 ? old : 0, 1); }
+        list.push(rec);
+      }
+      paint();
+    },
+    /// Its source says it is over: it fades `after` ms (default: the card's linger, 2 s) later. An acknowledge-notice ignores this.
+    clearNotice(id, after = linger) {
+      id = String(id);
+      const rec = list.find((x) => x.id === id);
+      if (!rec || rec.ack || leaving.has(id)) return;
+      if (after <= 0) drop(id); else leaving.set(id, setTimeout(() => drop(id), after));
+    },
+    pending() { return list.filter((x) => x.ack).map((x) => Object.assign({}, x)); },
+    /// The splash is over: what no longer matters goes; a notice that needs his OK stays in the card, which is in the corner now.
+    settle() {
+      for (const t of leaving.values()) clearTimeout(t);
+      leaving.clear();
+      for (let i = list.length - 1; i >= 0; i--) if (!list[i].ack) list.splice(i, 1);
+      paint();
+    },
+  };
+}
+
+(function () {
+  "use strict";
+  const host = document.getElementById("sl-loading");
+  if (!host) return;
+  let canvas = document.getElementById("sl-field");
+  const statusEl = document.getElementById("sl-status");
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // ---- theme + mode (random per launch) --------------------------------
+  // The theme was picked by the inline script in #sl-loading, before the first paint (its CSS still is in that theme).
+  const THEMES = SL_THEMES, ACCENT = SL_ACCENT;
+  const palKey = THEMES.includes(host.dataset.theme) ? host.dataset.theme : THEMES[(Math.random() * 3) | 0];
+  host.dataset.theme = palKey;
+  const MODES = ["aurora", "caustics", "waves", "prism"];
+  const mode = MODES[(Math.random() * MODES.length) | 0];
+  host.style.setProperty("--sl-accent", ACCENT[palKey]);
+
+  // Budget the backing store by AREA, not by the display's pixel ratio. Every
+  // mode here fills the whole canvas several times per frame (gradients in
+  // aurora/prism, ~48 additive full-width strokes in waves), so cost scales with
+  // the backing store and nothing else. On a 4K panel at 175% that store is
+  // 3839x2159 = 8.3 MP, and `waves` measured **23 fps** there against 60 fps at
+  // 2.7 MP — a third of the refresh rate, on an idle machine, before the app's
+  // own startup work competes for the same GPU. Nothing in a soft light field
+  // needs device pixels (the wordmark is DOM text, which stays crisp either
+  // way), so cap the area and let CSS scale the canvas up.
+  const MAX_PX = 2.6e6;
+  function size() {
+    let dpr = Math.min(2, devicePixelRatio || 1);
+    const w = Math.max(1, innerWidth || 800), h = Math.max(1, innerHeight || 600);
+    const over = Math.sqrt(MAX_PX / (w * h * dpr * dpr));
+    if (over < 1) dpr = Math.max(0.6, dpr * over);
+    return { w, h, dpr };
+  }
+
+  // ---- the field: in a worker where one can be made, else on this thread ----
+  let worker = null, field = null, frames = 0, statsWaiter = null;
+  const where = () => (worker ? "in a worker" : "on the page's thread");
+  function send(type, extra) {
+    const m = Object.assign({ type }, extra || {});
+    if (worker) worker.postMessage(m); else if (field && field[type]) field[type](m);
+  }
+  function startOnPage(still) {
+    field = fieldProgram(window, false);
+    field.init(Object.assign({ canvas, theme: palKey, mode, still }, size()));
+  }
+  function startInWorker() {
+    const url = URL.createObjectURL(new Blob([`(${fieldProgram.toString()})(self, true);`], { type: "text/javascript" }));
+    const w = new Worker(url);
+    URL.revokeObjectURL(url);
+    const off = canvas.transferControlToOffscreen();
+    w.onmessage = (e) => {
+      const m = e.data || {};
+      if (m.type === "frames") frames = m.frames;
+      else if (m.type === "stats" && statsWaiter) { const f = statsWaiter; statsWaiter = null; f(m.stats); }
+    };
+    w.onerror = () => {
+      // The worker could not run the program: put a fresh canvas in the transferred one's place and draw on this thread.
+      try { w.terminate(); } catch (_) {}
+      worker = null;
+      const fresh = document.createElement("canvas");
+      fresh.id = "sl-field";
+      canvas.replaceWith(fresh);
+      canvas = fresh;
+      if (!done) startOnPage(reduce);
+    };
+    w.postMessage(Object.assign({ type: "init", canvas: off, theme: palKey, mode, still: false }, size()), [off]);
+    worker = w;
+  }
+  function start() {
+    if (!reduce && typeof Worker === "function" && typeof OffscreenCanvas === "function" && canvas.transferControlToOffscreen) {
+      try { startInWorker(); return; } catch (_) { worker = null; }
+    }
+    startOnPage(reduce);
+  }
+  addEventListener("resize", onResize);
+  function onResize() { send("resize", size()); }
+  function frameCount() { return worker ? frames : field ? field.frames() : 0; }
+  function stats() {
+    if (!worker) return Promise.resolve(field ? field.stats() : null);
+    return new Promise((resolve) => { statsWaiter = resolve; worker.postMessage({ type: "stats" }); setTimeout(() => { if (statsWaiter === resolve) { statsWaiter = null; resolve(null); } }, 500); });
+  }
+  // The log line goes the way the page's own lines do (bus.js): a bus request on "ui.log.add". (`log_ui` is no longer a backend command, so the
+  // splash's lines never reached the log until this was fixed, 2026-11-21.) An id the backend accepts is a v4 UUID.
+  function logId() {
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+    const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+  function log(msg) {
+    try {
+      const inv = tauriInvoke();
+      if (inv) Promise.resolve(inv("bus_request", { topic: "ui.log.add", payload: { level: "info", msg }, id: logId() })).catch(() => {});
+    } catch (_) {}
+  }
+  /// How the splash ran, in the log, so JW's own launches measure it: when its first frame came (after the page began),
+  /// how many frames it drew, and its frame gaps (a smooth 60 Hz is ~16.7 ms; a gap over 50 ms is a visible hitch). Each hitch
+  /// is listed with its time of day on the log's own clock, so it lines up with what the backend was doing then.
+  function hitchList(hs) {
+    if (!hs || !hs.length) return "";
+    const two = (n) => String(n).padStart(2, "0");
+    const clock = (ms) => { const d = new Date(ms); return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`; };
+    return ", at " + hs.map(([at, g]) => `${clock(at)} (${Math.round(g)} ms)`).join(", ");
+  }
+  function logHowItRan() {
+    return stats().then((s) => {
+      if (!s || !s.frames) { log(`splash: drawn ${where()}; no animated frames (${reduce ? "reduced motion" : "none came"})`); return; }
+      const first = Math.round(s.firstAt - performance.timeOrigin), secs = ((s.lastAt - s.firstAt) / 1000).toFixed(1), r = (v) => v.toFixed(1);
+      log(`splash: drawn ${where()}; first frame ${first} ms after the page began; ${s.frames} frames in ${secs} s; frame gap median ${r(s.median)} ms${s.calm && s.calm.eases ? `, eased to a still ${s.calm.eases}x (resumed ${s.calm.resumes}x)` : ""}, 95th ${r(s.p95)} ms, worst ${r(s.worst)} ms; ${s.over50} gap(s) over 50 ms${hitchList(s.hitches)}`);
+    }).catch(() => {});
+  }
+  function backendMayGoOn() {
+    try {
+      const inv = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+      if (inv) Promise.resolve(inv("splash_done")).catch(() => {});
+    } catch (_) {}
+  }
+
+  // ---- what the backend says about the launch (#966, #967) -----------------------------------------------------------
+  // One poll, every 250 ms from the start (`splash_progress`: lock-free, no catalog, so the page's startup gate lets it through at once): the
+  // backend's load steps with their times, whether the load work is done, its notices, and whether OTHER programs are busy.
+  StatusCard.place("splash"); // the status card (#1029) is drawn under the wordmark while the splash is up
+  const card = makeNoticeCard();
+  const checklist = makeChecklist();
+  let backend = { steps: [], loaded: false, notices: [], others_busy: false };
+  // Home's own two steps belong to the page: reading Home ends when Home has drawn (finish()), then its first pictures load.
+  const pageSteps = { home: { state: "running", t0: performance.now(), t1: 0 }, pictures: { state: "waiting", t0: 0, t1: 0 } };
+  const finished = new Set(); // notices whose source is done with them: the poll does not bring them back
+  let pollTimer = 0, checklistTimer = 0, picTimer = 0;
+  function tauriInvoke() { try { return window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke; } catch (_) { return null; } }
+  function pageStep(id) {
+    const s = pageSteps[id];
+    return { id, state: s.state, ms: s.state === "waiting" ? 0 : Math.round((s.t1 || performance.now()) - s.t0) };
+  }
+  function paintChecklist() {
+    checklist.update((backend.steps || []).concat([pageStep("home"), pageStep("pictures")]));
+  }
+  function applyProgress() {
+    if (backend.others_busy) card.notice(slNotice("busy")); else card.clearNotice("busy"); // fades 2 s after the machine stops being busy
+    const catalogDone = (backend.steps || []).some((s) => s.id === "catalog" && s.state !== "running");
+    for (const n of backend.notices || []) {
+      if (finished.has(n.id)) continue;
+      const rec = slNotice(n.id, { drive: n.arg });
+      if (!rec) continue;
+      if (n.id === "catalog-rebuilt" && catalogDone) { card.notice(rec); card.clearNotice(n.id); finished.add(n.id); } // the rebuild is done: it fades 2 s later
+      else card.notice(rec);
+    }
+    paintChecklist();
+  }
+  function poll() {
+    const inv = tauriInvoke();
+    if (!inv || done) return;
+    Promise.resolve(inv("splash_progress")).then((p) => { if (p && !done) { backend = p; applyProgress(); } }, () => {});
+  }
+  /// Home's first pictures: done when the pictures on the tiles have loaded (or failed to).
+  function watchPictures() {
+    const s = pageSteps.pictures;
+    s.state = "running"; s.t0 = performance.now();
+    const check = () => {
+      if (!Array.from(document.querySelectorAll("#home-body img")).every((i) => i.complete)) return;
+      s.state = "done"; s.t1 = performance.now();
+      clearInterval(picTimer);
+      paintChecklist();
+    };
+    picTimer = setInterval(check, 200);
+    check();
   }
 
   // ---- lifecycle -------------------------------------------------------
@@ -213,82 +562,41 @@
   const MAX_MS = 14000;      // safety: never hang the app behind the splash (room for a slow first open)
   let finishing = false, done = false, safetyTimer = 0;
 
-  // ---- stop animating on a busy machine (#136) -------------------------
-  // The splash is a chore by the four principles, so it must not animate on a
-  // machine that has nothing to spare. It cannot decide at frame one — no health
-  // sample exists yet, and a splash that appears late is worse than one that
-  // animates for a second too long — so it starts alive and stands down on the
-  // SECOND sample below the floor. The first is the launch spike (the catalog
-  // opens and thumbnails warm, and sysinfo's first cpu reading needs two
-  // refreshes to mean anything), so it is ignored (#562).
-  //
-  // The floor is 1.5, not the 2.5 first proposed: JW was seeing low-2.0 scores
-  // driven by ~3 GB free RAM and did not accept that as a C. (That reading has
-  // since been fixed at the source — #47(d) — so 1.5 now means genuinely tight.)
-  const HEALTH_FLOOR = 1.5;
-  let isAnimating = true, healthDecided = false, healthTicks = 0, unlistenHealth = null;
-
-  function stopAnimationIfBusy(score) {
-    if (healthDecided || done) return;
-    if (++healthTicks < 2) return;        // the first sample is the launch spike: ignore it
-    healthDecided = true;                 // the second decides; later ones don't re-judge
-    if (unlistenHealth) { try { unlistenHealth(); } catch (_) {} unlistenHealth = null; }
-    const busy = typeof score === "number" && score < HEALTH_FLOOR;
-    try {
-      const inv = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
-      if (inv) inv("log_ui", { level: "info", msg: `splash: health ${score} on the second sample, ${busy ? "standing down" : "animating"}` }).catch(() => {});
-    } catch (_) {}
-    if (!busy) return;                    // healthy enough: carry on
-    isAnimating = false;
-    cancelAnimationFrame(raf);
-    raf = 0;
-    drawMode();                           // one static frame — a still light field, not a blank hole
-  }
-
-  // loading.js runs before main.js, so the `listen` helper does not exist yet;
-  // go to the global Tauri API directly. Every failure here is non-fatal by
-  // design: no Tauri, no event, a bad payload — the splash simply keeps
-  // animating, which is the behaviour this had before this check existed.
-  try {
-    const ev = window.__TAURI__ && window.__TAURI__.event;
-    if (ev && ev.listen) {
-      ev.listen("health://tick", (e) => {
-        const p = e && e.payload;
-        let s = p && typeof p.score === "number" ? p.score : null;
-        // The score is the worst of four subsystems, storage among them; the animation uses the processor,
-        // the memory and the GPU, so a nearly full disk is no reason to stop it (SHL-33).
-        const h = p && p.health;
-        if (h) {
-          const pts = ["processor", "memory", "gpu"].map((k) => h[k] && h[k].score && h[k].score.points).filter((v) => typeof v === "number");
-          if (pts.length) s = Math.min(...pts);
-        }
-        stopAnimationIfBusy(s);
-      })
-        .then((un) => { if (done) { try { un(); } catch (_) {} } else { unlistenHealth = un; } })
-        .catch(() => {});
-    }
-  } catch (_) {}
-
   // Drop the resize listener too: without it, every window resize for the rest of
   // the session re-allocated a multi-megapixel backing store on a canvas that is
-  // no longer in the document.
-  function cleanup() { if (done) return; done = true; cancelAnimationFrame(raf); clearInterval(statusTimer); clearTimeout(safetyTimer); removeEventListener("resize", resize); if (unlistenHealth) { try { unlistenHealth(); } catch (_) {} unlistenHealth = null; } if (host && host.parentNode) host.parentNode.removeChild(host); }
+  // no longer in the document. The backend's held work (the GPU viewport, the chores) goes on once the splash has gone.
+  function cleanup() {
+    if (done) return; done = true;
+    clearInterval(statusTimer); clearTimeout(safetyTimer); clearInterval(pollTimer); clearTimeout(checklistTimer); clearInterval(picTimer); removeEventListener("resize", onResize);
+    checklist.close();
+    card.settle(); // an offline drive waits for his OK, in the corner card over Home
+    StatusCard.place("corner");
+    logHowItRan().then(() => {
+      if (worker) { try { worker.terminate(); } catch (_) {} worker = null; } else if (field) field.stop();
+      if (host && host.parentNode) host.parentNode.removeChild(host);
+      backendMayGoOn();
+    });
+  }
 
   function playOut() {
     if (statusEl) statusEl.textContent = "Ready";
-    // Nothing to resolve INTO when the field is not moving: a splash that stopped animating
-    // takes the same quiet exit reduced-motion does, rather than starting the
-    // warp loop back up on a machine we just decided is struggling.
-    if (reduce || !isAnimating) { host.classList.add("sl-hide"); setTimeout(cleanup, 420); return; }
-    warp = 0; setPhase("warp");                 // short resolve (streaks / bloom / swell)
+    // Nothing to resolve INTO when the field is not moving (reduced motion): the quiet exit. A field eased to a still (#966) keeps its phase: the
+    // warp advances with no drawing, and the overlay fades over the frozen frame.
+    if (reduce) { host.classList.add("sl-hide"); setTimeout(cleanup, 420); return; }
+    send("phase", { p: "warp" });               // short resolve (streaks / bloom / swell)
     setTimeout(() => host.classList.add("sl-hide"), 320);   // fade the overlay to reveal the app
     setTimeout(cleanup, 320 + 780);
   }
 
+  // Home has drawn: the splash goes once 5 s have passed (MIN_MS). It does NOT wait for the load work (JW 2026-11-21, 24c: a launch held 14.4 s behind a
+  // 6.9 s GPU viewport start while Home was ready at 5.5 s): the viewport keeps starting at low priority and finishes behind the splash. The
+  // backend's `loaded` only feeds the checklist's "Getting Develop ready" line. MAX_MS is the safety if Home never draws.
   function finish() {
     if (finishing) return; finishing = true;
+    pageSteps.home.state = "done"; pageSteps.home.t1 = performance.now();
+    watchPictures();
     const wait = Math.max(0, MIN_MS - (performance.now() - started));
-    setTimeout(playOut, wait);
+    setTimeout(() => { log(`splash: ends ${((performance.now() - started) / 1000).toFixed(1)} s after it began: Home has drawn and ${MIN_MS / 1000} s have passed`); playOut(); }, wait);
   }
 
   // Fatal startup: hold the intro up (no outro), replace the status line with the
@@ -299,9 +607,7 @@
     finishing = true;              // block finish() AND the safety-net outro below
     clearTimeout(safetyTimer);
     clearInterval(statusTimer);    // stop the "Preparing… / Ready" cycling
-    cancelAnimationFrame(raf);     // nothing to animate while the message waits for OK (SHL-46)
-    raf = 0;
-    drawMode();
+    send("still");                 // nothing to animate while the message waits for OK (SHL-46)
     if (statusEl) {
       statusEl.textContent = msg || "Storylight couldn't start.";
       statusEl.classList.add("sl-error");
@@ -317,18 +623,13 @@
     }
   }
 
-  window.SLLoading = { finish: finish, error: showError };
+  window.SLLoading = { finish: finish, error: showError, frames: frameCount, where, stats, notice: card.notice, clearNotice: card.clearNotice, noticeById: (id, args) => card.notice(slNotice(id, args)) };
 
   // ---- boot ------------------------------------------------------------
-  resize();
-  if (reduce) { setPhase("sustain"); env.motion = 1; env.presence = 1; drawMode(); }
-  else {
-    // Alive and fully visible from frame one — no motion ramp, no fade-in. The
-    // field just drifts (its own slow motion) while the words sit there to be
-    // read; MIN_MS guarantees that reading beat before the warp.
-    setPhase("intro"); env.motion = 1; env.presence = 1;
-    last = performance.now(); raf = requestAnimationFrame(frame);
-  }
+  start();
   statusTimer = setInterval(cycleStatus, 900);
+  paintChecklist();
+  pollTimer = setInterval(poll, 250); poll();
+  checklistTimer = setTimeout(() => { if (!done) { paintChecklist(); checklist.show(true); } }, Math.max(0, 5000 - (performance.now() - started)));   // still up after 5 s: the checklist fades in
   safetyTimer = setTimeout(() => { if (!finishing) finish(); }, MAX_MS);  // safety net
 })();

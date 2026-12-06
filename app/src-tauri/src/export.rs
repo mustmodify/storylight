@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use storylight_catalog::Catalog;
@@ -35,6 +35,149 @@ struct Parked {
 }
 
 static ENGINE: Mutex<Option<Parked>> = Mutex::new(None);
+/// How many offscreen engines this process has made (#996: the target is one a session).
+static ENGINES_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// #996: the ONE gate on the offscreen engine. At most one engine exists; whoever has it in hand is named here, and a second taker waits
+/// (on its own thread, never longer than [`GATE_WAIT_CAP`]) instead of making another device (0.7-2.3 s each, JW 12-13: five in 25 minutes).
+struct Gate {
+    /// Who has the engine in hand: the thread and what it is doing.
+    held: Option<(std::thread::ThreadId, &'static str)>,
+}
+static GATE: Mutex<Gate> = Mutex::new(Gate { held: None });
+static GATE_FREE: Condvar = Condvar::new();
+/// A taker that has waited this long gets a plain "busy" error, never an endless wait.
+const GATE_WAIT_CAP: Duration = Duration::from_secs(30);
+/// The shared command lane (every bus command is served by one thread, "lane:...") must not stall behind a long holder: flag presses and undo wait
+/// behind it. A lane taker (Auto on up to 3 photos, the WB eyedropper, a look match) waits this long, then gets an EXTRA engine that is dropped, not
+/// parked, when it is done, so the steady state stays one.
+#[cfg(not(test))]
+const LANE_PATIENCE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const LANE_PATIENCE: Duration = Duration::from_millis(400);
+/// What JW is waiting on in front of him (Develop's 1:1 window, Auto on the open photo: place 1) waits this long for the engine, then gets an extra one
+/// (#996 step 2c: "two only when JW is waiting"). Anything else waits for the gate up to [`GATE_WAIT_CAP`].
+#[cfg(not(test))]
+const PLACE1_PATIENCE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const PLACE1_PATIENCE: Duration = Duration::from_millis(300);
+/// A wait for the gate over this is a log line naming the waiter and the holder.
+const GATE_LOG_MS: u128 = 100;
+
+/// The offscreen engine in a taker's hands. It derefs to the [`Viewport`]; when it is dropped, whatever the way out (an error, a panic, a
+/// cancel), the engine is parked again and the gate opens, so a taker can never leave it shut.
+pub(crate) struct EngineGuard {
+    vp: Option<Viewport>,
+    /// Whether this guard holds the gate. A lane taker that ran out of patience holds an extra engine and not the gate.
+    owns: bool,
+}
+
+impl std::ops::Deref for EngineGuard {
+    type Target = Viewport;
+    fn deref(&self) -> &Viewport {
+        self.vp.as_ref().expect("an engine in hand")
+    }
+}
+impl std::ops::DerefMut for EngineGuard {
+    fn deref_mut(&mut self) -> &mut Viewport {
+        self.vp.as_mut().expect("an engine in hand")
+    }
+}
+impl Drop for EngineGuard {
+    fn drop(&mut self) {
+        match self.vp.take() {
+            Some(vp) if self.owns => park(vp),
+            Some(vp) => dropped("an extra engine made beside the held one, for a taker that could not wait", &vp),
+            None => {}
+        }
+        if self.owns {
+            open_gate();
+        }
+    }
+}
+impl EngineGuard {
+    /// Hand the engine, still holding the photo `key`, to the window's keeper (full-view's next window reuses it); then the gate opens.
+    fn keep_for_window(mut self, key: String) {
+        if let Some(vp) = self.vp.take() {
+            if self.owns {
+                keep_window_engine(key, vp);
+            } else {
+                dropped("an extra engine made beside the held one, for a taker that could not wait", &vp);
+            }
+        }
+    }
+}
+
+fn open_gate() {
+    GATE.lock().unwrap_or_else(|e| e.into_inner()).held = None;
+    GATE_FREE.notify_one();
+}
+
+/// Wait for the engine to be free, then be its holder. A taker that already holds it on this thread (Auto Texture inside Auto, an export inside a
+/// render) would wait on itself forever, so it is refused by name instead. A wait over [`GATE_LOG_MS`] is logged with both names.
+fn acquire(kind: &'static str) -> Result<bool, String> {
+    let me = std::thread::current().id();
+    let t = Instant::now();
+    let mut g = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut last_holder = "";
+    let lane = std::thread::current().name().is_some_and(|n| n.starts_with("lane:"));
+    // JW is waiting on place-1 work (the 1:1 window, Auto on the open photo) and the command lane serves everyone: neither waits long for a holder
+    let place1 = matches!(kind, "window" | "Auto");
+    let patience = if place1 { PLACE1_PATIENCE } else if lane { LANE_PATIENCE } else { GATE_WAIT_CAP };
+    let on_lane = lane;
+    let lane = lane || place1; // both fall back to an extra engine instead of an error
+    loop {
+        match g.held {
+            None => break,
+            Some((owner, held_kind)) => {
+                if owner == me {
+                    return Err(format!("the graphics engine is already held by {held_kind} on this thread; {kind} asked for it again (a nested take would wait on itself)"));
+                }
+                last_holder = held_kind;
+                let Some(left) = patience.checked_sub(t.elapsed()) else {
+                    if lane {
+                        crate::applog::sys(&format!("offscreen engine: {kind}{} waited {} ms for {held_kind} and makes an extra engine rather than make JW wait", if on_lane { " (on the command lane)" } else { "" }, t.elapsed().as_millis()));
+                        return Ok(false);
+                    }
+                    crate::applog::sys(&format!("offscreen engine: {kind} gave up after {} s waiting for {held_kind}", GATE_WAIT_CAP.as_secs()));
+                    return Err(format!("{NO_GRAPHICS}: the graphics engine is busy with {held_kind}"));
+                };
+                g = GATE_FREE.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
+    }
+    g.held = Some((me, kind));
+    drop(g);
+    let waited = t.elapsed();
+    if waited.as_millis() >= GATE_LOG_MS {
+        crate::applog::sys(&format!("offscreen engine: {kind} waited {} ms for {last_holder}", waited.as_millis()));
+    }
+    Ok(true)
+}
+
+/// MB the engine's device holds, for the log ("?" when the driver does not say).
+fn held_mb(vp: &Viewport) -> String {
+    vp.gpu_memory_bytes().map_or("?".to_string(), |b| format!("{}", b / (1024 * 1024)))
+}
+
+/// An engine goes: the reason and what it held, in the log (#996).
+fn dropped(why: &str, vp: &Viewport) {
+    crate::applog::sys(&format!("offscreen engine dropped: {why} (held {} MB)", held_mb(vp)));
+}
+
+/// The health tick says graphics memory is nearly full (Red): a parked or kept engine gives way (the next taker remakes one, once). An engine in
+/// a taker's hands is not touched. Logged with the MB it held.
+pub(crate) fn drop_engines_for_pressure() {
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut parked = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.take() {
+        KEPT_GEN.fetch_add(1, SeqCst);
+        dropped("graphics memory is nearly full; the window's engine and its photo go", &k.vp);
+    }
+    if let Some(p) = parked.take() {
+        dropped("graphics memory is nearly full", &p.vp);
+    }
+}
 static REAPER: AtomicBool = AtomicBool::new(false);
 
 /// How long full-view's window engine keeps its photo after the last window it drew.
@@ -91,7 +234,9 @@ pub fn release_window_engine() {
     #[cfg(test)]
     trace("release_window_engine");
     KEPT_GEN.fetch_add(1, SeqCst);
-    if let Some(k) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    // KEPT stays locked while the engine moves to the parked slot, so a taker never finds both empty and makes another (#996)
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.take() {
         park(k.vp);
     }
 }
@@ -103,15 +248,14 @@ fn keep_window_engine(key: String, vp: Viewport) {
     trace("keep_window_engine");
     *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Kept { key, vp, since: Instant::now() });
     if !KEPT_REAPER.swap(true, SeqCst) {
-        let _ = std::thread::Builder::new().name("window-engine-idle".into()).spawn(|| loop {
+        let _ = crate::spawn::spawn_named("window-engine-idle", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, || loop {
             std::thread::sleep(Duration::from_secs(5));
             let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
             match kept.as_ref() {
                 Some(k) if k.since.elapsed() >= KEEP => {
                     let k = kept.take().expect("checked above");
                     KEPT_REAPER.store(false, SeqCst);
-                    drop(kept);
-                    park(k.vp);
+                    park(k.vp); // under the KEPT lock, as release_window_engine does
                     return;
                 }
                 Some(_) => {}
@@ -124,33 +268,97 @@ fn keep_window_engine(key: String, vp: Viewport) {
     }
 }
 
-/// The offscreen viewport: the parked one, else a new one. A failure is a plain message, never
-/// a panic, and never a fall back to Develop's device.
-fn take_engine() -> Result<Viewport, String> {
+/// The offscreen engine: the parked one, else a new one, once nobody else has it in hand (#996). `kind` names the taker in the log. A failure
+/// is a plain message, never a panic, and never a fall back to Develop's device. Give it back by dropping the guard.
+fn take_engine(kind: &'static str) -> Result<EngineGuard, String> {
+    take_for(kind, None).map(|(g, _)| g)
+}
+
+/// [`take_engine`] for a window of the photo `key`: when the window engine still holds that photo (same edit) it comes back untouched and the
+/// answer is true; else the engine comes back cleared.
+fn take_for(kind: &'static str, key: Option<&str>) -> Result<(EngineGuard, bool), String> {
     #[cfg(test)]
     assert_engine_lock_held();
     #[cfg(test)]
     trace("take_engine");
-    if let Some(p) = ENGINE.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        if p.vp.lost().is_none() {
-            return Ok(p.vp);
-        }
-    }
-    // The window engine's device is reused rather than a second one made beside it: one 45 MP
-    // engine at a time. Its photo goes.
-    if let Some(k) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        if k.vp.lost().is_none() {
+    let owns = acquire(kind)?;
+    let mut guard = EngineGuard { vp: None, owns }; // opens the gate again on any way out below
+    // both slots under both locks (KEPT first, as everywhere): a move from one to the other cannot be seen half done
+    let (kept, parked) = if !owns {
+        (None, None) // an extra engine: the held one stays where it is
+    } else {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut parked = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        (kept.take(), parked.take())
+    };
+    let mut found: Option<(Viewport, bool)> = None;
+    if let Some(k) = kept {
+        if k.vp.lost().is_some() {
+            dropped("lost", &k.vp);
+        } else {
+            let same = key == Some(k.key.as_str());
             let mut vp = k.vp;
-            vp.clear();
-            return Ok(vp);
+            if !same {
+                vp.clear(); // the window engine's device is reused rather than a second one made beside it: its photo goes
+            }
+            found = Some((vp, same));
         }
     }
+    if let Some(p) = parked {
+        if found.is_some() {
+            dropped("a second engine existed (it should not)", &p.vp);
+        } else if p.vp.lost().is_some() {
+            dropped("lost", &p.vp);
+        } else {
+            found = Some((p.vp, false));
+        }
+    }
+    if let Some((vp, same)) = found {
+        guard.vp = Some(vp);
+        return Ok((guard, same));
+    }
+    // A second graphics engine: its whole making is logged under its own name, so it is not mistaken for the window's viewport init (#996).
+    let t = Instant::now();
     let made = std::panic::catch_unwind(|| Viewport::new_offscreen(TILE, TILE, wgpu_rgba8()));
     match made {
-        Ok(Ok(vp)) => Ok(vp),
+        Ok(Ok(vp)) => {
+            let n = ENGINES_MADE.fetch_add(1, SeqCst) + 1;
+            crate::applog::sys(&format!("{} · made for {kind}, number {n} this session", engine_made_line(&vp.init_stages, vp.init_total_ms)));
+            crate::applog::perf("offscreen engine (a second wgpu device)", t.elapsed().as_secs_f64() * 1000.0, ENGINE_INIT_BUDGET_MS);
+            guard.vp = Some(vp);
+            Ok((guard, false))
+        }
         Ok(Err(e)) => Err(format!("{NO_GRAPHICS} ({e:#})")),
         Err(_) => Err(format!("{NO_GRAPHICS} (the graphics driver failed)")),
     }
+}
+
+/// Over this a second engine's making is a warning in the log: #996's step 1 says under 0.5 s needs no parked engine.
+const ENGINE_INIT_BUDGET_MS: f64 = 500.0;
+
+/// The log line for a second engine's making: its stages as the window's viewport init reports them, under its own name (#996).
+fn engine_made_line(stages: &[storylight_pipeline::InitStage], total_ms: f64) -> String {
+    let line = storylight_pipeline::init_report(stages, total_ms);
+    format!("offscreen engine · {}", line.strip_prefix("viewport init: ").unwrap_or(&line))
+}
+
+/// The deep-denoise task's engine (#933): the parked one or a new one, exactly as an export takes it. Give it back by dropping the guard.
+pub(crate) fn engine_for_task() -> Result<EngineGuard, String> {
+    take_engine("trained denoise")
+}
+
+/// The demosaic of an export that is drawn at full size (every one over [`FIT_MAX`], and none under it): Settings > Image quality's
+/// choice for exports, whatever the size asked for (#1001). Until then (#711) a size under the frame's own was pinned to Malvar-He-Cutler so
+/// that it "came out as it always did", and that band kept MHC's green and cyan rims round small bright lights; JW's answer 238 moved it to
+/// RCD with the rest. `frame` is the full frame's size once the photo is loaded.
+fn full_draw_demosaic(rcd: bool, _long_edge: Option<u32>, _frame: Option<(u32, u32)>) -> storylight_pipeline::DemosaicMethod {
+    demosaic_for(rcd)
+}
+
+/// Does this edit make the fit draw reach the full-size demosaic window? A crop (or a straighten, which crops in effect) magnifies the working image
+/// at fit sizes; an uncropped photo is drawn from the working image and never reads the demosaic. Decides whether the rendered key carries the setting.
+pub(crate) fn fit_reaches_the_demosaic(edit: &crate::DevelopEdit) -> bool {
+    edit.crop_left > 0.0 || edit.crop_top > 0.0 || edit.crop_right > 0.0 || edit.crop_bottom > 0.0 || edit.straighten != 0.0
 }
 
 /// The demosaic a 100% window or a full-size export uses when its setting is `on` (#711).
@@ -174,15 +382,23 @@ fn park(mut vp: Viewport) {
     if vp.lost().is_some() {
         return; // a lost device is not worth keeping
     }
+    // an overlay drawn for one call (a mask shown red or as its alpha) must not stay on for the next render of this engine
+    vp.show_mask(0);
+    vp.mask_overlay_style = 0;
     vp.clear();
-    *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Parked { vp, since: Instant::now() });
+    crate::applog::sys(&format!("offscreen engine parked (holds {} MB)", held_mb(&vp)));
+    if let Some(old) = ENGINE.lock().unwrap_or_else(|e| e.into_inner()).replace(Parked { vp, since: Instant::now() }) {
+        dropped("overwritten by another engine being parked (it should not happen)", &old.vp);
+    }
     if !REAPER.swap(true, SeqCst) {
-        let _ = std::thread::Builder::new().name("export-engine-idle".into()).spawn(|| loop {
+        let _ = crate::spawn::spawn_named("export-engine-idle", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, || loop {
             std::thread::sleep(Duration::from_secs(30));
             let mut engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
             match engine.as_ref() {
                 Some(p) if p.since.elapsed() >= IDLE => {
-                    *engine = None;
+                    if let Some(p) = engine.take() {
+                        dropped("idle for 10 minutes", &p.vp);
+                    }
                     REAPER.store(false, SeqCst);
                     return;
                 }
@@ -320,7 +536,7 @@ fn file_stem_as_stored(src: &str) -> String {
 /// A long edge up to this is drawn in one pass from the working image (Develop's fit view); a
 /// bigger one, or none, goes through the full-resolution tiles. The working image is half the
 /// sensor: 4096 for a 45 MP R5.
-const FIT_MAX: u32 = 4096;
+pub(crate) const FIT_MAX: u32 = 4096;
 
 /// A photo developed: its pixels and what goes into the file besides them.
 pub struct Developed {
@@ -355,11 +571,30 @@ pub fn develop_photo_as(
     progress: &mut dyn FnMut(usize, usize) -> bool,
     with_edit: bool,
 ) -> Result<Developed, Failure> {
-    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) })
+    let how = if with_edit { crate::deep_export::Use::IfReady } else { crate::deep_export::Use::Off };
+    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) }, None, how)
+}
+
+/// [`develop_photo`] (or, with `settings`, [`develop_photo_settings`]) with the photo's mask `mask` = (id, alpha only) drawn over it as Develop's
+/// overlay does: red where it selects, or its grey alpha (#935). An id the photo lacks is an Err before anything is drawn.
+pub fn develop_photo_masked(
+    cat: &Catalog,
+    src: &str,
+    long_edge: Option<u32>,
+    cancel: &CancelFlag,
+    settings: Option<&serde_json::Map<String, serde_json::Value>>,
+    mask: (&str, bool),
+) -> Result<Developed, Failure> {
+    let slot = mask_slot(cat, src, mask.0)?;
+    let edit = match settings {
+        Some(s) => Some(edit_with_settings(cat, src, s)?),
+        None => None,
+    };
+    develop_photo_edit(cat, src, long_edge, cancel, &mut |_, _| true, edit, Some((slot, mask.1)), crate::deep_export::Use::Off)
 }
 
 /// The photo with its stored edit and `settings` on top (the same keys as `develop.set`), as a dry run: nothing is
-/// written to the catalog (#646). The settings must have been through `mutations::develop::check_settings`.
+/// written to the catalog (#646). The settings must have been through `commands::develop::check_settings`.
 pub fn develop_photo_settings(
     cat: &Catalog,
     src: &str,
@@ -368,6 +603,12 @@ pub fn develop_photo_settings(
     progress: &mut dyn FnMut(usize, usize) -> bool,
     settings: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Developed, Failure> {
+    let edit = edit_with_settings(cat, src, settings)?;
+    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit), None, crate::deep_export::Use::Off)
+}
+
+/// The photo's stored edit with `settings` merged on top (a dry run: nothing is written).
+fn edit_with_settings(cat: &Catalog, src: &str, settings: &serde_json::Map<String, serde_json::Value>) -> Result<crate::DevelopEdit, Failure> {
     let stored: serde_json::Value = cat.develop_get(src).ok().flatten().and_then(|(j, _)| serde_json::from_str(&j).ok()).unwrap_or(serde_json::Value::Null);
     let mut merged = match stored {
         serde_json::Value::Object(m) => m,
@@ -376,8 +617,7 @@ pub fn develop_photo_settings(
     for (k, v) in settings {
         merged.insert(k.clone(), v.clone());
     }
-    let edit: crate::DevelopEdit = serde_json::from_value(serde_json::Value::Object(merged)).map_err(|e| failed(format!("the settings do not make an edit: {e}")))?;
-    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit))
+    serde_json::from_value(serde_json::Value::Object(merged)).map_err(|e| failed(format!("the settings do not make an edit: {e}")))
 }
 
 /// The photo developed with `edit_override` in place of its stored edit (`None`: the stored one).
@@ -388,20 +628,32 @@ fn develop_photo_edit(
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
     edit_override: Option<crate::DevelopEdit>,
+    overlay: Option<(u32, bool)>,
+    how: crate::deep_export::Use,
 ) -> Result<Developed, Failure> {
     let rcd = cat.settings().rcd_export;
-    let mut developed = develop_with(cat, src, cancel, edit_override, &mut |vp| match long_edge {
-        Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
+    // Trained denoise (#933 S5): a raw whose edit says so is drawn from its denoised frame. Asked for BEFORE the engine is taken: making the
+    // result takes an engine of its own, and an export that cannot have it fails or goes on without it as crate::deep_export::WHEN_IT_CANT_RUN says.
+    let on = match &edit_override {
+        Some(e) => e.trained_denoise,
+        None => crate::stored_edit(cat, src).map_err(failed)?.is_some_and(|e| e.trained_denoise),
+    };
+    let deep = crate::deep_export::prepare(src, on, how, cancel, &mut *progress)?;
+    let mut developed = develop_with_deep(cat, src, cancel, edit_override, deep, &mut |vp| {
+        if let Some((which, alpha)) = overlay {
+            vp.show_mask(which);
+            vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
+        }
+        match long_edge {
+        Some(le) if le <= FIT_MAX => {
+            // a cropped photo's fit draw reaches the full-size demosaic window: it takes the setting like every other draw there (#1040 e)
+            vp.demosaic_method = demosaic_for(rcd);
+            vp.export_fit_rgb8(le)
+        }
         _ => {
-            // RCD for an export at full size or larger only (#711): a smaller one is drawn at full size and shrunk, and
-            // that must come out as it always did
-            let full = match (long_edge, vp.export_frame_size()) {
-                (None, _) => true,
-                (Some(le), Some((fw, fh))) => le >= fw.max(fh),
-                (Some(_), None) => false,
-            };
-            vp.demosaic_method = demosaic_for(rcd && full);
+            vp.demosaic_method = full_draw_demosaic(rcd, long_edge, vp.export_frame_size());
             vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress)
+        }
         }
     })?;
     refuse_black(src, &developed.image)?;
@@ -441,45 +693,56 @@ fn source_thumbnail_is_black(src: &str) -> bool {
 /// The engine keeps the photo between windows ([`Kept`]): a window of the photo the last one drew,
 /// with the same stored edit, skips the raw decode and the upload.
 pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, cancel: &CancelFlag) -> Result<storylight_pipeline::ExportImage, Failure> {
+    let ready = crate::stored_edit(cat, src).map_err(failed)?.is_some_and(|e| e.trained_denoise) && crate::decodes_as_raw(Path::new(src)) && crate::deep_export::is_ready(src);
+    develop_window_with(
+        cat,
+        src,
+        win,
+        max_edge,
+        cancel,
+        ready,
+        // a window never MAKES the denoise (a 1:1 peek must not start a model run): a result that is there, else the picture as before
+        &mut |s, on, cancel| crate::deep_export::prepare(s, on, crate::deep_export::Use::IfReady, cancel, &mut |_, _| true),
+        &mut |s, removals, vp| crate::fills_job::apply_to_export(s, removals, vp),
+    )
+}
+
+/// [`develop_window`] with its two steps handed in (the app's own, or a test's stand-ins): `deep_ready` says the photo's Trained-denoise frame is in
+/// the cache (it is part of what the kept engine's key says), `deep_of` fetches it, `fills` puts the photo's Remove fills on the engine. A window
+/// has what the full render has (#1039): the denoised frame first, then the fills made from and drawn on it, as [`develop_with_deep`] orders them.
+pub(crate) fn develop_window_with(
+    cat: &Catalog,
+    src: &str,
+    win: [f32; 4],
+    max_edge: u32,
+    cancel: &CancelFlag,
+    deep_ready: bool,
+    deep_of: &mut dyn FnMut(&str, bool, &CancelFlag) -> Result<Option<Arc<dyn storylight_pipeline::deep::DeepSource>>, Failure>,
+    fills: &mut dyn FnMut(&str, &[serde_json::Value], &mut storylight_pipeline::Viewport) -> anyhow::Result<()>,
+) -> Result<storylight_pipeline::ExportImage, Failure> {
     let gen = KEPT_GEN.load(SeqCst);
     let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
-    let key = format!("{}\n{}", storylight_ingest::pathkey::canon(src), serde_json::to_string(&edit).map_err(failed)?);
-    // What the last window left: this photo as it is now (draw on it), another (reuse its device),
-    // or nothing.
-    let (kept, reusable) = match KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        Some(k) if k.vp.lost().is_none() => {
-            let same = k.key == key;
-            (Some(k.vp), same)
-        }
-        _ => (None, false),
-    };
+    // the denoised frame being there or not is part of what is on the engine: a window drawn before it existed is not the one after
+    let key = format!("{}\n{}|deep={}", storylight_ingest::pathkey::canon(src), serde_json::to_string(&edit).map_err(failed)?, if deep_ready { "ready" } else { "none" });
+    // What the last window left: this photo as it is now (draw on it, no decode), or not. The decode below runs BEFORE the engine is taken, so a
+    // window waiting for the engine has its pixels ready and the engine is held only for the draw.
+    let reusable_guess = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.key == key && k.vp.lost().is_none());
     let raw_photo = crate::decodes_as_raw(Path::new(src));
-    let decoded = if reusable {
-        None
-    } else {
+    let decode = || {
         let profile = edit.profile.clone().filter(|_| raw_photo);
-        match crate::decode_guarded(src, profile.as_deref(), cancel, true) {
-            Ok(d) => Some(d),
-            Err(e) => {
-                if let Some(vp) = kept {
-                    park(vp);
-                }
-                return Err(match e.downcast_ref::<Cancelled>() {
-                    Some(_) => Failure::Cancelled,
-                    None => failed(format!("{e:#}")),
-                });
-            }
-        }
+        crate::decode_guarded(src, profile.as_deref(), cancel, true).map_err(|e| match e.downcast_ref::<Cancelled>() {
+            Some(_) => Failure::Cancelled,
+            None => failed(format!("{e:#}")),
+        })
     };
-    let mut vp = match kept {
-        Some(mut vp) => {
-            if !reusable {
-                vp.clear();
-            }
-            vp
-        }
-        None => take_engine().map_err(Failure::Failed)?,
-    };
+    let mut decoded = if reusable_guess { None } else { Some(decode()?) };
+    let (mut vp, reusable) = take_for("window", Some(&key)).map_err(Failure::Failed)?;
+    if reusable && decoded.is_some() {
+        vp.clear(); // the photo was decoded after all (the kept one changed meanwhile): load it fresh
+    }
+    if !reusable && decoded.is_none() {
+        decoded = Some(decode()?); // the kept photo went while this waited: the guard parks the engine on this early return
+    }
     let drawn = (|| -> anyhow::Result<storylight_pipeline::ExportImage> {
         if let Some(decoded) = &decoded {
             #[cfg(test)]
@@ -491,6 +754,28 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
             // As Develop shows it: a raw's lens correction goes on too.
             vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for_choice(cat, src, edit.lens_correction)).flatten());
             crate::apply_edit(&mut vp, &edit);
+            // The denoised frame first (the fills are made from it), then the fills. Neither may take the 100% view away: a frame that cannot come in
+            // or a fill that cannot be made is logged and the window is drawn without it (an export keeps its hard error).
+            if deep_ready {
+                match deep_of(src, edit.trained_denoise, cancel) {
+                    Ok(Some(source)) => {
+                        vp.set_deep_source(Some(source));
+                        let settled = vp.settle_deep().and_then(|_| if vp.deep_base_applied() { Ok(()) } else { Err(anyhow::anyhow!("the denoised picture is not this photo's (its size differs)")) });
+                        if let Err(e) = settled {
+                            vp.set_deep_source(None);
+                            crate::applog::warn("export", &format!("{src}: the 100% window is drawn without the Trained denoise: {e:#}"));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(Failure::Cancelled) => return Err(anyhow::Error::new(Cancelled)),
+                    Err(Failure::Failed(why)) => crate::applog::warn("export", &format!("{src}: the 100% window is drawn without the Trained denoise: {why}")),
+                }
+            }
+            if !edit.removals.is_empty() {
+                if let Err(e) = fills(src, &edit.removals, &mut vp) {
+                    crate::applog::warn("export", &format!("{src}: the 100% window is drawn without the Remove fills: {e:#}"));
+                }
+            }
         }
         // the 100% window of preview-view and full-view (#711): RCD when Settings > Image quality says so
         vp.demosaic_method = demosaic_for(cat.settings().rcd_preview_view);
@@ -499,14 +784,12 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
     let mut image = match drawn {
         Ok(image) => {
             if KEPT_GEN.load(SeqCst) == gen {
-                keep_window_engine(key, vp);
-            } else {
-                park(vp); // released while it drew
-            }
+                vp.keep_for_window(key);
+            } // else released while it drew: the guard parks it
             image
         }
         Err(e) => {
-            park(vp);
+            drop(vp);
             return Err(match e.downcast_ref::<Cancelled>() {
                 Some(_) => Failure::Cancelled,
                 None => failed(format!("{e:#}")),
@@ -519,6 +802,13 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
     Ok(image)
 }
 
+/// The 1-based slot of the photo's mask `id`, which is how the viewport is told which mask to show.
+pub fn mask_slot(cat: &Catalog, src: &str, id: &str) -> Result<u32, Failure> {
+    let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let at = stored.masks.iter().position(|m| m.id == id).ok_or_else(|| failed(format!("this photo has no mask '{id}'")))?;
+    Ok(at as u32 + 1)
+}
+
 /// A square of `size` px at 100% from the developed photo, centred at (`cx`, `cy`) as fractions of
 /// the frame and clamped inside it like [`storylight_ingest::crop_rgb`]; with the developed frame's
 /// size and the square's top-left corner. One shot: the engine is parked afterwards, never kept
@@ -529,10 +819,20 @@ pub fn develop_crop(
     cx: f32,
     cy: f32,
     size: u32,
+    overlay: Option<(&str, bool)>,
     cancel: &CancelFlag,
 ) -> Result<(storylight_pipeline::ExportImage, (u32, u32), (u32, u32)), Failure> {
     let mut geometry = ((0, 0), (0, 0));
+    // #935: overlay = (a mask's id, alpha only): the mask drawn red where it selects, or as its grey alpha, as Develop shows it
+    let shown = match overlay {
+        Some((id, alpha)) => Some((mask_slot(cat, src, id)?, alpha)),
+        None => None,
+    };
     let developed = develop_with(cat, src, cancel, None, &mut |vp| {
+        if let Some((which, alpha)) = shown {
+            vp.show_mask(which);
+            vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
+        }
         let (fw, fh) = vp.export_frame_size().ok_or_else(|| anyhow::anyhow!("no image is loaded"))?;
         let side = size.max(64).min(fw.min(fh));
         let left = ((cx.clamp(0.0, 1.0) * fw as f32) as i64 - side as i64 / 2).clamp(0, (fw - side) as i64) as u32;
@@ -560,6 +860,75 @@ pub struct Patch {
     pub encoded_used: usize,
 }
 
+
+/// The colours inside a box, as the range masks read them (#935): a histogram of the screen's encoded colour in the box
+/// (`[x0, y0, x1, y1]`, fractions of the upright, uncropped photo), 12 hue bins of 30 degrees (bin 0 is 345 to 15, red) by 4
+/// saturation bins (0-25%, 25-50%, 50-75%, 75-100%). The photo's own global White Balance and Exposure are on, the crop and turns off,
+/// so the box is in the same place the pixels unit names. Blown and black pixels are left out. Returns the counts and the pixels in the box.
+pub fn develop_hue_histogram(cat: &Catalog, src: &str, rect: [f32; 4], mask: Option<&str>, cancel: &CancelFlag) -> Result<([[u32; 4]; 12], u32, u32), Failure> {
+    // With a mask (#935): the pixels it selects (alpha 128 or more) are the ones counted. Its alpha is drawn the way Develop's overlay draws it, from a
+    // second render with the stored masks and nothing else of the edit, at the same size and place as the colours.
+    let slot = match mask {
+        Some(id) => Some(mask_slot(cat, src, id)?),
+        None => None,
+    };
+    let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let flat = crate::DevelopEdit {
+        profile: stored.profile.clone(),
+        lens_correction: stored.lens_correction,
+        exposure: stored.exposure,
+        temp: stored.temp,
+        tint: stored.tint,
+        sharpen_amount: Some(0.0),
+        noise_color: Some(0.0),
+        ..Default::default()
+    };
+    let alpha = match slot {
+        Some(which) => {
+            let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+            let only_masks = crate::DevelopEdit { masks: stored.masks.clone(), profile: stored.profile.clone(), lens_correction: stored.lens_correction, exposure: stored.exposure, temp: stored.temp, tint: stored.tint, sharpen_amount: Some(0.0), noise_color: Some(0.0), ..Default::default() };
+            let shown = develop_with(cat, src, cancel, Some(only_masks), &mut |vp| {
+                vp.show_mask(which);
+                vp.mask_overlay_style = storylight_pipeline::masks::OVERLAY_ALPHA_ONLY;
+                vp.export_fit_rgb8(1600)
+            })?;
+            Some(shown.image)
+        }
+        None => None,
+    };
+    let developed = develop_with(cat, src, cancel, Some(flat), &mut |vp| vp.export_fit_rgb8(1600))?;
+    let img = developed.image;
+    if alpha.as_ref().is_some_and(|a| (a.w, a.h) != (img.w, img.h)) {
+        return Err(failed("the mask and the colours were drawn at different sizes"));
+    }
+    let (w, h) = (img.w as usize, img.h as usize);
+    let (x0, x1) = (((rect[0].min(rect[2]) * w as f32) as usize).min(w), ((rect[0].max(rect[2]) * w as f32).ceil() as usize).min(w));
+    let (y0, y1) = (((rect[1].min(rect[3]) * h as f32) as usize).min(h), ((rect[1].max(rect[3]) * h as f32).ceil() as usize).min(h));
+    let mut bins = [[0u32; 4]; 12];
+    let (mut used, mut of) = (0u32, 0u32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = (y * w + x) * 3;
+            if alpha.as_ref().is_some_and(|a| a.rgb[i] < 128) {
+                continue;
+            }
+            of += 1;
+            let (r, g, b) = (img.rgb[i] as f32, img.rgb[i + 1] as f32, img.rgb[i + 2] as f32);
+            let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+            if hi >= 250.0 || hi < 4.0 {
+                continue;
+            }
+            let sat = (hi - lo) / hi;
+            let d = hi - lo;
+            let hue = if d == 0.0 { 0.0 } else if hi == r { 60.0 * (((g - b) / d).rem_euclid(6.0)) } else if hi == g { 60.0 * ((b - r) / d + 2.0) } else { 60.0 * ((r - g) / d + 4.0) };
+            let hb = (((hue + 15.0) / 30.0) as usize) % 12;
+            let sb = ((sat * 4.0) as usize).min(3);
+            bins[hb][sb] += 1;
+            used += 1;
+        }
+    }
+    Ok((bins, used, of))
+}
 pub fn develop_patch(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFlag) -> Result<Patch, Failure> {
     develop_patch_as(cat, src, x, y, cancel, false)
 }
@@ -638,7 +1007,34 @@ fn develop_with(
     edit_override: Option<crate::DevelopEdit>,
     draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
 ) -> Result<Developed, Failure> {
-    let image = with_photo(cat, src, cancel, edit_override, draw)?;
+    develop_with_deep(cat, src, cancel, edit_override, None, draw)
+}
+
+/// [`develop_with`] drawn from the photo's denoised frame (`deep`, from `deep_export::prepare`), when there is one: the working image is the
+/// denoised one BEFORE the spots are filled, so a fill is made from, and drawn on, the denoised picture (the Tech Lead's 3699), and the
+/// tiles then take their 100 % windows from it ([`storylight_pipeline::Viewport::export_rgb8`]).
+fn develop_with_deep(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    edit_override: Option<crate::DevelopEdit>,
+    deep: Option<Arc<dyn storylight_pipeline::deep::DeepSource>>,
+    draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
+) -> Result<Developed, Failure> {
+    // the spots of Remove are filled on this engine before it draws, so an export has what Develop shows
+    let image = with_photo_edit(cat, src, cancel, edit_override, &mut |vp, edit| {
+        if let Some(source) = &deep {
+            vp.set_deep_source(Some(source.clone()));
+            let settled = vp.settle_deep().and_then(|_| if vp.deep_base_applied() { Ok(()) } else { Err(anyhow::anyhow!("the denoised picture is not this photo's (its size differs)")) });
+            if let Err(e) = settled {
+                vp.set_deep_source(None);
+                return Err(e);
+            }
+        }
+        let drawn = crate::fills_job::apply_to_export(src, &edit.removals, vp).and_then(|_| draw(vp));
+        vp.set_deep_source(None); // the engine goes back to the pool without the photo's frame
+        drawn
+    })?;
     let meta = ExportMeta {
         facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
         flag: cat.transaction(|tx| tx.flag_of(src)).unwrap_or(0),
@@ -655,6 +1051,87 @@ fn with_photo<T>(
     edit_override: Option<crate::DevelopEdit>,
     work: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<T>,
 ) -> Result<T, Failure> {
+    with_photo_edit(cat, src, cancel, edit_override, &mut |vp, _| work(vp))
+}
+
+/// How one decode of Auto's was served (#1017), for `auto.timing`: out of Develop's pool (`held`), or read from the file (`read`); and whether the
+/// photo's own decode was still being made in the pool when it was asked for (a press right after opening: it reads the file twice), and how long it
+/// waited for its ranked permit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DecodeNote {
+    pub held: bool,
+    pub in_flight: bool,
+    pub permit_wait_ms: f64,
+}
+
+thread_local! {
+    /// The notes of this thread's Auto decodes since the last [`take_decode_notes`]. Thread-local is enough because an Auto task is one sequential
+    /// loop on its own blocking thread: `read_all` and `texture_all` (commands/auto.rs, auto_texture.rs) visit the photos one after another with no
+    /// rayon or spawned thread, and `decode_with` pushes its note on the thread that asked for the decode (whatever the decoder does inside, the call
+    /// returns here). A photo read on another thread would lose its note from the log line, nothing else.
+    static DECODE_NOTES: std::cell::RefCell<Vec<DecodeNote>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The notes of this thread's Auto decodes since the last call, and none after.
+pub fn take_decode_notes() -> Vec<DecodeNote> {
+    DECODE_NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()))
+}
+
+/// One decode as `who` asks for it (#1017). `who` None is every other caller: just `read`, as it always was. Some (Auto): first what Develop's pool
+/// already holds (`peek`: no file is read at all); if it is not held, a ranked permit is taken first (`permit`: None while the ranked gate is off,
+/// so with the switch off Auto is unthrottled as before), held across the read only, and dropped when it is done. Returns the note for the log.
+fn decode_with<D, P>(
+    who: Option<&str>,
+    peek: impl FnOnce() -> crate::decodes::Peek<D>,
+    permit: impl FnOnce() -> Option<P>,
+    read: impl FnOnce() -> anyhow::Result<D>,
+) -> (anyhow::Result<D>, Option<DecodeNote>) {
+    use crate::decodes::Peek;
+    if who.is_none() {
+        return (read(), None);
+    }
+    let mut note = DecodeNote::default();
+    match peek() {
+        Peek::Held(d) => {
+            note.held = true;
+            return (Ok(d), Some(note));
+        }
+        Peek::InFlight => note.in_flight = true,
+        Peek::Absent => {}
+    }
+    let asked = Instant::now();
+    let held = permit();
+    if held.is_some() {
+        note.permit_wait_ms = asked.elapsed().as_secs_f64() * 1000.0;
+    }
+    let decoded = read();
+    drop(held);
+    (decoded, Some(note))
+}
+
+/// [`with_photo`] whose `work` is also given the edit that was loaded (the override, else the stored one), so a caller that needs it
+/// does not read the catalog again.
+fn with_photo_edit<T>(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    edit_override: Option<crate::DevelopEdit>,
+    work: &mut dyn FnMut(&mut storylight_pipeline::Viewport, &crate::DevelopEdit) -> anyhow::Result<T>,
+) -> Result<T, Failure> {
+    with_photo_as(None, cat, src, cancel, edit_override, work)
+}
+
+/// [`with_photo_edit`] for `who` (#1017): Auto passes `Some("auto")` and so reuses Develop's decode and, with ranked permits on, waits for its permit as
+/// the photo in Develop (place Now, ahead of every thumbnail). The permit is taken on this thread (Auto's own blocking thread, as `fill.rs` does), never
+/// on the window's or the page's.
+fn with_photo_as<T>(
+    who: Option<&'static str>,
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    edit_override: Option<crate::DevelopEdit>,
+    work: &mut dyn FnMut(&mut storylight_pipeline::Viewport, &crate::DevelopEdit) -> anyhow::Result<T>,
+) -> Result<T, Failure> {
     let edit = match edit_override {
         Some(e) => e,
         None => crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default(),
@@ -662,11 +1139,20 @@ fn with_photo<T>(
     // A profile only means something to a raw.
     let raw_photo = crate::decodes_as_raw(Path::new(src));
     let profile = edit.profile.clone().filter(|_| raw_photo);
-    let decoded = crate::decode_guarded(src, profile.as_deref(), cancel, true).map_err(|e| match e.downcast_ref::<Cancelled>() {
+    let (decoded, note) = decode_with(
+        who,
+        || crate::decodes::app_peek(src, profile.as_deref()),
+        || who.and_then(|w| tauri::async_runtime::block_on(crate::tasks::acquire_as(crate::tasks::Resource::GpuDecode, w, Some(src)))),
+        || crate::decode_guarded(src, profile.as_deref(), cancel, true),
+    );
+    if let Some(note) = note {
+        DECODE_NOTES.with(|n| n.borrow_mut().push(note));
+    }
+    let decoded = decoded.map_err(|e| match e.downcast_ref::<Cancelled>() {
         Some(_) => Failure::Cancelled,
         None => failed(format!("{e:#}")),
     })?;
-    let mut vp = take_engine().map_err(Failure::Failed)?;
+    let mut vp = take_engine(if who.is_some() { "Auto" } else { "photo" }).map_err(Failure::Failed)?;
     vp.demosaic_method = storylight_pipeline::DemosaicMethod::Mhc; // a crop or a patch is measured as it always was
     let done = (|| -> anyhow::Result<T> {
         match &decoded {
@@ -676,9 +1162,9 @@ fn with_photo<T>(
         // As Develop shows it: a raw's lens correction goes on too.
         vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for_choice(cat, src, edit.lens_correction)).flatten());
         crate::apply_edit(&mut vp, &edit);
-        work(&mut vp)
+        work(&mut vp, &edit)
     })();
-    park(vp);
+    drop(vp);
     done.map_err(|e| match e.downcast_ref::<Cancelled>() {
         Some(_) => Failure::Cancelled,
         None => failed(format!("{e:#}")),
@@ -853,7 +1339,7 @@ pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Til
     if let Some((first, _)) = autos.first() {
         if let TileLook::Auto { parts, .. } = &tiles[*first].look {
             let shares: Vec<f64> = autos.iter().map(|(_, s)| *s).collect();
-            match crate::mutations::auto::tile_values(cat, src, &shares, &serde_json::json!({ "parts": parts }), cancel) {
+            match crate::commands::auto::tile_values(cat, src, &shares, &serde_json::json!({ "parts": parts }), cancel) {
                 Ok(list) => auto_values.extend(autos.iter().map(|(i, _)| *i).zip(list)),
                 Err(e) if e == "cancelled" => return Err(Failure::Cancelled),
                 Err(e) => crate::applog::warn("look", &format!("{src}: Auto's tiles could not be read: {e}")),
@@ -918,7 +1404,7 @@ pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Til
     })?;
     // 3. the profile tiles: each a decode of its own, last
     if raw_photo {
-        let mut vp = take_engine().map_err(Failure::Failed)?;
+        let mut vp = take_engine("look previews").map_err(Failure::Failed)?;
         vp.demosaic_method = storylight_pipeline::DemosaicMethod::Mhc;
         let done = (|| -> anyhow::Result<()> {
             for t in tiles {
@@ -936,7 +1422,7 @@ pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Til
             }
             Ok(())
         })();
-        park(vp);
+        drop(vp);
         done.map_err(|e| match e.downcast_ref::<Cancelled>() {
             Some(_) => Failure::Cancelled,
             None => failed(format!("{e:#}")),
@@ -950,7 +1436,7 @@ pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Til
             return Err(Failure::Cancelled);
         }
         // a photo Auto Texture leaves out (no region model, no stored size, nothing to treat) keeps the tile it has
-        let Ok(treated) = crate::mutations::auto_texture::treat(cat, src, values, *share, cancel, true) else { continue };
+        let Ok(treated) = crate::commands::auto_texture::treat(cat, src, values, *share, cancel, true) else { continue };
         let mut m = values.clone();
         m.insert("masks".into(), serde_json::Value::Array(treated.masks));
         with_photo(cat, src, cancel, None, &mut |vp| {
@@ -974,7 +1460,7 @@ pub fn auto_reading(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<f32
 pub fn auto_reading_wb(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<(f32, Option<f32>), Failure> {
     let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
     let flat = crate::DevelopEdit { exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0, vibrance: 0.0, saturation: 0.0, ..stored };
-    with_photo(cat, src, cancel, Some(flat), &mut |vp| {
+    with_photo_as(Some("auto"), cat, src, cancel, Some(flat), &mut |vp, _| {
         let img = vp.export_fit_rgb8(LOOK_EDGE)?;
         let stat = storylight_pipeline::auto::log_mean(&img.rgb).ok_or_else(|| anyhow::anyhow!("the picture has no pixels to read"))?;
         Ok((stat, vp.as_shot_kelvin()))
@@ -1014,7 +1500,7 @@ pub const TEXTURE_FIT: u32 = 1700;
 /// made before), the whole upright picture (no crop, straighten, quarter turn or flip: the raster lives in the picture's own space), Texture at 0.
 /// One decode for all five renders.
 pub fn auto_texture_shots(cat: &Catalog, src: &str, edit: crate::DevelopEdit, cancel: &CancelFlag) -> Result<TextureShots, Failure> {
-    with_photo(cat, src, cancel, Some(edit), &mut |vp| {
+    with_photo_as(Some("auto"), cat, src, cancel, Some(edit), &mut |vp, _| {
         vp.params.crop_x = 0.0;
         vp.params.crop_y = 0.0;
         vp.params.crop_w = 1.0;
@@ -1066,29 +1552,38 @@ fn shrink(image: storylight_pipeline::ExportImage, long_edge: u32) -> anyhow::Re
 }
 
 /// Export `src` with its stored Develop edit into `dest` as `<name>.jpg` (or the next free
-/// `<name>-2.jpg`...), at full size. Nothing is written unless the whole picture was made.
+/// `<name>-2.jpg`...), at full size or, with `long_edge`, shrunk so its long side is that many pixels (never enlarged). Nothing is written unless the whole picture was made.
 /// See [`develop_photo`] for `cancel` and `progress`.
 pub fn export_photo(
     cat: &Catalog,
     src: &str,
     dest: &Path,
     quality: u8,
+    long_edge: Option<u32>,
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<Exported, Failure> {
-    let Developed { image, meta } = develop_photo(cat, src, None, cancel, progress)?;
+    // an export may MAKE the Trained denoise result when the cache has none (a sheet or a tool's render only uses one that is there)
+    let Developed { image, meta } = develop_photo_edit(cat, src, long_edge, cancel, progress, None, None, crate::deep_export::Use::Make)?;
     let jpeg = encode_jpeg(&image.rgb, image.w, image.h, quality, &meta).map_err(|e| failed(format!("{e:#}")))?;
     let stem = file_stem_as_stored(src);
     let path = write_new(dest, &stem, "jpg", &jpeg).map_err(|e| failed(format!("could not write the file: {e}")))?;
     Ok(Exported { path, width: image.w, height: image.h, bytes: jpeg.len(), tiles: image.times.tiles })
 }
 
+/// The picture an export makes (what [`export_photo`] draws, before it is encoded), with the Trained denoise made if the edit says so: for the
+/// measurement in `deep_export`'s tests.
+#[cfg(test)]
+pub fn develop_photo_for_measurement(cat: &Catalog, src: &str, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<storylight_pipeline::ExportImage, Failure> {
+    develop_photo_edit(cat, src, None, cancel, progress, None, None, crate::deep_export::Use::Make).map(|d| d.image)
+}
+
 /// Whether an export can run here (a GPU device can be made); for tests that need one.
 #[cfg(test)]
 pub fn gpu_or_skip(what: &str) -> bool {
-    match take_engine() {
+    match take_engine("a test") {
         Ok(vp) => {
-            park(vp);
+            drop(vp);
             true
         }
         Err(e) => {
@@ -1116,10 +1611,52 @@ pub fn cancel(task: u64) -> bool {
     }
 }
 
+/// Where the running (or last) export has got to, for the Export screen (#954), which asks every few tenths of a second: no bus topic, so the screen
+/// polls this. `index` is the photo being made (1-based), `current` its path; `written` and `problems` (path, why) fill as photos end; `done` is set when the
+/// task has ended (cancelled or not).
+#[derive(Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportStatus {
+    pub task: u64,
+    pub index: usize,
+    pub total: usize,
+    pub current: String,
+    pub written: Vec<String>,
+    pub problems: Vec<(String, String)>,
+    pub done: bool,
+    pub cancelled: bool,
+}
+
+static STATUS: Mutex<Option<ExportStatus>> = Mutex::new(None);
+
+fn status_edit(task: u64, f: impl FnOnce(&mut ExportStatus)) {
+    let mut g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = g.as_mut().filter(|s| s.task == task) {
+        f(s);
+    }
+}
+
+/// The last export's progress, or None before any (#954).
+#[tauri::command]
+pub async fn export_status() -> Option<ExportStatus> {
+    STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The long edge an export may ask for, px (the Export screen's Custom size, #954); no long edge is the original size.
+pub const EXPORT_LONG_EDGE_MIN: u32 = 100;
+pub const EXPORT_LONG_EDGE_MAX: u32 = 20_000;
+
 /// The folder Export writes to: `out_dir` (Claude's tool may name one), else the `export_folder` setting, made if it is missing. Refused
 /// when it is unset or relative ("Choose a folder to export into.": the UI asks for one first)
 /// or inside the photo library (an export never lands among the originals).
 fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> {
+    let dest = export_dest_path(cat, out_dir)?;
+    std::fs::create_dir_all(&dest).map_err(|e| format!("Could not create the folder {}: {e}", dest.display()))?;
+    Ok(dest)
+}
+
+/// [`export_dest`]'s checks without making the folder (the room check reads the volume before anything is made, #1050).
+pub(crate) fn export_dest_path(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> {
     let dest = PathBuf::from(out_dir.map(str::trim).filter(|d| !d.is_empty()).unwrap_or(cat.settings().export_folder.trim()));
     if !dest.is_absolute() {
         return Err("Choose a folder to export into.".into());
@@ -1127,7 +1664,6 @@ fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> 
     crate::mcp::refuse_library_dir(cat, &dest).map_err(|_| {
         format!("The export folder {} is inside the photo library. Choose a folder outside it: an export could replace an original.", dest.display())
     })?;
-    std::fs::create_dir_all(&dest).map_err(|e| format!("Could not create the folder {}: {e}", dest.display()))?;
     Ok(dest)
 }
 
@@ -1138,18 +1674,46 @@ fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> 
 /// runs, so a change made at export time (the Export control saves it first) is the one used.
 /// (A working name: the command.)
 #[tauri::command]
-pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>) -> Result<u64, String> {
-    start_export(cat.0.clone(), paths, None, storylight_catalog::Actor::User)
+pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>, out_dir: Option<String>, long_edge: Option<u32>) -> Result<u64, String> {
+    // The Export screen (#954) names the folder and the size; the folder becomes the export folder and the newest of the recent ones.
+    if let Some(dir) = out_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        export_dest(&cat.0, Some(dir))?; // refused (a library folder, a relative one) before anything is remembered
+        let mut s = cat.0.settings();
+        s.remember_export_folder(dir);
+        cat.0.save_settings(&s).map_err(|e| format!("Could not remember the export folder: {e}"))?;
+    }
+    start_export(cat.0.clone(), paths, out_dir.as_deref(), long_edge, storylight_catalog::Actor::User)
+}
+
+pub fn name_clashes(dir: &Path, paths: &[String]) -> usize {
+    // two photos with one name in this export: the second is -2 inside the export itself, so a name counts once per photo that will find it taken
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut n = 0;
+    for p in paths {
+        let stem = file_stem_as_stored(p);
+        let name = format!("{stem}.jpg").to_lowercase();
+        if dir.join(format!("{stem}.jpg")).exists() || !taken.insert(name) {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// [`photo_export_run`]'s work, for the user's Export control and for Claude's `photo.export.run`. What Claude exported is
 /// recorded as one library history step when the task has written its files (undo sends them to the Recycle Bin, #55);
 /// the user's own exports are not history.
-pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>, actor: storylight_catalog::Actor) -> Result<u64, String> {
+pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>, long_edge: Option<u32>, actor: storylight_catalog::Actor) -> Result<u64, String> {
     use crate::tasks::{Active, Class, Resource, Spec};
+    if let Some(le) = long_edge {
+        if !(EXPORT_LONG_EDGE_MIN..=EXPORT_LONG_EDGE_MAX).contains(&le) {
+            return Err(format!("The long edge is {le} px: choose between {EXPORT_LONG_EDGE_MIN} and {EXPORT_LONG_EDGE_MAX}, or leave it out for the original size."));
+        }
+    }
     if paths.is_empty() {
         return Err("Choose at least one photo to export.".into());
     }
+    // Is there room? Asked before the folder is made or a task started, by the user's Export and Claude's alike (#1050): the same sentence both ways.
+    crate::export_room::refuse_if_no_room(&cat, &paths, &export_dest_path(&cat, out_dir)?, long_edge)?;
     let dest_dir = export_dest(&cat, out_dir)?;
     let label = match paths.as_slice() {
         [one] => format!("Export {}", crate::applog::base(one)),
@@ -1157,15 +1721,20 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
     };
     let active = Active::start(&Spec { kind: "export", label, resource: Resource::GpuDecode, class: Class::Action, total: 0, writes_disk: false, });
     let task = active.id();
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(ExportStatus { task, total: paths.len(), ..Default::default() });
     let cancel = CancelFlag::default();
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((task, cancel.clone()));
     crate::tasks::register_cancel(task, cancel.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let (mut written, mut problems) = (Vec::<String>::new(), Vec::<(String, String)>::new());
         let (mut base_done, mut base_total) = (0usize, 0usize);
-        for src in &paths {
+        for (i, src) in paths.iter().enumerate() {
+            status_edit(task, |s| {
+                s.index = i + 1;
+                s.current = src.clone();
+            });
             let mut last = (0usize, 0usize);
-            let result = export_photo(&cat, src, &dest_dir, JPEG_QUALITY, &cancel, &mut |done, total| {
+            let result = export_photo(&cat, src, &dest_dir, JPEG_QUALITY, long_edge, &cancel, &mut |done, total| {
                 crate::tasks::set_total(task, base_total + total);
                 crate::tasks::progress(task, base_done + done);
                 last = (done, total);
@@ -1174,23 +1743,33 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
             base_done += last.1;
             base_total += last.1;
             match result {
-                Ok(e) => written.push(e.path.to_string_lossy().into_owned()),
+                Ok(e) => {
+                    let p = e.path.to_string_lossy().into_owned();
+                    status_edit(task, |s| s.written.push(p.clone()));
+                    written.push(p);
+                }
                 Err(Failure::Cancelled) => {
                     problems.push((src.clone(), "cancelled".into()));
+                    status_edit(task, |s| s.cancelled = true);
                     break;
                 }
                 Err(Failure::Failed(why)) => {
                     crate::applog::warn("export", &format!("{}: {why}", crate::applog::base(src)));
+                    status_edit(task, |s| s.problems.push((src.clone(), why.clone())));
                     problems.push((src.clone(), why));
                 }
             }
         }
         RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != task);
+        status_edit(task, |s| {
+            s.done = true;
+            s.cancelled |= cancel.is_set();
+        });
         let n = written.len();
         // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too.
         let unrecorded = actor == storylight_catalog::Actor::Assistant
             && n > 0
-            && crate::mutations::photo_export::record(&cat, task, &written.iter().map(PathBuf::from).collect::<Vec<_>>()).is_err();
+            && crate::commands::photo_export::record(&cat, task, &written.iter().map(PathBuf::from).collect::<Vec<_>>()).is_err();
         if unrecorded {
             active.finish(&format!("{n} exported, but the step could not be recorded, so history_undo cannot remove them"));
         } else if cancel.is_set() && n == 0 {
@@ -1211,6 +1790,137 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1001 (JW 238): a full-size draw uses RCD when the setting is on, in every size band: under the frame's own size (4097 to the frame:
+    /// MHC until now, which kept the green and cyan rims round small lights), at it, over it and with no size. Off means MHC everywhere.
+    #[test]
+    fn every_full_size_export_band_takes_the_rcd_setting() {
+        use storylight_pipeline::DemosaicMethod::{Mhc, Rcd};
+        let frame = Some((8192, 5464)); // a 45 MP R5 frame
+        for long_edge in [None, Some(4097), Some(6000), Some(8191), Some(8192), Some(12000)] {
+            assert_eq!(full_draw_demosaic(true, long_edge, frame), Rcd, "setting on, size {long_edge:?}");
+            assert_eq!(full_draw_demosaic(false, long_edge, frame), Mhc, "setting off, size {long_edge:?}");
+        }
+        assert_eq!(full_draw_demosaic(true, Some(5000), None), Rcd, "and before the frame's size is known");
+    }
+    /// #996: a taker that asks again while it holds the engine is refused by name (it would wait on itself), and the first still works.
+    #[test]
+    fn a_nested_take_is_refused_by_name_not_deadlocked() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a nested take") {
+            return;
+        }
+        let first = take_engine("outer taker").expect("an engine");
+        let err = take_engine("inner taker").err().expect("the nested take is refused");
+        assert!(err.contains("outer taker") && err.contains("inner taker") && err.contains("nested"), "{err}");
+        drop(first);
+        drop(take_engine("after").expect("the gate is open again"));
+    }
+
+    /// #996: a taker that panics or errors still gives the engine back: the gate opens and the engine is parked, not lost.
+    #[test]
+    fn a_taker_that_panics_still_parks_the_engine_and_opens_the_gate() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a panicking taker") {
+            return;
+        }
+        let made0 = ENGINES_MADE.load(SeqCst);
+        let t = std::thread::Builder::new().name("engine-panicker".into()).spawn(|| {
+            let _g = take_engine("panicker").expect("an engine");
+            panic!("a taker fails while it holds the engine");
+        }).unwrap();
+        assert!(t.join().is_err());
+        assert!(engine_parked(), "the engine was parked by the guard's drop");
+        drop(take_engine("next").expect("the gate is open"));
+        assert_eq!(ENGINES_MADE.load(SeqCst), made0, "and no engine was made again");
+    }
+
+    /// #996: under graphics-memory pressure the parked engine goes; the next taker remakes ONE (lazily).
+    #[test]
+    fn graphics_memory_pressure_drops_the_parked_engine_and_the_next_taker_remakes_one() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a pressure drop") {
+            return;
+        }
+        assert!(engine_parked());
+        drop_engines_for_pressure();
+        assert!(!engine_parked() && !window_engine_kept(), "nothing is kept under pressure");
+        let made0 = ENGINES_MADE.load(SeqCst);
+        drop(take_engine("after pressure").expect("remade"));
+        assert_eq!(ENGINES_MADE.load(SeqCst) - made0, 1, "one engine remade, once");
+        drop(take_engine("again").expect("reused"));
+        assert_eq!(ENGINES_MADE.load(SeqCst) - made0, 1, "and then reused");
+    }
+
+    /// #996: the shared command lane never stalls behind a long holder: after its patience it gets an EXTRA engine, which is dropped (not parked)
+    /// when it is done, so one engine is parked at the end and the holder is untouched.
+    #[test]
+    fn a_taker_on_the_command_lane_does_not_wait_forever_and_leaves_one_engine() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a lane taker") {
+            return;
+        }
+        let holder = take_engine("long holder").expect("an engine");
+        let lane = std::thread::Builder::new().name("lane:test".into()).spawn(|| {
+            let t = Instant::now();
+            let extra = take_engine("lane taker").expect("an extra engine, not an error");
+            let waited = t.elapsed();
+            drop(extra);
+            waited
+        }).unwrap();
+        let waited = lane.join().unwrap();
+        assert!(waited >= LANE_PATIENCE && waited < Duration::from_secs(10), "it waited its patience, not the 30 s: {waited:?}");
+        assert!(!engine_parked(), "the extra engine was not parked beside the held one");
+        drop(holder);
+        assert!(engine_parked(), "the holder's engine is the one parked");
+    }
+
+    /// #996 step 2c: a place-1 taker (Develop's 1:1 window, Auto) behind a long holder gets an engine after about a second, not after 30 s; the extra one is
+    /// dropped when it is done and the holder's is the one parked.
+    #[test]
+    fn a_place_1_taker_behind_a_long_holder_gets_an_engine_in_about_a_second() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a place-1 taker") {
+            return;
+        }
+        let holder = take_engine("export").expect("an engine");
+        for kind in ["window", "Auto"] {
+            let w = std::thread::Builder::new().name(format!("engine-{kind}")).spawn(move || {
+                let t = Instant::now();
+                let extra = take_engine(kind).expect("an extra engine, not an error");
+                let waited = t.elapsed();
+                drop(extra);
+                waited
+            }).unwrap();
+            let waited = w.join().unwrap();
+            assert!(waited >= PLACE1_PATIENCE && waited < Duration::from_secs(10), "{kind} waited its patience, not the 30 s: {waited:?}");
+        }
+        assert!(!engine_parked(), "the extra engines were dropped, not parked beside the held one");
+        drop(holder);
+        assert!(engine_parked(), "the holder's engine is the one parked");
+    }
+
+    /// #996: two takers at once make ONE engine; the second waits for the first to give it back and then reuses it.
+    #[test]
+    fn two_takers_at_once_make_one_engine_and_the_second_waits() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("two takers at once") {
+            return;
+        }
+        let made0 = ENGINES_MADE.load(SeqCst);
+        let first = take_engine("test first").expect("an engine");
+        let waiter = std::thread::Builder::new().name("engine-waiter".into()).spawn(|| {
+            let got = take_engine("test second").expect("an engine for the second taker");
+            drop(got);
+        }).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiter.is_finished(), "the second taker waits while the first holds the engine");
+        drop(first);
+        waiter.join().unwrap();
+        assert_eq!(ENGINES_MADE.load(SeqCst) - made0, 0, "no engine was made beside the parked one");
+        assert!(engine_parked(), "one engine is parked at the end");
+    }
+
 
     struct Fixture {
         dir: PathBuf,
@@ -1266,6 +1976,64 @@ mod tests {
         drop(own);
     }
 
+    /// The look fingerprint of the cache's own path (#1038): synthetic pictures made in code, each developed through `develop_photo` (a stored edit,
+    /// the fit branch) at 256 px as the rendered-picture cache draws them, hashed at 8 bits and compared with `LOOK_TABLE` beside `RENDER_VERSION`
+    /// (`crates/ingest/src/rendered.rs`). A difference means the look changed: raise `RENDER_VERSION` and update the table. The raw path has its
+    /// own (`crates/pipeline/src/tests/look_fingerprint.rs`).
+    #[test]
+    fn the_cache_path_look_matches_the_fingerprint_table() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let f = fixture("look");
+        let ramp = f.dir.join("ramp.png");
+        image::RgbImage::from_fn(600, 400, |x, y| {
+            let v = (x * 255 / 599) as u8;
+            image::Rgb([v, (v as u32 * (400 - y) / 400) as u8, v / 2])
+        })
+        .save(&ramp)
+        .unwrap();
+        let chart = f.dir.join("chart.png");
+        image::RgbImage::from_fn(600, 400, |x, y| {
+            let (px, py) = (x * 8 / 600, y * 8 / 400);
+            image::Rgb([((px * 37 + py * 11) % 8 * 36) as u8, ((px * 5 + py * 29) % 8 * 36) as u8, ((px * 13 + py * 3) % 8 * 36) as u8])
+        })
+        .save(&chart)
+        .unwrap();
+        let edits: &[(&str, &str)] = &[
+            ("defaults", ""),
+            ("exposure+1", r#"{"exposure":1.0}"#),
+            ("hsl", r#"{"hsl_hue_red":50,"hsl_sat_green":40,"hsl_lum_blue":-30}"#),
+            ("mask", r#"{"masks":[{"id":"m1","name":"m","amount":100,"components":[{"op":"add","kind":"linear","x0":0,"y0":0,"x1":100,"y1":0}],"local":{"exposure":1.0}}]}"#),
+            ("crop", r#"{"crop_left":0.1,"crop_right":0.3,"crop_top":0.2,"crop_bottom":0.1}"#),
+        ];
+        let mut rows = Vec::new();
+        for (frame, path) in [("ramp", &ramp), ("chart", &chart)] {
+            let src = storylight_ingest::pathkey::canon(&path.to_string_lossy());
+            for (name, json) in edits {
+                if json.is_empty() {
+                    let _ = f.cat.develop_set(&src, "{}");
+                } else {
+                    f.cat.develop_set(&src, json).unwrap();
+                }
+                let dev = develop_photo(&f.cat, &src, Some(256), &CancelFlag::default(), &mut no_progress()).unwrap_or_else(|e| panic!("{frame}/{name}: {}", e.message()));
+                rows.push((format!("app/{frame}/{name}"), storylight_ingest::rendered::look_hash(dev.image.w, dev.image.h, &dev.image.rgb)));
+            }
+        }
+        // the edits really move the picture: every row of a frame differs from the others, or the test would pass whatever the shaders did
+        for frame in ["ramp", "chart"] {
+            let mine: Vec<&String> = rows.iter().filter(|(n, _)| n.starts_with(&format!("app/{frame}/"))).map(|(_, h)| h).collect();
+            let mut unique = mine.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), mine.len(), "{frame}: two edits drew the same picture, so one of them does nothing here");
+        }
+        if let Some(why) = storylight_ingest::rendered::look_mismatch(&rows, "cache path") {
+            panic!("{why}");
+        }
+    }
+
     /// The whole path on a JPEG source: the stored edit's crop sets the size, the flag is in the
     /// file, the engine is kept for the next export, and a second export never replaces the first.
     #[test]
@@ -1278,7 +2046,7 @@ mod tests {
         f.cat.develop_set(&f.src, r#"{"crop_left":0.25,"crop_right":0.25}"#).unwrap();
         f.cat.set_flag(&f.src, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         let cancel = CancelFlag::default();
-        let a = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, &cancel, &mut no_progress()).expect("exported");
+        let a = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &cancel, &mut no_progress()).expect("exported");
         assert_eq!(a.path.file_name().unwrap(), "IMG_0001.jpg");
         assert_eq!((a.width, a.height), (600, 800), "the crop is half the width");
         let bytes = std::fs::read(&a.path).unwrap();
@@ -1287,10 +2055,102 @@ mod tests {
         let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
         assert!(has(b"xmpDM:pick=\"1\"") && has(b"ICC_PROFILE\0") && has(b"Exif\0\0"), "pick flag, profile and EXIF are in the file");
         assert!(engine_parked(), "the device is kept for the next export");
-        let b = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, &cancel, &mut no_progress()).expect("exported again");
+        let b = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &cancel, &mut no_progress()).expect("exported again");
         assert_eq!(b.path.file_name().unwrap(), "IMG_0001-2.jpg", "the first file is left alone");
         assert_eq!(std::fs::read(&a.path).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// #1050's measurement, not a check: `STORYLIGHT_1050_PHOTOS` names copies (a ";"-separated list of files, from E:\random), `STORYLIGHT_1050_OUT` a folder for the
+    /// CSV. Each photo is exported with its default edit at the original size, 2048 and 1024; one line per export: name, kind, width, height, bytes. Run it with
+    /// `--ignored`; it needs the GPU and writes only into the temp folder and the CSV.
+    #[test]
+    #[ignore]
+    fn measure_export_bytes_per_pixel_1050() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let (Ok(list), Ok(out)) = (std::env::var("STORYLIGHT_1050_PHOTOS"), std::env::var("STORYLIGHT_1050_OUT")) else { return };
+        let f = fixture("measure1050");
+        let mut csv = String::from("photo,edge,width,height,bytes\n");
+        for p in list.split(';').filter(|p| !p.is_empty()) {
+            let src = storylight_ingest::pathkey::canon(p);
+            for edge in [None, Some(2048u32), Some(1024u32)] {
+                let _ = std::fs::remove_dir_all(&f.dest);
+                std::fs::create_dir_all(&f.dest).unwrap();
+                let name = Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+                match export_photo(&f.cat, &src, &f.dest, JPEG_QUALITY, edge, &CancelFlag::default(), &mut no_progress()) {
+                    Ok(e) => csv.push_str(&format!("{name},{},{},{},{}\n", edge.map_or("original".to_string(), |e| e.to_string()), e.width, e.height, e.bytes)),
+                    Err(_) => csv.push_str(&format!("{name},{},failed,,\n", edge.map_or("original".to_string(), |e| e.to_string()))),
+                }
+            }
+        }
+        std::fs::write(Path::new(&out).join("bytes-per-pixel.csv"), csv).unwrap();
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// FNV-1a over the bytes: a stable fingerprint for the pins below (no dependency; the same on every machine).
+    fn fingerprint(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
+    }
+
+    /// #933 S5, the Code Reviewer's condition 3: with Trained denoise OFF an export is byte for byte what MAIN's code made before the feature
+    /// (these fingerprints were recorded by running this test on main's export code, 70c03628). It holds for a photo whose edit has the flag
+    /// off, and for a stray flag on a photo that is not a raw (the checkbox is disabled there; a paste may still carry it).
+    #[test]
+    fn with_trained_denoise_off_the_export_is_the_picture_main_made() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        const MAINS: u64 = 0x7046fdda7da7b7e5;
+        let f = fixture("pin");
+        let cancel = CancelFlag::default();
+        let rgb = |f: &Fixture| develop_photo(&f.cat, &f.src, None, &cancel, &mut no_progress()).expect("developed").image.rgb;
+        let off = fingerprint(&rgb(&f));
+        f.cat.develop_set(&f.src, r#"{"trained_denoise":true}"#).unwrap();
+        let stray = fingerprint(&rgb(&f));
+        let _ = std::fs::remove_dir_all(&f.dir);
+        eprintln!("PIN off={off:#018x} stray={stray:#018x}");
+        assert_eq!(off, MAINS, "the flag-off export is main's picture");
+        assert_eq!(stray, off, "a stray flag on a JPEG changes nothing");
+    }
+
+    /// #954: a Small export's long edge is what was asked for, the original's is the crop's, and a photo smaller than the ask is not enlarged.
+    #[test]
+    fn a_sized_export_has_the_asked_long_edge_and_is_never_enlarged() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let f = fixture("sized");
+        let cancel = CancelFlag::default();
+        let small = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, Some(600), &cancel, &mut no_progress()).expect("exported small");
+        assert_eq!(small.width.max(small.height), 600, "the long edge is the one asked for");
+        assert_eq!((small.width, small.height), (600, 400), "the shape is kept");
+        let huge = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, Some(5000), &cancel, &mut no_progress()).expect("exported at 5000");
+        assert_eq!((huge.width, huge.height), (1200, 800), "a photo smaller than the ask stays as it is");
+        let orig = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &cancel, &mut no_progress()).expect("exported original");
+        assert_eq!((orig.width, orig.height), (1200, 800), "the original size is the photo's");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// #954: the Export screen counts the names that are already taken in the folder (those are written as -2, -3), a folder that is not there has none,
+    /// and two photos of one name in the same export count the second.
+    #[test]
+    fn the_name_clash_count_matches_what_is_in_the_folder() {
+        let dir = std::env::temp_dir().join(format!("sl-export-clash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("A.jpg"), b"x").unwrap();
+        std::fs::write(dir.join("B.jpg"), b"x").unwrap();
+        let p = |n: &str| format!("C:/shoot/{n}");
+        assert_eq!(name_clashes(&dir, &[p("A.cr2"), p("B.cr2"), p("C.cr2")]), 2);
+        assert_eq!(name_clashes(&dir, &[p("C.cr2")]), 0);
+        assert_eq!(name_clashes(&dir, &[p("C.cr2"), p("c.jpg")]), 1, "the second C of this export is -2 on its own");
+        assert_eq!(name_clashes(&dir.join("not-there"), &[p("A.cr2")]), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Stopped between tiles: the typed outcome and no file.
@@ -1328,7 +2188,7 @@ mod tests {
             return;
         }
         let f = fixture("cancel");
-        let r = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut |_, _| false);
+        let r = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &CancelFlag::default(), &mut |_, _| false);
         assert!(matches!(r, Err(Failure::Cancelled)), "{r:?}");
         assert_eq!(std::fs::read_dir(&f.dest).unwrap().count(), 0, "nothing was written");
         assert!(engine_parked(), "the engine is still usable after a cancel");
@@ -1339,7 +2199,7 @@ mod tests {
     fn a_missing_or_unreadable_photo_is_a_plain_failure() {
         let _own = engine_test_lock();
         let f = fixture("missing");
-        let r = export_photo(&f.cat, "C:/nope/none.jpg", &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut no_progress());
+        let r = export_photo(&f.cat, "C:/nope/none.jpg", &f.dest, JPEG_QUALITY, None, &CancelFlag::default(), &mut no_progress());
         assert!(matches!(r, Err(Failure::Failed(_))), "{r:?}");
         let _ = std::fs::remove_dir_all(&f.dir);
     }
@@ -1382,10 +2242,10 @@ mod tests {
         assert!(mean(pic("low")) + 15.0 < mean(pic("bright")), "Low key is darker than Bright and open: {} against {}", mean(pic("low")), mean(pic("bright")));
         assert!(pic("a100") != pic("a0"), "Auto at 100 is not the photo as it is");
         // the Auto tiles are what the click puts on the photo: its sliders at the share, no proposal in them, parts left out left alone (#892)
-        let both = crate::mutations::auto::tile_values(&cat, &file.to_string_lossy(), &[100.0, 50.0], &serde_json::json!({ "parts": { "exposure": true, "tone": false, "colour": true, "wb": false } }), &CancelFlag::default()).unwrap();
+        let both = crate::commands::auto::tile_values(&cat, &file.to_string_lossy(), &[100.0, 50.0], &serde_json::json!({ "parts": { "exposure": true, "tone": false, "colour": true, "wb": false } }), &CancelFlag::default()).unwrap();
         assert!(!both[0].contains_key("auto") && !both[0].contains_key("contrast") && !both[0].contains_key("temp"), "only the parts that are on: {:?}", both[0].keys().collect::<Vec<_>>());
         for (k, v) in &both[0] {
-            assert_eq!(both[1][k].as_f64().unwrap(), crate::mutations::auto::applied(k, v.as_f64().unwrap(), 50.0), "{k} at 50 percent is the rule the click uses");
+            assert_eq!(both[1][k].as_f64().unwrap(), crate::commands::auto::applied(k, v.as_f64().unwrap(), 50.0), "{k} at 50 percent is the rule the click uses");
         }
         // a flag set at the start stops the run before its first picture
         let stop = CancelFlag::default();
@@ -1394,5 +2254,121 @@ mod tests {
         let r = look_previews(&cat, &file.to_string_lossy(), &stop, &items, &mut |_, _| none += 1);
         assert!(r.is_err() && none == 0, "a stopped run makes nothing: {r:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod engine_log_tests {
+    use super::*;
+    use storylight_pipeline::InitStage;
+
+    /// #996: the second engine's making is logged as 'offscreen engine · ...' with every stage and the wall total, and never as 'viewport init'.
+    #[test]
+    fn a_second_engines_making_is_logged_under_its_own_name() {
+        let stages = [InitStage { name: "device".into(), ms: 127.0 }, InitStage { name: "display pipeline".into(), ms: 3126.0 }];
+        let line = engine_made_line(&stages, 3400.4);
+        assert_eq!(line, "offscreen engine · device 127 ms / display pipeline 3126 ms / total 3400 ms (wall, the passes run side by side)");
+        assert!(!line.contains("viewport init"), "{line}");
+    }
+}
+
+/// #1017: Auto's decode is Develop's when Develop holds it, and otherwise waits for its permit before it reads, as the photo in Develop.
+#[cfg(test)]
+mod decode_with_tests {
+    use super::*;
+    use crate::decodes::Peek;
+    use std::cell::RefCell;
+
+    /// A permit that says, in the shared log, when it was taken and when it was let go.
+    struct Held<'a>(&'a RefCell<Vec<&'static str>>);
+    impl Drop for Held<'_> {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push("permit dropped");
+        }
+    }
+
+    #[test]
+    fn a_decode_develop_holds_is_used_without_a_permit_or_a_read() {
+        let log = RefCell::new(Vec::new());
+        let (got, note) = decode_with(
+            Some("auto"),
+            || Peek::Held(7u32),
+            || {
+                log.borrow_mut().push("permit");
+                Some(Held(&log))
+            },
+            || {
+                log.borrow_mut().push("read");
+                Ok(1)
+            },
+        );
+        assert_eq!(got.unwrap(), 7, "Develop's decode, not a new read");
+        assert!(log.borrow().is_empty(), "no permit asked for and no file read: {:?}", log.borrow());
+        assert_eq!(note, Some(DecodeNote { held: true, in_flight: false, permit_wait_ms: 0.0 }));
+    }
+
+    #[test]
+    fn a_miss_takes_the_permit_before_it_reads_and_holds_it_across_the_read_only() {
+        let log = RefCell::new(Vec::new());
+        let (got, note) = decode_with(
+            Some("auto"),
+            || Peek::Absent,
+            || {
+                log.borrow_mut().push("permit");
+                std::thread::sleep(Duration::from_millis(15));
+                Some(Held(&log))
+            },
+            || {
+                log.borrow_mut().push("read");
+                Ok(1u32)
+            },
+        );
+        assert_eq!(got.unwrap(), 1);
+        assert_eq!(*log.borrow(), ["permit", "read", "permit dropped"], "permit, then read, then let go");
+        let note = note.unwrap();
+        assert!(!note.held && !note.in_flight && note.permit_wait_ms >= 10.0, "the wait for the permit is counted: {note:?}");
+    }
+
+    #[test]
+    fn with_the_ranked_gate_off_no_permit_is_taken_and_a_photo_still_being_decoded_is_noted() {
+        let log = RefCell::new(Vec::new());
+        let (got, note) = decode_with(Some("auto"), || Peek::InFlight, || None::<Held>, || {
+            log.borrow_mut().push("read");
+            Ok(3u32)
+        });
+        assert_eq!(got.unwrap(), 3);
+        assert_eq!(*log.borrow(), ["read"]);
+        assert_eq!(note, Some(DecodeNote { held: false, in_flight: true, permit_wait_ms: 0.0 }), "the double read is on the record");
+    }
+
+    #[test]
+    fn every_other_caller_reads_as_it_always_did() {
+        let log = RefCell::new(Vec::new());
+        let (got, note) = decode_with(
+            None,
+            || {
+                log.borrow_mut().push("peek");
+                Peek::Held(9u32)
+            },
+            || {
+                log.borrow_mut().push("permit");
+                Some(Held(&log))
+            },
+            || {
+                log.borrow_mut().push("read");
+                Ok(2)
+            },
+        );
+        assert_eq!(got.unwrap(), 2);
+        assert_eq!(*log.borrow(), ["read"], "no look in the pool, no permit");
+        assert_eq!(note, None);
+    }
+
+    #[test]
+    fn a_failed_read_still_lets_the_permit_go() {
+        let log = RefCell::new(Vec::new());
+        let (got, _) = decode_with(Some("auto"), || Peek::<u32>::Absent, || Some(Held(&log)), || anyhow::bail!("bad file"));
+        assert!(got.is_err());
+        assert_eq!(*log.borrow(), ["permit dropped"]);
     }
 }

@@ -232,7 +232,7 @@ fn demosaic_half_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let g = gsum * 0.5;
-    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(develop(vec3<f32>(r, g, b)), 1.0));
+    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(finish(vec3<f32>(r, g, b)), 1.0));
 }
 
 // One photosite, normalized and floored at zero like `norm_at`. Coordinates
@@ -288,7 +288,7 @@ fn demosaic_full_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let p = vec2<i32>(i32(dp.window.x + gid.x), i32(dp.window.y + gid.y));
-    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(develop(max(mhc_at(p), vec3<f32>(0.0))), 1.0));
+    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(finish(mhc_at(p)), 1.0));
 }
 
 // RCD's direction score on the nine samples at offsets -4..4 along a line (s4 the photosite itself): the quadratic
@@ -634,7 +634,30 @@ fn rcd_match_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         v = v + vec3<f32>(rp.scale.w * (rcd_luma(x, gy) - blur));
     }
     let raw = v / vec3<f32>(rp.scale.x, rp.scale.y, rp.scale.z);
-    textureStore(out_img, vec2<i32>(x, gy), vec4<f32>(develop(max(raw, vec3<f32>(0.0))), 1.0));
+    textureStore(out_img, vec2<i32>(x, gy), vec4<f32>(finish(raw), 1.0));
+}
+
+// What the demosaic entry points store. Normally the developed pixel; with `dp.curve.w == 1` (#933: the deep-denoise task's strips) the
+// normalised camera RGB itself (black subtracted, white = 1, no white balance, no profile): the model's input. `develop_cs` below turns
+// such texels, denoised, into the developed ones the window holds.
+fn finish(raw: vec3<f32>) -> vec3<f32> {
+    if (dp.curve.w == 1u) {
+        return raw; // signed, as the filter made it: no clamp at black here (#933, LightCraft #2598 finding 1)
+    }
+    return develop(max(raw, vec3<f32>(0.0)));
+}
+
+// #933: develop texels that are already normalised camera RGB: `bayer` is then an Rgba16Uint texture holding half-float bit patterns (red,
+// green, blue, unused), `dp.window.zw` its size; the answer is what `demosaic_full_cs` would have stored for those colours, written at
+// `dp.window.xy` + the texel's own position (a band of a bigger texture).
+@compute @workgroup_size(16, 16, 1)
+fn develop_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= dp.window.z || gid.y >= dp.window.w) {
+        return;
+    }
+    let t = textureLoad(bayer, vec2<i32>(gid.xy), 0);
+    let c = vec3<f32>(unpack2x16float(t.x).x, unpack2x16float(t.y).x, unpack2x16float(t.z).x);
+    textureStore(out_img, vec2<i32>(gid.xy) + vec2<i32>(i32(dp.window.x), i32(dp.window.y)), vec4<f32>(develop(max(c, vec3<f32>(0.0))), 1.0));
 }
 
 // Normalized camera RGB (black subtracted, white = 1) to linear sRGB.
@@ -660,7 +683,9 @@ fn develop(raw: vec3<f32>) -> vec3<f32> {
     let peak = max(wb_cam.r, max(wb_cam.g, wb_cam.b));
     // A float raw (an HDR merge) has no clipped sensor values: what is near 1.0 is
     // real radiance, kept as it is (the CPU path does the same).
-    let cw = select(smoothstep(vec3<f32>(0.95), vec3<f32>(1.0), vec3<f32>(r, g, b)), vec3<f32>(0.0), dp.black_range.z > 0.5);
+    // A body whose data is linear above its stated white (the R5, #1000) puts its real top, in the same units, in black_range.w; anything not above 1.0 is 1.0.
+    let top = select(1.0, dp.black_range.w, dp.black_range.w > 1.0);
+    let cw = select(smoothstep(vec3<f32>(0.95 * top), vec3<f32>(top), vec3<f32>(r, g, b)), vec3<f32>(0.0), dp.black_range.z > 0.5);
     let cam = mix(wb_cam, vec3<f32>(peak), cw);
 
     var srgb: vec3<f32>;

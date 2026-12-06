@@ -814,7 +814,10 @@ fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: boo
         writes_disk: false,
     };
     let name = label.to_string();
+    // These photos are waiting for their Auto from now to the end of the task, however it ends (#995); announced now, so an open photo says so.
+    let waiting = crate::auto_pending::Pending::begin(&paths);
     crate::tasks::spawn_job_task(spec, move |task| {
+        let _waiting = waiting;
         let cancel = storylight_pipeline::CancelFlag::default();
         crate::tasks::register_cancel(task, cancel.clone());
         crate::tasks::progress(task, 0);
@@ -822,7 +825,7 @@ fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: boo
             crate::tasks::throttle_for_item(crate::tasks::Resource::GpuDecode, task, false);
             crate::tasks::progress(task, i);
         };
-        match crate::mutations::auto::apply_to_import(&name, paths, color, wb, &cancel, &mut tick) {
+        match crate::commands::auto::apply_to_import(&name, paths, color, wb, &cancel, &mut tick) {
             Ok((applied, skipped)) if skipped == 0 => Ok(format!("Auto color applied to {applied} photos")),
             Ok((applied, skipped)) => Ok(format!("Auto color applied to {applied} photos; {skipped} left as they were (edited, or not readable)")),
             Err(e) if e == "cancelled" => Err(anyhow::Error::new(storylight_pipeline::Cancelled)),
@@ -1265,19 +1268,22 @@ mod priority_tests {
 
         let (caller, before) = (std::thread::current().id(), priority());
         let mut seen = Vec::new();
-        let report = verify_job_copies(&out.copied_files, |_, _| seen.push((std::thread::current().id(), priority())));
+        let report = verify_job_copies(&out.copied_files, |_, _| {
+            seen.push((std::thread::current().id(), priority(), storylight_library::in_background_mode()))
+        });
         assert_eq!((report.checked, report.bad.len(), seen.len()), (3, 0, 3), "{report:?}");
-        for (id, inside) in seen {
+        for (id, inside, in_background) in seen {
             assert_ne!(id, caller, "its own thread, not the caller's");
             #[cfg(windows)]
             {
-                use windows::Win32::System::Threading::{THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+                use windows::Win32::System::Threading::THREAD_PRIORITY_NORMAL;
                 assert_eq!(before, THREAD_PRIORITY_NORMAL.0, "a test thread starts at normal priority");
-                // Background mode reports a priority below the lowest ordinary one, and also
-                // lowers the thread's I/O priority (#469 MSG-48).
-                assert!(inside <= THREAD_PRIORITY_LOWEST.0, "the hashing runs at the lowest priority or below: {inside}");
+                // In background mode (the lowest CPU priority, and it also lowers the thread's I/O priority, #469 MSG-48). The
+                // OS's own reading of the thread's memory priority says so, at any process class (the CPU reading is relative
+                // to the class: an Idle-class test run reads 0 for it, #1007).
+                assert!(in_background, "the hashing thread is in background mode (its memory priority is lowered)");
             }
-            let _ = inside;
+            let _ = (inside, in_background);
         }
         assert_eq!(priority(), before, "the caller's own priority is not lowered");
         std::fs::remove_dir_all(d).ok();

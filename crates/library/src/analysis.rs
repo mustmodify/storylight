@@ -434,6 +434,22 @@ pub(crate) fn clip_needed_for(path: &Path, model_present: bool) -> bool {
     model_present && stored(path).map_or(true, |m| needs_clip_with(&m, model_present))
 }
 
+/// Why `path` does or does not need its embedding, in one word, for the log (#945: a launch queued every collection again and nobody could say why):
+/// "ready", "no record", "no embedding", "old embedding", "failed", "undecodable", or "no model".
+pub(crate) fn clip_state_of(path: &Path, model_present: bool) -> &'static str {
+    if !model_present {
+        return "no model";
+    }
+    let Some(m) = stored(path) else { return "no record" };
+    match &m.clip {
+        Some(e) if e.is_current() => "ready",
+        _ if m.clip_failed.as_deref() == Some(crate::describe::MODEL) => "failed",
+        Some(_) => "old embedding",
+        None if m.undecodable => "undecodable",
+        None => "no embedding",
+    }
+}
+
 fn needs_clip_with(m: &Measured, model_present: bool) -> bool {
     model_present && m.clip.as_ref().map_or(true, |e| !e.is_current()) && m.clip_failed.as_deref() != Some(crate::describe::MODEL)
 }
@@ -596,6 +612,24 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    /// #945, by hand: `PROBE_DIR=<a collection folder> cargo test -p storylight-library --lib -- --ignored --nocapture embedding_state_probe` prints, for each
+    /// frame of that folder, why it does or does not need its image-text embedding (reads the real analysis cache; makes nothing).
+    #[test]
+    #[ignore]
+    fn embedding_state_probe() {
+        let Ok(dir) = std::env::var("PROBE_DIR") else { return };
+        let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for p in crate::media_files_under(&dir, &std::collections::HashSet::new()) {
+            *counts.entry(clip_state_of(&p, true)).or_insert(0) += 1;
+        }
+        if let Some(p) = crate::media_files_under(&dir, &std::collections::HashSet::new()).into_iter().next() {
+            let t = std::time::Instant::now();
+            let m = measure(&p, Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() });
+            eprintln!("PROBE measure of {}: {:?} undecodable={} sharp={} stats={} subjects={} clip={} failed={:?}; then {}", p.display(), t.elapsed(), m.undecodable, m.sharp.is_some(), m.stats.is_some(), m.subjects.is_some(), m.clip.is_some(), m.clip_failed, clip_state_of(&p, true));
+        }
+        eprintln!("PROBE {dir}: {counts:?}; model_present={}; cache {} ({} files)", crate::describe::model_present(), cache_dir().display(), fs::read_dir(cache_dir()).map(|d| d.count()).unwrap_or(0));
+    }
 
     /// Every frame `measure` decoded, by canonical path.
     pub(crate) static DECODED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -858,17 +892,21 @@ pub(crate) mod tests {
     fn the_claimed_body_of_a_chore_runs_at_the_lowest_priority_and_an_actions_keeps_its_own() {
         use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
         let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
-        let (in_chore, in_chore_bg) = crate::chore_pool().install(|| crate::off_pool_for_claim(|| (now(), crate::in_background_mode())));
-        assert!(in_chore <= THREAD_PRIORITY_LOWEST.0, "a chore's claimed body is at the lowest priority or below: {in_chore}");
+        // "At the lowest priority": the CPU reading is relative to the process's class, and background mode (which a chore's thread is in)
+        // reads 0 in an Idle-class process (a test run at low priority, #1007); so a thread is low when it is in background mode, which
+        // the OS says by its memory priority at every class, or reads the lowest CPU level.
+        let low = || (now() <= THREAD_PRIORITY_LOWEST.0) || crate::in_background_mode();
+        let (in_chore, in_chore_bg) = crate::chore_pool().install(|| crate::off_pool_for_claim(|| (low(), crate::in_background_mode())));
+        assert!(in_chore, "a chore's claimed body is at the lowest priority or below");
         assert!(in_chore_bg, "...and its disk reads are in background mode");
         // Its rayon work, the decoder's join, runs in the decode pool: also lowest.
         let join_side = crate::chore_pool().install(|| {
             crate::off_pool_for_claim(|| {
-                let (a, b) = rayon::join(now, now);
-                a.min(b)
+                let (a, b) = rayon::join(low, low);
+                a && b
             })
         });
-        assert!(join_side <= THREAD_PRIORITY_LOWEST.0, "the decoder's rayon work is at the lowest priority too: {join_side}");
+        assert!(join_side, "the decoder's rayon work is at the lowest priority too");
         let (in_action, in_action_bg) = crate::off_pool_for_claim(|| (now(), crate::in_background_mode()));
         assert_eq!(in_action, THREAD_PRIORITY_NORMAL.0, "an action (not on a pool) keeps its priority");
         assert!(!in_action_bg, "...and its normal I/O");
@@ -980,13 +1018,12 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 2, "stored after the first ask");
     }
 
-    /// The standard background chore (`analyse_folder`) measures blown area in
+    /// The standard background chore (the stats job's `Want`: sharpness, stats, blown area, subjects) measures blown area in
     /// the decode it already makes, and costs no second one.
     #[test]
     fn the_standard_chore_measures_blown_area_in_its_one_decode() {
         let p = frame("chore-blown");
-        let dir = p.parent().unwrap().to_string_lossy().into_owned();
-        assert_eq!(crate::analyse_folder(&dir), 1);
+        measure(&p, Want { sharp: true, stats: true, blown: true, subjects: true });
         assert_eq!(decodes_of(&p), 1);
         let m = measure(&p, Want { blown: true, ..ALL });
         assert!(m.blown.is_some(), "the chore stored it");
