@@ -299,7 +299,7 @@ function openVibeCard(mode = "both") {
       `<label title="${esc(VIBE_WORDS.pooledTitle)}"><input type="checkbox" id="vibe-pooled"${vibePooled ? " checked" : ""}> ${esc(VIBE_WORDS.pooled)}</label></div><div class="vibe-list" id="vibe-list"></div>`) +
     (mode === "apply" ? "" : `<p>${esc(VIBE_WORDS.saveHelp)}</p>` +
     `<input type="text" id="vibe-name" maxlength="60" placeholder="${esc(VIBE_WORDS.namePlaceholder)}" autocomplete="off">` +
-    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("")) +
+    SETTINGS_GROUPS.filter((g) => g.id !== "remove").map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("")) +
     `<div class="copy-actions">${mode === "apply" ? "" : `<button type="button" class="btn" id="vibe-save">${esc(VIBE_WORDS.save)}</button>`}<button type="button" class="link" id="vibe-close">${esc(VIBE_WORDS.close)}</button></div>`;
   document.body.appendChild(card);
   cardOverlay(card, "vibe-card", closeVibeCard);
