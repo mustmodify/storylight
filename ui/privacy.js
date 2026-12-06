@@ -1,8 +1,8 @@
 // Collection privacy in the page (#707 S3b): the collection-set-views, the Utilities checkboxes and the password box.
 //
 // Archived and Sensitive are the bus request `collection.privacy.set` (an undo step, like a flag). Locked is never a bus request: its
-// password goes to a Tauri command (`collection_lock_set`, `collection_unlock`, `collection_lock_clear`, `collection_relock`) so it is
-// in no message, log or history. The page holds a typed password only inside the box below, and clears the fields the moment the
+// password goes to a Tauri command (`collection_lock_prepare`, `collection_lock_remove_prepare`, `collection_unlock`) so it is in no message, log or history:
+// those answer a one-use token, and the rows `collection.lock.set` / `collection.lock.remove` (#1048 3b) carry only the token and the path. The page holds a typed password only inside the box below, and clears the fields the moment the
 // command has answered. Whether a lock is open is the backend's (its unlock window lives in the app's memory); the page asks.
 
 /// Whether Locked is offered: "Allow Locked" in Settings and the Locked box on the Utilities card. It was off between S3 and S4 (board 1887: a green
@@ -168,7 +168,7 @@ async function onPrivacyBox(c, box) {
       warning: PRIVACY_LOCK_WARNING,
       twice: true,
       okLabel: "Lock",
-      submit: (pw, again) => invoke("collection_lock_set", { path: c.path, password: pw, again }),
+      submit: async (pw, again) => Bus.request("collection.lock.set", { path: c.path, token: await invoke("collection_lock_prepare", { path: c.path, password: pw, again }) }),
     });
     if (!ok) box.checked = false;
   } else {
@@ -177,7 +177,7 @@ async function onPrivacyBox(c, box) {
       text: "Type this collection's password to take the lock off.",
       twice: false,
       okLabel: "Remove lock",
-      submit: (pw) => invoke("collection_lock_clear", { path: c.path, password: pw }),
+      submit: async (pw) => Bus.request("collection.lock.remove", { path: c.path, token: await invoke("collection_lock_remove_prepare", { path: c.path, password: pw }) }),
     });
     if (!ok) box.checked = true;
   }
