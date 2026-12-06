@@ -97,6 +97,10 @@ const StatusCard = (() => {
   function drawInto(card, list) {
     const task = list.find((e) => e.kind === "task");
     put(card.querySelector(".wc-title"), task ? task.text : TITLE);
+    // a card of notices only (Lightroom is open, a damaged catalog) has nothing it is "waiting on": no title over them
+    const titleEl = card.querySelector(".wc-title");
+    const noTitle = !task && !list.some((e) => e.kind === "step") && card === el && where !== "splash"; // (the splash card and the photo card keep theirs)
+    if (titleEl.hidden !== noTitle) titleEl.hidden = noTitle;
     const warns = list.filter((e) => e.kind === "warning");
     const wHost = card.querySelector(".wc-warning");
     if (wHost.hidden !== (warns.length === 0)) wHost.hidden = warns.length === 0; // (setting the same value is still a mutation)
@@ -108,6 +112,25 @@ const StatusCard = (() => {
       patch(li) {
         put(li.querySelector(".wc-warn-text"), e.text);
         if (li.title !== (e.hint || "")) li.title = e.hint || "";
+        // the entry's own buttons ([{ label, title?, onclick }]): rebuilt only when the labels change, their handlers refreshed every time
+        const acts = e.actions || [];
+        const sig = acts.map((a) => a.label).join("\u0001");
+        let host = li.querySelector(".wc-acts");
+        if (!acts.length && host) { host.remove(); host = null; }
+        if (acts.length && (!host || host.dataset.sig !== sig)) {
+          if (host) host.remove();
+          host = document.createElement("span");
+          host.className = "wc-acts";
+          host.dataset.sig = sig;
+          for (const a of acts) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.textContent = a.label;
+            host.appendChild(b);
+          }
+          li.appendChild(host);
+        }
+        if (host) [...host.children].forEach((b, i) => { b.onclick = acts[i].onclick; b.title = acts[i].title || ""; });
         let ok = li.querySelector(".wc-ok");
         if (e.ack && !ok) {
           ok = document.createElement("button");
@@ -160,7 +183,7 @@ const StatusCard = (() => {
 
   function paintPhoto() {
     if (!photoPath) return hidePhoto();
-    const list = StatusModel.list("photo").filter((e) => e.photo === photoPath);
+    const list = StatusModel.list("photo").filter((e) => e.photo === photoPath && e.owner !== "cover"); // (the agent cover draws its own entries on its own card)
     if (!photoEl || !photoEl.isConnected) {
       if (!document.body) return;
       photoEl = cardElement("photo-card", "photo-card");
@@ -205,6 +228,14 @@ const StatusCard = (() => {
         gone.querySelector(".wc-warning").hidden = true;
         gone.querySelector(".wc-rows").textContent = "";
       }, OUT_MS);
+    }
+  }
+
+  // ---- the agent cover's card (#1029 S4): the same card, drawn inside the cover over the photo ----
+  let coverCardEl = null;
+  function paintCover() {
+    if (coverCardEl && coverCardEl.isConnected) {
+      drawInto(coverCardEl, StatusModel.list("photo").filter((e) => e.owner === "cover"));
     }
   }
 
@@ -257,6 +288,17 @@ const StatusCard = (() => {
       photoAnchor = null;
       hidePhoto();
     },
+    /// The card inside the agent cover: made once in `parent`, drawn from the entries owned by "cover" now and as they change.
+    coverCard(parent) {
+      if (!coverCardEl || coverCardEl.parentNode !== parent) {
+        coverCardEl = cardElement("cover-card", "cover-card");
+        coverCardEl.hidden = false;
+        coverCardEl.classList.add("on");
+        parent.appendChild(coverCardEl);
+      }
+      paintCover();
+      return coverCardEl;
+    },
     /// The photo card as a test sees it: { path, shown }.
     photoState: () => ({ path: photoPath, shown: !!(photoEl && !photoEl.hidden) }),
     /// A test's clean slate for the card element.
@@ -273,6 +315,7 @@ const StatusCard = (() => {
     paintCard();
     paintToast();
     if (photoPath) paintPhoto();
+    paintCover();
   });
   return Card;
 })();

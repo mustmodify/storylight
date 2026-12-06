@@ -355,6 +355,12 @@ fn full_draw_demosaic(rcd: bool, _long_edge: Option<u32>, _frame: Option<(u32, u
     demosaic_for(rcd)
 }
 
+/// Does this edit make the fit draw reach the full-size demosaic window? A crop (or a straighten, which crops in effect) magnifies the working image
+/// at fit sizes; an uncropped photo is drawn from the working image and never reads the demosaic. Decides whether the rendered key carries the setting.
+pub(crate) fn fit_reaches_the_demosaic(edit: &crate::DevelopEdit) -> bool {
+    edit.crop_left > 0.0 || edit.crop_top > 0.0 || edit.crop_right > 0.0 || edit.crop_bottom > 0.0 || edit.straighten != 0.0
+}
+
 /// The demosaic a 100% window or a full-size export uses when its setting is `on` (#711).
 fn demosaic_for(on: bool) -> storylight_pipeline::DemosaicMethod {
     if on {
@@ -639,7 +645,11 @@ fn develop_photo_edit(
             vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
         }
         match long_edge {
-        Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
+        Some(le) if le <= FIT_MAX => {
+            // a cropped photo's fit draw reaches the full-size demosaic window: it takes the setting like every other draw there (#1040 e)
+            vp.demosaic_method = demosaic_for(rcd);
+            vp.export_fit_rgb8(le)
+        }
         _ => {
             vp.demosaic_method = full_draw_demosaic(rcd, long_edge, vp.export_frame_size());
             vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress)

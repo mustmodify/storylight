@@ -230,7 +230,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.flag.set",
         label: "Set flag",
-        menu: &[],
         bindings: &[
             Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":"pick"}"# },
             Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":"reject"}"# },
@@ -245,7 +244,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.label.set",
         label: "Set color label",
-        menu: &[],
         bindings: &[
             Binding { action: "red", label: "Red label", keys: &["6"], params: r#"{"label":"red"}"# },
             Binding { action: "yellow", label: "Yellow label", keys: &["7"], params: r#"{"label":"yellow"}"# },
@@ -263,7 +261,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "label.name.set",
         label: "Name a color label",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"color":{"type":"string","enum":["red","yellow","green","blue","purple"],"description":"The label's colour: its slot, which keeps Lightroom's colour word."},"name":{"type":"string","description":"The label's new name, up to 40 characters, different from the other four (whatever the case)."},"actor":{"type":"string"}},"required":["color","name"]}"#,
         enabled: always,
@@ -276,7 +273,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.caption.set",
         label: "Set caption",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"caption":{"type":["string","null"],"description":"The caption; null or empty clears it."},"actor":{"type":"string"}},"required":["paths","caption"]}"#,
         enabled: always,
@@ -287,7 +283,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "collection.add",
         label: "Add collection",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The folder's path."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["path"]}"#,
         enabled: always,
@@ -298,7 +293,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "collection.name.set",
         label: "Rename collection",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["path","name"]}"#,
         enabled: always,
@@ -309,7 +303,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "collection.remove",
         label: "Remove collection",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"actor":{"type":"string"}},"required":["path"]}"#,
         enabled: always,
@@ -320,7 +313,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.collection.set",
         label: "Move photos to a collection",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"from":{"type":"string","description":"The collection folder the photos are in."},"to":{"type":"string","description":"The collection folder to move them to (a folder that is not a collection yet is registered, as `name`). Leave it out, with a `name`, to move them into a NEW collection in the folder the import template chooses."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["from","files"]}"#,
         enabled: always,
@@ -331,7 +323,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.export.run",
         label: "Export photos",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"out_dir":{"type":"string","description":"Absolute folder; default the Export folder setting."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
@@ -342,7 +333,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.remove.run",
         label: "Remove from Storylight",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"actor":{"type":"string"}},"required":["collection","files"]}"#,
         enabled: always,
@@ -353,7 +343,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.removed.list",
         label: "Photos removed from Storylight",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
@@ -364,7 +353,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.restore.run",
         label: "Bring back removed photos",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the removed photos."},"actor":{"type":"string"}},"required":["collection","files"]}"#,
         enabled: always,
@@ -375,7 +363,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.delete.run",
         label: "Delete from disk",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"expect":{"type":"array","items":{"type":"object"},"description":"Each file's size as the dialog showed it."}},"required":["collection","files"]}"#,
         enabled: always,
@@ -386,7 +373,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.shortlist.set",
         label: "Shortlist",
-        menu: &[],
         bindings: &[Binding { action: "shortlist", label: "Shortlist", keys: &["s"], params: "{}" }],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"on":{"type":"boolean","description":"true puts them on their collection's shortlist, false takes them off."},"actor":{"type":"string"}},"required":["paths","on"]}"#,
         enabled: always,
@@ -397,7 +383,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.score.set",
         label: "Score by hand",
-        menu: &[],
         bindings: &[
             Binding { action: "score0", label: "Score 0", keys: &["0"], params: r#"{"score":0}"# },
             Binding { action: "score1", label: "Score 1", keys: &["1"], params: r#"{"score":1}"# },
@@ -414,7 +399,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.tag.set",
         label: "Set tags",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"add":{"type":"array","items":{"type":"string"},"description":"Tags to give the photos."},"remove":{"type":"array","items":{"type":"string"},"description":"Tags to take away."},"clear":{"type":"array","items":{"type":"string"},"description":"Tags to put back to the analysis's own word."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
@@ -425,7 +409,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "stack.set",
         label: "Edit stack",
-        menu: &[],
         bindings: &[],
         params: STACK_SET_PARAMS,
         enabled: always,
@@ -436,7 +419,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "stack.name.set",
         label: "Name stack",
-        menu: &[],
         bindings: &[],
         params: STACK_NAME_PARAMS,
         enabled: always,
@@ -447,7 +429,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "stack.order.set",
         label: "Reorder",
-        menu: &[],
         bindings: &[],
         params: STACK_ORDER_PARAMS,
         enabled: always,
@@ -458,7 +439,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "stack.reset",
         label: "Reset to drafts",
-        menu: &[],
         bindings: &[],
         params: STACK_RESET_PARAMS,
         enabled: stack::reset_enabled,
@@ -469,7 +449,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "stack.cover.set",
         label: "Set collection cover",
-        menu: &[],
         bindings: &[Binding { action: "cover", label: "Set as collection cover", keys: &["c"], params: "{}" }],
         params: COVER_PARAMS,
         enabled: always,
@@ -480,7 +459,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "collection.privacy.set",
         label: "Archive or mark a collection Sensitive",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"archived":{"type":"boolean"},"sensitive":{"type":"boolean"},"actor":{"type":"string"}},"required":["path"]}"#,
         enabled: always,
@@ -491,7 +469,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.set",
         label: "Develop edit",
-        menu: &[],
         bindings: &[],
         params: DEVELOP_PARAMS,
         enabled: always,
@@ -502,7 +479,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.wb.eyedropper.run",
         label: "White balance from a spot",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"x":{"type":"number","description":"Across, 0 to 1 of the developed frame."},"y":{"type":"number","description":"Down, 0 to 1."},"actor":{"type":"string"}},"required":["path","x","y"]}"#,
         enabled: always,
@@ -513,7 +489,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.auto.run",
         label: "Auto fix",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the sliders (100 when left out). The whole proposal is kept, so it can be raised later."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"parts":{"type":"object","description":"Which parts of Auto to run: { exposure, tone, colour } of booleans, each on when left out. Tone is Contrast, Highlights, Shadows, Whites and Blacks; Colour is Vibrance and Saturation. A part that is off leaves its sliders exactly as they are. `texture` is its own switch.","properties":{"exposure":{"type":"boolean"},"tone":{"type":"boolean"},"colour":{"type":"boolean"}}},"texture":{"type":"boolean","description":"Also put an Auto Texture mask on each photo (default off)."},"source":{"type":"string","description":"Where Auto was asked from, for the record: button, drawer, utilities or tool (the default is button, or tool when Claude asks)."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
@@ -524,7 +499,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "auto.runs.list",
         label: "Stored Auto runs",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"limit":{"type":"integer","description":"How many of the newest runs to list (default 50, at most 1000; 0 gives the count alone)."},"path":{"type":"string","description":"Only this photo's runs."}}}"#,
         enabled: always,
@@ -535,7 +509,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "flight.timeline.get",
         label: "Live timeline data",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"seconds":{"type":"number","description":"How far back to read (default 30, at most 120)."},"after_us":{"type":"integer","description":"Only what ended or happened after this moment of the recorder's clock (the last answer's now_us)."}}}"#,
         enabled: always,
@@ -546,7 +519,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "auto.runs.remove",
         label: "Delete stored Auto runs",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
@@ -557,7 +529,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.auto.strength.set",
         label: "Auto fix strength",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos; each must have an Auto proposal."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the eight sliders."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","strength"]}"#,
         enabled: always,
@@ -568,7 +539,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "models.list",
         label: "List models",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
@@ -579,7 +549,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "models.download.run",
         label: "Download model",
-        menu: &[],
         bindings: &[],
         params: MODELS_DOWNLOAD_PARAMS,
         enabled: always,
@@ -590,7 +559,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.hue.get",
         label: "Read a hue",
-        menu: &[],
         bindings: &[],
         params: HUE_GET_PARAMS,
         enabled: always,
@@ -601,7 +569,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.mask.add",
         label: "Add AI mask",
-        menu: &[],
         bindings: &[],
         params: MASK_ADD_PARAMS,
         enabled: always,
@@ -612,7 +579,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.backdrop.smooth.run",
         label: "Smooth backdrop",
-        menu: &[],
         bindings: &[],
         params: BACKDROP_SMOOTH_PARAMS,
         enabled: always,
@@ -624,7 +590,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         // #913 slice 3a: records the photo's spots; not offered to Claude (`mcp: None`) until the fills are drawn, or it would say done and show nothing.
         id: "develop.remove.run",
         label: "Remove spots",
-        menu: &[],
         bindings: &[],
         params: REMOVE_PARAMS,
         enabled: always,
@@ -635,7 +600,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.mask.sky.set",
         label: "Sky mask choices",
-        menu: &[],
         bindings: &[],
         params: MASK_SKY_PARAMS,
         enabled: always,
@@ -646,7 +610,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.vibe.set",
         label: "Copy vibe",
-        menu: &[],
         bindings: &[],
         params: VIBE_SAVE_PARAMS,
         enabled: always,
@@ -657,7 +620,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.vibe.run",
         label: "Apply vibe",
-        menu: &[],
         bindings: &[],
         params: VIBE_APPLY_PARAMS,
         enabled: always,
@@ -668,7 +630,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.look.run",
         label: "Match look",
-        menu: &[],
         bindings: &[],
         params: LOOK_MATCH_PARAMS,
         enabled: always,
@@ -679,7 +640,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.vibe.list",
         label: "List vibes",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
@@ -690,7 +650,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.vibe.remove",
         label: "Delete vibe",
-        menu: &[],
         bindings: &[],
         params: VIBE_NAME_PARAMS,
         enabled: always,
@@ -701,7 +660,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "settings.open",
         label: "Open Settings",
-        menu: &[],
         bindings: &[Binding { action: "openSettings", label: "Open Settings", keys: &["ctrl+,"], params: "{}" }],
         params: r#"{"type":"object","properties":{"section":{"type":"string","description":"The section to show (import, organize, culling, develop, export, keyboard, integrations, advanced)."}}}"#,
         enabled: always,
@@ -716,15 +674,17 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "trace.run",
         label: "Write a trace now",
-        menu: &[],
         bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
+        params: r#"{"type":"object","properties":{"reveal":{"type":"boolean"}}}"#,
         enabled: always,
-        // the flight recorder (#763) runs in every build: this writes the last 30 s of what ran, shows the file, and says its name
-        run: |_| {
+        // the flight recorder (#763) runs in every build: this writes the last 30 s of what ran, shows the file (unless `reveal` is false: the
+        // Efficiency tab has its own Show file button), and says its name
+        run: |c| {
             let path = crate::flight_trace::write_now()?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let _ = crate::ingest_cmds::ingest_reveal(path.to_string_lossy().into_owned());
+            if super::reveal_wanted(&c.msg.payload) {
+                let _ = crate::ingest_cmds::ingest_reveal(path.to_string_lossy().into_owned());
+            }
             Ok(Run::Done(json!({ "path": path.to_string_lossy(), "name": name })))
         },
         mcp: None,
@@ -733,7 +693,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.copy.open",
         label: "Copy settings",
-        menu: &[],
         bindings: &[Binding { action: "copySettings", label: "Copy settings", keys: &["ctrl+shift+c"], params: "{}" }],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
@@ -748,7 +707,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.crop.toggle",
         label: "Crop tool",
-        menu: &[],
         bindings: &[Binding { action: "crop", label: "Crop tool", keys: &["r"], params: "{}" }],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
@@ -763,7 +721,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.eyedropper.toggle",
         label: "White balance eyedropper",
-        menu: &[],
         bindings: &[Binding { action: "eyedropper", label: "White balance eyedropper", keys: &["i"], params: "{}" }],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
@@ -778,7 +735,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.paste.run",
         label: "Paste settings",
-        menu: &[],
         bindings: &[Binding { action: "pasteSettings", label: "Paste settings", keys: &["ctrl+shift+v"], params: "{}" }],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
@@ -791,9 +747,93 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
+        id: crate::ui_writes::DEVELOP_EDIT_SET,
+        label: "Save the Develop edit",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"edit":{"type":"object","description":"The photo's whole Develop edit, as the sliders hold it."}},"required":["path","edit"]}"#,
+        enabled: always,
+        // the page's debounced save of the sliders: the whole edit, no history step (the gesture's own step is develop.set's), answered by the fact develop.saved
+        run: |c| crate::ui_writes::develop_edit_set(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: crate::ui_writes::KEYMAP_SET,
+        label: "Save the key bindings",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"json":{"type":"string","description":"The key bindings, as the page keeps them (JSON text)."}},"required":["json"]}"#,
+        enabled: always,
+        run: |c| crate::ui_writes::keymap_set(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: crate::ui_writes::INGEST_SETTINGS_SET,
+        label: "Save the settings",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"settings":{"type":"object","description":"The settings. A value that is out of range is refused by field name and the settings in force stay."}},"required":["settings"]}"#,
+        enabled: always,
+        // runs OFF the command lane like stack.reset: it checks the folders (disk reads, an offline drive can take the OS timeout), then sends the lane the write
+        // (ingest.settings.write); a new library root is walked in the background (a task)
+        run: |c| crate::ui_writes::ingest_settings_set(c.cat, c.bus, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: crate::ui_writes::INGEST_NAME_SET,
+        label: "Name an event",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"key":{"type":"string","description":"The event's key."},"name":{"type":"string","description":"Its name; empty clears it."}},"required":["key","name"]}"#,
+        enabled: always,
+        run: |c| crate::ui_writes::ingest_name_set(c.cat, c.msg).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "catalog.damage.close",
+        label: "Dismiss the damaged catalog notice",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: |c| super::saves::damage_dismiss(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "library.verify.remove",
+        label: "Dismiss a failed-copy badge",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."}},"required":["path"]}"#,
+        enabled: always,
+        run: |c| super::saves::verify_dismiss(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "dev.settings.set",
+        label: "Save the dev settings",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"settings":{"type":"object","description":"Dev mode's settings."}},"required":["settings"]}"#,
+        enabled: always,
+        // OFF the command lane: it looks the repository up (git) and writes the dev store's file; the catalog write goes to the lane as one step
+        run: |c| super::saves::dev_settings_save(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::Logs], writes: &[Store::Catalog, Store::Logs], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "describe.words.set",
+        label: "Save the tag words",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"words":{"type":"array","description":"The tag-word list, each {word, cut, phrases}."}},"required":["words"]}"#,
+        enabled: always,
+        // OFF the command lane: it checks the model's files and writes the list's file; the tags are written again in a background task
+        run: |c| super::saves::describe_words_set(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Models], writes: &[Store::Logs, Store::Tasks, Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "history.undo",
         label: "Undo",
-        menu: &[],
         bindings: &[],
         params: HISTORY_PARAMS,
         enabled: always,
@@ -804,7 +844,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "history.redo",
         label: "Redo",
-        menu: &[],
         bindings: &[],
         params: HISTORY_PARAMS,
         enabled: always,
@@ -815,7 +854,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "library.sync.run",
         label: "Synchronize",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: sync::enabled,
@@ -827,7 +865,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "library.overflow.run",
         label: "Read a folder",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read (a read-in-place one); none: every one."}}}"#,
         enabled: overflow::enabled,
@@ -838,7 +875,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "hdr.merge.run",
         label: "HDR merge",
-        menu: &[],
         bindings: &[],
         params: HDR_MERGE_PARAMS,
         enabled: hdr::enabled,
@@ -849,7 +885,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "hdr.preview.run",
         label: "HDR merge preview",
-        menu: &[],
         bindings: &[],
         params: HDR_MERGE_PARAMS,
         enabled: always,
@@ -860,7 +895,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "hdr.merge.get",
         label: "HDR merge result",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"by":{"type":"string","description":"The id hdr.merge.run answered with."}},"required":["by"]}"#,
         enabled: always,
@@ -871,7 +905,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "hdr.output.render",
         label: "Make an HDR merge's picture again under its choices",
-        menu: &[],
         bindings: &[],
         params: HDR_MOSAIC_PARAMS,
         enabled: always,
@@ -882,7 +915,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "hdr.mosaic.open",
         label: "Open an HDR merge's Draft",
-        menu: &[],
         bindings: &[],
         params: HDR_MOSAIC_PARAMS,
         enabled: always,
@@ -893,7 +925,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "hdr.mosaic.get",
         label: "HDR merge's regions",
-        menu: &[],
         bindings: &[],
         params: HDR_MOSAIC_PARAMS,
         enabled: always,
@@ -904,7 +935,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "hdr.mosaic.render",
         label: "Render an HDR merge's Draft",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id."},"selected":{"type":"integer","description":"A region to outline."}},"required":["merge"]}"#,
         enabled: always,
@@ -915,7 +945,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "hdr.region.set",
         label: "HDR region",
-        menu: &[],
         bindings: &[],
         params: HDR_REGION_PARAMS,
         enabled: always,
@@ -926,7 +955,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "task.cancel",
         label: "Cancel task",
-        menu: &[],
         bindings: &[],
         params: TASK_CANCEL_PARAMS,
         enabled: always,
@@ -943,7 +971,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.caption.get",
         label: "A photo's caption",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
         enabled: always,
@@ -954,7 +981,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.tags.list",
         label: "Tags of photos",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}}},"required":["paths"]}"#,
         enabled: always,
@@ -965,7 +991,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "tag.vocabulary.list",
         label: "Tag words",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
@@ -976,7 +1001,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "crop.hints.get",
         label: "Where the eyes and faces are",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}}},"required":["paths"]}"#,
         enabled: always,
@@ -987,7 +1011,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "develop.edit.get",
         label: "A photo's stored edit",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
         enabled: always,
@@ -998,7 +1021,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.shot.get",
         label: "How a shot was taken",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
         enabled: always,
@@ -1009,7 +1031,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.pending.list",
         label: "What is still to do for a photo",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
         enabled: always,
@@ -1020,7 +1041,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "camera.profiles.list",
         label: "Colour profiles of a camera",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"model":{"type":"string"}},"required":["model"]}"#,
         enabled: always,
@@ -1044,7 +1064,6 @@ pub fn list() -> Value {
                 json!({
                     "id": c.id,
                     "label": c.label,
-                    "menu": c.menu,
                     "bindings": c.bindings.iter().map(|b| json!({
                         "action": b.action,
                         "label": b.label,
@@ -1067,6 +1086,10 @@ pub fn init(cat: Arc<Catalog>) {
     let _ = RECEIVERS.set(init_on(bus(), cat));
 }
 
+/// The commands that run OFF the lane, each on its own thread (its requests in the order sent): they read the disk or take seconds, and a read never runs on the
+/// lane (#1048). Each sends the lane the quick steps that write the catalog.
+pub const OFF_LANE: &[&str] = &["stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set"];
+
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
 /// thread): they change the user's data and undo steps through the same history,
 /// so they must be served in the order they were sent. With a receiver each, an
@@ -1078,10 +1101,12 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // `stack.reset` is the one command off the lane: its re-cluster takes
     // seconds. It sends the lane its two quick steps (stack::RESET_BEGIN and
     // RESET_FINISH, which are not commands) and runs the scan on its own thread.
-    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset").collect();
-    // `develop.edit.set` (the page's debounced save, no history step) is served here too and not on the ui-writes lane: it and `develop.set` store the
-    // same whole edit, so they must be served in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::DEVELOP_EDIT_SET]);
+    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| !OFF_LANE.contains(id)).collect();
+    // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
+    // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
+    // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE]);
+    super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
     sync::init(cat.clone());
@@ -1094,15 +1119,19 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),
         stack::RESET_FINISH => stack::reset_finish(&lane_cat, m),
         hdr::FINISH => hdr::finish(&lane_cat, m),
-        crate::ui_writes::DEVELOP_EDIT_SET => crate::ui_writes::develop_edit_set(&lane_cat, m),
+        crate::ui_writes::INGEST_SETTINGS_WRITE => crate::ui_writes::ingest_settings_write(&lane_cat, m),
+        super::saves::DEV_SETTINGS_WRITE => super::saves::dev_settings_write(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),
         },
     });
-    let reset = find("stack.reset").expect("stack.reset is a command");
     receivers.push(crate::stacking::init(bus, cat.clone()));
-    receivers.push(bus.receive(reset.id, move |m| execute(reset, &cat, bus, m)));
+    for id in OFF_LANE {
+        let spec = find(id).unwrap_or_else(|| panic!("{id} is a command"));
+        let off_cat = cat.clone();
+        receivers.push(bus.receive(spec.id, move |m| execute(spec, &off_cat, bus, m)));
+    }
     receivers
 }
 

@@ -107,6 +107,16 @@ fn rows() -> Option<Vec<(String, String)>> {
             let fit = vp.export_fit_rgb8(SIDE as u32 / 2).expect("fit");
             out.push((format!("raw/{frame}/{}/fit", look.name), look_hash(fit.w, fit.h, &fit.rgb)));
         }
+        // a CROPPED fit draw magnifies the working image, so it reaches the full-size demosaic window and takes the demosaic setting (#1040 e): the quarter
+        // of the frame at the middle, drawn at the fit size with each method. These are the only fit rows the setting moves; the uncropped fit rows above
+        // never read it.
+        for (m, label) in [(DemosaicMethod::Mhc, "mhc"), (DemosaicMethod::Rcd, "rcd")] {
+            vp.params = PipelineParams::default();
+            (vp.params.crop_x, vp.params.crop_y, vp.params.crop_w, vp.params.crop_h) = (0.375, 0.375, 0.25, 0.25);
+            vp.demosaic_method = m;
+            let fit = vp.export_fit_rgb8(SIDE as u32 / 2).expect("cropped fit");
+            out.push((format!("raw/{frame}/crop25-{label}/fit"), look_hash(fit.w, fit.h, &fit.rgb)));
+        }
         // the full-size draw with each demosaic (the setting in force past the fit branch): MHC and RCD
         for (m, label) in [(DemosaicMethod::Mhc, "mhc"), (DemosaicMethod::Rcd, "rcd")] {
             vp.params = PipelineParams::default();

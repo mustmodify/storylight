@@ -222,6 +222,32 @@ fn per_photo_tools() -> &'static Vec<(String, bool)> {
 /// #906: a per-photo tool called with no `collection_id` and no filenames acts on the photo open in the app. `None`: not such a call. `Some(Err)`: it
 /// is, and nothing is open (or the collection is locked). `Some(Ok((message, note)))`: the call with the ids filled in, and the sentence that
 /// names the photo it used, for the front of the reply.
+/// The photos a tool call names, as paths: its `collection_id` with `filename` or `filenames`, or `path` / `paths` as given. (A call with none of
+/// them given has been filled with the photo in front before it gets here, #906.)
+fn named_paths(ctx: &McpCtx, args: Option<&Value>) -> Vec<String> {
+    let Some(a) = args else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    if let Some(p) = a.get("path").and_then(Value::as_str) {
+        out.push(p.to_string());
+    }
+    if let Some(ps) = a.get("paths").and_then(Value::as_array) {
+        out.extend(ps.iter().filter_map(|p| p.as_str().map(String::from)));
+    }
+    if let Some(dir) = a.get("collection_id").and_then(Value::as_str).and_then(|c| collection_dir(&ctx.catalog, c).ok()) {
+        let files = a.get("filenames").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).chain(a.get("filename").and_then(Value::as_str));
+        out.extend(files.filter_map(|f| frame_file(&dir, f)).map(|p| p.to_string_lossy().into_owned()));
+    }
+    out
+}
+
+/// The step this call is on the covered photo's card, if it is one (#1029 S4).
+fn covered_step(ctx: &McpCtx, tool: &str, args: Option<&Value>) -> Option<crate::processing::StepGuard> {
+    if !crate::processing::is_up() {
+        return None;
+    }
+    crate::processing::step_begin(tool, &named_paths(ctx, args))
+}
+
 fn fill_current_photo(msg: &Value, ctx: &McpCtx) -> Option<Result<(Value, String), String>> {
     let params = msg.get("params")?;
     let name = params.get("name")?.as_str()?;
@@ -3938,6 +3964,9 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     return ok(json!({ "content": [{ "type": "text", "text": msg }], "isError": true }));
                 }
             }
+            // #1029 S4: a call on the photo the cover is up on is a step on its card: announced before the call runs and ticked when it returns (the
+            // guard fails it if the call leaves any other way). Nothing is read unless a cover is up; no lock is held, and no wait is added to the call.
+            let step = name.and_then(|n| covered_step(ctx, n, args));
             let result = match name {
                 Some("screen_get") => {
                     let mut said = current_screen(&ctx.screen);
@@ -4253,6 +4282,9 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }
             };
+            if let Some(g) = step {
+                g.finish(result.as_ref().is_ok_and(|v| v.get("isError") != Some(&json!(true))));
+            }
             match result {
                 Ok(v) => ok(v),
                 // A tool-level failure is tool output, not a protocol error:
@@ -6202,6 +6234,51 @@ mod tests {
         assert!(r["result"]["isError"] != json!(true) && t.contains("b.png") && t.contains("cover is up"), "the note names the photo it used, then the reply: {t}");
         settle();
         assert_eq!(pathkey::canon(facts.lock().unwrap().last().unwrap()["path"].as_str().unwrap()), pathkey::canon(&b));
+
+        // #1029 S4: the agent's calls on the covered photo are steps on its card, announced before the call and ticked when it returns
+        {
+            let steps = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+            let steps_in = steps.clone();
+            let _w = storylight_bus::bus().subscribe(storylight_bus::Filter::exact(crate::processing::STEP_TOPIC), move |m| steps_in.lock().unwrap().push(m.payload.clone()));
+            let wait_for = |n: usize| {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while steps.lock().unwrap().len() < n && std::time::Instant::now() < end {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            };
+            call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+            // the photo in front (b) is the covered one: a call with no ids acts on it and counts
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"frame_metrics_get","arguments":{}}});
+            respond(&msg, &ctx).unwrap();
+            // a call on the other photo is not a step
+            call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["a.png"]}));
+            // a call naming it with its ids is
+            call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["a.png", "b.png"]}));
+            wait_for(4);
+            let f = steps.lock().unwrap().clone();
+            let seq: Vec<(&str, &str)> = f.iter().map(|x| (x["tool"].as_str().unwrap(), x["state"].as_str().unwrap())).collect();
+            assert_eq!(seq, [("frame_metrics_get", "running"), ("frame_metrics_get", "done"), ("frame_metrics_get", "running"), ("frame_metrics_get", "done")], "two steps, each running then done, none for the other photo: {f:?}");
+            assert_eq!(f[0]["id"], f[1]["id"]);
+            assert_ne!(f[1]["id"], f[2]["id"]);
+            assert_eq!(pathkey::canon(f[0]["path"].as_str().unwrap()), pathkey::canon(&b));
+            // a call that fails ticks as failed
+            let n = f.len();
+            let (_, e) = call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["b.png", "missing.png"]}));
+            wait_for(n + 2);
+            let f = steps.lock().unwrap().clone();
+            let last = f.last().unwrap();
+            assert!(e && last["state"] == "failed" || !e && last["state"] == "done", "a failing call is failed, never done: error={e} {last:?}");
+            // the cover's own tools are never steps
+            call(&ctx, "processing_end", json!({}));
+            call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert_eq!(steps.lock().unwrap().len(), f.len(), "processing_start / processing_end add no step");
+            call(&ctx, "processing_end", json!({}));
+            let (_, _) = call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["b.png"]}));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert_eq!(steps.lock().unwrap().len(), f.len(), "no cover up: no step");
+            call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+        }
 
         // a file that is not in the collection is refused, and nothing is raised for it
         let (t, e) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "../x.png"}));

@@ -1719,7 +1719,7 @@
         ok("a cover on another photo is not over this one", !showing());
         emitP({ path: "e:\\x\\B.CR3", label: "Fixing the sky", gen: 2, ttl_ms: 120000 });
         paintProcessing();
-        ok("a cover on the photo shown (spelled another way) is over full-view, with the agent's label", showing() && processingShown() === "full" && cov().querySelector(".pc-label").textContent === "Fixing the sky", cov() && cov().outerHTML.slice(0, 200));
+        ok("a cover on the photo shown (spelled another way) is over full-view, with the agent's label", showing() && processingShown() === "full" && cov().querySelector(".wc-title").textContent === "Fixing the sky", cov() && cov().outerHTML.slice(0, 200));
         const fvr = document.getElementById("fullview").getBoundingClientRect(), cr = cov().getBoundingClientRect();
         ok("...laid over the sheet's whole box", Math.abs(cr.width - fvr.width) < 1 && Math.abs(cr.height - fvr.height) < 1);
         ok("...it takes no clicks but its x", getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto");
@@ -5359,7 +5359,7 @@
     ok("every element marked hidden is not drawn", leaking.length === 0, leaking.join(", "));
     // And every element the UI toggles with `.hidden`, whatever state it is in
     // now — including ones that only exist after a render.
-    const toggled = ["health-dropdown", "tasks-panel", "lr-warning", "red-notice", "crop-preview", "group-actions", "profile-picker", "info-card", "tech-card"];
+    const toggled = ["health-dropdown", "tasks-panel", "crop-preview", "group-actions", "profile-picker", "info-card", "tech-card"];
     const bar = document.createElement("div");
     bar.className = "coll-compact"; // created by library.js on demand
     document.body.append(bar);
@@ -6898,13 +6898,14 @@
   });
 
   section("a failed catalog check after the launch shows a notice now, without a damaged copy to show (#949)", () => {
-    const el = document.getElementById("catalog-notice");
+    const entry = () => StatusModel.get("notice:catalog");
+    const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
     window.Bus.publish("catalog.check_failed", { text: "Storylight's check of its catalog found damage. It will be set aside and rebuilt the next time Storylight starts." });
-    ok("the notice is shown", el && !el.hidden && /found damage/.test(document.getElementById("catalog-notice-text").textContent), el && el.hidden);
-    ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(document.getElementById("catalog-notice-text").textContent));
-    ok("there is no damaged copy to show yet", document.getElementById("catalog-notice-show").hidden);
-    document.getElementById("catalog-notice-close").click();
-    ok("it can be dismissed", el.hidden);
+    ok("the notice is shown, as a warning in the status card", !!entry() && entry().kind === "warning" && !!row() && /found damage/.test(row().textContent), row() && row().textContent);
+    ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(entry().text));
+    ok("there is no damaged copy to show yet: its only button is Dismiss", [...row().querySelectorAll(".wc-acts button")].map((b) => b.textContent).join("|") === "Dismiss");
+    [...row().querySelectorAll(".wc-acts button")].find((b) => b.textContent === "Dismiss").click();
+    ok("it can be dismissed", !entry());
   });
 
   section("a Welcome photo tile opens in full-view over Welcome's tiles, not Develop (#928)", () => {
@@ -7624,7 +7625,7 @@
         const pal = document.getElementById("palette");
         ok("the command palette is on screen in Winnow, in the window (not under a hidden banner area)", vis(pal) && pal.getBoundingClientRect().top >= 0 && pal.getBoundingClientRect().top < 4 && document.body.classList.contains("winnow-view"), JSON.stringify(pal.getBoundingClientRect()));
         paletteClose();
-        ok("...and the banners are still hidden", !vis(document.getElementById("lr-warning")));
+        ok("...and no notice is drawn in the banner area (they are warnings in the status card now, #1029 S3)", document.querySelectorAll("#banners > :not(#palette)").length === 0);
       }
 
       // #847: one Esc does one thing: an open card or panel takes it, and the screen under it stays (Winnow is the screen here)
@@ -9492,12 +9493,15 @@
       }
       document.getElementById("dev-mode").checked = true;
       document.getElementById("dev-max-builds").value = "7";
-      const saved = calls("dev_settings_save").length;
+      // the save is the row dev.settings.set (#1048): a request, answered with the view as kept
+      const devSaves = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "dev.settings.set");
+      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "dev.settings.set": { settings: { dev_mode: false, max_builds: 3 }, server: null } };
+      const saved = devSaves().length;
       document.getElementById("dev-max-builds").dispatchEvent(new Event("change", { bubbles: true }));
-      for (let i = 0; i < 50 && calls("dev_settings_save").length === saved; i++) await wait(10);
-      const sent = calls("dev_settings_save").slice(-1)[0];
-      ok("changing a developer setting saves it, with developer mode on", sent && sent.args.settings.dev_mode === true, JSON.stringify(sent));
-      ok("...capping builds at once at 3", sent && sent.args.settings.max_builds === 3, JSON.stringify(sent));
+      for (let i = 0; i < 50 && devSaves().length === saved; i++) await wait(10);
+      const sent = devSaves().slice(-1)[0];
+      ok("changing a developer setting saves it, with developer mode on", sent && sent.args.payload.settings.dev_mode === true, JSON.stringify(sent));
+      ok("...capping builds at once at 3", sent && sent.args.payload.settings.max_builds === 3, JSON.stringify(sent));
       if (viewBefore && viewBefore !== "settings") showView(viewBefore);
     } catch (e) {
       results.push({ name: "developer mode settings (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -9734,10 +9738,13 @@
       ok("(#763) the Efficiency tab lists the trace files newest first with the reason each was written", !!tr && tr.querySelectorAll("[data-trace-list] tr[data-trace]").length === 2 && /on demand/.test(tr.querySelector("tr[data-trace]").textContent) && /slow command stack\.set \(712 ms\)/.test(tr.textContent), tr && tr.innerHTML.slice(0, 300));
       tr.querySelector("[data-trace-show]").click();
       ok("...Show file opens it in the file manager", calls("ingest_reveal").slice(-1)[0]?.args.path.endsWith("on-demand.json"), JSON.stringify(calls("ingest_reveal").slice(-1)[0]?.args));
-      const nTr = calls("flight_trace_now").length;
+      window.__SL_BUS_REPLY = window.__SL_BUS_REPLY || {};
+      window.__SL_BUS_REPLY["trace.run"] = { path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001783100-0003-on-demand.json", name: "trace-000001783100-0003-on-demand.json" };
+      const traceAsks = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "trace.run").length;
+      const nTr = traceAsks();
       tr.querySelector("[data-trace-now]").click();
       await wait(40);
-      ok("...Write a trace now asks the app for one and says which file", calls("flight_trace_now").length === nTr + 1 && /Wrote trace-/.test(view.querySelector("[data-trace-note]").textContent), view.querySelector("[data-trace-note]")?.textContent);
+      ok("...Write a trace now asks the app for one (the trace.run command row, reveal:false: no file manager pops) and says which file", traceAsks() === nTr + 1 && window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "trace.run").slice(-1)[0].args.payload.reveal === false && /Wrote trace-/.test(view.querySelector("[data-trace-note]").textContent), view.querySelector("[data-trace-note]")?.textContent);
       // #762: "Long frames": the script that held up most frames first, then the worst frames with their scripts.
       const lf = view.querySelector("[data-frames-section]");
       ok("(#762) the Efficiency tab has a Long frames section naming the script that held up most frames",
@@ -14855,32 +14862,33 @@
 
     // --- a damaged catalog that was set aside and rebuilt is said on every screen until it is dismissed (#87) ----------------
     try {
-      const el = $("catalog-notice");
+      const entry = () => StatusModel.get("notice:catalog");
+      const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
+      const btn = (label) => [...(row() ? row().querySelectorAll(".wc-acts button") : [])].find((b) => b.textContent === label);
       const reveals = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_reveal");
-      const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "catalog_damage_dismiss");
-      ok("(#87) a sound catalog shows no catalog notice", !!el && el.hidden === true);
+      const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "catalog.damage.close");
+      ok("(#87) a sound catalog shows no catalog notice", !entry());
       const path = "C:/Users/jw/AppData/Local/Storylight/catalog.slcat.corrupt-20261110-080000";
       CANNED.catalog_damage_get = { text: `Storylight's catalog was damaged, so it was set aside and rebuilt from your photos and their sidecars. Flags, ratings and edits saved in sidecars are back. Stacks you made by hand, names and anything only in the catalog may be missing. The damaged copy is kept: ${path}.`, path, at: "20261110-080000" };
       await startCatalogNotice();
-      ok("a rebuilt catalog shows the note with the damaged copy's path", !el.hidden && /catalog was damaged/.test(el.textContent) && el.textContent.includes(path), el.textContent.slice(0, 120));
-      ok("...with its two buttons", $("catalog-notice-show").textContent === "Show the damaged copy" && $("catalog-notice-close").textContent === "Dismiss");
+      ok("a rebuilt catalog shows the note (a warning in the status card)", !!entry() && /catalog was damaged/.test(row().textContent), row() && row().textContent.slice(0, 120));
+      ok("...with its two buttons", !!btn("Show the damaged copy") && !!btn("Dismiss"));
       const n = reveals().length;
-      $("catalog-notice-show").click();
+      btn("Show the damaged copy").click();
       ok("Show the damaged copy reveals that file", reveals().length === n + 1 && reveals().slice(-1)[0].args.path === path, JSON.stringify(reveals().slice(-1)[0]?.args));
-      ok("...and the note stays", !el.hidden);
+      ok("...and the note stays", !!entry());
       const d = dismissals().length;
-      $("catalog-notice-close").click();
+      btn("Dismiss").click();
       await wait(30);
-      ok("Dismiss asks the app to forget the note and hides it", dismissals().length === d + 1 && el.hidden);
+      ok("Dismiss asks the app to forget the note and hides it", dismissals().length === d + 1 && !entry());
       CANNED.catalog_damage_get = null; // the app forgot it: a later start says nothing
       await startCatalogNotice();
-      ok("...for good: the next start shows nothing", el.hidden === true);
+      ok("...for good: the next start shows nothing", !entry());
     } catch (e) {
       results.push({ name: "catalog damage notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       CANNED.catalog_damage_get = null;
-      const el = $("catalog-notice");
-      if (el) el.hidden = true;
+      StatusModel.drop("notice:catalog");
     }
 
     // --- the badge logic and the percent maths full-view and Develop share (ui/zoompct.js, #624) ------------
@@ -15399,22 +15407,66 @@
 
     // --- the notice for sidecars that could not be written (#331) -----------------------------------
     try {
-      const el = document.getElementById("sidecar-notice");
-      ok("the sidecar notice is there and hidden", !!el && el.hidden);
+      const entry = () => StatusModel.get("notice:sidecars");
+      const dismiss = () => document.querySelector('#wait-card .wc-warn[data-key="notice:sidecars"] .wc-acts button').click();
+      ok("the sidecar notice is hidden to begin with", !entry());
       updateSidecarNotice({ count: 3, folders: ["e:/shoot"] });
-      ok("three unwritable sidecars show it, naming the folder", !el.hidden && /3 Lightroom sidecars/.test(el.textContent) && /e:\/shoot/.test(el.textContent), el.textContent);
+      ok("three unwritable sidecars show it (a warning in the status card), naming the folder", !!entry() && entry().kind === "warning" && /3 Lightroom sidecars/.test(entry().text) && /e:\/shoot/.test(entry().text), entry() && entry().text);
       updateSidecarNotice({ count: 1, folders: [] });
-      ok("one reads in the singular", /1 Lightroom sidecar(?!s)/.test(el.textContent), el.textContent);
-      document.getElementById("sidecar-notice-close").click();
-      ok("dismissing hides it", el.hidden);
+      ok("one reads in the singular", /1 Lightroom sidecar(?!s)/.test(entry().text), entry().text);
+      dismiss();
+      ok("dismissing hides it", !entry());
       updateSidecarNotice({ count: 1, folders: [] });
-      ok("the same count does not bring it back", el.hidden);
+      ok("the same count does not bring it back", !entry());
       updateSidecarNotice({ count: 2, folders: [] });
-      ok("more failures do", !el.hidden);
+      ok("more failures do", !!entry());
       updateSidecarNotice({ count: 0 });
-      ok("none clears it", el.hidden);
+      ok("none clears it", !entry());
     } catch (e) {
       results.push({ name: "sidecar notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #1029 S3: Lightroom's notice, and what the corner card does when a notice comes and goes ---------------------------------
+    try {
+      const entry = () => StatusModel.get("notice:lightroom");
+      const was = lrWarningDismissed;
+      CANNED.lightroom_running = true;
+      lrWarningDismissed = false;
+      await checkLightroom();
+      ok("(#1029 S3) Lightroom running is a warning in the status card, in the old words", !!entry() && entry().kind === "warning" && /^Lightroom seems to also be running\. If that's true, PLEASE don't edit files in both Lightroom and Storylight\./.test(entry().text), entry() && entry().text.slice(0, 80));
+      document.querySelector('#wait-card .wc-warn[data-key="notice:lightroom"] .wc-acts button').click();
+      ok("...Dismiss hides it", !entry() && lrWarningDismissed === true);
+      await checkLightroom();
+      ok("...and it stays hidden while Lightroom stays up (the focus check does not bring it back)", !entry());
+      CANNED.lightroom_running = false;
+      await checkLightroom();
+      ok("...it is re-armed once Lightroom goes away", lrWarningDismissed === false && !entry());
+      CANNED.lightroom_running = true;
+      await checkLightroom();
+      ok("...and shows again when Lightroom comes back", !!entry());
+      CANNED.lightroom_running = false;
+      await checkLightroom();
+      lrWarningDismissed = was;
+      // the card's title and rows do not move when a notice comes and goes (the #973 rule: the notice takes the card's free, top side)
+      StatusModel.sync("t1029s3", [{ id: "t1029s3:task", kind: "task", text: "Opening a thing", state: "running" }, { id: "t1029s3:a", kind: "step", text: "First step", state: "running", started: StatusModel.now() }]);
+      const cardEl = document.getElementById("wait-card");
+      const pos = () => [...cardEl.querySelectorAll(".wc-title, .wc-row")].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|");
+      const before = pos();
+      setNotice("s3test", true, "A notice for the box check", [{ label: "Dismiss", onclick: () => {} }]);
+      ok("(#1029 S3) a notice joining the corner card moves neither its title nor any row", !!before && pos() === before && !!cardEl.querySelector('.wc-warn[data-key="notice:s3test"]'), before + " vs " + pos());
+      setNotice("s3test", false);
+      ok("...nor does it going", pos() === before);
+      StatusModel.sync("t1029s3", []);
+      const noTitle = () => cardEl.querySelector(".wc-title").hidden;
+      setNotice("s3test", true, "Only a notice", []);
+      ok("(#1029 S3) a card of notices only has no 'Still waiting on:' title over them", noTitle() === true);
+      setNotice("s3test", false);
+    } catch (e) {
+      results.push({ name: "Lightroom notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      CANNED.lightroom_running = false;
+      StatusModel.sync("t1029s3", []);
+      StatusModel.drop("notice:s3test");
     }
 
     // --- a path's key is the backend's, so a folder with a capital É keeps its picks after a restart (#266) ---
@@ -15558,7 +15610,7 @@
       window.__SL_CALLS.length = 0;
       menu.querySelector('[data-act="dismiss"]').click();
       await wait(20);
-      ok("Dismiss asks the backend and forgets the mark", window.__SL_CALLS.some((c) => c.cmd === "library_verify_dismiss") && verifyFailedOf(path) === "", JSON.stringify(window.__SL_CALLS));
+      ok("Dismiss asks the backend and forgets the mark", window.__SL_CALLS.some((c) => c.cmd === "bus_request" && c.args.topic === "library.verify.remove") && verifyFailedOf(path) === "", JSON.stringify(window.__SL_CALLS));
       // The Info card names it too.
       verifyFailed[pathKey(path)] = "differs";
       renderInfoCard({ collection: { name: "Shoot", path: "E:/Photos/Shoot" }, title: "t", frames: [{ path, filename: "IMG_0001.CR3" }], index: 0 });
@@ -20115,12 +20167,12 @@
     // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
     // loading.js judges the SECOND health tick; by now the splash has gone, so these ticks are not judged. Checked by what is drawn.
     try {
-      const el = document.getElementById("red-notice");
-      const shown = () => getComputedStyle(el).display !== "none";
+      const shown = () => !!StatusModel.get("notice:red");
+      const close = () => document.querySelector('#wait-card .wc-warn[data-key="notice:red"] .wc-acts button').click();
       ok("red notice: hidden before any notice", !shown());
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
       ok("red notice: shown when the tick says redNotice", shown());
-      document.getElementById("red-notice-close").click();
+      close();
       ok("red notice: the close button dismisses it", !shown());
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
       ok("red notice: stays dismissed while the notice persists", !shown());
@@ -20143,12 +20195,12 @@
       window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
 
       // A nearly-full disk (JW 2026-08-23): same banner, JW's words.
-      const text = () => document.getElementById("red-notice-text").textContent;
+      const text = () => (StatusModel.get("notice:red") || { text: "" }).text;
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true, redReason: "disk" });
       ok("red notice: a full disk says so", shown() && text() === "Disk is nearly full, can't continue.", text());
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true, redReason: "busy" });
       ok("red notice: other pressure keeps the 15-minute wording", shown() && /15 minutes/.test(text()), text());
-      document.getElementById("red-notice-close").click();
+      close();
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true, redReason: "disk" });
       ok("red notice: dismissing 'busy' doesn't hide a new 'disk' notice", shown() && /Disk is nearly full/.test(text()));
       window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
@@ -20583,36 +20635,36 @@
       ok("...shown where it is, filled one word a line: word | cut | other phrasings", section().hidden === false && $("describe-words").value === "waterfall | 2 |\nbutterfly | 3.5 | monarch", JSON.stringify($("describe-words").value));
       ok("the editor's text reads back as the list (a word with no cut keeps none)", JSON.stringify(describeWordsParse(describeWordsText(starting)).words) === JSON.stringify(starting), JSON.stringify(describeWordsParse(describeWordsText(starting))));
       ok("...a bad cut and a line with too many parts are named by line", /line 2.*number/.test(describeWordsParse("a | 1 |\nb | x |").error) && /line 1/.test(describeWordsParse("a | 1 | b | c").error));
-      const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "describe_words_set");
+      const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "describe.words.set");
       const s0 = setCalls().length;
       $("describe-words").value = "waterfall | 2 |\nfog | 4 | thick fog; mist\n\n";
-      window.__SL_CANNED.describe_words_set = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }];
+      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "describe.words.set": [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }] };
       const dwPane = $("describe-words-note").closest(".settings-pane");
       if (dwPane) showSettingsSection(dwPane.dataset.section); // (the box is on its own Settings page)
       const dwBefore = inView($("describe-words-note"), () => around($("describe-words-note")));
       $("describe-words-save").click();
       await wait(60);
       ok("#973: the describe-words buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && around($("describe-words-note")) === dwBefore), dwBefore + " vs " + inView($("describe-words-note"), () => around($("describe-words-note"))));
-      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
+      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
       $("describe-words").value = "oops | many";
       $("describe-words-save").click();
       await wait(40);
       const err = document.querySelector('.field-error[data-error="describe_words"]');
       ok("a line that cannot be read is said under the editor and nothing is sent", !err.hidden && /line 1/.test(err.textContent) && setCalls().length === s0 + 1, err.textContent);
-      window.__SL_INVOKE_FAIL = { describe_words_set: "fog: the cut must be a number from 0 to 20" };
+      window.__SL_BUS_FAIL = { "describe.words.set": "fog: the cut must be a number from 0 to 20" };
       $("describe-words").value = "fog | 5 |";
       $("describe-words-save").click();
       await wait(40);
-      window.__SL_INVOKE_FAIL = null;
+      window.__SL_BUS_FAIL = null;
       ok("...and a list the backend refuses says why, under the editor", !err.hidden && /cut must be a number/.test(err.textContent), err.textContent);
       $("describe-words-reset").click();
       ok("'Back to the starting list' puts the starting list in the box, to save", $("describe-words").value === describeWordsText(starting), $("describe-words").value);
     } catch (e) {
-      window.__SL_INVOKE_FAIL = null;
+      window.__SL_BUS_FAIL = null;
       results.push({ name: "photos that look like the words (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
-      window.__SL_CANNED.describe_words_set = [];
+      if (window.__SL_BUS_REPLY) delete window.__SL_BUS_REPLY["describe.words.set"];
       fillSettingsForm();
     }
 
@@ -23596,13 +23648,37 @@
         emitP(fact());
         paintProcessing();
         await wait(60);
-        ok("the cover is over Develop's photo with the default label, and the native photo has stepped aside", showing() && processingShown() === "develop" && cov().querySelector(".pc-label").textContent === words.label && rect().w === 0 && rect().h === 0, JSON.stringify(rect()));
+        ok("the cover is over Develop's photo with the default label, and the native photo has stepped aside", showing() && processingShown() === "develop" && cov().querySelector(".wc-title").textContent === words.label && rect().w === 0 && rect().h === 0, JSON.stringify(rect()));
         ok("...no still is asked of the renderer: the cover brings its own picture", stills() === s0 && $("viewport-still").hidden);
+        {
+          // #1029 S4: the agent's calls on this photo are rows on the card, ticked when each returns
+          const rows = () => [...cov().querySelectorAll("#cover-card .wc-row")].map((r) => r.querySelector(".wc-what").textContent + "|" + (r.classList.contains("done") ? "done" : r.classList.contains("failed") ? "failed" : "running"));
+          const step = (id, tool, state, path = "E:/x/a.cr3") => window.Bus.publish("processing.step", { path, id, tool, state, at_ms: 1 });
+          ok("(#1029 S4) the card is in the cover, titled with the label, and has no rows before any call", !!cov().querySelector("#cover-card") && !cov().querySelector("#cover-card").hidden && rows().length === 0);
+          step(1, "frame_render", "running");
+          step(2, "develop_wb_eyedropper_run", "running");
+          step(1, "frame_render", "done");
+          await wait(30);
+          ok("...each call is a row in the Tech Lead's words, ticked when it returns", rows().join(",") === "Looking at the photo|done,Setting the white balance|running", rows().join(","));
+          step(2, "develop_wb_eyedropper_run", "failed");
+          step(3, "some_new_tool", "running");
+          step(4, "frame_render", "running", "E:/x/other.cr3");
+          await wait(30);
+          ok("...a failed call is marked failed, an unlisted tool reads 'Working on it', another photo's call adds nothing", rows().join(",") === "Looking at the photo|done,Setting the white balance|failed,Working on it|running", rows().join(","));
+          const box = () => [...cov().querySelectorAll("#cover-card .wc-title, #cover-card .wc-row")].slice(0, 3).map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top].map(Math.round).join(","); }).join("|");
+          const b0 = box();
+          step(5, "frame_metrics_get", "running");
+          await wait(30);
+          ok("...a new row moves neither the title nor the rows above it", box() === b0, b0 + " vs " + box());
+          const cc = cov().querySelector("#cover-card").getBoundingClientRect(), cv = cov().getBoundingClientRect();
+          ok("...the card is centred over the photo, its top a little below the middle", Math.abs(cc.left + cc.width / 2 - (cv.left + cv.width / 2)) < 2 && cc.top > cv.top + cv.height * 0.45 && cc.top < cv.top + cv.height * 0.7, JSON.stringify([cc.top, cv.top, cv.height]));
+          ok("...the model holds them under the owner 'cover' and the corner card shows none of them", StatusModel.owned("cover").length === 5 && !document.querySelector('#wait-card .wc-row[data-key^="cover:"]'), String(StatusModel.owned("cover").length));
+        }
         const v = viewportEl.getBoundingClientRect(), cr = cov().getBoundingClientRect();
         ok("...it lies over the photo's own box", Math.abs(cr.left - v.left) < 1 && Math.abs(cr.top - v.top) < 1 && Math.abs(cr.width - v.width) < 1 && Math.abs(cr.height - v.height) < 1);
         ok("...it shows the blurred copy of the thumbnail, and takes no clicks but its x", /blur=1/.test(cov().querySelector(".pc-img").src) && getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto" && cov().querySelector(".pc-close").title === words.close);
         cov().querySelector(".pc-img").dispatchEvent(new Event("error"));
-        ok("a thumbnail that does not come leaves a plain dark cover with the label, never a blank", showing() && cov().querySelector(".pc-img").hidden && cov().querySelector(".pc-label").textContent.length > 0);
+        ok("a thumbnail that does not come leaves a plain dark cover with the label, never a blank", showing() && cov().querySelector(".pc-img").hidden && cov().querySelector(".wc-title").textContent.length > 0);
         // the placeholder resized while covered: the photo comes back at the NEW size, not the remembered one
         viewportEl.style.width = `${Math.floor(v.width / 2)}px`;
         await wait(450); // the cover follows the box within a tick (400 ms) at the latest

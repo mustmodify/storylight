@@ -211,7 +211,7 @@ function openVerifyMenu(badge) {
     ev.stopPropagation();
     menu.remove();
     try {
-      await invoke("library_verify_dismiss", { path: full });
+      await Bus.request("library.verify.remove", { path: full });
       delete verifyFailed[pathKey(String(full))];
       slog(`dismissed the failed-copy badge: ${file}`);
       if (openCollection) renderCollectionLive(true);

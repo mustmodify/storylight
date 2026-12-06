@@ -2281,16 +2281,8 @@ fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> Result<devtools::Set
     devtools::view(&cat.0)
 }
 
-/// Save dev mode's settings and return the new view. `max_builds` is clamped
-/// to 1..=3. MCP sessions see the change on their next tools/list or call.
-#[tauri::command(async)]
-fn dev_settings_save(
-    cat: tauri::State<'_, CatalogState>,
-    settings: devtools::DevSettings,
-) -> Result<devtools::SettingsView, String> {
-    devtools::save_settings(&cat.0, &settings)?;
-    devtools::view(&cat.0)
-}
+// Saving dev mode's settings is the row `dev.settings.save` (commands/saves.rs): `max_builds` is clamped to 1..=3, and MCP sessions see the change on their next
+// tools/list or call.
 
 /// The dev tab's read of the dev store (see `devtools::overview`): read-only,
 /// refused while dev mode is off, and run as a task so the SQLite open and read
@@ -2597,12 +2589,6 @@ fn catalog_damage_get(cat: tauri::State<'_, CatalogState>) -> Option<serde_json:
         // a check after this launch found damage (#949): nothing is set aside yet, so no copy to show
         CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|text| serde_json::json!({ "text": text, "path": null, "pending": true }))
     })
-}
-
-/// Dismiss the damage note for good. The damaged copy is never touched.
-#[tauri::command(async)]
-fn catalog_damage_dismiss(cat: tauri::State<'_, CatalogState>) -> Result<(), String> {
-    cat.0.dismiss_damage_note().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3119,6 +3105,9 @@ fn main() {
                 // (hosted below, in this process). Shared as an Arc so the MCP thread
                 // holds only this, nothing Tauri-owned.
                 let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
+                // an edit the app cannot read is kept, not overwritten, by the next write (#267). Before the receivers below and the MCP pipe:
+                // a develop write that arrives the moment they are live must meet the check (#1040 f)
+                storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 // Changes to the user's data are requests with one receiver
                 // each; register them before anything can send one, the MCP
                 // server's tool calls included (MSG-24).
@@ -3161,8 +3150,6 @@ fn main() {
                 // photos deleted from disk wait in a hidden holding folder; the due ones go to the Recycle Bin, now and every minute (#859)
                 commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
-                // an edit the app cannot read is kept, not overwritten, by the next write (#267)
-                storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
                 // A child window belongs to the thread that makes it and needs that thread's message loop: the window's own thread makes
@@ -3241,7 +3228,6 @@ fn main() {
             build_info,
             log_events,
             catalog_damage_get,
-            catalog_damage_dismiss,
             lightroom_running,
             ui_screen_report,
             claude_code_status,
@@ -3249,7 +3235,6 @@ fn main() {
             command_list,
             keymap_get,
             dev_settings_get,
-            dev_settings_save,
             dev_overview,
             ui_location_get,
             tasks_list,
@@ -3262,7 +3247,6 @@ fn main() {
             timing::long_frames_report,
             timing::dev_long_frames,
             flight_trace::flight_traces_list,
-            flight_trace::flight_trace_now,
             timing::inputs_report,
             timing::dev_inputs,
             timing::dev_timings,
@@ -3290,7 +3274,6 @@ fn main() {
             library_cmds::folder_states,
             library_cmds::library_words_available,
             library_cmds::describe_words_get,
-            library_cmds::describe_words_set,
             library_cmds::library_words_search,
             library_cmds::library_grid,
             privacy::collection_privacy_get,
@@ -3330,7 +3313,6 @@ fn main() {
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
             library_cmds::library_verify_failures,
-            library_cmds::library_verify_dismiss,
             library_cmds::library_recycle_file,
             export::photo_export_run,
             export::export_name_clashes,
@@ -4042,6 +4024,17 @@ mod exit_overlay_tests {
     fn a_slow_drain_shows_shutting_down_once_and_then_the_long_line_once() {
         assert_eq!(shown_when_the_drain_lasts(1000), vec![ExitLine::Shutting]);
         assert_eq!(shown_when_the_drain_lasts(3500), vec![ExitLine::Shutting, ExitLine::Long]);
+    }
+
+    /// #1040 (f): the check that keeps an edit the app cannot read is installed before anything can send a develop write: before the command receivers and the
+    /// MCP pipe are live.
+    #[test]
+    fn the_develop_validator_is_installed_before_the_receivers_and_the_mcp_pipe() {
+        let src = include_str!("main.rs");
+        let setup = src.split("commands::init(catalog.clone());").next().unwrap();
+        assert!(setup.contains("set_develop_validator("), "the validator is installed before commands::init");
+        let pipe = src.find("mcp::serve_pipe(ctx)").expect("the MCP pipe");
+        assert!(src.find("set_develop_validator(|").unwrap() < pipe, "and before the MCP pipe");
     }
 
     /// The backup step alone never triggers the overlay: the drain is declared over before the purge and the backup, and only the drain is watched.

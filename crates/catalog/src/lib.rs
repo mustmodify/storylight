@@ -2434,50 +2434,6 @@ impl Catalog {
         Ok(())
     }
 
-    /// Point a collection row at a moved folder.
-    /// Point a collection at a new folder, moving everything keyed by the old
-    /// location with it.
-    ///
-    /// The photo rows, develop edits and recents are keyed by absolute path,
-    /// so relinking only `collections.path` left every flag and edit stranded
-    /// under a folder that no longer exists — they silently "disappeared"
-    /// (CODE-REVIEW-FINDINGS.md #15). One transaction, so a failure part-way
-    /// cannot leave the collection moved and its photos behind (#13).
-    pub fn collection_relink(&self, old_path: &str, new_path: &str) -> Result<()> {
-        let old_path = &pathkey::canon_keep_case(old_path);
-        let new_path = &pathkey::canon_keep_case(new_path);
-        let old_prefix = pathkey::dir_prefix(old_path);
-        let new_prefix = pathkey::dir_prefix(new_path);
-
-        let mut conn = self.writer();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // #630
-        tx.execute(
-            "UPDATE collections SET path=?2 WHERE path=?1",
-            params![old_path, new_path],
-        )?;
-        // Re-root every path-keyed row. `substr` past the old prefix keeps the
-        // rest of the path (subfolders and filename) intact.
-        for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path"), ("auto_runs", "path")]
-        {
-            tx.execute(
-                &format!(
-                    "UPDATE OR IGNORE {table}
-                     SET {column} = ?2 || substr({column}, length(?1) + 1)
-                     WHERE substr({column}, 1, length(?1)) = ?1"
-                ),
-                // NOT canon()'d again: `dir_prefix` already returns the
-                // canonical form *with* the trailing separator, and canon()
-                // strips trailing separators — which would delete the very
-                // boundary that stops this from also re-rooting a sibling
-                // collection whose name starts the same way (finding #8).
-                params![old_prefix.as_str(), new_prefix.as_str()],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Point an import at the folder its photos were moved to, and move the collection and everything
     /// keyed by its paths with it, in ONE transaction (#276): the import record, the collection, its
     /// photos, edits and recents, the cover, and the last-change marks. Refused, with nothing changed, when

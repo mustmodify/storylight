@@ -206,6 +206,64 @@ pub fn tool_end(setting_on: bool) -> String {
     }
 }
 
+// ---- the agent's steps on the covered photo (#1029 S4) ----
+
+/// The fact for one agent call on the covered photo: `{path, id, tool, state: "running" | "done" | "failed", at_ms}`. The page draws one row per
+/// `id` on the cover's card, ticked when the call returns (its time is the page's own clock: start to end).
+pub const STEP_TOPIC: &str = "processing.step";
+static STEP_ID: AtomicU64 = AtomicU64::new(0);
+
+/// One agent call on the covered photo, from the moment it starts until its guard ends it. A guard dropped without `finish` (the call returned
+/// early, or panicked) ends as failed, so a row is never left running for ever.
+pub struct StepGuard {
+    id: u64,
+    path: String,
+    tool: String,
+    ended: bool,
+}
+
+fn step_fact(id: u64, path: &str, tool: &str, state: &str) -> Value {
+    let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    json!({ "path": path, "id": id, "tool": tool, "state": state, "at_ms": at_ms })
+}
+
+/// An agent tool call named these photos: if the cover is up on one of them (and the tool is not the cover's own), the call is a step. The state's
+/// lock is held only to read the cover's path; the caller runs the call after this returns, and announces the start. Paths are compared as the
+/// app keys them (case and separators do not matter).
+pub fn step_begin(tool: &str, paths: &[String]) -> Option<StepGuard> {
+    if tool.starts_with("processing_") {
+        return None;
+    }
+    let cover = with(|s| s.cover.as_ref().map(|c| c.path.clone()))?;
+    let key = storylight_ingest::pathkey::canon(&cover);
+    paths.iter().any(|p| storylight_ingest::pathkey::canon(p) == key).then(|| {
+        let g = StepGuard { id: STEP_ID.fetch_add(1, Ordering::Relaxed) + 1, path: cover, tool: tool.to_string(), ended: false };
+        crate::bus_bridge::publish(STEP_TOPIC, step_fact(g.id, &g.path, &g.tool, "running"));
+        g
+    })
+}
+
+impl StepGuard {
+    /// The call returned: done, or failed when it did not succeed.
+    pub fn finish(mut self, ok: bool) {
+        self.ended = true;
+        crate::bus_bridge::publish(STEP_TOPIC, step_fact(self.id, &self.path, &self.tool, if ok { "done" } else { "failed" }));
+    }
+    /// The fact this guard would announce for a state (tests).
+    #[cfg(test)]
+    pub fn fact(&self, state: &str) -> Value {
+        step_fact(self.id, &self.path, &self.tool, state)
+    }
+}
+
+impl Drop for StepGuard {
+    fn drop(&mut self) {
+        if !self.ended {
+            crate::bus_bridge::publish(STEP_TOPIC, step_fact(self.id, &self.path, &self.tool, "failed"));
+        }
+    }
+}
+
 const TOLD_OFF: &str = "The cover is turned off in Settings (Advanced): nothing is shown, and nothing is needed from you.";
 const TOLD_CLOSED: &str = "The cover was closed by the user: they do not want it over this photo. Carry on without it; a later processing_start raises it again.";
 
@@ -324,6 +382,34 @@ mod tests {
         start(t0(), "e:/a/one.cr3", Some("x"));
         let c = current();
         assert_eq!((c["path"].as_str(), c["label"].as_str()), (Some("e:/a/one.cr3"), Some("x")));
+    }
+
+    #[test]
+    fn a_call_on_the_covered_photo_is_a_step_and_other_calls_are_not() {
+        let _l = test_lock();
+        let on = |p: &str| vec![p.to_string()];
+        assert!(step_begin("frame_render", &on("e:/a/one.cr3")).is_none(), "no cover up: no step");
+        start(t0(), "E:\\A\\One.CR3", None);
+        let g = step_begin("frame_render", &on("e:/a/one.cr3")).expect("the same photo, spelled another way");
+        assert_eq!((g.fact("running")["tool"].as_str(), g.fact("running")["state"].as_str()), (Some("frame_render"), Some("running")));
+        assert!(step_begin("frame_render", &on("e:/a/two.cr3")).is_none(), "another photo: not a step");
+        assert!(step_begin("frame_render", &[]).is_none(), "a call naming no photo: not a step");
+        assert!(step_begin("processing_start", &on("e:/a/one.cr3")).is_none(), "the cover's own tools are not steps");
+        let g2 = step_begin("develop_set", &["e:/a/two.cr3".into(), "e:/a/one.cr3".into()]).expect("one of several named photos");
+        assert!(g2.fact("done")["id"].as_u64() > g.fact("done")["id"].as_u64(), "each step has its own id");
+        g.finish(true);
+        g2.finish(false);
+    }
+
+    #[test]
+    fn a_step_holds_no_lock_while_its_call_runs() {
+        let _l = test_lock();
+        start(t0(), "e:/a/one.cr3", None);
+        let g = step_begin("frame_render", &["e:/a/one.cr3".into()]).unwrap();
+        // the call runs now: the cover's own state is free to change (a person closes it, the agent renews it)
+        assert!(close(t0()).is_some() && !is_up());
+        assert_eq!(start(t0(), "e:/a/one.cr3", None).0, Outcome::ClosedByUser);
+        g.finish(true);
     }
 
     #[test]

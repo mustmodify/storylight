@@ -602,6 +602,12 @@ listen("health://tick", (ev) => updateHealthPill(ev.payload));
 // at once) or "busy" (low on resources for 15 minutes). Dismissable; a dismissal
 // lasts until the notice has stayed clear for RED_NOTICE_REARM_MS, or a
 // different reason comes up, so a brief clear doesn't bring it straight back.
+/// The #banners notices are warnings in the status card now (#1029 S3): one owner, one entry per notice. `on` puts it (with its `actions`, each a
+/// stable object so a repeat call changes nothing), off takes it away.
+function setNotice(id, on, text, actions, extra) {
+  if (on) StatusModel.put({ id: `notice:${id}`, kind: "warning", state: "running", owner: "notices", text, actions, ...extra });
+  else StatusModel.drop(`notice:${id}`);
+}
 const RED_NOTICE_TEXT = {
   disk: "Disk is nearly full, can't continue.",
   busy: "FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.",
@@ -610,57 +616,54 @@ const RED_NOTICE_REARM_MS = 10 * 60 * 1000;
 // (redNoticeDismissed, the reason the user dismissed, if any, is view.prefs.redNoticeDismissed)
 // loose: a timer or a request token: bookkeeping for one async job, not state
 let redNoticeClearSince = null; // when the notice last went clear, while dismissed
+const RED_NOTICE_ACTIONS = [{
+  label: "Dismiss",
+  title: "Dismiss (it comes back if the problem returns after clearing for 10 minutes)",
+  onclick: () => {
+    redNoticeDismissed = (StatusModel.get("notice:red") || {}).reason === "disk" ? "disk" : "busy"; // the entry on screen says which reason it is
+    setNotice("red", false);
+  },
+}];
 function updateRedNotice(h, now = Date.now()) {
-  const el = $("red-notice");
-  if (!el) return;
   const on = !!(h && h.redNotice);
   const reason = on ? (h.redReason === "disk" ? "disk" : "busy") : null;
   if (reason) redNoticeClearSince = null;
   else if (redNoticeClearSince === null) redNoticeClearSince = now;
   const rearmed = !reason && now - redNoticeClearSince >= RED_NOTICE_REARM_MS;
   if ((reason && reason !== redNoticeDismissed) || rearmed) redNoticeDismissed = null;
-  const text = $("red-notice-text");
-  if (text && reason) text.textContent = RED_NOTICE_TEXT[reason];
-  el.hidden = !on || redNoticeDismissed !== null;
+  setNotice("red", on && redNoticeDismissed === null, RED_NOTICE_TEXT[reason] || "", RED_NOTICE_ACTIONS, { reason });
 }
 listen("health://tick", (ev) => updateRedNotice(ev.payload));
-$("red-notice-close")?.addEventListener("click", () => {
-  const t = $("red-notice-text")?.textContent;
-  redNoticeDismissed = t === RED_NOTICE_TEXT.disk ? "disk" : "busy";
-  $("red-notice").hidden = true;
-});
 
 // Sidecars Storylight could not write (a locked card, a read-only share): Lightroom will not see those picks
 // and edits until it can, so say so (#331). The backend announces the count when it changes, with up to three
 // folders; 0 clears it. Dismissable until more fail.
 // (sidecarNoticeDismissed, the count the user dismissed, is view.prefs.sidecarNoticeDismissed)
+const SIDECAR_ACTIONS = [{
+  label: "Dismiss",
+  onclick: () => {
+    sidecarNoticeDismissed = (StatusModel.get("notice:sidecars") || {}).count || 0; // the count the entry on screen says
+    setNotice("sidecars", false);
+  },
+}];
 function updateSidecarNotice(p) {
-  const el = $("sidecar-notice");
-  if (!el) return;
   const count = (p && p.count) || 0;
   if (count === 0) sidecarNoticeDismissed = 0;
   const folders = ((p && p.folders) || []).join(", ");
-  const text = $("sidecar-notice-text");
-  if (text && count) {
-    text.textContent = `Couldn't write ${count} Lightroom sidecar${count === 1 ? "" : "s"}${folders ? ` (in ${folders})` : ""}. Lightroom won't see those picks and edits yet; Storylight keeps trying.`;
-  }
-  el.hidden = count === 0 || count <= sidecarNoticeDismissed;
+  const text = count
+    ? `Couldn't write ${count} Lightroom sidecar${count === 1 ? "" : "s"}${folders ? ` (in ${folders})` : ""}. Lightroom won't see those picks and edits yet; Storylight keeps trying.`
+    : "";
+  setNotice("sidecars", count !== 0 && count > sidecarNoticeDismissed, text, SIDECAR_ACTIONS, { count });
 }
 Bus.on("sidecars/unwritable", (payload) => updateSidecarNotice(payload));
 // A request the app refused for the photos it named (a bare file name, a photo it does not know): say so, naming the entry.
 Bus.on("request/refused", (p) => {
   if (p && p.error) showKeyHint(p.error);
 });
-$("sidecar-notice-close")?.addEventListener("click", () => {
-  sidecarNoticeDismissed = Number(($("sidecar-notice-text")?.textContent || "").match(/Couldn't write (\d+)/)?.[1]) || 0;
-  $("sidecar-notice").hidden = true;
-});
 
 // A damaged catalog that was set aside and rebuilt (#87): the app keeps a note in the new catalog, and the page shows it on every screen until
 // the user dismisses it, with a button to show the damaged copy (never deleted, never restored automatically).
 async function startCatalogNotice() {
-  const el = $("catalog-notice");
-  if (!el) return;
   let note = null;
   try {
     note = await invoke("catalog_damage_get");
@@ -668,33 +671,35 @@ async function startCatalogNotice() {
     return; // an older build without the command: nothing to say
   }
   if (!note) {
-    el.hidden = true;
+    setNotice("catalog", false);
     return;
   }
-  showCatalogNotice(el, note);
+  showCatalogNotice(note);
 }
 
 // A catalog check after the launch found damage (#949): the notice shows now, though nothing is set aside until the next start.
 Bus.on("catalog.check_failed", (p) => {
-  const el = $("catalog-notice");
-  if (el && p && p.text) showCatalogNotice(el, { text: p.text, path: null, pending: true });
+  if (p && p.text) showCatalogNotice({ text: p.text, path: null, pending: true });
 });
 
-function showCatalogNotice(el, note) {
-  $("catalog-notice-text").textContent = note.text;
-  $("catalog-notice-show").hidden = !note.path; // a pending notice has no damaged copy yet
-  $("catalog-notice-show").onclick = () => note.path && invoke("ingest_reveal", { path: note.path }).catch(() => {});
-  $("catalog-notice-close").onclick = async () => {
-    if (note.pending) { el.hidden = true; return; } // nothing stored to dismiss: the marker does its work at the next start
-    try {
-      await invoke("catalog_damage_dismiss");
-    } catch (e) {
-      slog(`dismissing the catalog notice failed: ${e}`, "warn");
-      return;
-    }
-    el.hidden = true;
-  };
-  el.hidden = false;
+function showCatalogNotice(note) {
+  const actions = [];
+  if (note.path) actions.push({ label: "Show the damaged copy", title: "Show the damaged copy in the file manager (it is never deleted)", onclick: () => invoke("ingest_reveal", { path: note.path }).catch(() => {}) }); // a pending notice has no damaged copy yet
+  actions.push({
+    label: "Dismiss",
+    title: "Dismiss (it does not come back)",
+    onclick: async () => {
+      if (note.pending) { setNotice("catalog", false); return; } // nothing stored to dismiss: the marker does its work at the next start
+      try {
+        await Bus.request("catalog.damage.close");
+      } catch (e) {
+        slog(`dismissing the catalog notice failed: ${e}`, "warn");
+        return;
+      }
+      setNotice("catalog", false);
+    },
+  });
+  setNotice("catalog", true, note.text, actions);
 }
 
 // The component-score dropdown: click the pill to open a small panel listing
@@ -2117,7 +2122,7 @@ async function saveDescribeWords() {
     return;
   }
   try {
-    const saved = await invoke("describe_words_set", { words: p.words });
+    const saved = await Bus.request("describe.words.set", { words: p.words });
     $("describe-words").value = describeWordsText(saved);
     note.textContent = "Saved. The tags are being written again.";
   } catch (e) {
@@ -2738,7 +2743,7 @@ async function saveDevSettings() {
   if (!devSettings) return; // unread: do not overwrite them with blanks
   try {
     // What was saved comes back; the fields are what the person typed, so only the state around them is taken.
-    const view = await invoke("dev_settings_save", { settings: devSettingsFromForm() });
+    const view = await Bus.request("dev.settings.set", { settings: devSettingsFromForm() });
     devSettings = view.settings;
     devServer = view.server || null;
     applyDevMode(!!view.settings.dev_mode);
@@ -3122,13 +3127,18 @@ async function checkLightroom() {
     return; // never let a heuristic break the app
   }
   if (!running) lrWarningDismissed = false; // re-arm once it goes away
-  $("lr-warning").hidden = !running || lrWarningDismissed;
+  setNotice("lightroom", running && !lrWarningDismissed, LR_WARNING_TEXT, LR_ACTIONS);
 }
 
-$("lr-warning-close").onclick = () => {
-  lrWarningDismissed = true;
-  $("lr-warning").hidden = true;
-};
+const LR_WARNING_TEXT = "Lightroom seems to also be running. If that's true, PLEASE don't edit files in both Lightroom and Storylight. It's not clear what would happen, and we don't feel like handling that in the code \u2014 we'd rather write features.";
+const LR_ACTIONS = [{
+  label: "Dismiss",
+  title: "Dismiss until it next regains focus",
+  onclick: () => {
+    lrWarningDismissed = true;
+    setNotice("lightroom", false);
+  },
+}];
 window.addEventListener("focus", checkLightroom);
 checkLightroom();
 
