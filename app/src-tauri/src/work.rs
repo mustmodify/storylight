@@ -3068,6 +3068,34 @@ mod tests {
         assert!(registry().iter().all(|r| canon(r.collection()) != canon(&dir)), "nothing was queued, nothing to wait for");
     }
 
+    /// #1031: the subject merge's frames are a pass of the Collection lane whose jobs sit below every other order the queue hands out, and the pass runs its `then`
+    /// once, when the last frame is in (a frame it was not asked for changes nothing).
+    #[test]
+    fn the_subject_merge_run_sits_below_every_order_and_runs_its_then_once_after_the_last_frame() {
+        for other in [NEXT_ORDER, ASSISTANT_ORDER, CHORE_ORDER, RED_VISIBLE_ORDER, RED_COLLECTION_ORDER] {
+            assert!(BOUNDARY_ORDER > other, "{BOUNDARY_ORDER} is not below {other}");
+        }
+        let dir = folder("boundary", &["a.jpg", "b.jpg"]);
+        let files: Vec<PathBuf> = ["a.jpg", "b.jpg"].iter().map(|f| Path::new(&dir).join(f)).collect();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let then = {
+            let ran = ran.clone();
+            Box::new(move || {
+                ran.fetch_add(1, SeqCst);
+            })
+        };
+        let run = BoundaryRun { body: Body::new("subject-merge", "Joining stacks of", &dir, &files), total: 2, then: Mutex::new(Some(then)) };
+        assert!(run.lane() == Lane::Collection && run.order_base() == BOUNDARY_ORDER && !run.joins_the_running_one());
+        let (m, env) = (lib::Measured::default(), Env::real());
+        let name = |i: usize| files[i].to_string_lossy().into_owned();
+        assert_eq!(run.record(&name(0), &m, &env), (true, false));
+        assert_eq!(run.record(&dir, &m, &env), (false, false), "a frame it was not asked for");
+        assert_eq!(run.record(&name(1), &m, &env), (true, true), "the last frame ends the pass");
+        run.complete(&env);
+        run.complete(&env);
+        assert_eq!(ran.load(SeqCst), 1, "then ran once");
+    }
+
     /// #45 B3b: a raw-check frame is a job on the queue: the driver waits for its
     /// answer, and under the red hold the frame waits too (no raw decode at red),
     /// then runs at green.
