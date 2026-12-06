@@ -183,7 +183,7 @@ const StatusCard = (() => {
 
   function paintPhoto() {
     if (!photoPath) return hidePhoto();
-    const list = StatusModel.list("photo").filter((e) => e.photo === photoPath);
+    const list = StatusModel.list("photo").filter((e) => e.photo === photoPath && e.owner !== "cover"); // (the agent cover draws its own entries on its own card)
     if (!photoEl || !photoEl.isConnected) {
       if (!document.body) return;
       photoEl = cardElement("photo-card", "photo-card");
@@ -228,6 +228,14 @@ const StatusCard = (() => {
         gone.querySelector(".wc-warning").hidden = true;
         gone.querySelector(".wc-rows").textContent = "";
       }, OUT_MS);
+    }
+  }
+
+  // ---- the agent cover's card (#1029 S4): the same card, drawn inside the cover over the photo ----
+  let coverCardEl = null;
+  function paintCover() {
+    if (coverCardEl && coverCardEl.isConnected) {
+      drawInto(coverCardEl, StatusModel.list("photo").filter((e) => e.owner === "cover"));
     }
   }
 
@@ -280,6 +288,17 @@ const StatusCard = (() => {
       photoAnchor = null;
       hidePhoto();
     },
+    /// The card inside the agent cover: made once in `parent`, drawn from the entries owned by "cover" now and as they change.
+    coverCard(parent) {
+      if (!coverCardEl || coverCardEl.parentNode !== parent) {
+        coverCardEl = cardElement("cover-card", "cover-card");
+        coverCardEl.hidden = false;
+        coverCardEl.classList.add("on");
+        parent.appendChild(coverCardEl);
+      }
+      paintCover();
+      return coverCardEl;
+    },
     /// The photo card as a test sees it: { path, shown }.
     photoState: () => ({ path: photoPath, shown: !!(photoEl && !photoEl.hidden) }),
     /// A test's clean slate for the card element.
@@ -296,6 +315,7 @@ const StatusCard = (() => {
     paintCard();
     paintToast();
     if (photoPath) paintPhoto();
+    paintCover();
   });
   return Card;
 })();
