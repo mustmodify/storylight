@@ -22495,6 +22495,26 @@
         arch.onchange();
         await wait(30);
         ok("ticking Archived is the bus request collection.privacy.set", window.__SL_CALLS.some((c) => c.cmd === "bus_request" && c.args.topic === "collection.privacy.set" && c.args.payload.path === "E:/priv/open" && c.args.payload.archived === true));
+
+        // Locked: the password goes to the prepare command, the bus row carries only the one-use token (#1048 3b)
+        CANNED.collection_lock_prepare = "tok-set-1";
+        CANNED.collection_lock_remove_prepare = "tok-remove-1";
+        window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "collection.lock.set": { locked: true }, "collection.lock.remove": { locked: false } };
+        window.__SL_CALLS.length = 0;
+        const lockBox = document.querySelector('#privacy-rows input[data-privacy="locked"]');
+        lockBox.checked = true;
+        lockBox.onchange();
+        await wait(30);
+        $("privacy-password").value = "s3cret word";
+        $("privacy-password-again").value = "s3cret word";
+        $("privacy-ok").click();
+        await wait(80);
+        const prep = window.__SL_CALLS.find((c) => c.cmd === "collection_lock_prepare");
+        const lockReq = window.__SL_CALLS.find((c) => c.cmd === "bus_request" && c.args.topic === "collection.lock.set");
+        ok("ticking Locked sends the password to the prepare command, twice", prep && prep.args.password === "s3cret word" && prep.args.again === "s3cret word" && prep.args.path === "E:/priv/open");
+        ok("...and the row collection.lock.set carries the one-use token and the path, never the password", lockReq && lockReq.args.payload.token === "tok-set-1" && lockReq.args.payload.path === "E:/priv/open" && !JSON.stringify(window.__SL_CALLS.filter((c) => c.cmd === "bus_request")).includes("s3cret"));
+        ok("the old password-bearing commands are gone", !window.__SL_CALLS.some((c) => c.cmd === "collection_lock_set" || c.cmd === "collection_lock_clear"));
+        ok("the box is closed and its fields empty afterwards", !dlg.open && $("privacy-password").value === "" && $("privacy-password-again").value === "");
       } finally {
         window.__SL_INVOKE_FAIL = null;
         CANNED.library_collections = savedList;

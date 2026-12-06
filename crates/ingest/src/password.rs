@@ -26,6 +26,13 @@ pub fn hash_with(password: &str, iterations: u64) -> Result<String, String> {
     Ok(format!("{SCHEME}${iterations}${}${}", b64_encode(&salt), b64_encode(&out)))
 }
 
+/// A fresh unguessable one-use token: 16 random bytes from the system source, as 32 hex digits. Not a password and not derived from one.
+pub fn random_token() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    random(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
 /// Does `password` match the stored string? False for a wrong password and for a string that is not one of ours.
 pub fn verify(password: &str, stored: &str) -> bool {
     let mut parts = stored.split('$');

@@ -413,11 +413,66 @@ fn changed(cat: &CatalogState, state: &PrivacyState, path: &str) -> Result<Priva
     Ok(i)
 }
 
-/// Lock a collection with its own password, typed twice. The collection opens for the unlock window at once (the user is in it).
+// ---------------------------------------------------------------- locking and unlocking as rows (#1048 3b)
+//
+// Setting and removing a lock are command rows (`collection.lock.set`, `collection.lock.remove`), the closed exempt group "password-bearing": no history step
+// (undo would hand back a lock's hash), no tool of their own. The password still never reaches the bus: the page gives it to a Tauri command (`collection_lock_prepare`,
+// `collection_lock_remove_prepare`) that checks it, and answers a ONE-USE TOKEN (32 random hex digits, good for a minute, for that collection and that one change; for a
+// lock it holds the new hash, which the row writes). The row's message carries the token and the path, nothing typed. An agent has no password, so it holds no token and the
+// row refuses it.
+
+/// The row that sets a lock: `{path, token}`.
+pub const LOCK_SET: &str = "collection.lock.set";
+/// The row that takes a lock off: `{path, token}`.
+pub const LOCK_REMOVE: &str = "collection.lock.remove";
+
+/// How long a token lasts.
+const TOKEN_LIFE: Duration = Duration::from_secs(60);
+
+enum Grant {
+    Set { hash: String },
+    Remove,
+}
+
+struct Token {
+    id: String,
+    path: String,
+    grant: Grant,
+    state: PrivacyState,
+    expires: Instant,
+}
+
+static TOKENS: Mutex<Vec<Token>> = Mutex::new(Vec::new());
+
+fn issue(path: &str, grant: Grant, state: &PrivacyState) -> Result<String, String> {
+    let id = ing::password::random_token()?;
+    let now = Instant::now();
+    let mut v = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
+    v.retain(|t| t.expires > now);
+    v.push(Token { id: id.clone(), path: ing::pathkey::canon(path), grant, state: state.clone(), expires: now + TOKEN_LIFE });
+    Ok(id)
+}
+
+/// Spend the token the message carries: gone whether or not it fits, so a wrong guess cannot be retried. Fits only for this collection, this kind of change and a minute.
+fn take(msg: &storylight_bus::Message, set: bool) -> Result<(String, Grant, PrivacyState), String> {
+    const REFUSED: &str = "That lock step has expired or was not asked for. Do it again from the collection's Privacy settings.";
+    let path = msg.payload.get("path").and_then(|v| v.as_str()).filter(|p| !p.trim().is_empty()).ok_or("path is required (the collection's folder)")?;
+    let id = msg.payload.get("token").and_then(|v| v.as_str()).ok_or(REFUSED)?;
+    let mut v = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
+    let at = v.iter().position(|t| t.id == id).ok_or(REFUSED)?;
+    let t = v.remove(at);
+    let fits = t.expires > Instant::now() && t.path == ing::pathkey::canon(path) && matches!((&t.grant, set), (Grant::Set { .. }, true) | (Grant::Remove, false));
+    if fits {
+        Ok((path.to_string(), t.grant, t.state))
+    } else {
+        Err(REFUSED.into())
+    }
+}
+
+/// Check what a lock needs (switched on, a password, typed twice the same), hash it, and answer the one-use token for `collection.lock.set`. Runs in the page's own command, off the bus.
 #[tauri::command(async)]
-pub fn collection_lock_set(cat: tauri::State<'_, CatalogState>, state: tauri::State<'_, PrivacyState>, path: String, password: String, again: String) -> Result<PrivacyInfo, String> {
-    let s = cat.0.settings();
-    if !s.allow_locked {
+pub fn collection_lock_prepare(cat: tauri::State<'_, CatalogState>, state: tauri::State<'_, PrivacyState>, path: String, password: String, again: String) -> Result<String, String> {
+    if !cat.0.settings().allow_locked {
         return Err("Locked is switched off in Settings > Organize > Privacy.".into());
     }
     if password.is_empty() {
@@ -427,12 +482,50 @@ pub fn collection_lock_set(cat: tauri::State<'_, CatalogState>, state: tauri::St
         return Err("The two passwords are not the same.".into());
     }
     let hash = ing::password::hash(&password)?;
-    cat.0.set_collection_lock(&path, Some(&hash)).map_err(err)?;
-    let p = cat.0.collection_privacy(&path).map_err(err)?;
-    if let Some(owner) = &p.lock_owner {
-        state.unlock(owner, s.unlock_minutes, Instant::now());
+    issue(&path, Grant::Set { hash }, &state)
+}
+
+/// Check the password of the lock on `path` and answer the one-use token for `collection.lock.remove`.
+#[tauri::command(async)]
+pub fn collection_lock_remove_prepare(cat: tauri::State<'_, CatalogState>, state: tauri::State<'_, PrivacyState>, path: String, password: String) -> Result<String, String> {
+    if let Some((owner, hash)) = cat.0.collection_lock(&path).map_err(err)? {
+        check_password(&password, &hash)?;
+        if !ing::pathkey::canon(&owner).eq_ignore_ascii_case(&ing::pathkey::canon(&path)) {
+            return Err(format!("This collection is locked through {}. Unlock the lock there.", ing::pathkey::display_name(&owner)));
+        }
     }
-    changed(&cat, &state, &path)
+    issue(&path, Grant::Remove, &state)
+}
+
+/// `collection.lock.set`: write the hash the token holds; the collection opens for the unlock window at once (the person is in it). One catalog write, on the lane.
+pub fn lock_set_run(cat: &storylight_catalog::Catalog, msg: &storylight_bus::Message) -> Result<serde_json::Value, String> {
+    let (path, grant, state) = take(msg, true)?;
+    let Grant::Set { hash } = grant else { return Err("not a lock step".into()) };
+    cat.set_collection_lock(&path, Some(&hash)).map_err(err)?;
+    let p = cat.collection_privacy(&path).map_err(err)?;
+    if let Some(owner) = &p.lock_owner {
+        state.unlock(owner, cat.settings().unlock_minutes, Instant::now());
+    }
+    changed_in(cat, &state, &path)
+}
+
+/// `collection.lock.remove`: take the lock off (the token says its password was right) and shut the window.
+pub fn lock_remove_run(cat: &storylight_catalog::Catalog, msg: &storylight_bus::Message) -> Result<serde_json::Value, String> {
+    let (path, _grant, state) = take(msg, false)?;
+    let Some((owner, _)) = cat.collection_lock(&path).map_err(err)? else {
+        return changed_in(cat, &state, &path);
+    };
+    cat.set_collection_lock(&path, None).map_err(err)?;
+    state.relock(&owner);
+    changed_in(cat, &state, &path)
+}
+
+/// [`changed`] for a catalog handle, answered as the JSON a row returns.
+fn changed_in(cat: &storylight_catalog::Catalog, state: &PrivacyState, path: &str) -> Result<serde_json::Value, String> {
+    let p = cat.collection_privacy(path).map_err(err)?;
+    let i = info(&p, state, Instant::now());
+    announce(path, &i);
+    serde_json::to_value(&i).map_err(err)
 }
 
 /// Open a locked collection (or the folder above it that owns the lock) for the unlock window.
@@ -455,24 +548,89 @@ pub fn collection_relock(cat: tauri::State<'_, CatalogState>, state: tauri::Stat
     changed(&cat, &state, &path)
 }
 
-/// Take the lock off: asks the password once. No recovery exists for a forgotten one.
-#[tauri::command(async)]
-pub fn collection_lock_clear(cat: tauri::State<'_, CatalogState>, state: tauri::State<'_, PrivacyState>, path: String, password: String) -> Result<PrivacyInfo, String> {
-    let Some((owner, hash)) = cat.0.collection_lock(&path).map_err(err)? else {
-        return collection_privacy_get_now(&cat, &state, &path);
-    };
-    check_password(&password, &hash)?;
-    if !ing::pathkey::canon(&owner).eq_ignore_ascii_case(&ing::pathkey::canon(&path)) {
-        return Err(format!("This collection is locked through {}. Unlock the lock there.", ing::pathkey::display_name(&owner)));
-    }
-    cat.0.set_collection_lock(&path, None).map_err(err)?;
-    state.relock(&owner);
-    changed(&cat, &state, &path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch_catalog(name: &str) -> (storylight_catalog::Catalog, String) {
+        let d = std::env::temp_dir().join(format!("sl-priv-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Secret")).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
+        let path = ing::pathkey::canon_keep_case(&d.join("Secret").to_string_lossy());
+        cat.collection_add(&path, "Secret", "registered").unwrap();
+        (cat, path)
+    }
+
+    fn msg(topic: &str, path: &str, token: Option<&str>) -> storylight_bus::Message {
+        let mut p = serde_json::json!({ "path": path });
+        if let Some(t) = token {
+            p["token"] = serde_json::json!(t);
+        }
+        storylight_bus::Message::backend(topic, p)
+    }
+
+    /// #1048 3b: the lock rows are command rows, no history step and no tool of their own; their messages carry a token and a path.
+    #[test]
+    fn the_lock_rows_are_rows_with_no_history_step_and_no_tool() {
+        for id in [LOCK_SET, LOCK_REMOVE] {
+            let spec = crate::commands::list::find(id).unwrap_or_else(|| panic!("{id} is a row"));
+            assert_eq!(spec.effects.undo, crate::commands::Undo::Not, "{id}: undo would hand back a lock's hash");
+            assert!(spec.mcp.is_none(), "{id}: an agent has no password, so no tool");
+            assert!(spec.params.contains("token") && !spec.params.contains("password"), "{id}: the token, never the password");
+        }
+    }
+
+    /// A token sets the lock once: the hash it holds is stored, the collection opens for the unlock window, and the token is spent.
+    #[test]
+    fn a_token_sets_a_lock_once_and_opens_the_window() {
+        let (cat, path) = scratch_catalog("set");
+        let state = PrivacyState::default();
+        let hash = ing::password::hash_with("pw", 1000).unwrap();
+        let tok = issue(&path, Grant::Set { hash: hash.clone() }, &state).unwrap();
+        let out = lock_set_run(&cat, &msg(LOCK_SET, &path, Some(&tok))).unwrap();
+        assert_eq!(out["locked"], true, "{out}");
+        assert_eq!(cat.collection_lock(&path).unwrap().unwrap().1, hash);
+        assert!(state.remaining(&path, Instant::now()).is_some(), "open for the unlock window");
+        let again = lock_set_run(&cat, &msg(LOCK_SET, &path, Some(&tok))).unwrap_err();
+        assert!(again.contains("expired or was not asked for"), "{again}");
+    }
+
+    /// No token, a made-up one, one for another collection or another kind of change: refused, and a token that was tried is spent.
+    #[test]
+    fn a_lock_row_without_its_own_token_is_refused() {
+        let (cat, path) = scratch_catalog("refuse");
+        let state = PrivacyState::default();
+        let hash = ing::password::hash_with("pw", 1000).unwrap();
+        assert!(lock_set_run(&cat, &msg(LOCK_SET, &path, None)).is_err(), "no token");
+        assert!(lock_set_run(&cat, &msg(LOCK_SET, &path, Some("0123456789abcdef0123456789abcdef"))).is_err(), "a made-up token");
+        let other = issue("c:/elsewhere", Grant::Set { hash: hash.clone() }, &state).unwrap();
+        assert!(lock_set_run(&cat, &msg(LOCK_SET, &path, Some(&other))).is_err(), "a token for another collection");
+        let remove_kind = issue(&path, Grant::Remove, &state).unwrap();
+        assert!(lock_set_run(&cat, &msg(LOCK_SET, &path, Some(&remove_kind))).is_err(), "a token for taking a lock off does not set one");
+        assert!(lock_remove_run(&cat, &msg(LOCK_REMOVE, &path, Some(&remove_kind))).is_err(), "and it was spent by the wrong try");
+        assert!(cat.collection_lock(&path).unwrap().is_none(), "nothing was locked");
+        let late = issue(&path, Grant::Set { hash }, &state).unwrap();
+        TOKENS.lock().unwrap().iter_mut().find(|t| t.id == late).unwrap().expires = Instant::now() - Duration::from_secs(1);
+        assert!(lock_set_run(&cat, &msg(LOCK_SET, &path, Some(&late))).is_err(), "an expired token");
+        assert!(cat.collection_lock(&path).unwrap().is_none());
+    }
+
+    /// A remove token takes the lock off and shuts the window; a collection that has no lock answers its privacy as it is.
+    #[test]
+    fn a_remove_token_takes_the_lock_off() {
+        let (cat, path) = scratch_catalog("remove");
+        let state = PrivacyState::default();
+        cat.set_collection_lock(&path, Some(&ing::password::hash_with("pw", 1000).unwrap())).unwrap();
+        state.unlock(&path, 10, Instant::now());
+        let tok = issue(&path, Grant::Remove, &state).unwrap();
+        let out = lock_remove_run(&cat, &msg(LOCK_REMOVE, &path, Some(&tok))).unwrap();
+        assert_eq!(out["locked"], false, "{out}");
+        assert!(cat.collection_lock(&path).unwrap().is_none());
+        assert!(state.remaining(&path, Instant::now()).is_none(), "the window is shut");
+        let tok = issue(&path, Grant::Remove, &state).unwrap();
+        assert_eq!(lock_remove_run(&cat, &msg(LOCK_REMOVE, &path, Some(&tok))).unwrap()["locked"], false, "no lock: nothing to do, no error");
+    }
 
     fn p(archived: bool, sensitive: bool) -> CollectionPrivacy {
         CollectionPrivacy { archived, sensitive, ..Default::default() }
