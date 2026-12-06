@@ -2281,16 +2281,8 @@ fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> Result<devtools::Set
     devtools::view(&cat.0)
 }
 
-/// Save dev mode's settings and return the new view. `max_builds` is clamped
-/// to 1..=3. MCP sessions see the change on their next tools/list or call.
-#[tauri::command(async)]
-fn dev_settings_save(
-    cat: tauri::State<'_, CatalogState>,
-    settings: devtools::DevSettings,
-) -> Result<devtools::SettingsView, String> {
-    devtools::save_settings(&cat.0, &settings)?;
-    devtools::view(&cat.0)
-}
+// Saving dev mode's settings is the row `dev.settings.save` (commands/saves.rs): `max_builds` is clamped to 1..=3, and MCP sessions see the change on their next
+// tools/list or call.
 
 /// The dev tab's read of the dev store (see `devtools::overview`): read-only,
 /// refused while dev mode is off, and run as a task so the SQLite open and read
@@ -2597,12 +2589,6 @@ fn catalog_damage_get(cat: tauri::State<'_, CatalogState>) -> Option<serde_json:
         // a check after this launch found damage (#949): nothing is set aside yet, so no copy to show
         CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|text| serde_json::json!({ "text": text, "path": null, "pending": true }))
     })
-}
-
-/// Dismiss the damage note for good. The damaged copy is never touched.
-#[tauri::command(async)]
-fn catalog_damage_dismiss(cat: tauri::State<'_, CatalogState>) -> Result<(), String> {
-    cat.0.dismiss_damage_note().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3242,7 +3228,6 @@ fn main() {
             build_info,
             log_events,
             catalog_damage_get,
-            catalog_damage_dismiss,
             lightroom_running,
             ui_screen_report,
             claude_code_status,
@@ -3250,7 +3235,6 @@ fn main() {
             command_list,
             keymap_get,
             dev_settings_get,
-            dev_settings_save,
             dev_overview,
             ui_location_get,
             tasks_list,
@@ -3290,7 +3274,6 @@ fn main() {
             library_cmds::folder_states,
             library_cmds::library_words_available,
             library_cmds::describe_words_get,
-            library_cmds::describe_words_set,
             library_cmds::library_words_search,
             library_cmds::library_grid,
             privacy::collection_privacy_get,
@@ -3330,7 +3313,6 @@ fn main() {
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
             library_cmds::library_verify_failures,
-            library_cmds::library_verify_dismiss,
             library_cmds::library_recycle_file,
             export::photo_export_run,
             export::export_name_clashes,

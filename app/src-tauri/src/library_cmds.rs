@@ -1422,20 +1422,7 @@ pub fn describe_words_get() -> DescribeWords {
     DescribeWords { available: lib::describe_words::words_available(), words: lib::describe_words::load_words(), defaults: lib::describe_words::default_words() }
 }
 
-/// Keep the person's tag-word list (checked first: the error says what is wrong). Tags are derived from it, so the tags lines of the catalog are
-/// written again in the background.
-#[tauri::command(async)]
-pub fn describe_words_set(cat: tauri::State<'_, CatalogState>, words: Vec<lib::describe_words::TagWord>) -> Result<Vec<lib::describe_words::TagWord>, String> {
-    if !lib::describe_words::words_available() {
-        return Err("the image-text model's text side is not installed".into());
-    }
-    let before = lib::describe_words::load_words();
-    let saved = lib::describe_words::save_words(&words)?;
-    if saved != before {
-        crate::tag_index::refresh_all_later(cat.0.clone());
-    }
-    Ok(saved)
-}
+// Keeping the person's tag-word list is the row `describe.words.set` (commands/saves.rs).
 
 /// A search-by-words hit: the photo as a search names it (with its collection's privacy marks) and how well it fits the phrase.
 #[derive(serde::Serialize, Clone, Debug)]
@@ -2640,11 +2627,7 @@ pub fn library_verify_failures(
     }
 }
 
-/// Dismiss a photo's failed-copy badge. The file is as it was; only the note goes.
-#[tauri::command(async)]
-pub fn library_verify_dismiss(cat: tauri::State<'_, CatalogState>, path: String) -> Result<(), String> {
-    cat.0.clear_verify_failed(&path).map_err(err)
-}
+// Dismissing a photo's failed-copy badge is the row `library.verify.dismiss` (commands/saves.rs).
 
 /// Send one undecodable file to the Recycle Bin.
 ///

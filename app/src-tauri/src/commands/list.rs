@@ -790,6 +790,48 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
+        id: "catalog.damage.close",
+        label: "Dismiss the damaged catalog notice",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: |c| super::saves::damage_dismiss(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "library.verify.remove",
+        label: "Dismiss a failed-copy badge",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."}},"required":["path"]}"#,
+        enabled: always,
+        run: |c| super::saves::verify_dismiss(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "dev.settings.set",
+        label: "Save the dev settings",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"settings":{"type":"object","description":"Dev mode's settings."}},"required":["settings"]}"#,
+        enabled: always,
+        // OFF the command lane: it looks the repository up (git) and writes the dev store's file; the catalog write goes to the lane as one step
+        run: |c| super::saves::dev_settings_save(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::Logs], writes: &[Store::Catalog, Store::Logs], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "describe.words.set",
+        label: "Save the tag words",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"words":{"type":"array","description":"The tag-word list, each {word, cut, phrases}."}},"required":["words"]}"#,
+        enabled: always,
+        // OFF the command lane: it checks the model's files and writes the list's file; the tags are written again in a background task
+        run: |c| super::saves::describe_words_set(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Models], writes: &[Store::Logs, Store::Tasks, Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "history.undo",
         label: "Undo",
         bindings: &[],
@@ -1044,6 +1086,10 @@ pub fn init(cat: Arc<Catalog>) {
     let _ = RECEIVERS.set(init_on(bus(), cat));
 }
 
+/// The commands that run OFF the lane, each on its own thread (its requests in the order sent): they read the disk or take seconds, and a read never runs on the
+/// lane (#1048). Each sends the lane the quick steps that write the catalog.
+pub const OFF_LANE: &[&str] = &["stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set"];
+
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
 /// thread): they change the user's data and undo steps through the same history,
 /// so they must be served in the order they were sent. With a receiver each, an
@@ -1055,11 +1101,11 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // `stack.reset` is the one command off the lane: its re-cluster takes
     // seconds. It sends the lane its two quick steps (stack::RESET_BEGIN and
     // RESET_FINISH, which are not commands) and runs the scan on its own thread.
-    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset" && *id != crate::ui_writes::INGEST_SETTINGS_SET).collect();
+    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| !OFF_LANE.contains(id)).collect();
     // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
     // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
     // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE]);
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE]);
     super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
@@ -1074,17 +1120,18 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         stack::RESET_FINISH => stack::reset_finish(&lane_cat, m),
         hdr::FINISH => hdr::finish(&lane_cat, m),
         crate::ui_writes::INGEST_SETTINGS_WRITE => crate::ui_writes::ingest_settings_write(&lane_cat, m),
+        super::saves::DEV_SETTINGS_WRITE => super::saves::dev_settings_write(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),
         },
     });
-    let reset = find("stack.reset").expect("stack.reset is a command");
     receivers.push(crate::stacking::init(bus, cat.clone()));
-    let settings = find(crate::ui_writes::INGEST_SETTINGS_SET).expect("ingest.settings.set is a command");
-    let settings_cat = cat.clone();
-    receivers.push(bus.receive(settings.id, move |m| execute(settings, &settings_cat, bus, m)));
-    receivers.push(bus.receive(reset.id, move |m| execute(reset, &cat, bus, m)));
+    for id in OFF_LANE {
+        let spec = find(id).unwrap_or_else(|| panic!("{id} is a command"));
+        let off_cat = cat.clone();
+        receivers.push(bus.receive(spec.id, move |m| execute(spec, &off_cat, bus, m)));
+    }
     receivers
 }
 

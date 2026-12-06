@@ -31,10 +31,21 @@ pub fn settings(cat: &Catalog) -> Result<DevSettings, String> {
 /// store write is skipped when there is no repo to put it in yet (the settings
 /// view then says why); a write that fails is an error.
 pub fn save_settings(cat: &Catalog, s: &DevSettings) -> Result<(), String> {
+    save_catalog_half(cat, s)?;
+    save_store_half(s)
+}
+
+/// The catalog write of a save: the settings row. One write, for the command lane (`dev.settings.write`).
+pub fn save_catalog_half(cat: &Catalog, s: &DevSettings) -> Result<(), String> {
+    let j = serde_json::to_string(&s.normalised()).map_err(|e| e.to_string())?;
+    cat.meta_set(META_KEY, &j).map_err(|e| e.to_string())
+}
+
+/// The rest of a save, which reads the disk (a git lookup) and writes the dev store's own file: off the lane.
+pub fn save_store_half(s: &DevSettings) -> Result<(), String> {
     let s = s.normalised();
-    let j = serde_json::to_string(&s).map_err(|e| e.to_string())?;
-    cat.meta_set(META_KEY, &j).map_err(|e| e.to_string())?;
-    if storylight_devtools::resolve(&s).is_ok() {
+    // a test that names no repo never writes the shared dev store of the checkout it runs in (the build lease cap lives there)
+    if !(cfg!(test) && s.repo.is_empty()) && storylight_devtools::resolve(&s).is_ok() {
         storylight_devtools::save_store_settings(&s)?;
     }
     crate::timing::configure(&s);
