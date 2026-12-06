@@ -155,6 +155,8 @@ pub trait Target {
     fn crop_tool(&mut self, active: bool, guide: Option<u32>);
     /// Draw mask `which` (counting from 1; 0 = none) red over the photo: view state (#147).
     fn mask_overlay(&mut self, which: u32);
+    /// Draw the Remove tool's spots' outlines over the photo (`selected` the chosen one); empty = none. View state, live draws only (#913).
+    fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>);
     /// How the overlay is drawn: the heat-map and desaturate bits (`storylight_pipeline::masks::OVERLAY_*`), 0 = plain red (#855).
     fn mask_overlay_style(&mut self, style: u32);
     /// What the shown mask selects: (strongest alpha, share of the frame over half), 0..1 (#855).
@@ -236,6 +238,9 @@ impl Target for Viewport {
     fn mask_overlay(&mut self, which: u32) {
         self.show_mask(which);
     }
+    fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>) {
+        self.set_spot_guides(&guides, selected);
+    }
     fn mask_overlay_style(&mut self, style: u32) {
         self.mask_overlay_style = style;
     }
@@ -249,6 +254,7 @@ impl Target for Viewport {
     fn open_reset(&mut self) {
         self.params.crop_overlay = false;
         self.mask_overlay = 0;
+        self.set_spot_guides(&[], None); // the guides belong to the photo they were placed on
         self.panes.clear();
     }
     fn panes(&mut self, panes: Vec<Pane>) {
@@ -343,6 +349,8 @@ pub enum Msg<T: Target> {
     Lens { lens: Option<LensProfile> },
     /// The mask to draw red over the photo, counting from 1 (0 = none).
     MaskOverlay(u32),
+    /// The Remove tool's outlines (#913): the spots and the chosen one; empty list = none. View state like MaskOverlay, never sent to an export.
+    SpotGuides(Vec<storylight_pipeline::spot_guides::Guide>, Option<usize>),
     /// How the overlay is drawn (#855): heat-map and desaturate bits; 0 = plain red.
     MaskOverlayStyle(u32),
     /// What the shown mask selects, measured after every message before this one (#855).
@@ -884,6 +892,7 @@ fn msg_kind<T: Target>(m: &Msg<T>) -> usize {
         Msg::CropTool { .. } => "crop_tool",
         Msg::Lens { .. } => "lens",
         Msg::MaskOverlay(_) => "mask_overlay",
+        Msg::SpotGuides(..) => "spot_guides",
         Msg::MaskOverlayStyle(_) => "mask_overlay_style",
         Msg::MaskCoverage(_) => "mask_coverage",
         Msg::MaskThumbs { .. } => "mask_thumbs",
@@ -1079,6 +1088,12 @@ fn apply_batch<T, P>(
             Msg::MaskOverlay(which) => {
                 if let Some(t) = target.as_mut() {
                     t.mask_overlay(which);
+                    p.dirty = true;
+                }
+            }
+            Msg::SpotGuides(guides, selected) => {
+                if let Some(t) = target.as_mut() {
+                    t.spot_guides(guides, selected);
                     p.dirty = true;
                 }
             }
@@ -1303,6 +1318,9 @@ mod tests {
         }
         fn mask_overlay(&mut self, which: u32) {
             self.log.push(format!("mask_overlay {which}"));
+        }
+        fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>) {
+            self.log.push(format!("spot_guides {} {selected:?}", guides.len()));
         }
         fn mask_overlay_style(&mut self, style: u32) {
             self.log.push(format!("mask_overlay_style {style}"));

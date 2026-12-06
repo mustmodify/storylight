@@ -31,6 +31,7 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("trained_denoise_state", Effects { reads: &[Store::PhotoFiles, Store::Cache, Store::Models], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("set_crop_tool", Effects::WINDOW_ONLY),
     ("set_mask_overlay", Effects::WINDOW_ONLY),
+    ("set_spot_guides", Effects::WINDOW_ONLY),
     ("set_mask_overlay_style", Effects::WINDOW_ONLY),
     ("mask_overlay_coverage", Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("mask_thumbs", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
