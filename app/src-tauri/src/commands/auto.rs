@@ -254,14 +254,17 @@ fn add_reports(results: &mut [Value], reports: &std::collections::HashMap<String
     }
 }
 
-/// What each photo's stored edit is now (path -> its params text, or null), taken before a task reads: the apply skips a photo that has changed
-/// since (#977).
-fn snapshot_of(cat: &storylight_catalog::Catalog, list: &[String]) -> Value {
-    let mut m = Map::new();
-    for p in list {
-        m.insert(p.clone(), cat.develop_get(p).ok().flatten().map_or(Value::Null, |(j, _)| Value::String(j)));
+/// The task's finish line (the Tech Lead's words, #977): "Auto applied to 11 photos (Auto Texture on 9). Left 2 alone because you changed them while it ran."
+/// Singular for one; no parenthesis when Auto Texture ran on none; no second sentence when nothing was skipped.
+fn finish_line(applied: usize, textured: usize, skipped: usize) -> String {
+    let photos = |n: usize| if n == 1 { "1 photo".to_string() } else { format!("{n} photos") };
+    let mut line = format!("Auto applied to {}", photos(applied));
+    if textured > 0 {
+        line.push_str(&format!(" (Auto Texture on {textured})"));
     }
-    Value::Object(m)
+    line.push('.');
+    line.push_str(&develop::left_alone(skipped));
+    line
 }
 
 /// The `develop.set` payload (develop::many) and the per-photo values for the reply.
@@ -479,7 +482,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
             let began = std::time::Instant::now();
-            let snapshot = snapshot_of(cat, &list);
+            let snapshot = develop::snapshot_of(cat, &list);
             crate::export::take_decode_notes(); // this thread's, from the start of this run
             let (readings, shots) = read_all(cat, &list, parts.wb, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
@@ -506,9 +509,12 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
                 texture_wall_ms = Some(texture_began.elapsed().as_secs_f64() * 1000.0);
             }
             payload["read"] = snapshot;
+            if texture {
+                payload["mask_id"] = json!(super::auto_texture::MASK_ID);
+            }
             let apply_began = std::time::Instant::now();
             let reply = storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
-            let skipped: Vec<String> = reply.get("skipped").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let skipped: Vec<String> = develop::skipped_of(&reply);
             for path in &skipped {
                 crate::applog::warn("auto-977", &format!("{path}: changed while Auto ran, left as it is"));
             }
@@ -519,11 +525,8 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             crate::applog::event(&crate::applog::Event::new("auto.timing").ms(total_ms).extra(timing_extra(readings.len(), read_ms, texture_wall_ms, &decided, apply_ms, total_ms, &crate::export::take_decode_notes())));
             let applied: Vec<(String, f32)> = readings.iter().filter(|(p, _)| !skipped_keys.contains(&storylight_catalog::pathkey::canon(p))).cloned().collect();
             record(cat, run_rows(&applied, pooled, strength, &parts, &shots, source, texture, &decided));
-            let mut line = if texture { format!("Auto applied to {} photos, Auto Texture on {}", applied.len(), textured.iter().filter(|p| !skipped_keys.contains(*p)).count()) } else { format!("Auto applied to {} photos", applied.len()) };
-            if !skipped.is_empty() {
-                line.push_str(&format!("; skipped {} you changed while it ran", skipped.len())); // placeholder words, pending JW
-            }
-            Ok(line)
+            let textured_now = textured.iter().filter(|p| !skipped_keys.contains(*p)).count();
+            Ok(finish_line(applied.len(), textured_now, skipped.len()))
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "pooled": pooled })));
     }
@@ -719,13 +722,14 @@ mod tests {
         let cat = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap().0;
         let paths: Vec<String> = ["a", "b", "c"].iter().map(|n| format!("c:/shoot/{n}.jpg")).collect();
         cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
-        let read = snapshot_of(&cat, &paths);
+        let read = develop::snapshot_of(&cat, &paths);
         let readings: Vec<(String, f32)> = paths.iter().zip([-1.0f32, 0.2, 0.9]).map(|(p, s)| (p.clone(), s)).collect();
         let (mut payload, _) = plan(&paths, &readings, false, 100.0, &Parts::ALL, &Shots::new(), None, None);
         let texture: Vec<(String, Vec<Value>)> =
             paths.iter().map(|p| (p.clone(), crate::commands::auto_texture::merge_masks(&[], crate::commands::auto_texture::mask_value("raster", 100.0)).unwrap())).collect();
         add_masks(&mut payload, &texture);
         payload["read"] = read;
+        payload["mask_id"] = json!(crate::commands::auto_texture::MASK_ID);
         // meanwhile the user edits the first photo in Develop: what Develop stores
         cat.develop_set(&paths[0], &user_edit.to_string()).unwrap();
         // the run ends: its payload is applied
@@ -768,6 +772,77 @@ mod tests {
         assert_eq!(ids.iter().filter(|i| **i == "auto-texture").count(), 1, "and Auto Texture's mask is added once: {ids:?}");
         assert!(mine["exposure"].as_f64().is_some_and(|v| v != 0.0), "Auto's sliders are applied: {mine}");
         assert_eq!(reply["skipped"], json!([]), "nothing skipped: {reply}");
+    }
+
+    #[test]
+    fn the_finish_line_says_what_was_applied_and_what_was_left_alone() {
+        assert_eq!(finish_line(11, 9, 2), "Auto applied to 11 photos (Auto Texture on 9). Left 2 alone because you changed them while it ran.");
+        assert_eq!(finish_line(1, 1, 1), "Auto applied to 1 photo (Auto Texture on 1). Left 1 alone because you changed it while it ran.");
+        assert_eq!(finish_line(3, 0, 0), "Auto applied to 3 photos.");
+    }
+
+    /// #977 (the other tasks that solve first and write last: a look match, a vibe, the backdrop): the payload `make` builds from the photo list is
+    /// sent as the task would send it, with the snapshot taken before the user's mid-run edit of the first photo. Returns what is stored for the first
+    /// and second photo and the reply.
+    fn task_payload_after_a_mid_run_edit(make: impl FnOnce(&[String]) -> Value, user_edit: Value) -> (Value, Value, Value) {
+        let dir = std::env::temp_dir().join(format!("sl-task977-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap().0;
+        let paths: Vec<String> = ["a", "b"].iter().map(|n| format!("c:/shoot/{n}.jpg")).collect();
+        cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
+        let mut payload = make(&paths);
+        payload["read"] = develop::snapshot_of(&cat, &paths);
+        cat.develop_set(&paths[0], &user_edit.to_string()).unwrap();
+        let msg = storylight_bus::Message::backend("develop.set", payload);
+        let reply = crate::commands::execute(crate::commands::find("develop.set").unwrap(), &cat, storylight_bus::bus(), &msg).unwrap();
+        let stored = |p: &str| serde_json::from_str::<Value>(&cat.develop_get(p).unwrap().unwrap().0).unwrap();
+        let out = (stored(&paths[0]), stored(&paths[1]), reply);
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    /// #977: a look match solves the Light and Colour sliders at its start and writes them at its end. A slider the user moves meanwhile is his.
+    #[test]
+    fn a_look_match_leaves_a_photo_the_user_changed_while_it_solved() {
+        let (mine, other, reply) = task_payload_after_a_mid_run_edit(
+            |paths| crate::commands::look_match::apply_payload("c:/shoot/from.jpg", paths.iter().map(|p| (p.clone(), json!({ "exposure": 0.4, "contrast": 12.0 }))).collect(), None, None),
+            json!({ "exposure": 0.7 }),
+        );
+        assert_eq!(mine["exposure"].as_f64(), Some(0.7), "his Exposure stays: {mine}");
+        assert_eq!(other["exposure"].as_f64().map(|v| (v - 0.4).abs() < 1e-3), Some(true), "the other photo got the look: {other}");
+        assert_eq!(reply["skipped"], json!(["c:/shoot/a.jpg"]));
+    }
+
+    /// #977: a vibe task (the same door, per-photo solved values) leaves a photo the user changed meanwhile.
+    #[test]
+    fn a_vibe_task_leaves_a_photo_the_user_changed_while_it_solved() {
+        let (mine, other, reply) = task_payload_after_a_mid_run_edit(
+            |paths| json!({ "paths": paths, "settings": {}, "per_photo": paths.iter().map(|p| (p.clone(), json!({ "saturation": 20.0, "clarity": 10.0 }))).collect::<Map<String, Value>>(), "mode": "set", "vibe": "Moody" }),
+            json!({ "clarity": 33 }),
+        );
+        assert_eq!(mine["clarity"].as_f64(), Some(33.0), "his Clarity stays: {mine}");
+        assert_eq!(other["saturation"].as_f64(), Some(20.0), "the other photo got the vibe: {other}");
+        assert_eq!(reply["skipped"], json!(["c:/shoot/a.jpg"]));
+    }
+
+    /// #977: the backdrop task's list of masks is the one it read during its loop; a mask the user adds before the write is kept, the backdrop's mask
+    /// is added once, and a slider change skips the photo.
+    #[test]
+    fn a_backdrop_task_keeps_the_masks_the_user_added_meanwhile() {
+        let mine_mask = json!({ "id": "mine", "name": "Mine", "components": [{ "op": "add", "kind": "radial", "cx": 50.0, "cy": 50.0, "rx": 20.0, "ry": 20.0 }] });
+        let make = |paths: &[String]| {
+            let ours = crate::commands::backdrop::mask_value("raster", 100.0);
+            let per: Map<String, Value> = paths.iter().map(|p| (p.clone(), json!({ "masks": [ours.clone()] }))).collect();
+            json!({ "paths": paths, "settings": {}, "per_photo": per, "mode": "set", "mask_id": crate::commands::backdrop::MASK_ID })
+        };
+        let (mine, _, reply) = task_payload_after_a_mid_run_edit(make, json!({ "masks": [mine_mask] }));
+        let ids: Vec<&str> = mine["masks"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str()).collect()).unwrap_or_default();
+        assert!(ids.contains(&"mine") && ids.iter().filter(|i| **i == crate::commands::backdrop::MASK_ID).count() == 1, "his mask kept, the backdrop's added once: {ids:?}");
+        assert_eq!(reply["skipped"], json!([]));
+        let (slid, _, reply) = task_payload_after_a_mid_run_edit(make, json!({ "exposure": 0.5 }));
+        assert!(slid["masks"].is_null() || slid["masks"].as_array().is_some_and(|m| m.is_empty()), "a photo whose sliders changed is left whole: {slid}");
+        assert_eq!(reply["skipped"], json!(["c:/shoot/a.jpg"]));
     }
 
     /// #977: a payload with no snapshot (Auto on the spot, an import, a vibe, a paste) is applied exactly as before.

@@ -103,6 +103,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         let cancel = CancelFlag::default();
         crate::tasks::register_cancel(task, cancel.clone());
         crate::tasks::progress(task, 0);
+        let snapshot = develop::snapshot_of(cat, &distinct); // what the photos hold now: one the user changes meanwhile is left alone (#977)
         let mut per = serde_json::Map::new();
         let mut done: Vec<String> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
@@ -130,10 +131,19 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
                 payload[k] = v;
             }
         }
-        storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+        payload["read"] = snapshot;
+        payload["mask_id"] = json!(MASK_ID); // the list as stored is the base; only the backdrop's own mask goes into it
+        let reply = storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+        let left = develop::skipped_of(&reply);
+        for path in &left {
+            crate::applog::warn("backdrop-977", &format!("{path}: changed while the backdrop was made, left as it is"));
+        }
         let mut said = format!("{MASK_NAME} on {} photo(s), Smooth {strength:.0}: {}", done.len(), done.join(", "));
         if !skipped.is_empty() {
             said.push_str(&format!(". Left alone: {}", skipped.join("; ")));
+        }
+        if !left.is_empty() {
+            said.push_str(&format!(".{}", develop::left_alone(left.len())));
         }
         Ok(said)
     });
