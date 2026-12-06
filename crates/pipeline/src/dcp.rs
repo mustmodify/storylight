@@ -547,9 +547,7 @@ pub fn search_paths() -> Vec<PathBuf> {
     if let Some(pd) = std::env::var_os("ProgramData") {
         out.push(PathBuf::from(pd).join("Adobe/CameraRaw/CameraProfiles"));
     }
-    if let Some(ad) = std::env::var_os("APPDATA") {
-        out.push(PathBuf::from(ad).join("Adobe/CameraRaw/CameraProfiles"));
-    }
+    out.push(storylight_ingest::localdata::roaming_dir().join("Adobe/CameraRaw/CameraProfiles"));
     for pf in ["ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(p) = std::env::var_os(pf) {
             out.push(
@@ -965,7 +963,7 @@ mod tests {
         let root = d.join("profiles");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("broken.dcp"), b"not a profile").unwrap();
-        let real_cache = std::env::var("LOCALAPPDATA").or_else(|_| std::env::var("APPDATA")).ok().map(|b| PathBuf::from(b).join("Storylight").join("dcp-index.tsv"));
+        let real_cache = Some(storylight_ingest::localdata::real_local_data_dir().join("dcp-index.tsv"));
         let before = real_cache.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
         for _ in 0..2 {
             let (_, s) = build_index_at(&[root.clone()], None);
