@@ -57,6 +57,15 @@ let code = 1;
     if (win) await call("Emulation.setDeviceMetricsOverride", { width: +win[1], height: +win[2], deviceScaleFactor: 1, mobile: false });
     // this run draws real frames: the checks that need one run here and skip in the normal (virtual-time) run (#775)
     await call("Page.addScriptToEvaluateOnNewDocument", { source: "window.__SL_REAL_FRAMES = true;" });
+    // SL_SLOW_IMAGES=<ms>[:<part of the address>]: every <img> (only those whose address has that part, if given) starts loading that much late, as on a starved machine (a test run is at Idle priority, #1007): a check that
+    // lets the page load images it did not mark known, and then reads the DOM after a moment, fails here at once, not once in six runs (#1052).
+    const [slowMs, slowPart = ""] = String(process.env.SL_SLOW_IMAGES || "").split(":");
+    const slowImages = Number(slowMs) || 0;
+    if (slowImages > 0) {
+      await call("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => { const d = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src"); Object.defineProperty(HTMLImageElement.prototype, "src", { get() { return d.get.call(this); }, set(v) { if (String(v).includes(${JSON.stringify(slowPart)})) setTimeout(() => d.set.call(this, v), ${slowImages}); else d.set.call(this, v); }, configurable: true }); })();`,
+      });
+    }
     await call("Page.navigate", { url: "file:///" + page.split(path.sep).join("/") });
     let results = null;
     let endMark;
