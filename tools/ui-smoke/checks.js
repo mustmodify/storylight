@@ -12822,6 +12822,9 @@
         const colls = [mk(1, "recent"), mk(2, "less_recent"), mk(3, "recent"), mk(4, "older")];
         const fillers = [["recent", 5], ["less_recent", 6], ["recent", 7], ["older", 8]].map(([tier, n]) => ({ path: `E:/Photography/Mix/${tier}${n}/f.jpg`, filename: "f.jpg", collection: `E:/Photography/Mix/${tier}${n}`, tier }));
         for (const f of fillers) thumbStatus.set(f.path, "ok");
+        // every thumbnail the checks below draw is known to load: an unknown one is test-loaded by renderHome, which draws the grid AGAIN when the load ends, a
+        // moment later that is not the same moment on a starved machine (#1052: the 'very same tile elements' checks failed about once in six runs)
+        for (const c of colls) c.sample.forEach((x) => thumbStatus.set(x, "ok"));
         const data = { recent_collections: colls, random_stacks: [], recent_photos: fillers, has_any: true, unfinished_imports: 0, versions: {}, mix: { recent: 4, less_recent: 2, older: 2, collections: 12, seed: 5 } };
         SL.dispatch({ type: "fact/home.loaded", home: data });
         renderHome();
