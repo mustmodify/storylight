@@ -1185,7 +1185,10 @@ pub(crate) async fn scan_job(
         let files: Vec<PathBuf> = subject_merge.to_measure.iter().map(PathBuf::from).collect();
         crate::work::start_subject_merge(&path, &files, Box::new(move || {
             late_subject_merge(&cat_m, &path_m);
+            subject_merge_mark(&cat_m, &path_m);
         }));
+    } else {
+        subject_merge_mark(&cat, &path); // every box was stored: the scan did what the later pass would
     }
     // Announced after the piles are saved, with the saved count: a listener that re-reads on scan/done sees them (#308).
     crate::bus_bridge::publish(
@@ -1210,9 +1213,9 @@ pub(crate) async fn scan_job(
 /// The later pass of the subject merge (#1031): the boxes the scan lacked are stored now, so work the merge out again over the STORED stacks and join what joins. Only
 /// draft, unnamed stacks the user has not touched take part (a kept, named, manual, split or user-merged one never does), and the write re-checks every stack inside its
 /// transaction ([`storylight_catalog::Catalog::merge_draft_stacks`]): anything that changed since the merge was worked out drops that merge. Announces the new stacks as
-/// a whole snapshot, `stacking/merged`, when it joined any. Blocking, on a worker. Returns how many merges it made.
-pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) -> usize {
-    let (Ok(groupings), Ok(deco)) = (read_stacks(cat, path), fetch_decoration(cat, path)) else { return 0 };
+/// a whole snapshot, `stacking/merged`, when it joined any. Blocking, on a worker. Returns how many merges it made and the frames whose boxes are still not stored.
+pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) -> (usize, Vec<String>) {
+    let (Ok(groupings), Ok(deco)) = (read_stacks(cat, path), fetch_decoration(cat, path)) else { return (0, Vec::new()) };
     let (names, merges, splits) = (&deco.names, &deco.merges, &deco.splits);
     let mergeable = |g: &lib::Grouping| {
         g.uuid.is_some()
@@ -1226,7 +1229,7 @@ pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) 
     let sigs = lib::signatures_of(&paths);
     let found = lib::subject_merge::find(&groupings, &sigs, mergeable, lib::subject_merge::stored_boxes);
     if found.joins.is_empty() {
-        return 0;
+        return (0, found.to_measure);
     }
     let plan: Vec<storylight_catalog::DraftMerge> = found
         .joins
@@ -1245,7 +1248,7 @@ pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) 
         Ok(n) => n,
         Err(e) => {
             applog::warn("proc", &format!("subject merge write failed: {e}"));
-            return 0;
+            return (0, found.to_measure);
         }
     };
     applog::proc(&format!("subject merge (later): {}: {} of {} joins written in {:.1} ms", applog::base(path), made, plan.len(), t.elapsed().as_secs_f64() * 1000.0));
@@ -1254,7 +1257,69 @@ pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) 
             crate::bus_bridge::publish("stacking/merged", serde_json::json!({ "path": path, "merged": made, "groupings": now }));
         }
     }
-    made
+    (made, found.to_measure)
+}
+
+/// The meta key that says the later pass has been run on `path` with the current rule ([`lib::subject_merge::RULE_VERSION`]).
+fn merge_mark_key(path: &str) -> String {
+    format!("subject_merge:{}", pathkey_of(path))
+}
+
+/// Whether the later pass is still due for `path`: it has not been run on it with this version of the rule.
+pub(crate) fn subject_merge_due(cat: &storylight_catalog::Catalog, path: &str) -> bool {
+    cat.meta_get(&merge_mark_key(path)).ok().flatten().as_deref() != Some(lib::subject_merge::RULE_VERSION.to_string().as_str())
+}
+
+fn subject_merge_mark(cat: &storylight_catalog::Catalog, path: &str) {
+    if let Err(e) = cat.meta_set(&merge_mark_key(path), &lib::subject_merge::RULE_VERSION.to_string()) {
+        applog::warn("proc", &format!("subject merge mark not stored: {e}"));
+    }
+}
+
+/// Collections whose later pass is running now, so a second open does not start a second.
+static MERGE_ON_OPEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A collection that is already grouped is looked at ONCE per version of the rule (#1031, Tech Lead 4164): when it is opened and its mark is not the current version,
+/// the later pass runs over its stored stacks (frames still lacking boxes are measured at the bottom order first), and the mark is stored when it has run. The same
+/// limits as after a scan: a join is one short write that re-checks the stacks, the page holds the result while a stack is open. Returns at once; the work is on a thread.
+pub(crate) fn subject_merge_on_open(cat: Arc<storylight_catalog::Catalog>, path: String) {
+    if !subject_merge_due(&cat, &path) || crate::reach::is_offline(&cat, &path) {
+        return;
+    }
+    let key = pathkey_of(&path);
+    {
+        let mut running = MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        if running.contains(&key) {
+            return;
+        }
+        running.push(key.clone());
+    }
+    let end = {
+        let (cat, path, key) = (cat.clone(), path.clone(), key.clone());
+        move || {
+            subject_merge_mark(&cat, &path);
+            MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != key);
+        }
+    };
+    let started = crate::spawn::spawn_named("subject-merge-open", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, {
+        let (cat, path, end) = (cat.clone(), path.clone(), end.clone());
+        move || {
+            let (_, to_measure) = late_subject_merge(&cat, &path);
+            if to_measure.is_empty() {
+                end();
+                return;
+            }
+            let files: Vec<PathBuf> = to_measure.iter().map(PathBuf::from).collect();
+            let (cat2, path2) = (cat.clone(), path.clone());
+            crate::work::start_subject_merge(&path, &files, Box::new(move || {
+                late_subject_merge(&cat2, &path2);
+                end();
+            }));
+        }
+    });
+    if started.is_err() {
+        MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != key);
+    }
 }
 
 /// The stored stacks, when grouping is complete for `path`: every media file in
@@ -2954,6 +3019,23 @@ mod stacking_marker_tests {
         let path = dir.to_string_lossy().into_owned();
         cat.collection_add(&path, "shoot", "registered").unwrap();
         (TempRoot(root, cache), cat, dir, path)
+    }
+
+    /// #1031 sha 3: the later pass on open runs on a collection's first open and not on its second, and again when the rule's version moves on.
+    #[test]
+    fn the_subject_merge_is_due_on_the_first_open_and_not_the_second() {
+        let (_root, cat, _dir, path) = setup("merge-on-open");
+        assert!(subject_merge_due(&cat, &path), "never run: due");
+        subject_merge_mark(&cat, &path);
+        assert!(!subject_merge_due(&cat, &path), "run once: not due on the second open");
+        cat.meta_set(&merge_mark_key(&path), "0").unwrap();
+        assert!(subject_merge_due(&cat, &path), "a mark of another version: due again");
+        // the open starts it once: a second open while it runs starts no second
+        let cat = Arc::new(cat);
+        MERGE_ON_OPEN.lock().unwrap().push(pathkey_of(&path));
+        subject_merge_on_open(cat.clone(), path.clone());
+        assert!(subject_merge_due(&cat, &path), "an open while it runs starts nothing");
+        MERGE_ON_OPEN.lock().unwrap().clear();
     }
 
     /// The app's own scan path on a real bracketed shoot: HDR WP2's "the app was not
