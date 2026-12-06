@@ -946,7 +946,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "photo.pending.list",
         label: "What is still to do for a photo",
-        menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
         enabled: always,
