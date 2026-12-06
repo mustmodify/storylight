@@ -82,6 +82,11 @@ pub fn shot_get(c: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "rows": shot_rows(text(c, "path")?) })))
 }
 
+/// What is outstanding for a photo (the gold dot's hover card, #1032): see [`crate::work::pending_for`].
+pub fn pending_list(c: &Ctx) -> Result<Run, String> {
+    Ok(Run::Done(crate::work::pending_for(text(c, "path")?)))
+}
+
 /// Every colour profile for a camera model (waits for the DCP index when the startup scan has not finished).
 pub fn profiles_of(model: &str) -> Vec<String> {
     storylight_pipeline::profile_names(storylight_pipeline::dcp::for_camera(model))

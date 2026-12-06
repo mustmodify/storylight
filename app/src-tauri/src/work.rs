@@ -552,6 +552,40 @@ const RED_COLLECTION_ORDER: u64 = 1 << 44;
 const NEXT_ORDER: u64 = 1 << 24;
 const ASSISTANT_ORDER: u64 = 1 << 28;
 
+/// What is outstanding for one photo, for the card on the gold dot (#1032): `{ items: [{ kind, state: "queued" | "running" }], held: null | "health" | "place" }`.
+/// Read on hover only. The kinds are the queue's wants and the render fill's picture; `held` says why the queued part waits: "health" while a lane
+/// limit of the machine's state holds it, "place" while photos better placed (on screen) are served first.
+pub fn pending_for(path: &str) -> serde_json::Value {
+    pending_json(RUNTIME.get().and_then(|rt| rt.queue.pending_for(&canon(path))), crate::fill::queued(path))
+}
+
+/// The answer's JSON from what the queue holds for the photo and whether the render fill has its picture to draw (pure, for the tests).
+fn pending_json(p: Option<lib::work::Pending>, picture_queued: bool) -> serde_json::Value {
+    let mut items = Vec::new();
+    let mut item = |kind: &str, state: &str| items.push(serde_json::json!({ "kind": kind, "state": state }));
+    if picture_queued {
+        item("picture", "queued");
+    }
+    if let Some(p) = p {
+        let flags = |w: Want| [("exif", w.exif), ("sharp", w.sharp), ("stats", w.stats), ("clipping", w.blown || w.raw_blown), ("subjects", w.subjects), ("signature", w.signature)];
+        let (q, r) = (flags(p.queued.unwrap_or_default()), flags(p.running.unwrap_or_default()));
+        for i in 0..q.len() {
+            if r[i].1 {
+                item(q[i].0, "running");
+            } else if q[i].1 {
+                item(q[i].0, "queued");
+            }
+        }
+    }
+    let waiting = items.iter().any(|i| i["state"] == "queued");
+    let held = match p {
+        Some(p) if waiting && p.held == Some("health") => Some("health"),
+        Some(p) if waiting && p.behind => Some("place"),
+        _ => None,
+    };
+    serde_json::json!({ "items": items, "held": held })
+}
+
 /// Whether a job is only the fingerprint scan that stacking is made of (#1044): nothing else is wanted of the photo.
 fn is_stacking_scan(want: &Want) -> bool {
     want.signature && !want.sharp && !want.stats && !want.blown && !want.subjects && !want.raw_blown && !want.exif
@@ -2708,6 +2742,26 @@ mod tests {
             use std::io::Write;
             let _ = writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap(), "{line}");
         }
+    }
+
+    /// #1032: the hover card's answer: the queue's wants as the Tech Lead's kinds, running before queued for the same kind, the picture first, and
+    /// a reason only when something is waiting.
+    #[test]
+    fn the_hover_answer_lists_the_kinds_with_their_state_and_why_they_wait() {
+        let want = Want { exif: true, sharp: true, stats: true, raw_blown: true, ..Default::default() };
+        let running = Want { sharp: true, ..Default::default() };
+        let p = lib::work::Pending { queued: Some(want), running: Some(running), held: Some("health"), behind: true };
+        let a = pending_json(Some(p), true);
+        let kinds: Vec<(String, String)> = a["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap().into(), i["state"].as_str().unwrap().into())).collect();
+        let want_kinds: Vec<(String, String)> = [("picture", "queued"), ("exif", "queued"), ("sharp", "running"), ("stats", "queued"), ("clipping", "queued")].iter().map(|(k, s)| (k.to_string(), s.to_string())).collect();
+        assert_eq!(kinds, want_kinds);
+        assert_eq!(a["held"], "health", "a limit of the machine's state wins over being behind others");
+        let b = pending_json(Some(lib::work::Pending { queued: Some(want), running: None, held: None, behind: true }), false);
+        assert_eq!(b["held"], "place", "behind photos on screen");
+        let c = pending_json(Some(lib::work::Pending { queued: None, running: Some(running), held: None, behind: false }), false);
+        assert_eq!(c["held"], serde_json::Value::Null, "only running: nothing waits, so nothing is held");
+        let d = pending_json(None, false);
+        assert_eq!((d["items"].as_array().unwrap().len(), d["held"].clone()), (0, serde_json::Value::Null), "nothing left");
     }
 
     /// #382: a nearly-full disk keeps the queue's chores back exactly as red does (every pass writes the catalog or the caches), with the

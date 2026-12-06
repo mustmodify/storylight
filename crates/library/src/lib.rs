@@ -47,6 +47,7 @@ pub fn stored_subject_boxes(path: &std::path::Path, min_score: f32) -> Option<Ve
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     Some(found.into_iter().map(|(_, r)| r).collect())
 }
+pub mod subject_merge;
 pub mod subjects;
 pub mod describe;
 pub mod describe_words;
