@@ -853,8 +853,6 @@ function showView(name) {
   // The title tracks where you are. Library and Develop name the collection and
   // the frame from their own render paths (they know more than the view name);
   // these two have nothing more specific to say.
-  // No collection on screen any more: the camera-info passes that gave way to it (#692) may take their turn.
-  if (name !== "library") invoke("library_exif_idle").catch(() => {});
   if (name === "home") setWindowTitle();
   else if (name === "import") {
     setWindowTitle("Import");

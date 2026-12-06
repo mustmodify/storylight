@@ -133,7 +133,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("collection_image_counts", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_quality", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_exif", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("library_exif_idle", Effects { reads: &[], writes: &[Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_image_stats", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),
     ("photo_analysis", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_undecodable", Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
