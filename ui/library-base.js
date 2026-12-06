@@ -256,23 +256,28 @@ function openDecodeMenu(badge) {
   menu.querySelector('[data-act="delete"]')?.addEventListener("click", async (ev) => {
     ev.stopPropagation();
     menu.remove();
-    // Destructive and outside the app's own library discipline, so it asks —
-    // and it recycles rather than hard-deletes, which is what makes a wrong
-    // answer here recoverable.
+    // Destructive, so it asks. It is the delete every photo gets (#1048 4b): kept 30 minutes so Ctrl+Z brings it back (with its sidecar), then the Recycle Bin.
     if (
-      !(await askUser(`Send ${file} to the Recycle Bin?
+      !(await askUser(`Delete ${file}?
 
-This can be undone from the Recycle Bin.`, { okLabel: "Recycle", cancelLabel: "Keep" }))
+It is kept for 30 minutes, so Ctrl+Z brings it back, and then goes to the Recycle Bin.`, { okLabel: "Delete", cancelLabel: "Keep" }))
     )
       return;
     try {
-      await invoke("library_recycle_file", { path: full });
-      slog(`recycled undecodable file: ${file}`);
+      await deleteUndecodable(full);
+      slog(`deleted undecodable file: ${file}`);
       await afterRecycle(full);
     } catch (err) {
       alert(`Could not recycle it: ${err}`);
     }
   });
+}
+
+/// Delete one undecodable file the way any photo is deleted: the row photo.delete.run with the folder it is in and its name (the sidecar it owns goes with it).
+function deleteUndecodable(full) {
+  const p = String(full);
+  const file = p.split(/[\\/]/).pop();
+  return Bus.request("photo.delete.run", { collection: p.slice(0, p.length - file.length).replace(/[\\/]+$/, ""), files: [file] });
 }
 
 /// A file was sent to the Recycle Bin (#314). The catalog has dropped it from its

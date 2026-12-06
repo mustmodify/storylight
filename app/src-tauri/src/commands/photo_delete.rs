@@ -372,6 +372,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(lib.parent().unwrap());
     }
 
+    /// #1048 4b: an undecodable file is deleted through the row like any photo (the Recycle Bin handler it had is gone). The sidecar rules the old recycle
+    /// had hold: the raw of a pair takes the sidecar it owns and not the JPEG beside it; a JPEG beside a raw owns nothing; and the bytes come back as they
+    /// were on undo, the sidecar too.
+    #[test]
+    fn an_undecodable_file_is_held_with_the_sidecar_it_owns_and_undo_restores_both_exactly() {
+        let (lib, shoot, cat) = setup("undecodable");
+        for (n, b) in [("IMG_1.CR3", &b"\x00not a raw"[..]), ("IMG_1.JPG", b"jpg"), ("IMG_2.CR3", b"raw2"), ("IMG_2.JPG", b"jpg2")] {
+            put(&cat, &shoot, n, b);
+        }
+        std::fs::write(shoot.join("IMG_1.xmp"), b"<x:one/>").unwrap();
+        std::fs::write(shoot.join("IMG_2.xmp"), b"<x:two/>").unwrap();
+        let held = |at: i64| lib.join(HOLD_DIR).join(at.to_string()).join("2026").join("shoot");
+        // the raw of a pair: the raw and the sidecar it owns are held, the JPEG stays
+        perform(&cat, &lib, &shoot, &["IMG_1.CR3".into()], &[], "u1", Actor::User, 10).unwrap();
+        assert!(!shoot.join("IMG_1.CR3").exists() && !shoot.join("IMG_1.xmp").exists() && shoot.join("IMG_1.JPG").exists(), "raw and sidecar went, the JPEG stayed");
+        assert!(held(10).join("IMG_1.CR3").exists() && held(10).join("IMG_1.xmp").exists());
+        // a JPEG beside a raw owns nothing: its raw's sidecar stays
+        perform(&cat, &lib, &shoot, &["IMG_2.JPG".into()], &[], "u2", Actor::User, 20).unwrap();
+        assert!(!shoot.join("IMG_2.JPG").exists() && shoot.join("IMG_2.CR3").exists() && shoot.join("IMG_2.xmp").exists(), "the sidecar stayed with the raw");
+        // undo both, newest first: every byte is back
+        for _ in 0..2 {
+            let r = send(&cat, "history.undo", json!({ "scope": "library" })).unwrap();
+            assert_eq!(r["status"], "applied", "{r}");
+        }
+        assert_eq!(std::fs::read(shoot.join("IMG_1.CR3")).unwrap(), b"\x00not a raw");
+        assert_eq!(std::fs::read(shoot.join("IMG_1.xmp")).unwrap(), b"<x:one/>");
+        assert_eq!(std::fs::read(shoot.join("IMG_2.JPG")).unwrap(), b"jpg2");
+        assert_eq!(flagged(&cat, &shoot), 4, "and the rows are back");
+        let _ = std::fs::remove_dir_all(lib.parent().unwrap());
+    }
+
     /// A file that changed since the dialog is skipped and named; a name taken again refuses the undo, nothing overwritten; once the held files
     /// are gone the undo says where they went.
     #[test]

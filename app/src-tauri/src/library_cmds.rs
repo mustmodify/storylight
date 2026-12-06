@@ -2780,50 +2780,7 @@ pub fn library_verify_failures(
 
 // Dismissing a photo's failed-copy badge is the row `library.verify.dismiss` (commands/saves.rs).
 
-/// Send one undecodable file to the Recycle Bin.
-///
-/// Deliberately NOT a hard delete: this app's whole posture is that it never
-/// destroys an original it cannot replace, and "the decoder can't read it"
-/// is not the same as "the file is worthless" — a future rawler may read it
-/// fine. The Recycle Bin keeps that decision reversible.
-#[tauri::command(async)]
-pub fn library_recycle_file(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
-    if !p.is_file() {
-        return Err(format!("Not a file: {path}"));
-    }
-    recycle_with_sidecar(p, recycle).map_err(|e| format!("Could not recycle {path}: {e}"))?;
-    // The file is gone: out of its stack and its collection, with its decode note
-    // (if it ever comes back it is re-probed). The recycle is done, so a catalog
-    // error here is logged, not returned (#314).
-    if let Err(e) = cat.0.photo_forget(&path) {
-        applog::warn("proc", &format!("recycled {path} but could not drop it from the catalog: {e}"));
-    }
-    applog::ui_line("info", &format!("recycled undecodable file: {path}"));
-    crate::bus_bridge::publish("file/recycled", serde_json::json!({ "path": path }));
-    Ok(())
-}
-
-/// `recycler` applied to `path` (the shell's, in the app; a stand-in in the test), and to the sidecar
-/// `path` owns when it has one (#330). The raw of a RAW+JPEG pair owns the shared `IMG_0001.xmp`; left
-/// behind, it makes the JPEG its owner and the next seed gives the JPEG the raw's flag and edits. Whether
-/// `path` owns the sidecar is decided before it goes (a JPEG's answer changes once its raw is gone). The
-/// file is already in the bin when the sidecar's turn comes, so a sidecar that cannot be recycled is
-/// logged, not an error.
-fn recycle_with_sidecar(path: &std::path::Path, recycler: impl Fn(&std::path::Path) -> Result<(), String>) -> Result<(), String> {
-    let sidecar = storylight_catalog::xmp::sidecar_path(path);
-    let owned = sidecar.is_file() && storylight_catalog::xmp::owns_sidecar(path);
-    recycler(path)?;
-    if owned {
-        if let Err(e) = recycler(&sidecar) {
-            applog::warn("proc", &format!("recycled {} but not its sidecar {}: {e}", path.display(), sidecar.display()));
-        }
-    }
-    Ok(())
-}
+// An undecodable file is deleted as any photo is: the row photo.delete.run (commands/photo_delete.rs, #1048 4b), held 30 minutes with an undo.
 
 /// Recycle Bin via the shell's file-operation API. `SHFileOperationW` wants a
 /// double-NUL-terminated list, and `FOF_ALLOWUNDO` is what makes it a recycle
@@ -2925,45 +2882,6 @@ mod media_file_tests {
 #[cfg(test)]
 mod recycle_tests {
     use super::*;
-
-    /// #330: the raw of a RAW+JPEG pair owns the shared `IMG_0001.xmp`. Recycling it must take the sidecar
-    /// along: left behind, the JPEG becomes its owner and the next seed gives it the raw's flag and edits.
-    /// The recycler here is `remove_file`, the shell's stand-in.
-    #[test]
-    fn recycling_a_file_takes_the_sidecar_it_owns_and_only_that() {
-        let d = std::env::temp_dir().join(format!("sl-recycle-pair-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let touch = |n: &str| {
-            let p = d.join(n);
-            std::fs::write(&p, b"x").unwrap();
-            p
-        };
-        let gone = |p: &std::path::Path| std::fs::remove_file(p).map_err(|e| e.to_string());
-
-        // The raw of a pair: the raw and its sidecar go, the JPEG stays.
-        let (raw, jpg, xmp) = (touch("IMG_0001.CR3"), touch("IMG_0001.JPG"), touch("IMG_0001.xmp"));
-        recycle_with_sidecar(&raw, gone).unwrap();
-        assert!(!raw.exists() && !xmp.exists() && jpg.exists(), "raw gone {}, sidecar gone {}, jpeg kept {}", !raw.exists(), !xmp.exists(), jpg.exists());
-
-        // A JPEG with no raw owns its sidecar: it goes too.
-        let (lone, lone_xmp) = (touch("IMG_0002.JPG"), touch("IMG_0002.xmp"));
-        recycle_with_sidecar(&lone, gone).unwrap();
-        assert!(!lone.exists() && !lone_xmp.exists());
-
-        // A JPEG beside a raw does not own it: the sidecar stays with the raw.
-        let (raw3, jpg3, xmp3) = (touch("IMG_0003.CR3"), touch("IMG_0003.JPG"), touch("IMG_0003.xmp"));
-        recycle_with_sidecar(&jpg3, gone).unwrap();
-        assert!(!jpg3.exists() && raw3.exists() && xmp3.exists());
-
-        // A file with no sidecar, and a recycler that fails (nothing else is touched).
-        let bare = touch("IMG_0004.CR3");
-        recycle_with_sidecar(&bare, gone).unwrap();
-        let (kept, kept_xmp) = (touch("IMG_0005.CR3"), touch("IMG_0005.xmp"));
-        assert!(recycle_with_sidecar(&kept, |_| Err("no bin".into())).is_err());
-        assert!(kept.exists() && kept_xmp.exists());
-        let _ = std::fs::remove_dir_all(&d);
-    }
 
     /// #253, #254: a bin-less drive and an over-long path are refused, never deleted; the catalog's
     /// slashes become the shell's backslashes.
