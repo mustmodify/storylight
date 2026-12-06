@@ -60,7 +60,11 @@ fn state() -> MutexGuard<'static, State> {
 
 /// Is the removal model there? `Ok` or the reason, in the words the screen shows.
 pub fn availability() -> Result<(), String> {
-    availability_in(&storylight_library::subjects::model_dirs())
+    let answer = availability_in(&storylight_library::subjects::model_dirs());
+    if answer.is_err() {
+        storylight_library::subjects::missing_model("the removal model");
+    }
+    answer
 }
 
 pub fn availability_in(dirs: &[std::path::PathBuf]) -> Result<(), String> {
