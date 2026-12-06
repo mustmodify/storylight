@@ -1007,6 +1007,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
+        id: "photo.pending.list",
+        label: "What is still to do for a photo",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
+        enabled: always,
+        run: queries::pending_list,
+        mcp: None,
+        effects: Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "camera.profiles.list",
         label: "Colour profiles of a camera",
         menu: &[],

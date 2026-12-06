@@ -3059,6 +3059,33 @@
         fig("a").classList.contains("standin") && !fig("b").classList.contains("standin") && fig("c").classList.contains("standin"));
       ok("the dot is drawn, small, and takes no clicks", getComputedStyle(fig("a"), "::after").content !== "none" && getComputedStyle(fig("a"), "::after").pointerEvents === "none");
 
+      // #1032: hovering the dot shows the photo's status card (the #1029 card's component and classes), asked once per hover
+      {
+        const hitOf = (n) => fig(n).querySelector(":scope > .standin-hit");
+        ok("#1032: a dot tile has a hover target over its dot; a tile with a render has none", !!hitOf("a") && !!hitOf("c") && !hitOf("b"));
+        ok("#1032: the target carries its photo's path", hitOf("a").dataset.path === "E:/x/rf-a.cr3");
+        const asks = () => (window.__SL_CALLS || []).filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "photo.pending.list").length;
+        const before = asks();
+        hitOf("a").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        ok("#1032: hovering the dot asks once (and the card is up at once, with its title)", asks() === before + 1 && !!document.getElementById("photo-card") && !document.getElementById("photo-card").hidden);
+        hitOf("a").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        ok("#1032: ...and moving within the dot asks no more", asks() === before + 1);
+        // the answer, as the owner of the query would give it: drawn by the card's photo renderer
+        StatusModel.sync(PhotoPending.OWNER, PhotoPending.entriesFor("E:/x/rf-a.cr3", { items: [{ kind: "picture", state: "queued" }, { kind: "sharp", state: "running" }, { kind: "stats", state: "queued" }], held: "health" }));
+        const pc = document.getElementById("photo-card");
+        const rows = [...pc.querySelectorAll(".wc-row")].map((r) => r.querySelector(".wc-what").textContent);
+        ok("#1032: one row per piece of work, in the kinds' words", rows.join("|") === "Storylight's own picture|Sharpness|Brightness and colour levels", rows.join("|"));
+        ok("#1032: its title, and the warning saying why the work is held", pc.querySelector(".wc-title").textContent === "Still to do for this photo" && pc.querySelector(".wc-warning .wc-warn-text").textContent === "Waiting: the computer is busy");
+        ok("#1032: a running piece is told from a queued one", pc.querySelector('.wc-row[data-key$=":sharp"]').classList.contains("running") && !pc.querySelector('.wc-row[data-key$=":stats"]').classList.contains("running"));
+        ok("#1032: it is the #1029 card's component (same class, rows and warning section), not a separate tooltip", pc.classList.contains("wait-card") && !!pc.querySelector(".wc-rows") && !!pc.querySelector(".wc-warning"));
+        hitOf("a").dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+        ok("#1032: leaving the dot takes the card away and leaves nothing in the model", document.getElementById("photo-card").hidden && StatusModel.list("photo").length === 0);
+        hitOf("c").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        StatusModel.sync(PhotoPending.OWNER, PhotoPending.entriesFor("E:/x/rf-c.cr3", { items: [], held: null }));
+        ok("#1032: nothing outstanding reads 'Nothing left to do for this photo'", document.getElementById("photo-card").querySelector(".wc-title").textContent === "Nothing left to do for this photo" && document.getElementById("photo-card").querySelectorAll(".wc-row").length === 0);
+        hitOf("c").dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+      }
+
       const before = { a: src("a"), c: src("c") };
       const pxA = new URL(before.a).searchParams.get("px");
       onRenderedReady(["E:/x/rf-a.cr3"]);
@@ -3066,6 +3093,7 @@
       flushRenderReady();
       ok("a render landing gives that tile a new address at the same size", src("a") !== before.a && src("a").includes("&r=1") && new URL(src("a")).searchParams.get("px") === pxA, src("a"));
       ok("...its dot goes", !fig("a").classList.contains("standin"));
+      ok("#1032: ...and its hover target goes with it", !fig("a").querySelector(":scope > .standin-hit"));
       ok("...and no other tile is touched", src("c") === before.c && fig("c").classList.contains("standin"));
       onRenderedReady(["e:\\x\\RF-A.CR3"]);
       clearTimeout(renderReadyTimer);

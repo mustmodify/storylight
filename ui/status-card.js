@@ -30,17 +30,23 @@ const StatusCard = (() => {
     if (node.textContent !== text) node.textContent = text;
   };
 
+  /// The card's markup: the one component, drawn in the corner (the waiting card) and beside a tile's dot (the photo card, #1032).
+  function cardElement(id, extraClass) {
+    const c = document.createElement("div");
+    c.id = id;
+    c.className = "wait-card" + (extraClass ? " " + extraClass : "");
+    c.setAttribute("role", "status");
+    c.setAttribute("aria-live", "polite");
+    c.hidden = true;
+    c.innerHTML = `<div class="wc-warning" hidden></div><strong class="wc-title"></strong><div class="wc-rows"></div><div class="wc-health"></div><div class="wc-actions"></div>`;
+    return c;
+  }
+
   function build() {
     if (el && el.isConnected) return el;
     if (!document.body) return null;
-    el = document.createElement("div");
-    el.id = "wait-card";
-    el.className = "wait-card";
-    el.setAttribute("role", "status");
-    el.setAttribute("aria-live", "polite");
-    el.hidden = true;
+    el = cardElement("wait-card");
     el.classList.toggle("in-splash", where === "splash");
-    el.innerHTML = `<div class="wc-warning" hidden></div><strong class="wc-title"></strong><div class="wc-rows"></div><div class="wc-health"></div><div class="wc-actions"></div>`;
     document.body.appendChild(el);
     drawButtons();
     return el;
@@ -83,6 +89,12 @@ const StatusCard = (() => {
     if (!list.length) return hideCard();
     const card = build();
     if (!card) return;
+    drawInto(card, list);
+    revealCard(card);
+  }
+
+  /// Draw `list` (the model's entries for this card) into `card`: the warning section, the title, the rows. The same for every placement.
+  function drawInto(card, list) {
     const task = list.find((e) => e.kind === "task");
     put(card.querySelector(".wc-title"), task ? task.text : TITLE);
     const warns = list.filter((e) => e.kind === "warning");
@@ -120,14 +132,54 @@ const StatusCard = (() => {
         li.classList.toggle("done", e.state === "done");
         li.classList.toggle("failed", e.state === "failed");
         li.classList.toggle("slow", e.flag === "slow");
-        put(li.querySelector(".wc-icon"), e.state === "done" ? "✓" : e.state === "failed" ? "!" : "○");
+        li.classList.toggle("running", e.state === "running");
+        put(li.querySelector(".wc-icon"), e.state === "done" ? "✓" : e.state === "failed" ? "!" : e.photo && e.state === "running" ? "●" : "○");
         put(li.querySelector(".wc-what"), e.text);
         if (li.title !== (e.hint || "")) li.title = e.hint || ""; // what the step is doing and why it can be slow
         const ms = StatusModel.time(e);
         put(li.querySelector(".wc-time"), ms == null ? "" : seconds(ms));
       },
     })), "wc-row");
-    revealCard(card);
+  }
+
+  // ---- the photo card (#1032): the same card, drawn beside a tile's dot while the pointer is on it ----
+  let photoEl = null;
+  let photoPath = ""; // the photo whose card is up ("" = none)
+  let photoAnchor = null;
+
+  /// Beside the dot: above it, its right edge on the dot's, kept inside the window.
+  function placePhotoCard() {
+    if (!photoEl || !photoAnchor || !photoAnchor.isConnected) return;
+    const a = photoAnchor.getBoundingClientRect();
+    const w = photoEl.offsetWidth || 280, h = photoEl.offsetHeight || 80;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, a.right - w));
+    const top = a.top - h - 8 >= 8 ? a.top - h - 8 : Math.min(window.innerHeight - h - 8, a.bottom + 8);
+    photoEl.style.left = `${Math.round(left)}px`;
+    photoEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function paintPhoto() {
+    if (!photoPath) return hidePhoto();
+    const list = StatusModel.list("photo").filter((e) => e.photo === photoPath);
+    if (!photoEl || !photoEl.isConnected) {
+      if (!document.body) return;
+      photoEl = cardElement("photo-card", "photo-card");
+      document.body.appendChild(photoEl);
+    }
+    drawInto(photoEl, list);
+    photoEl.hidden = false;
+    photoEl.classList.add("on");
+    placePhotoCard();
+  }
+
+  function hidePhoto() {
+    if (photoEl) {
+      photoEl.hidden = true;
+      photoEl.classList.remove("on");
+      photoEl.querySelector(".wc-rows").textContent = "";
+      photoEl.querySelector(".wc-warning").textContent = "";
+      photoEl.querySelector(".wc-warning").hidden = true;
+    }
   }
 
   function revealCard(card) {
@@ -193,6 +245,20 @@ const StatusCard = (() => {
     },
     where: () => where,
     state: () => ({ shown }),
+    /// The photo card up beside `anchor` (a tile's dot) for `path`: it draws what the model holds for that photo, now and as it changes.
+    hover(path, anchor) {
+      photoPath = path;
+      photoAnchor = anchor;
+      paintPhoto();
+    },
+    /// The pointer left the dot: the photo card goes.
+    hoverEnd() {
+      photoPath = "";
+      photoAnchor = null;
+      hidePhoto();
+    },
+    /// The photo card as a test sees it: { path, shown }.
+    photoState: () => ({ path: photoPath, shown: !!(photoEl && !photoEl.hidden) }),
     /// A test's clean slate for the card element.
     reset() {
       clearTimeout(outTimer);
@@ -206,6 +272,7 @@ const StatusCard = (() => {
   StatusModel.subscribe(() => {
     paintCard();
     paintToast();
+    if (photoPath) paintPhoto();
   });
   return Card;
 })();
