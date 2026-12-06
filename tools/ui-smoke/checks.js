@@ -13560,6 +13560,31 @@
       ok("a partial for a folder that is not on screen changes nothing", keys() === "E:/g|a.cr3", keys());
       window.__SL_FACT("stacking/partial", { path: P, job: 7001, groupings: [G("E:/g|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
       ok("a partial for the folder on screen folds into its stacks", keys() === "E:/g|a.cr3,E:/g|b.cr3", keys());
+      // stacks the later pass of the subject merge joined (#1031): a whole snapshot, held while a stack is open, drawn when the grid is drawn again
+      {
+        const merged = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
+        const before = scanActive;
+        scanActive = false;
+        window.__SL_FACT("stacking/merged", { path: "E:/other", merged: 1, groupings: [G("E:/other|z.cr3", "z.cr3", "2026-01-05 10:00:00")] });
+        ok("a merged snapshot for a folder that is not on screen changes nothing on screen", keys() === "E:/g|a.cr3,E:/g|b.cr3", keys());
+        const dragWas = dragState;
+        dragState = {}; // a drag is going: the same hold as an open stack
+        try {
+          window.__SL_FACT("stacking/merged", { path: P, merged: 1, groupings: merged });
+          ok("a merged snapshot is held while a stack is open or a drag is going", keys() === "E:/g|a.cr3,E:/g|b.cr3" && pendingRegroup === true && applyStackingMerged.held && applyStackingMerged.held.groupings === merged, keys());
+          window.__SL_FACT("stacking/merged", { path: P, merged: 1, groupings: [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00"), G("E:/g|c.cr3", "c.cr3", "2026-01-04 10:00:00")] });
+          ok("...and the newest one replaces the held one", applyStackingMerged.held.groupings.length === 2);
+        } finally {
+          dragState = dragWas;
+        }
+        takeMergedHold();
+        ok("when the grid is drawn again the held snapshot is the stacks", keys() === "E:/g|a.cr3,E:/g|c.cr3" && applyStackingMerged.held === null, keys());
+        pendingRegroup = false;
+        window.__SL_FACT("stacking/merged", { path: P, merged: 1, groupings: merged });
+        ok("with no stack open the snapshot is the stacks at once", keys() === "E:/g|a.cr3", keys());
+        groupings = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00"), G("E:/g|b.cr3", "b.cr3", "2026-01-02 10:00:00")];
+        scanActive = before;
+      }
       // a job that has ended is late: its partial is ignored
       let stacks;
       window.__SL_CANNED["stacking.ensure"] = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];

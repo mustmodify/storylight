@@ -1124,6 +1124,22 @@ pub(crate) async fn scan_job(
     let clusters: Vec<Vec<String>> =
         groupings.iter().map(|g| g.frames.iter().map(|f| f.filename.clone()).collect()).collect();
     let decorated = apply_stored(groupings, &path, &final_deco);
+    // Subject continuity (#1031): neighbouring stacks that hold the same subject join, before anything is saved or announced, so the page never sees the split
+    // version and then the joined one. Only stacks the clustering alone made take part.
+    let (decorated, subject_merge) = {
+        let (names, merges, splits) = (&final_deco.names, &final_deco.merges, &final_deco.splits);
+        let mergeable = |g: &lib::Grouping| {
+            !g.is_stack
+                && g.name.is_none()
+                && !names.contains_key(&g.key)
+                && !merges.iter().any(|set| set.contains(&g.key))
+                && !splits.iter().any(|(k, f)| *k == g.key || *f == g.anchor_file)
+        };
+        lib::subject_merge::merge(&path, decorated, &buf.signatures(), mergeable, lib::subject_merge::stored_boxes)
+    };
+    if subject_merge.joined > 0 || !subject_merge.to_measure.is_empty() {
+        crate::applog::proc(&format!("subject merge: {name}: {} stacks joined, {} frames without subject boxes", subject_merge.joined, subject_merge.to_measure.len()));
+    }
 
     // Per-frame cost distinguishes a cold first pass (real raw decodes, tens of
     // ms/frame) from a warm re-open off the fingerprint cache (sub-ms). The perf
@@ -1163,6 +1179,14 @@ pub(crate) async fn scan_job(
             return Err(err(e));
         }
     };
+    // Frames whose subject boxes are not stored are measured at the lowest priority, and the merge is worked out again when the last one is in (#1031).
+    if !subject_merge.to_measure.is_empty() {
+        let (cat_m, path_m) = (cat.clone(), path.clone());
+        let files: Vec<PathBuf> = subject_merge.to_measure.iter().map(PathBuf::from).collect();
+        crate::work::start_subject_merge(&path, &files, Box::new(move || {
+            late_subject_merge(&cat_m, &path_m);
+        }));
+    }
     // Announced after the piles are saved, with the saved count: a listener that re-reads on scan/done sees them (#308).
     crate::bus_bridge::publish(
         "scan/done",
@@ -1181,6 +1205,56 @@ pub(crate) async fn scan_job(
         crate::applog::Event::new("stacks.confirmed").ms(t0.elapsed().as_secs_f64() * 1000.0).n(final_result.len() as u64).extra(serde_json::json!({ "frames": total })),
     );
     Ok(final_result)
+}
+
+/// The later pass of the subject merge (#1031): the boxes the scan lacked are stored now, so work the merge out again over the STORED stacks and join what joins. Only
+/// draft, unnamed stacks the user has not touched take part (a kept, named, manual, split or user-merged one never does), and the write re-checks every stack inside its
+/// transaction ([`storylight_catalog::Catalog::merge_draft_stacks`]): anything that changed since the merge was worked out drops that merge. Announces the new stacks as
+/// a whole snapshot, `stacking/merged`, when it joined any. Blocking, on a worker. Returns how many merges it made.
+pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) -> usize {
+    let (Ok(groupings), Ok(deco)) = (read_stacks(cat, path), fetch_decoration(cat, path)) else { return 0 };
+    let (names, merges, splits) = (&deco.names, &deco.merges, &deco.splits);
+    let mergeable = |g: &lib::Grouping| {
+        g.uuid.is_some()
+            && !g.is_stack
+            && g.name.is_none()
+            && !names.contains_key(&g.key)
+            && !merges.iter().any(|set| set.contains(&g.key))
+            && !splits.iter().any(|(k, f)| *k == g.key || *f == g.anchor_file)
+    };
+    let paths: Vec<String> = groupings.iter().flat_map(|g| g.frames.iter().map(|f| f.path.clone())).collect();
+    let sigs = lib::signatures_of(&paths);
+    let found = lib::subject_merge::find(&groupings, &sigs, mergeable, lib::subject_merge::stored_boxes);
+    if found.joins.is_empty() {
+        return 0;
+    }
+    let plan: Vec<storylight_catalog::DraftMerge> = found
+        .joins
+        .iter()
+        .map(|j| {
+            let mut frames: Vec<&lib::Frame> = j.iter().flat_map(|&k| groupings[k].frames.iter()).collect();
+            frames.sort_by(|a, b| (a.epoch, &a.filename).cmp(&(b.epoch, &b.filename)));
+            storylight_catalog::DraftMerge {
+                stacks: j.iter().map(|&k| (groupings[k].uuid.clone().unwrap_or_default(), groupings[k].frames.iter().map(|f| f.filename.clone()).collect())).collect(),
+                files: frames.iter().map(|f| f.filename.clone()).collect(),
+            }
+        })
+        .collect();
+    let t = std::time::Instant::now();
+    let made = match cat.merge_draft_stacks(&plan) {
+        Ok(n) => n,
+        Err(e) => {
+            applog::warn("proc", &format!("subject merge write failed: {e}"));
+            return 0;
+        }
+    };
+    applog::proc(&format!("subject merge (later): {}: {} of {} joins written in {:.1} ms", applog::base(path), made, plan.len(), t.elapsed().as_secs_f64() * 1000.0));
+    if made > 0 {
+        if let Ok(now) = read_stacks(cat, path) {
+            crate::bus_bridge::publish("stacking/merged", serde_json::json!({ "path": path, "merged": made, "groupings": now }));
+        }
+    }
+    made
 }
 
 /// The stored stacks, when grouping is complete for `path`: every media file in

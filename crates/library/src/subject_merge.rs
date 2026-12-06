@@ -150,10 +150,99 @@ pub fn plan(frames: &[FrameFacts]) -> Plan {
     Plan { joins: sets, waiting }
 }
 
+/// The subject boxes of one frame, from its stored analysis record: `None` when it has none (not measured, or the person model was not there to look), else the
+/// persons and objects found (possibly none).
+pub fn stored_boxes(path: &str) -> Option<Vec<SubjectBox>> {
+    let s = crate::analysis::stored(std::path::Path::new(path))?.subjects.filter(|s| s.persons_searched)?;
+    let mut v: Vec<SubjectBox> = s.persons.iter().map(|p| SubjectBox { rect: [p.rect.x1, p.rect.y1, p.rect.x2, p.rect.y2], class: "person".into() }).collect();
+    v.extend(s.objects.iter().map(|o| SubjectBox { rect: [o.rect.x1, o.rect.y1, o.rect.x2, o.rect.y2], class: o.class.clone() }));
+    Some(v)
+}
+
+/// What [`find`] found.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// Indexes into the groupings given: sets that become one stack each (earliest first).
+    pub joins: Vec<Vec<usize>>,
+    /// Frames, in capture order, whose subject boxes are not stored yet and that a pair still waiting on them needs measured.
+    pub to_measure: Vec<String>,
+}
+
+/// Run the rule over the clustering's groupings. `sigs` are the frames' signatures by path (a frame without one never pairs), `mergeable` says which groupings the
+/// clustering alone made (not named, kept, manual or touched by a user merge or split), `boxes` gives a frame's boxes ([`stored_boxes`] in the app; called only for
+/// frames of pairs that pass the cheap tests).
+pub fn find(
+    groupings: &[crate::Grouping],
+    sigs: &std::collections::HashMap<String, crate::Signature>,
+    mergeable: impl Fn(&crate::Grouping) -> bool,
+    boxes: impl Fn(&str) -> Option<Vec<SubjectBox>>,
+) -> Found {
+    // the frames of all stacks in capture order, each with its grouping's index
+    let mut order: Vec<(usize, &crate::Frame)> = groupings.iter().enumerate().flat_map(|(k, g)| g.frames.iter().map(move |f| (k, f))).collect();
+    order.sort_by(|a, b| (a.1.epoch, &a.1.filename).cmp(&(b.1.epoch, &b.1.filename)));
+    let ok: Vec<bool> = groupings.iter().map(&mergeable).collect();
+    let n = order.len();
+    let near = |i: usize| i > 0 && order[i - 1].0 != order[i].0 && ok[order[i - 1].0] && ok[order[i].0] && order[i].1.epoch - order[i - 1].1.epoch <= SECS;
+    let dist = |i: usize| match (sigs.get(&order[i - 1].1.path), sigs.get(&order[i].1.path)) {
+        (Some(a), Some(b)) => crate::distance(a, b),
+        _ => f32::MAX,
+    };
+    // Only a pair that passes the cheap tests needs boxes: the facts carry the boxes of those frames only.
+    let held: Vec<Option<Vec<SubjectBox>>> = (0..n)
+        .map(|i| if (near(i) && dist(i) <= MAX_DISTANCE) || (i + 1 < n && near(i + 1) && dist(i + 1) <= MAX_DISTANCE) { boxes(&order[i].1.path) } else { None })
+        .collect();
+    let facts: Vec<FrameFacts> = (0..n)
+        .map(|i| FrameFacts { stack: order[i].0, mergeable: ok[order[i].0], epoch: order[i].1.epoch, boxes: held[i].as_deref(), dist_prev: if i == 0 { 0.0 } else { dist(i) } })
+        .collect();
+    let p = plan(&facts);
+    let mut to_measure: Vec<String> = Vec::new();
+    for &i in &p.waiting {
+        for j in [i - 1, i] {
+            if held[j].is_none() && !to_measure.contains(&order[j].1.path) {
+                to_measure.push(order[j].1.path.clone());
+            }
+        }
+    }
+    let mut joins = p.joins;
+    for j in &mut joins {
+        j.sort_by_key(|&k| groupings[k].frames.iter().map(|f| f.epoch).min());
+    }
+    Found { joins, to_measure }
+}
+
+/// What [`merge`] did.
+#[derive(Debug, Default)]
+pub struct Merged {
+    /// How many stacks joined another (stacks before minus stacks after).
+    pub joined: usize,
+    pub to_measure: Vec<String>,
+}
+
+/// [`find`], and the joins made with `merge_groupings` (the earliest stack's key survives); nothing else changes.
+pub fn merge(
+    dir: &str,
+    groupings: Vec<crate::Grouping>,
+    sigs: &std::collections::HashMap<String, crate::Signature>,
+    mergeable: impl Fn(&crate::Grouping) -> bool,
+    boxes: impl Fn(&str) -> Option<Vec<SubjectBox>>,
+) -> (Vec<crate::Grouping>, Merged) {
+    let found = find(&groupings, sigs, mergeable, boxes);
+    if found.joins.is_empty() {
+        return (groupings, Merged { joined: 0, to_measure: found.to_measure });
+    }
+    let keys: Vec<Vec<String>> = found.joins.iter().map(|j| j.iter().map(|&k| groupings[k].key.clone()).collect()).collect();
+    let before = groupings.len();
+    let mut out = groupings;
+    for k in &keys {
+        out = crate::merge_groupings(out, k, dir);
+    }
+    let joined = before - out.len();
+    (out, Merged { joined, to_measure: found.to_measure })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     const COURTHOUSE: &str = include_str!("subject_merge_fixtures/courthouse.csv");
     const ALDERBROOK: &str = include_str!("subject_merge_fixtures/alderbrook.csv");
@@ -283,5 +372,48 @@ mod tests {
         assert!(pair(1, 20.0, Some(&bird)).joins.is_empty(), "a different class does not join");
         let small = vec![SubjectBox { rect: [0.4, 0.4, 0.5, 0.5], class: "dog".into() }];
         assert!(pair(1, 20.0, Some(&small)).joins.is_empty(), "a box under the share guard does not join (1% of the frame)");
+    }
+
+    fn stack_of_frames(names: &[(&str, i64)]) -> crate::Grouping {
+        let items: Vec<(crate::Frame, u64)> = names
+            .iter()
+            .map(|(n, e)| {
+                (
+                    crate::Frame {
+                        path: format!("c:/p/{n}"),
+                        filename: n.to_string(),
+                        captured: String::new(),
+                        epoch: *e,
+                        mtime: 0,
+                        size: 0,
+                        phash: String::new(),
+                        raw: true,
+                        ev: None,
+                        iso: None,
+                        unreadable: false,
+                    },
+                    0,
+                )
+            })
+            .collect();
+        crate::build_grouping("c:/p", items)
+    }
+
+    /// `merge` on real groupings: two stacks a second apart with the same big dog join into one that keeps the earlier stack's key; a named stack in the same place does
+    /// not join; with a box not stored the pair is asked for, nothing joins.
+    #[test]
+    fn merge_joins_groupings_keeps_the_earlier_key_and_leaves_named_ones_and_asks_for_missing_boxes() {
+        let dog = || Some(vec![SubjectBox { rect: [0.2, 0.2, 0.8, 0.8], class: "dog".into() }]);
+        let sigs: std::collections::HashMap<String, crate::Signature> = ["a1", "a2", "b1", "b2"].iter().map(|n| (format!("c:/p/{n}.cr3"), crate::Signature::default())).collect();
+        let mk = || vec![stack_of_frames(&[("a1.cr3", 10), ("a2.cr3", 11)]), stack_of_frames(&[("b1.cr3", 12), ("b2.cr3", 13)])];
+        let (out, m) = merge("c:/p", mk(), &sigs, |_| true, |_| dog());
+        assert_eq!((out.len(), m.joined, out[0].frames.len()), (1, 1, 4));
+        assert_eq!(out[0].key, mk()[0].key, "the earlier stack's key survives");
+        let (out, m) = merge("c:/p", mk(), &sigs, |g| g.frames[0].filename != "b1.cr3", |_| dog());
+        assert_eq!((out.len(), m.joined), (2, 0), "a stack the clustering did not make alone never joins");
+        let (out, m) = merge("c:/p", mk(), &sigs, |_| true, |p| if p.ends_with("b1.cr3") { None } else { dog() });
+        assert_eq!((out.len(), m.joined, m.to_measure.clone()), (2, 0, vec!["c:/p/b1.cr3".to_string()]), "only the frame without boxes is asked for");
+        let (out, _) = merge("c:/p", mk(), &std::collections::HashMap::new(), |_| true, |_| dog());
+        assert_eq!(out.len(), 2, "no signatures, no pairs");
     }
 }

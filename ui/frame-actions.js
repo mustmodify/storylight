@@ -496,6 +496,7 @@ window.addEventListener("pointerup", () => {
   dragState = null;
   if (pendingRegroup) {
     pendingRegroup = false;
+    takeMergedHold();
     renderCollectionLive(stackOpen()); // (#876: the open stack stays open)
   }
 });
@@ -633,6 +634,7 @@ function wireStackDrag(g0, stack) {
     const applyDeferred = () => {
       if (pendingRegroup) {
         pendingRegroup = false;
+        takeMergedHold();
         renderCollectionLive(stackOpen()); // (#876: the open stack stays open)
       }
     };

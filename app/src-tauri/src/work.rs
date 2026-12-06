@@ -1323,6 +1323,59 @@ fn begin_stats_batched(
     launch(queue, run, &files)
 }
 
+// ---- the subject merge's later pass (#1031)
+
+/// Jobs of the subject merge sort below everything else of their lane: a frame measured only so two stacks can be compared waits for every photo anyone is looking at.
+const BOUNDARY_ORDER: u64 = 1 << 48;
+
+/// The frames the subject merge still needs boxes for: measured like any chore's frame (the record keeps what is measured), and when the last is in the merge is
+/// worked out again (`then`, off the queue's thread of the window: a worker).
+struct BoundaryRun {
+    body: Body,
+    total: usize,
+    then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Run for BoundaryRun {
+    fn kind(&self) -> &'static str {
+        "subject-merge"
+    }
+    fn collection(&self) -> &str {
+        &self.body.collection
+    }
+    fn task(&self) -> u64 {
+        self.body.task
+    }
+    fn lane(&self) -> Lane {
+        Lane::Collection
+    }
+    fn order_base(&self) -> u64 {
+        BOUNDARY_ORDER
+    }
+    fn joins_the_running_one(&self) -> bool {
+        false
+    }
+    fn record(&self, photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
+        let (was, over) = self.body.take(photo);
+        tasks::progress(self.body.task, self.body.done_count(self.total));
+        (was, was && over)
+    }
+    fn complete(&self, _env: &Env) {
+        if !self.body.end() {
+            return;
+        }
+        if let Some(then) = lock(&self.then).take() {
+            then();
+        }
+    }
+}
+
+/// Measure `files` of `collection` at the lowest priority and run `then` when the last is in.
+pub fn start_subject_merge(collection: &str, files: &[PathBuf], then: Box<dyn FnOnce() + Send>) -> u64 {
+    let run = Arc::new(BoundaryRun { body: Body::new("subject-merge", "Joining stacks of", collection, files), total: files.len(), then: Mutex::new(Some(then)) });
+    launch(&runtime().queue, run, files)
+}
+
 // ---- the post-import analysis
 
 struct AnalysisRun {
@@ -3013,6 +3066,34 @@ mod tests {
         assert!(registry().iter().any(|r| canon(r.collection()) == canon(&dir)));
         drop(landing);
         assert!(registry().iter().all(|r| canon(r.collection()) != canon(&dir)), "nothing was queued, nothing to wait for");
+    }
+
+    /// #1031: the subject merge's frames are a pass of the Collection lane whose jobs sit below every other order the queue hands out, and the pass runs its `then`
+    /// once, when the last frame is in (a frame it was not asked for changes nothing).
+    #[test]
+    fn the_subject_merge_run_sits_below_every_order_and_runs_its_then_once_after_the_last_frame() {
+        for other in [NEXT_ORDER, ASSISTANT_ORDER, CHORE_ORDER, RED_VISIBLE_ORDER, RED_COLLECTION_ORDER] {
+            assert!(BOUNDARY_ORDER > other, "{BOUNDARY_ORDER} is not below {other}");
+        }
+        let dir = folder("boundary", &["a.jpg", "b.jpg"]);
+        let files: Vec<PathBuf> = ["a.jpg", "b.jpg"].iter().map(|f| Path::new(&dir).join(f)).collect();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let then = {
+            let ran = ran.clone();
+            Box::new(move || {
+                ran.fetch_add(1, SeqCst);
+            })
+        };
+        let run = BoundaryRun { body: Body::new("subject-merge", "Joining stacks of", &dir, &files), total: 2, then: Mutex::new(Some(then)) };
+        assert!(run.lane() == Lane::Collection && run.order_base() == BOUNDARY_ORDER && !run.joins_the_running_one());
+        let (m, env) = (lib::Measured::default(), Env::real());
+        let name = |i: usize| files[i].to_string_lossy().into_owned();
+        assert_eq!(run.record(&name(0), &m, &env), (true, false));
+        assert_eq!(run.record(&dir, &m, &env), (false, false), "a frame it was not asked for");
+        assert_eq!(run.record(&name(1), &m, &env), (true, true), "the last frame ends the pass");
+        run.complete(&env);
+        run.complete(&env);
+        assert_eq!(ran.load(SeqCst), 1, "then ran once");
     }
 
     /// #45 B3b: a raw-check frame is a job on the queue: the driver waits for its

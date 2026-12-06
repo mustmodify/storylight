@@ -108,7 +108,7 @@ impl Outbox {
 /// `stacking/partial` is a whole snapshot of the stacks so far and a `stacking/progress` a whole count, so the newest says all the
 /// older ones said. If either ever becomes a delta, it must come off this list. `stacking/phase`, `done`, `failed` and `alive` are
 /// never dropped or merged.
-const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress"];
+const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress", "stacking/merged"];
 
 /// What a replaceable fact is replaced by: the same key. The topic alone, or for the per-folder ones the topic and the folder.
 fn replace_key(m: &Message) -> Option<String> {

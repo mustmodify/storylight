@@ -435,6 +435,7 @@ function closeLoupe() {
   // new partials): bring the grid underneath up to date now.
   if (pendingRegroup) {
     pendingRegroup = false;
+    takeMergedHold();
     renderCollectionLive();
   }
 }
