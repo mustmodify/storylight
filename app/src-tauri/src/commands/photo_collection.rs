@@ -269,14 +269,15 @@ pub fn perform(cat: &Catalog, p: &Plan, disk: &Disk) -> Result<Vec<String>, Stri
         hide_from: false,
         guard,
     };
-    let made = cat.transaction(|tx| {
+    // record_change, not apply_change: the disk half of an undo reads the entry's Op as the MoveFiles itself (step_disk), and apply_change wraps
+    // its Ops in a Batch.
+    let made = crate::commands::record_change(cat, SET, p.msg_id, history::LIBRARY, p.actor, |tx| {
         let (forward, inverse) = op.apply_recorded(tx, &By { actor: p.actor, seq: SeqId::next() })?;
         if inverse.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let facts = forward.facts(&inverse, tx)?;
-        history::record(tx, &history::Entry { scope: history::LIBRARY, msg_id: p.msg_id, topic: SET, actor: p.actor, label: p.label.clone() }, &forward, &inverse)?;
-        Ok(facts)
+        Ok((facts, Some(crate::commands::Recorded { forward, inverse, label: p.label.clone() })))
     });
     match made {
         Ok(facts) => {

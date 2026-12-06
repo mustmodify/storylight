@@ -5359,7 +5359,7 @@
     ok("every element marked hidden is not drawn", leaking.length === 0, leaking.join(", "));
     // And every element the UI toggles with `.hidden`, whatever state it is in
     // now — including ones that only exist after a render.
-    const toggled = ["health-dropdown", "tasks-panel", "lr-warning", "red-notice", "crop-preview", "group-actions", "profile-picker", "info-card", "tech-card"];
+    const toggled = ["health-dropdown", "tasks-panel", "crop-preview", "group-actions", "profile-picker", "info-card", "tech-card"];
     const bar = document.createElement("div");
     bar.className = "coll-compact"; // created by library.js on demand
     document.body.append(bar);
@@ -6898,13 +6898,14 @@
   });
 
   section("a failed catalog check after the launch shows a notice now, without a damaged copy to show (#949)", () => {
-    const el = document.getElementById("catalog-notice");
+    const entry = () => StatusModel.get("notice:catalog");
+    const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
     window.Bus.publish("catalog.check_failed", { text: "Storylight's check of its catalog found damage. It will be set aside and rebuilt the next time Storylight starts." });
-    ok("the notice is shown", el && !el.hidden && /found damage/.test(document.getElementById("catalog-notice-text").textContent), el && el.hidden);
-    ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(document.getElementById("catalog-notice-text").textContent));
-    ok("there is no damaged copy to show yet", document.getElementById("catalog-notice-show").hidden);
-    document.getElementById("catalog-notice-close").click();
-    ok("it can be dismissed", el.hidden);
+    ok("the notice is shown, as a warning in the status card", !!entry() && entry().kind === "warning" && !!row() && /found damage/.test(row().textContent), row() && row().textContent);
+    ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(entry().text));
+    ok("there is no damaged copy to show yet: its only button is Dismiss", [...row().querySelectorAll(".wc-acts button")].map((b) => b.textContent).join("|") === "Dismiss");
+    [...row().querySelectorAll(".wc-acts button")].find((b) => b.textContent === "Dismiss").click();
+    ok("it can be dismissed", !entry());
   });
 
   section("a Welcome photo tile opens in full-view over Welcome's tiles, not Develop (#928)", () => {
@@ -7624,7 +7625,7 @@
         const pal = document.getElementById("palette");
         ok("the command palette is on screen in Winnow, in the window (not under a hidden banner area)", vis(pal) && pal.getBoundingClientRect().top >= 0 && pal.getBoundingClientRect().top < 4 && document.body.classList.contains("winnow-view"), JSON.stringify(pal.getBoundingClientRect()));
         paletteClose();
-        ok("...and the banners are still hidden", !vis(document.getElementById("lr-warning")));
+        ok("...and no notice is drawn in the banner area (they are warnings in the status card now, #1029 S3)", document.querySelectorAll("#banners > :not(#palette)").length === 0);
       }
 
       // #847: one Esc does one thing: an open card or panel takes it, and the screen under it stays (Winnow is the screen here)
@@ -9734,10 +9735,13 @@
       ok("(#763) the Efficiency tab lists the trace files newest first with the reason each was written", !!tr && tr.querySelectorAll("[data-trace-list] tr[data-trace]").length === 2 && /on demand/.test(tr.querySelector("tr[data-trace]").textContent) && /slow command stack\.set \(712 ms\)/.test(tr.textContent), tr && tr.innerHTML.slice(0, 300));
       tr.querySelector("[data-trace-show]").click();
       ok("...Show file opens it in the file manager", calls("ingest_reveal").slice(-1)[0]?.args.path.endsWith("on-demand.json"), JSON.stringify(calls("ingest_reveal").slice(-1)[0]?.args));
-      const nTr = calls("flight_trace_now").length;
+      window.__SL_BUS_REPLY = window.__SL_BUS_REPLY || {};
+      window.__SL_BUS_REPLY["trace.run"] = { path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001783100-0003-on-demand.json", name: "trace-000001783100-0003-on-demand.json" };
+      const traceAsks = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "trace.run").length;
+      const nTr = traceAsks();
       tr.querySelector("[data-trace-now]").click();
       await wait(40);
-      ok("...Write a trace now asks the app for one and says which file", calls("flight_trace_now").length === nTr + 1 && /Wrote trace-/.test(view.querySelector("[data-trace-note]").textContent), view.querySelector("[data-trace-note]")?.textContent);
+      ok("...Write a trace now asks the app for one (the trace.run command row, reveal:false: no file manager pops) and says which file", traceAsks() === nTr + 1 && window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "trace.run").slice(-1)[0].args.payload.reveal === false && /Wrote trace-/.test(view.querySelector("[data-trace-note]").textContent), view.querySelector("[data-trace-note]")?.textContent);
       // #762: "Long frames": the script that held up most frames first, then the worst frames with their scripts.
       const lf = view.querySelector("[data-frames-section]");
       ok("(#762) the Efficiency tab has a Long frames section naming the script that held up most frames",
@@ -14830,32 +14834,33 @@
 
     // --- a damaged catalog that was set aside and rebuilt is said on every screen until it is dismissed (#87) ----------------
     try {
-      const el = $("catalog-notice");
+      const entry = () => StatusModel.get("notice:catalog");
+      const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
+      const btn = (label) => [...(row() ? row().querySelectorAll(".wc-acts button") : [])].find((b) => b.textContent === label);
       const reveals = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_reveal");
       const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "catalog_damage_dismiss");
-      ok("(#87) a sound catalog shows no catalog notice", !!el && el.hidden === true);
+      ok("(#87) a sound catalog shows no catalog notice", !entry());
       const path = "C:/Users/jw/AppData/Local/Storylight/catalog.slcat.corrupt-20261110-080000";
       CANNED.catalog_damage_get = { text: `Storylight's catalog was damaged, so it was set aside and rebuilt from your photos and their sidecars. Flags, ratings and edits saved in sidecars are back. Stacks you made by hand, names and anything only in the catalog may be missing. The damaged copy is kept: ${path}.`, path, at: "20261110-080000" };
       await startCatalogNotice();
-      ok("a rebuilt catalog shows the note with the damaged copy's path", !el.hidden && /catalog was damaged/.test(el.textContent) && el.textContent.includes(path), el.textContent.slice(0, 120));
-      ok("...with its two buttons", $("catalog-notice-show").textContent === "Show the damaged copy" && $("catalog-notice-close").textContent === "Dismiss");
+      ok("a rebuilt catalog shows the note (a warning in the status card)", !!entry() && /catalog was damaged/.test(row().textContent), row() && row().textContent.slice(0, 120));
+      ok("...with its two buttons", !!btn("Show the damaged copy") && !!btn("Dismiss"));
       const n = reveals().length;
-      $("catalog-notice-show").click();
+      btn("Show the damaged copy").click();
       ok("Show the damaged copy reveals that file", reveals().length === n + 1 && reveals().slice(-1)[0].args.path === path, JSON.stringify(reveals().slice(-1)[0]?.args));
-      ok("...and the note stays", !el.hidden);
+      ok("...and the note stays", !!entry());
       const d = dismissals().length;
-      $("catalog-notice-close").click();
+      btn("Dismiss").click();
       await wait(30);
-      ok("Dismiss asks the app to forget the note and hides it", dismissals().length === d + 1 && el.hidden);
+      ok("Dismiss asks the app to forget the note and hides it", dismissals().length === d + 1 && !entry());
       CANNED.catalog_damage_get = null; // the app forgot it: a later start says nothing
       await startCatalogNotice();
-      ok("...for good: the next start shows nothing", el.hidden === true);
+      ok("...for good: the next start shows nothing", !entry());
     } catch (e) {
       results.push({ name: "catalog damage notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       CANNED.catalog_damage_get = null;
-      const el = $("catalog-notice");
-      if (el) el.hidden = true;
+      StatusModel.drop("notice:catalog");
     }
 
     // --- the badge logic and the percent maths full-view and Develop share (ui/zoompct.js, #624) ------------
@@ -15374,22 +15379,66 @@
 
     // --- the notice for sidecars that could not be written (#331) -----------------------------------
     try {
-      const el = document.getElementById("sidecar-notice");
-      ok("the sidecar notice is there and hidden", !!el && el.hidden);
+      const entry = () => StatusModel.get("notice:sidecars");
+      const dismiss = () => document.querySelector('#wait-card .wc-warn[data-key="notice:sidecars"] .wc-acts button').click();
+      ok("the sidecar notice is hidden to begin with", !entry());
       updateSidecarNotice({ count: 3, folders: ["e:/shoot"] });
-      ok("three unwritable sidecars show it, naming the folder", !el.hidden && /3 Lightroom sidecars/.test(el.textContent) && /e:\/shoot/.test(el.textContent), el.textContent);
+      ok("three unwritable sidecars show it (a warning in the status card), naming the folder", !!entry() && entry().kind === "warning" && /3 Lightroom sidecars/.test(entry().text) && /e:\/shoot/.test(entry().text), entry() && entry().text);
       updateSidecarNotice({ count: 1, folders: [] });
-      ok("one reads in the singular", /1 Lightroom sidecar(?!s)/.test(el.textContent), el.textContent);
-      document.getElementById("sidecar-notice-close").click();
-      ok("dismissing hides it", el.hidden);
+      ok("one reads in the singular", /1 Lightroom sidecar(?!s)/.test(entry().text), entry().text);
+      dismiss();
+      ok("dismissing hides it", !entry());
       updateSidecarNotice({ count: 1, folders: [] });
-      ok("the same count does not bring it back", el.hidden);
+      ok("the same count does not bring it back", !entry());
       updateSidecarNotice({ count: 2, folders: [] });
-      ok("more failures do", !el.hidden);
+      ok("more failures do", !!entry());
       updateSidecarNotice({ count: 0 });
-      ok("none clears it", el.hidden);
+      ok("none clears it", !entry());
     } catch (e) {
       results.push({ name: "sidecar notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #1029 S3: Lightroom's notice, and what the corner card does when a notice comes and goes ---------------------------------
+    try {
+      const entry = () => StatusModel.get("notice:lightroom");
+      const was = lrWarningDismissed;
+      CANNED.lightroom_running = true;
+      lrWarningDismissed = false;
+      await checkLightroom();
+      ok("(#1029 S3) Lightroom running is a warning in the status card, in the old words", !!entry() && entry().kind === "warning" && /^Lightroom seems to also be running\. If that's true, PLEASE don't edit files in both Lightroom and Storylight\./.test(entry().text), entry() && entry().text.slice(0, 80));
+      document.querySelector('#wait-card .wc-warn[data-key="notice:lightroom"] .wc-acts button').click();
+      ok("...Dismiss hides it", !entry() && lrWarningDismissed === true);
+      await checkLightroom();
+      ok("...and it stays hidden while Lightroom stays up (the focus check does not bring it back)", !entry());
+      CANNED.lightroom_running = false;
+      await checkLightroom();
+      ok("...it is re-armed once Lightroom goes away", lrWarningDismissed === false && !entry());
+      CANNED.lightroom_running = true;
+      await checkLightroom();
+      ok("...and shows again when Lightroom comes back", !!entry());
+      CANNED.lightroom_running = false;
+      await checkLightroom();
+      lrWarningDismissed = was;
+      // the card's title and rows do not move when a notice comes and goes (the #973 rule: the notice takes the card's free, top side)
+      StatusModel.sync("t1029s3", [{ id: "t1029s3:task", kind: "task", text: "Opening a thing", state: "running" }, { id: "t1029s3:a", kind: "step", text: "First step", state: "running", started: StatusModel.now() }]);
+      const cardEl = document.getElementById("wait-card");
+      const pos = () => [...cardEl.querySelectorAll(".wc-title, .wc-row")].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|");
+      const before = pos();
+      setNotice("s3test", true, "A notice for the box check", [{ label: "Dismiss", onclick: () => {} }]);
+      ok("(#1029 S3) a notice joining the corner card moves neither its title nor any row", !!before && pos() === before && !!cardEl.querySelector('.wc-warn[data-key="notice:s3test"]'), before + " vs " + pos());
+      setNotice("s3test", false);
+      ok("...nor does it going", pos() === before);
+      StatusModel.sync("t1029s3", []);
+      const noTitle = () => cardEl.querySelector(".wc-title").hidden;
+      setNotice("s3test", true, "Only a notice", []);
+      ok("(#1029 S3) a card of notices only has no 'Still waiting on:' title over them", noTitle() === true);
+      setNotice("s3test", false);
+    } catch (e) {
+      results.push({ name: "Lightroom notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      CANNED.lightroom_running = false;
+      StatusModel.sync("t1029s3", []);
+      StatusModel.drop("notice:s3test");
     }
 
     // --- a path's key is the backend's, so a folder with a capital É keeps its picks after a restart (#266) ---
@@ -20090,12 +20139,12 @@
     // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
     // loading.js judges the SECOND health tick; by now the splash has gone, so these ticks are not judged. Checked by what is drawn.
     try {
-      const el = document.getElementById("red-notice");
-      const shown = () => getComputedStyle(el).display !== "none";
+      const shown = () => !!StatusModel.get("notice:red");
+      const close = () => document.querySelector('#wait-card .wc-warn[data-key="notice:red"] .wc-acts button').click();
       ok("red notice: hidden before any notice", !shown());
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
       ok("red notice: shown when the tick says redNotice", shown());
-      document.getElementById("red-notice-close").click();
+      close();
       ok("red notice: the close button dismisses it", !shown());
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
       ok("red notice: stays dismissed while the notice persists", !shown());
@@ -20118,12 +20167,12 @@
       window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
 
       // A nearly-full disk (JW 2026-08-23): same banner, JW's words.
-      const text = () => document.getElementById("red-notice-text").textContent;
+      const text = () => (StatusModel.get("notice:red") || { text: "" }).text;
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true, redReason: "disk" });
       ok("red notice: a full disk says so", shown() && text() === "Disk is nearly full, can't continue.", text());
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true, redReason: "busy" });
       ok("red notice: other pressure keeps the 15-minute wording", shown() && /15 minutes/.test(text()), text());
-      document.getElementById("red-notice-close").click();
+      close();
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true, redReason: "disk" });
       ok("red notice: dismissing 'busy' doesn't hide a new 'disk' notice", shown() && /Disk is nearly full/.test(text()));
       window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });

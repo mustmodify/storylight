@@ -123,16 +123,6 @@ pub async fn flight_traces_list() -> Result<serde_json::Value, String> {
     crate::tasks::blocking(|| Ok(serde_json::json!({ "on": storylight_flight::enabled(), "dir": traces_dir().to_string_lossy(), "traces": list_traces(&traces_dir(), 20) }))).await
 }
 
-/// "Write a trace now": the last 30 s of the ring, whatever came before. The new file's path.
-#[tauri::command]
-pub async fn flight_trace_now() -> Result<serde_json::Value, String> {
-    crate::tasks::blocking(|| {
-        let path = write_now()?;
-        Ok(serde_json::json!({ "path": path.to_string_lossy(), "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }))
-    })
-    .await
-}
-
 /// A request's end-to-end time in seconds: from its start to its last stamp (the UI's paint when it has one). None without stamps.
 pub fn command_total_s(row: &CommandRow) -> Option<f64> {
     let last = row.stamps.iter().map(|s| s.at).filter(|a| a.is_finite()).fold(f64::NEG_INFINITY, f64::max);
