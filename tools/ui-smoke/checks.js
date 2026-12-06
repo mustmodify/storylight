@@ -148,14 +148,14 @@
 
   section("nav", () => {
     const nav = document.getElementById("dev-tabs");
-    ok("nav renders seven groups", nav && nav.children.length === 7, `got ${nav ? nav.children.length : "no nav"}`);
+    ok("nav renders eight groups", nav && nav.children.length === 8, `got ${nav ? nav.children.length : "no nav"}`);
     const labels = [...nav.children].map((b) => b.textContent.trim());
     ok(
-      "groups are Info/Color/Shape/Light/Detail/Masks/Other in JW's order",
-      JSON.stringify(labels) === JSON.stringify(["Info", "Color", "Shape", "Light", "Detail", "Masks", "Other"]),
+      "groups are Info/Color/Shape/Light/Detail/Masks/Remove/Other (Remove beside the Masks, #913)",
+      JSON.stringify(labels) === JSON.stringify(["Info", "Color", "Shape", "Light", "Detail", "Masks", "Remove", "Other"]),
       labels.join(",")
     );
-    ok("every group has a dot", nav.querySelectorAll(".tab-dot").length === 7);
+    ok("every group has a dot", nav.querySelectorAll(".tab-dot").length === 8);
   });
 
   // --- switching groups -------------------------------------------------
@@ -14642,6 +14642,114 @@
       }
     } catch (e) {
       results.push({ name: "full-view percent timer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the Remove tool (#913): place, brush, move, resize and delete a spot, each one undo step; the outlines follow the list ------------------
+    {
+      const wasActive = onScreen("develop");
+      const savedPath = currentDevelopPath, savedLoaded = developEditLoaded, savedTab = developTab;
+      const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const gestures = () => calls("bus_request").filter((c) => c.args.topic === "develop.set").map((c) => c.args.payload);
+      const lastGuides = () => calls("set_spot_guides").slice(-1)[0];
+      try {
+        setScreen("develop");
+        applyDevelop(null);
+        noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, edit: null });
+        fullDims = { w: 6000, h: 4000 };
+        currentDevelopPath = "E:/x/_T1A7001.CR3";
+        developEditLoaded = true;
+        developState.removals = [];
+        removeTool.sel = -1;
+        removeTool.size = REMOVE_SIZE_DEFAULT;
+        setDevelopTab("light");
+        ok("the Remove tool takes no pointer outside its tab", !removeActive());
+        setDevelopTab("remove");
+        ok("...and takes it in its tab, on the whole picture", removeActive());
+        ok("the tab's panel says how to place a spot and that there are none", /Click the photo/.test(document.getElementById("remove-panel").textContent) && /No spots yet/.test(document.getElementById("remove-panel").textContent));
+        ok("the outlines are asked for with the tab open (none yet)", !!lastGuides() && lastGuides().args.spots.length === 0);
+        const g0 = gestures().length;
+        // a click drops a circle
+        ptr("down", 750, 500); ptr("up", 750, 500);
+        await wait(30);
+        ok("a click drops a circle where it was pressed: the middle, half the size's worth of the long edge", removeSpots().length === 1 && removeSpots()[0].kind === "circle" && Math.abs(removeSpots()[0].cx - 0.5) < 1e-3 && Math.abs(removeSpots()[0].cy - 0.5) < 1e-3 && Math.abs(removeSpots()[0].r - REMOVE_SIZE_DEFAULT / 2) < 1e-6, JSON.stringify(removeSpots()));
+        ok("...as ONE history step (develop.set, before without it and after with it)", gestures().length === g0 + 1 && gestures()[g0].before.removals.length === 0 && gestures()[g0].after.removals.length === 1, JSON.stringify(gestures().slice(g0).map((x) => [x.before.removals.length, x.after.removals.length])));
+        ok("...chosen, and the outlines carry it", removeTool.sel === 0 && lastGuides().args.spots.length === 1 && lastGuides().args.selected === 0, JSON.stringify(lastGuides() && lastGuides().args));
+        ok("...and the tab's dot is on and the list says so", tabDirty("remove") && /Spot 1/.test(document.getElementById("remove-panel").textContent));
+        // a drag brushes a stroke
+        ptr("down", 300, 300); ptr("move", 400, 305); ptr("move", 500, 300); ptr("move", 600, 300);
+        ok("while a stroke is under way the list is not changed (only the outline moves)", removeSpots().length === 1 && lastGuides().args.spots.length === 2, JSON.stringify([removeSpots().length, lastGuides().args.spots.length]));
+        ptr("up", 600, 300);
+        await wait(30);
+        const b = removeSpots()[1];
+        ok("a drag brushes a stroke: its points in fractions of the picture, the size as set", removeSpots().length === 2 && b.kind === "brush" && b.points.length >= 3 && Math.abs(b.points[0][0] - 0.2) < 2e-3 && Math.abs(b.size - REMOVE_SIZE_DEFAULT) < 1e-6 && b.points.length <= 512, JSON.stringify(b));
+        ok("...one more step", gestures().length === g0 + 2 && gestures()[g0 + 1].after.removals.length === 2);
+        // move the first spot
+        ptr("down", 750, 500); ptr("move", 800, 500); ptr("move", 850, 500); ptr("up", 850, 500);
+        await wait(30);
+        ok("a drag on a spot moves it by the drag (100 px of 1500 = 0.0667)", removeSpots().length === 2 && Math.abs(removeSpots()[0].cx - 0.5667) < 2e-3 && Math.abs(removeSpots()[0].cy - 0.5) < 2e-3, JSON.stringify(removeSpots()[0]));
+        ok("...one step, and the spot stays chosen", gestures().length === g0 + 3 && removeTool.sel === 0);
+        // resize by the dot on the edge: the dot is at cx + r (1.2% of the width) = 850 + 18 px
+        ptr("down", 868, 500); ptr("move", 900, 500); ptr("up", 900, 500);
+        await wait(30);
+        ok("a drag from the dot on a circle's edge resizes it (50 px out = 0.0333 of the long edge)", Math.abs(removeSpots()[0].r - 0.0333) < 2e-3 && removeSpots()[0].cx === removeSpots()[0].cx && gestures().length === g0 + 4, JSON.stringify(removeSpots()[0]));
+        // a press that does not move a spot is no step
+        const n = gestures().length;
+        ptr("down", 850, 500); ptr("up", 850, 500);
+        await wait(30);
+        ok("a click on a spot only chooses it: no step, no new spot", gestures().length === n && removeSpots().length === 2);
+        // Delete
+        removeTool.sel = 0;
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+        await wait(30);
+        ok("Delete takes the chosen spot away, as one step", removeSpots().length === 1 && removeSpots()[0].kind === "brush" && gestures().length === n + 1 && removeTool.sel === -1, JSON.stringify([removeSpots().length, gestures().length - n]));
+        // the list's x
+        document.querySelector("[data-rm-del='0']").click();
+        await wait(30);
+        ok("the list's x takes a spot away too", removeSpots().length === 0 && gestures().length === n + 2);
+        // the limit
+        developState.removals = Array.from({ length: REMOVE_MAX }, (_, i) => ({ kind: "circle", cx: 0.01 + i / 100, cy: 0.9, r: 0.004, feather: 20 }));
+        removeSpotsChanged();
+        const full = gestures().length;
+        ptr("down", 300, 100); ptr("up", 300, 100);
+        await wait(30);
+        ok("a 65th spot is refused in words and is no step", removeSpots().length === REMOVE_MAX && gestures().length === full && /up to 64/.test((document.querySelector(".key-hint") || {}).textContent || ""));
+        developState.removals = [];
+        removeSpotsChanged();
+        // zoomed in the mapping is not the picture's: the tool stands aside
+        zoomCentres.push({ x: 0.5, y: 0.5 });
+        ok("zoomed in, the tool stands aside and the panel says so", !removeActive());
+        zoomCentres.length = 0;
+        // Esc: leaves the chosen spot, then the tab
+        developState.removals = [{ kind: "circle", cx: 0.5, cy: 0.5, r: 0.01, feather: 20 }];
+        removeTool.sel = 0;
+        setDevelopTab("shape");
+        setDevelopTab("remove");
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        ok("Esc lets go of the chosen spot first", removeTool.sel === -1 && developTab === "remove");
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        ok("...and the next Esc leaves the tab for the one before", developTab === "shape", developTab);
+        ok("leaving the tab takes the outlines off the photo", lastGuides().args.spots.length === 0 && lastGuides().args.selected === null, JSON.stringify(lastGuides().args));
+        // the palette's word opens the tab; it sends no row
+        const rows0 = calls("bus_request").filter((c) => c.args.topic && c.args.topic.startsWith("develop.")).length;
+        const c = paletteCompute("remove spots");
+        ok("the palette has 'Remove spots…' as a view word that opens the tool", !!c.plan && typeof c.plan.run === "function" && c.entry && c.entry.view === "removeSpotsTool", JSON.stringify(c.plan && Object.keys(c.plan)));
+        c.plan.run();
+        ok("...running it opens the Remove tab on the open photo, sending no develop row", developTab === "remove" && calls("bus_request").filter((x) => x.args.topic && x.args.topic.startsWith("develop.")).length === rows0);
+        // an undo or the agent's spots arriving redraw the outlines
+        developState.removals = [{ kind: "circle", cx: 0.3, cy: 0.3, r: 0.01, feather: 20 }];
+        removeSpotsChanged();
+        ok("the list changing under the tool (an undo, the agent's spots) redraws the outlines", lastGuides().args.spots.length === 1);
+      } finally {
+        zoomCentres.length = 0;
+        developState.removals = [];
+        removeTool.sel = -1;
+        removeTool.drag = null;
+        setDevelopTab(savedTab);
+        currentDevelopPath = savedPath;
+        developEditLoaded = savedLoaded;
+        if (!wasActive) setScreen("library");
+      }
     }
 
     // --- the zoom percentage over Develop's easel (#624) --------------------------------------------

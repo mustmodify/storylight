@@ -1832,6 +1832,19 @@
     .mask-drill .mask-card-ctl { gap: 0; }
     .mask-drill .mask-line { flex-wrap: wrap; gap: 6px 12px; }
     .mask-drill select { max-width: 100%; }
+    .rm-panel { display: flex; flex-direction: column; gap: 10px; }
+    .rm-help, .rm-none, .rm-model { margin: 0; font-size: 12px; line-height: 1.4; color: var(--muted, #999); }
+    .rm-size { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    .rm-size input { flex: 1; }
+    .rm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .rm-row { display: flex; gap: 4px; align-items: center; }
+    .rm-pick { flex: 1; text-align: left; padding: 5px 8px; border: 1px solid var(--line, #444); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+    .rm-row.on .rm-pick { border-color: var(--accent); color: var(--accent); }
+    .rm-del { width: 26px; height: 26px; border: 1px solid var(--line, #444); border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; }
+    .rm-del:hover, .rm-pick:hover { border-color: var(--accent); }
+    .rm-foot { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted, #999); }
+    .rm-foot button { padding: 4px 10px; border: 1px solid var(--line, #444); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+    .rm-foot button:disabled { opacity: .45; cursor: default; }
     .mask-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .mask-tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px 8px; border: 1px solid var(--line, #444); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
     .mask-tile:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -2960,6 +2973,7 @@
   <script src="./toolrow.js"></script>
   <script src="./libgrid.js"></script>
   <script src="./masks.js"></script>
+  <script src="./remove.js"></script>
   <script src="./vibes.js"></script>
   <script src="./analysis.js"></script>
   <script src="./devboard.js"></script>

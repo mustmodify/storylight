@@ -21,6 +21,7 @@ const DEVELOP_TABS = [
   { id: "light", label: "Light", tip: "Exposure, contrast and the tone curve" },
   { id: "detail", label: "Detail", tip: "Texture, clarity, haze and sharpening" },
   { id: "masks", label: "Masks", tip: "Change part of the picture: a selection by brightness, with its own sliders" },
+  { id: "remove", label: "Remove", tip: "Take out dust, a blemish or a wire: click the spot, or brush over it" },
   { id: "other", label: "Other", tip: "Vignette" },
 ];
 const DEV_TAB_KEY = "sl.develop.tab";
@@ -1589,6 +1590,7 @@ listen("viewport://pointer", (ev) => {
     paletteClose();
     return;
   }
+  if (typeof removeActive === "function" && (removeActive() || removeTool.drag)) return; // the Remove tool has the photo (ui/remove.js listens for the same event)
   if (wbEyedropperOn) {
     onWbPointer(ev.payload);
     return;
@@ -1983,6 +1985,7 @@ function renderTechOrderEditor() {
 /// the flag filter it cannot hide anything from you: the photo is unaffected
 /// and the other five groups are one click away.
 function setDevelopTab(id) {
+  if (id === "remove" && developTab !== "remove") removeTool.from = developTab; // Esc in the Remove tab goes back to where you were
   developTab = DEVELOP_TABS.some((t) => t.id === id) ? id : "light";
   try { localStorage.setItem(DEV_TAB_KEY, developTab); } catch (_) {}
   // A bypass belongs to the group you were looking at. Leaving it armed while
@@ -1991,6 +1994,7 @@ function setDevelopTab(id) {
   const wasBypassed = bypassTab !== null;
   bypassTab = null;
   buildDevelopPanel();
+  removeGuides(); // the spots' outlines are on the photo while the Remove tab is open, and only then (#913)
   if (wasBypassed) pushDevelop(); // put the held-back group back in the picture
 }
 
@@ -2008,6 +2012,7 @@ const EXTRA_TAB = "shape";
 /// reading — the group no longer affects the photo.
 function tabDirty(tabId) {
   if (tabId === "masks") return (developState.masks || []).length > 0;
+  if (tabId === "remove") return (developState.removals || []).length > 0;
   const slider = DEVELOP_SECTIONS.some(
     (s) => s.tab === tabId && s.rows.some((r) => developState[r.k] !== r.def)
   );
@@ -2167,7 +2172,7 @@ function autoBarHtml() {
 function renderAutoBar() {
   const host = $("dev-autobar");
   if (!host) return;
-  const show = developTab !== "info" && developTab !== "masks";
+  const show = developTab !== "info" && developTab !== "masks" && developTab !== "remove";
   host.hidden = !show;
   if (!show) {
     host.innerHTML = "";
@@ -2316,6 +2321,11 @@ function buildDevelopPanel() {
   }
   if (developTab === "masks") {
     renderMasksPanel(host); // ui/masks.js: the masks are not slider rows
+    return;
+  }
+  if (developTab === "remove") {
+    renderRemovePanel(host); // ui/remove.js: the spots are not slider rows
+    if (typeof maskModels !== "undefined" && !maskModels) loadMaskModels().then(() => developTab === "remove" && renderRemovePanel(host)); // the Remove model's state, for the download line
     return;
   }
   if (typeof maskOverlayOff === "function") maskOverlayOff(); // leaving the Masks tab takes the red overlay off
@@ -2727,6 +2737,7 @@ function applyDevelop(edit) {
   syncLens();
   developState.masks = edit && Array.isArray(edit.masks) ? edit.masks.map((m) => JSON.parse(JSON.stringify(m))) : [];
   developState.removals = edit && Array.isArray(edit.removals) ? edit.removals.map((m) => JSON.parse(JSON.stringify(m))) : [];
+  if (typeof removeSpotsChanged === "function") removeSpotsChanged(); // an open, an undo or the agent's spots: the outlines follow the list (#913)
   if (typeof maskOverlayOff === "function") maskOverlayOff(); // the red overlay is for setting a mask up on this photo
   if (developTab === "masks" && document.getElementById("develop-controls")) buildDevelopPanel();
   DEVELOP_SECTIONS.forEach((s) =>
