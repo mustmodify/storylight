@@ -287,6 +287,28 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
 /// Several photos, one change. `vibe` (a name, set by `develop.vibe.run`) only labels the history entry.
 /// `per_photo` (`{ path: { key: value } }`, set by a vibe that matches a look, #685) puts values on single photos
 /// over the shared `settings`; with it, `settings` may be empty.
+pub fn snapshot_of(cat: &Catalog, list: &[String]) -> Value {
+    let mut m = Map::new();
+    for p in list {
+        m.insert(p.clone(), cat.develop_get(p).ok().flatten().map_or(Value::Null, |(j, _)| Value::String(j)));
+    }
+    Value::Object(m)
+}
+
+/// The photos a `develop.set` reply says it skipped because the user changed them while a task ran (#977).
+pub fn skipped_of(reply: &Value) -> Vec<String> {
+    reply.get("skipped").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// The sentence a finish line ends with when some photos were left alone (the Tech Lead's words); empty for none.
+pub fn left_alone(skipped: usize) -> String {
+    match skipped {
+        0 => String::new(),
+        1 => " Left 1 alone because you changed it while it ran.".into(),
+        n => format!(" Left {n} alone because you changed them while it ran."),
+    }
+}
+
 pub fn many(payload: &Value) -> Result<Run, String> {
     let auto_flag = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
     // Auto put on an import's photos (#794 S4): the import's name labels the one history step.
@@ -366,6 +388,16 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     } else {
         Vec::new()
     };
+    // #977: what an Auto task read when it started (`read`: path -> the edit it stored then, or null). A photo whose stored edit has changed since, in
+    // anything but its masks, is the user's now: it is skipped whole, and counted. Masks merge by id into the list as stored.
+    let read: Option<std::collections::HashMap<String, Value>> = payload
+        .get("read")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().map(|(p, v)| (pathkey::canon(p), v.clone())).collect());
+    // the id of the one mask the run owns (Auto Texture's, the backdrop's): only it goes into the list as stored; every other mask is the user's
+    let own_mask = payload.get("mask_id").and_then(Value::as_str).map(str::to_string);
+    let skipped: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let skipped_in = skipped.clone();
     let from_reply = from.clone();
     let vibe = payload.get("vibe").and_then(Value::as_str).map(str::to_string);
     let auto = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
@@ -396,6 +428,11 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 let row = tx.develop_params(path)?;
                 let first = row.is_none();
                 let stored = row.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
+                let task_read = read.as_ref().and_then(|r| r.get(&key));
+                if task_read.is_some_and(|was| changed_since(was, &stored)) {
+                    skipped_in.lock().unwrap_or_else(|e| e.into_inner()).push(path.clone());
+                    continue;
+                }
                 let is_raw = storylight_ingest::is_raw_path(std::path::Path::new(path));
                 let mut keys = Map::new();
                 let own = per.get(&key);
@@ -409,6 +446,16 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                     };
                     // Through DevelopEdit, so the stored number has the f32 rounding every other edit has.
                     keys.insert(k.clone(), normalize(&json!({ k: given })).get(k).cloned().unwrap_or(Value::Null));
+                }
+                // the run's mask list was made from the photo as it stood at the start: what is stored now is the base, and only Auto Texture's own
+                // mask goes into it (replacing its old one, or added)
+                if let (Some(_), Some(id)) = (task_read, own_mask.as_deref()) {
+                    let ours = keys.get("masks").and_then(Value::as_array).and_then(|l| l.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(id))).cloned();
+                    let now: Vec<Value> = stored.get("masks").and_then(Value::as_array).cloned().unwrap_or_default();
+                    match ours.map(|m| merge_own_mask(&now, m, id)) {
+                        Some(Some(list)) => keys.insert("masks".into(), Value::Array(list)),
+                        _ => keys.remove("masks"), // none of the run's own, or the photo is full: its list stays as it is
+                    };
                 }
                 // A photo's first edit takes the lens-correction setting as its own choice (#688); its undo removes it.
                 if first && !keys.contains_key("lens_correction") && keys.iter().any(|(k, v)| stored.get(k).unwrap_or(&Value::Null) != v) {
@@ -435,8 +482,44 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 label_paste(&group_labels, d.facts.len(), actor)
             }
         }),
-        reply: Box::new(move |_, d| Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply }))),
+        reply: Box::new(move |_, d| {
+            let skipped = skipped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply, "skipped": skipped }))
+        }),
     }))
+}
+
+/// `now` (the photo's masks as stored) with the run's own mask `ours` in place of the one with its id, or added at the end; `None` when the photo
+/// is full and has none of ours to replace. (#977)
+fn merge_own_mask(now: &[Value], ours: Value, id: &str) -> Option<Vec<Value>> {
+    let mut out = now.to_vec();
+    match out.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(id)) {
+        Some(i) => out[i] = ours,
+        None if out.len() >= storylight_pipeline::masks::MAX_MASKS => return None,
+        None => out.push(ours),
+    }
+    Some(out)
+}
+
+/// Is the edit stored now different from the one a task read (`was`: its params text, or null for none), in anything but its masks? (#977)
+fn changed_since(was: &Value, stored: &Value) -> bool {
+    // through DevelopEdit, as every stored edit is: a photo with no edit and one saved with every setting at its default are the same edit
+    let parse = |v: &Value| -> Map<String, Value> {
+        let m = match v {
+            Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        let mut n = normalize(&m);
+        n.remove("masks");
+        n
+    };
+    let (mut before, mut now) = (parse(was), parse(stored));
+    // a photo's first edit takes the lens-correction setting as its own choice (#688): that alone is not the user changing the picture
+    if was.is_null() {
+        before.remove("lens_correction");
+        now.remove("lens_correction");
+    }
+    before != now
 }
 
 /// "Auto on import: Trip, 8 photos".
