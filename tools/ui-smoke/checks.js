@@ -15185,6 +15185,7 @@
       const items = () => Array.from(document.querySelectorAll("[data-startup]")).map((e) => e.dataset.startup);
       if (menuBtn) menuBtn.click();
       ok("(#966) its items replay: a normal launch, a busy machine, the catalog rebuilt, a drive offline, a startup error, reduced motion", ["normal", "busy", "catalog-rebuilt", "drive-offline", "error", "reduced-motion"].every((i) => items().includes(i)), items().join(","));
+      window.__SL_SETTLE_STUCK(); await wait(4500); // and the card, which looks at the health tick and lingers 2 s, has let go of them // the reads the earlier sections left unanswered (a silent develop_peek) are not waiting any more: this section looks at what the page is waiting on
       const calls0 = window.__SL_CALLS.length;
       const play = (id) => { if (!document.querySelector(`[data-startup="${id}"]`)) menuBtn.click(); document.querySelector(`[data-startup="${id}"]`).click(); };
       const leave = async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await wait(60); };
@@ -21383,7 +21384,7 @@
       ok("when the faces do not all fit, the largest is kept", !!crowd && inWindow(crowd, "x", 0.8 / 1.5, 0.05, 0.3), JSON.stringify(crowd));
       // the page: a thumbnail whose photo has stored hints gets its object-position when they arrive
       const path = "e:/crop/camille1.cr3";
-      window.__SL_CANNED.crop_hints = { [pathKey(path)]: face };
+      window.__SL_READS.crop_hints = { [pathKey(path)]: face };
       const img = document.createElement("img");
       Object.defineProperty(img, "naturalWidth", { value: 400 });
       Object.defineProperty(img, "naturalHeight", { value: 600 });
@@ -21445,7 +21446,7 @@
       slow.remove();
       img.remove();
       none.remove();
-      window.__SL_CANNED.crop_hints = {};
+      window.__SL_READS.crop_hints = {};
     } catch (e) {
       results.push({ name: "face-aware crops (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -21455,7 +21456,7 @@
       const r = paletteRig();
       try {
         const frame = groupings[0].frames[0];
-        window.__SL_CANNED.frames_tags = { [pathKey(frame.path)]: ["bird", "animal", "sports-ball"] };
+        window.__SL_READS.frames_tags = { [pathKey(frame.path)]: ["bird", "animal", "sports-ball"] };
         palette.tags = { key: null, map: new Map() };
         r.open("search zzzbird");
         ok("tag search: a word that is in no filename and no tag finds no photo", !r.rows().some((x) => x.classList.contains("photo")));
@@ -21465,7 +21466,7 @@
         r.type("search bir");
         ok("tag search: part of a tag finds it too", r.rows().some((x) => x.classList.contains("photo") && x.textContent.includes(frame.filename)));
       } finally {
-        window.__SL_CANNED.frames_tags = {};
+        window.__SL_READS.frames_tags = {};
         palette.tags = { key: null, map: new Map() };
         r.done();
       }
@@ -24495,6 +24496,15 @@
     }
 
     WRITE_SETTLE_MS = settleWas;
+    // #1048 4a: the page asks for what it reads through the bus (rows off the lane); its old direct commands are gone from the backend, so none is called
+    {
+      const gone = ["photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes"];
+      const direct = window.__SL_CALLS.filter((c) => gone.includes(c.cmd) && c.via !== "bus").map((c) => c.cmd);
+      ok("the page called none of the nine retired read commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
+      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list"];
+      const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
+      ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
+    }
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
     document.documentElement.setAttribute("data-sl-end", String(results.length)); // ...and in the DOM, for a runner that only dumps the page (virtual-run.js)

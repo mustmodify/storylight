@@ -109,7 +109,7 @@ async function loadDevelopPhoto(path) {
       if (path !== currentDevelopPath) return;
       // Bounded like the wait: a read that never answers must not hold the open.
       const fresh = await Promise.race([
-        invoke("develop_peek", { path }).catch(() => undefined),
+        Bus.request("develop.edit.get", { path }).then((r) => r.edit).catch(() => undefined),
         new Promise((r) => setTimeout(() => r(undefined), WRITE_SETTLE_MS)),
       ]);
       if (path !== currentDevelopPath) return;

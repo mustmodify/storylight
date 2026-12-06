@@ -465,7 +465,8 @@ function noteProfile(res) {
   // off the open path; a newer photo's open makes the answer stale.
   const ask = ++profilesAsk;
   if (res?.profiles_pending && res.camera_model) {
-    invoke("list_profiles", { model: res.camera_model })
+    Bus.request("camera.profiles.list", { model: res.camera_model })
+      .then((r) => r.profiles)
       .then((names) => {
         if (ask !== profilesAsk || !Array.isArray(names)) return;
         availableProfiles = names;
@@ -764,7 +765,7 @@ async function wbSample(x, y) {
   const path = currentDevelopPath;
   let r;
   try {
-    r = await invoke("wb_sample", { path, x, y });
+    r = await Bus.request("develop.wb.eyedropper.get", { path, x, y });
   } catch (err) {
     setWbNote(String(err)); // the reason the spot cannot be judged, in words
     return;
@@ -1784,7 +1785,7 @@ function paintInfoQuality() {
 
 // The caption's catalog side, one function each for every place that shows or edits it (the Info card here, preview-view's
 // caption in ui/previewview.js): read it, write it (one undo step), and hear when it changed any other way.
-const captionFetch = (path) => invoke("photo_caption_get", { path }).then((c) => c || "");
+const captionFetch = (path) => Bus.request("photo.caption.get", { path }).then((r) => r.caption || "");
 function captionWrite(path, text) {
   return Bus.request("photo.caption.set", { paths: [path], caption: text || null }).catch((e) => slog(`caption: ${e}`, "warn"));
 }
@@ -1903,7 +1904,8 @@ function renderTechCard(path) {
     paintTechCard();
     return Promise.resolve();
   }
-  return invoke("photo_shot_info", { path })
+  return Bus.request("photo.shot.get", { path })
+    .then((r) => r.rows)
     .then((rows) => {
       if (ask !== techAsk) return; // the photo changed while this was reading
       techRows = Array.isArray(rows) ? rows : [];
@@ -2566,7 +2568,8 @@ function peekEdit(path) {
   if (hit && Date.now() - hit.at < PEEK_TTL_MS) return Promise.resolve(hit.edit);
   if (peekInflight.has(k)) return peekInflight.get(k);
   const epoch = peekEpoch;
-  const p = invoke("develop_peek", { path })
+  const p = Bus.request("develop.edit.get", { path })
+    .then((r) => r.edit)
     .then((edit) => {
       const e = edit == null ? null : edit;
       if (epoch === peekEpoch && !writePending(path)) {

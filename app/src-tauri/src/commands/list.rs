@@ -1069,6 +1069,26 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
+        id: "photo.export.clashes.get",
+        label: "Export names already taken",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"dir":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}},"required":["dir","paths"]}"#,
+        enabled: always,
+        run: queries::export_clashes_get,
+        mcp: None,
+        effects: Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "develop.wb.eyedropper.get",
+        label: "White balance of a spot",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}},"required":["path","x","y"]}"#,
+        enabled: always,
+        run: queries::wb_eyedropper_get,
+        mcp: None,
+        effects: Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "camera.profiles.list",
         label: "Colour profiles of a camera",
         bindings: &[],
@@ -1118,7 +1138,12 @@ pub fn init(cat: Arc<Catalog>) {
 
 /// The commands that run OFF the lane, each on its own thread (its requests in the order sent): they read the disk or take seconds, and a read never runs on the
 /// lane (#1048): the gold dot's `photo.pending.list` reads the photo's stored record. Each sends the lane the quick steps that write the catalog.
-pub const OFF_LANE: &[&str] = &["stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list"];
+pub const OFF_LANE: &[&str] = &[
+    "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list",
+    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
+    "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
+    "photo.export.clashes.get", "develop.wb.eyedropper.get",
+];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
 /// thread): they change the user's data and undo steps through the same history,

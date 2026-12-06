@@ -381,7 +381,8 @@ function pvDetailsShow(path) {
   const hit = pvShotCache.get(pathKey(path));
   paint(hit || []);
   if (hit) return;
-  invoke("photo_shot_info", { path })
+  Bus.request("photo.shot.get", { path })
+    .then((r) => r.rows)
     .then((rows) => {
       rows = Array.isArray(rows) ? rows : [];
       pvShotCache.set(pathKey(path), rows);
