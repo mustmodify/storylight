@@ -2881,7 +2881,7 @@
       ok("the Vibes rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-vibe") && !!document.getElementById("util-apply-vibe") && !document.getElementById("settings-vibes") && !document.getElementById("settings-row"));
       vibeList = [];
       openVibeCard();
-      ok("with none saved the card says so and offers the groups to keep", /None yet/.test(document.getElementById("vibe-list").textContent) && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
+      ok("with none saved the card says so and offers the groups to keep", /None yet/.test(document.getElementById("vibe-list").textContent) && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length - 1);
       vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }, { name: "Moody", groups: ["light", "colour"], settings: { exposure: -0.3 } }];
       paintVibeCard();
       ok("each vibe is a row with Apply and Delete", document.querySelectorAll("#vibe-list .vibe-row:has([data-apply])").length === 2 && /Warm/.test(document.getElementById("vibe-list").textContent) && !!document.querySelector("#vibe-list [data-apply='1']") && !!document.querySelector("#vibe-list [data-del='0']"));
@@ -3001,7 +3001,7 @@
       renderGroupActions();
       ok("...and on with one", !document.getElementById("util-apply-vibe").disabled);
       document.getElementById("util-save-vibe").click();
-      ok("Copy vibe opens the name field and the groups, with no list", !!document.getElementById("vibe-name") && !document.getElementById("vibe-list") && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
+      ok("Copy vibe opens the name field and the groups, with no list", !!document.getElementById("vibe-name") && !document.getElementById("vibe-list") && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length - 1);
       closeVibeCard();
       document.getElementById("util-apply-vibe").click();
       ok("Apply vibe opens the short list, with no form", !!document.getElementById("vibe-list") && !document.getElementById("vibe-name") && /Warm/.test(document.getElementById("vibe-list").textContent));
@@ -11747,7 +11747,7 @@
 
         openCopyCard();
         const boxes = [...document.querySelectorAll("#copy-card input[data-group]")];
-        ok("the card lists the nine groups, Geometry, Masks and Trained denoise unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-,trained_denoise-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
+        ok("the card lists the ten groups, Geometry, Masks, Remove spots and Trained denoise unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-,remove-,trained_denoise-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
@@ -11814,6 +11814,41 @@
         await wait(40);
         ok("a refused paste shows the reason", /Not applied/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
         delete window.__SL_BUS_FAIL["develop.set"];
+        // the spots (#913): a group of their own, off unless ticked, with the count on the card; a paste says which photo they came from, and the photos that were not given them
+        {
+          const savedSpots = developState.removals;
+          developState.removals = [{ kind: "circle", cx: 0.3, cy: 0.4, r: 0.02, feather: 20 }, { kind: "circle", cx: 0.6, cy: 0.5, r: 0.03, feather: 20 }];
+          try { localStorage.removeItem("sl.copyGroups"); } catch {}
+          openCopyCard();
+          const remBox = document.querySelector('#copy-card input[data-group="remove"]');
+          ok("the Copy card shows Remove spots with its count, unticked", !!remBox && !remBox.checked && /Remove spots \(2\)/.test(remBox.parentElement.textContent), remBox && remBox.parentElement.textContent);
+          document.getElementById("copy-do").click();
+          ok("with it unticked the spots are not copied", settingsClipboard.values.removals === undefined);
+          openCopyCard();
+          document.querySelector('#copy-card input[data-group="remove"]').checked = true;
+          document.getElementById("copy-do").click();
+          ok("ticked, the spots are copied", Array.isArray(settingsClipboard.values.removals) && settingsClipboard.values.removals.length === 2);
+          window.__SL_BUS_REPLY["develop.set"] = { photos: 3, changed: 3, settings: [], mode: "set", from: null, skipped: [], skipped_spots: ["E:/x/b.jpg", "E:/x/c.jpg"] };
+          const beforeSpots = requests("develop.set").length;
+          document.getElementById("settings-paste").click();
+          await wait(40);
+          const sentSpots = requests("develop.set").slice(beforeSpots);
+          ok("a paste with spots says which photo they were made on", sentSpots.length === 1 && sentSpots[0].spots_from === "E:/x/a.jpg", JSON.stringify(sentSpots));
+          ok("...and the photos not given them are said", /2 photos were not given the spots/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+          openCopyCard();
+          document.querySelector('#copy-card input[data-group="remove"]').checked = false;
+          document.getElementById("copy-do").click();
+          const beforeNoSpots = requests("develop.set").length;
+          document.getElementById("settings-paste").click();
+          await wait(40);
+          ok("a paste without them names no source", requests("develop.set").slice(beforeNoSpots)[0].spots_from === undefined);
+          openVibeCard("save");
+          ok("a vibe never offers the spots", !document.querySelector('#vibe-card input[data-group="remove"]'));
+          closeVibeCard();
+          window.__SL_BUS_REPLY["develop.set"] = { photos: 4, changed: 4, settings: [], mode: "set", from: null };
+          developState.removals = savedSpots;
+          try { localStorage.removeItem("sl.copyGroups"); } catch {}
+        }
         // nothing copied: it says so and sends nothing
         settingsClipboard = null;
         const before4 = requests("develop.set").length;
