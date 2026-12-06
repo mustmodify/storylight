@@ -2418,6 +2418,27 @@ mod tests {
         *lock(&FOCUS) = None;
     }
 
+    /// #1055 (#1047's later sha): the camera-data pass of a seeded collection (one nobody has open) may start while the open collection's scan still
+    /// has work, because the lanes keep its photos behind: whatever order they were queued in, a photo of another collection ranks in `Background`,
+    /// after every photo of the open collection (its pass lane, the tiles in view, the open stack).
+    #[test]
+    fn a_seeded_collections_camera_data_waits_behind_the_open_collections_jobs() {
+        use storylight_metrics::place::World;
+        let _own = lock(&FOCUS_TEST);
+        let exif = Want { exif: true, ..Default::default() };
+        let world = World::default();
+        assert!(set_focus(&json!({ "screen": "library", "collection": "c:/s1055/open", "open": [], "visible": [] })));
+        let rank = |photo: &str, coll: &str, order: u64| {
+            let focus = lock(&FOCUS);
+            rank_in(focus.as_ref(), photo, coll, Lane::Collection, order, (&exif, &world))
+        };
+        let seeded_first = rank("c:/s1055/seeded/1.cr3", "c:/s1055/seeded", 0);
+        let open_last = rank("c:/s1055/open/9.cr3", "c:/s1055/open", 1_000_000);
+        assert_eq!(seeded_first.0, Lane::Background, "another collection is in the Background lane");
+        assert!(open_last < seeded_first, "the open collection's last job still goes before the seeded collection's first: {open_last:?} {seeded_first:?}");
+        *lock(&FOCUS) = None;
+    }
+
     #[test]
     fn canon_eq_agrees_with_canon_into() {
         for raw in ["C:\\Photos\\Trip", "c:/photos/trip/", "C:/Photos/Trip//", "E:\\", "", "/", "Ünï/X"] {
