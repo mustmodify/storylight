@@ -199,33 +199,21 @@ pub fn reset_finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
         serde_json::from_value(msg.payload.get("before").cloned().unwrap_or(Value::Null)).map_err(|e| format!("before: {e}"))?;
     let actor = super::actor_of(&msg.payload);
     let collection = pathkey::canon_keep_case(path);
-    let kinds = cat
-        .transaction(|tx| {
+    let kinds = super::record_change(cat, TOPIC, by, history::LIBRARY, actor, |tx| {
             let after = all_stacks(tx, &collection)?;
             if before == after {
-                return Ok(StackKinds::default());
+                return Ok((StackKinds::default(), None));
             }
             let kinds = kinds_of(&before, &after);
             let kept = before.iter().filter(|p| !p.draft).count();
             let (forward, inverse) = ops_of(&collection, &before, &after, Vec::new());
-            history::record(
-                tx,
-                &history::Entry {
-                    scope: history::LIBRARY,
-                    msg_id: by,
-                    // Undone exactly like a stack edit: put the "before" stacks back.
-                    topic: TOPIC,
-                    actor,
-                    label: if keep_kept_of(&msg.payload) {
-                        format!("Similarity changed ({kept} kept stack{} kept)", if kept == 1 { "" } else { "s" })
-                    } else {
-                        format!("Reset to drafts ({kept} kept stack{})", if kept == 1 { "" } else { "s" })
-                    },
-                },
-                &forward,
-                &inverse,
-            )?;
-            Ok(kinds)
+            // Undone exactly like a stack edit (the topic is stack.set's): put the "before" stacks back.
+            let label = if keep_kept_of(&msg.payload) {
+                format!("Similarity changed ({kept} kept stack{} kept)", if kept == 1 { "" } else { "s" })
+            } else {
+                format!("Reset to drafts ({kept} kept stack{})", if kept == 1 { "" } else { "s" })
+            };
+            Ok((kinds, Some(super::Recorded { forward, inverse, label })))
         })
         .map_err(|e| e.to_string())?;
     let _ = cat.meta_take(&pending_key(&collection)); // the reset is over: nothing to put back
@@ -315,7 +303,7 @@ fn update_named_with_kinds(
     naming: Option<(&str, Option<&str>)>,
 ) -> anyhow::Result<(Option<String>, StackKinds)> {
     let collection = pathkey::canon_keep_case(path);
-    cat.transaction(|tx| {
+    super::record_change(cat, TOPIC, msg_id, history::LIBRARY, actor, |tx| {
         let coll = tx.collection_row(&collection)?;
         let mut touched: Vec<String> = uuid.map(|u| vec![u.to_string()]).unwrap_or_default();
         for u in tx.stacks_holding(coll, images.unwrap_or(&[]))? {
@@ -350,7 +338,7 @@ fn update_named_with_kinds(
         let after = snaps(tx, &touched)?;
         let kinds = kinds_of(&before, &after);
         if actor == Actor::Algorithm || (before == after && named.as_ref().map_or(true, |(_, i)| i.is_empty())) {
-            return Ok((result, kinds));
+            return Ok(((result, kinds), None));
         }
         let mut label = label(&before, &after, uuid, images);
         let (mut forward, mut inverse) = ops_of(&collection, &before, &after, ungrouped);
@@ -360,13 +348,7 @@ fn update_named_with_kinds(
             inverse = Op::Batch { ops: vec![inverse, undo] };
             label = format!("Name and keep \"{name}\"");
         }
-        history::record(
-            tx,
-            &history::Entry { scope: history::LIBRARY, msg_id, topic: TOPIC, actor, label },
-            &forward,
-            &inverse,
-        )?;
-        Ok((result, kinds))
+        Ok(((result, kinds), Some(super::Recorded { forward, inverse, label })))
     })
 }
 

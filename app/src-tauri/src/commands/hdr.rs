@@ -702,13 +702,12 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     if msg.payload.get("redo").and_then(Value::as_bool).unwrap_or(false) {
         return redo_entry(cat, msg, &coll, base, file, actor);
     }
-    let kinds = cat
-        .transaction(|tx| {
+    let kinds = super::record_change(cat, TOPIC, by, history::LIBRARY, actor, |tx| {
             let row = tx.collection_row(&coll)?;
             // the merge's new file is an explicit creation: a path that was once removed from Storylight is registered again (#859)
             tx.clear_exclusion(row, file)?;
             let Some(uuid) = tx.stacks_holding(row, &[base.to_string()])?.into_iter().next() else {
-                return Ok(None);
+                return Ok((None, None));
             };
             let mut now: StackSnap = stack::snaps(tx, &[uuid.clone()])?.into_iter().next().ok_or_else(|| anyhow::anyhow!("the stack is gone"))?;
             // The collection scan that registered the file usually grouped it with its own bracket
@@ -731,13 +730,7 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
             let kinds = stack::kinds_of(&before, &after);
             let (forward, inverse) = stack::ops_of(&coll, &before, &after, ungrouped);
             let label = if actor == Actor::Assistant { "Claude: HDR merge" } else { "HDR merge" };
-            history::record(
-                tx,
-                &history::Entry { scope: history::LIBRARY, msg_id: by, topic: TOPIC, actor, label: label.into() },
-                &forward,
-                &inverse,
-            )?;
-            Ok(Some(kinds))
+            Ok((Some(kinds), Some(super::Recorded { forward, inverse, label: label.into() })))
         })
         .map_err(|e| e.to_string())?;
     if let Some(kinds) = kinds {
