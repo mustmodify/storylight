@@ -14,12 +14,45 @@
 // `closeTopOverlay` in main.js closes first, by the page's one rule for Esc, #847).
 //
 // The words (settled by the Tech Lead, 2026-11-29, after JW 282): the label, the setting's name, and the x's name. They are here and nowhere else.
+//
+// #1029 S4: the label is the TITLE of the status card the cover now holds (owner "cover", drawn by StatusCard.coverCard in the middle of the cover),
+// and every call the agent makes on this photo is a row on it (a `processing.step` fact: running, then done or failed), worded by the table below.
 
 const PROCESSING_WORDS = {
   label: "Storylight is working on this photo",
   setting: "Show a cover while an agent works on a photo", // Settings > Advanced
   close: "Close", // the x's name
 };
+
+// What each agent tool is called on the card (Tech Lead, store 232). A new tool's words are one line here; a command with no line reads as its row's
+// title with any trailing "…" taken off, and anything else reads "Working on it".
+const PROCESSING_STEP_WORDS = {
+  frame_render: "Looking at the photo",
+  frame_metrics_get: "Measuring sharpness and exposure",
+  frame_analysis_get: "Finding what's in the photo",
+  histogram_get: "Checking the brightness levels",
+  crop_get: "Checking the crop",
+  sheet_get: "Laying out a contact sheet",
+  develop_set: "Adjusting the edit",
+  develop_auto_run: "Auto-adjusting the photo",
+  develop_wb_eyedropper_run: "Setting the white balance",
+  develop_mask_add: "Adding a mask",
+  develop_look_run: "Applying a look",
+  develop_remove_run: "Removing spots",
+  stack_set: "Rearranging the stack",
+  hdr_merge_run: "Merging the HDR",
+  photo_export_run: "Exporting the photo",
+};
+function processingStepWords(tool) {
+  if (PROCESSING_STEP_WORDS[tool]) return PROCESSING_STEP_WORDS[tool];
+  const reg = typeof palette !== "undefined" && palette.registry;
+  if (reg) {
+    for (const c of reg.values()) {
+      if (String(c.id).replace(/\./g, "_") === tool && c.label) return String(c.label).replace(/\s*…$/, "");
+    }
+  }
+  return "Working on it";
+}
 
 // The cover's state is private to this closure (bookkeeping of one fact stream, not page state: nothing else reads or writes it).
 const { processingShown, processingUp, paintProcessing, closeProcessing, processingFact } = (() => {
@@ -62,14 +95,33 @@ const { processingShown, processingUp, paintProcessing, closeProcessing, process
     el.setAttribute("role", "status");
     el.hidden = true;
     el.dataset.ownPicture = "1"; // it brings its own picture of the photo: Develop asks the renderer for no still
-    el.innerHTML = `<img class="pc-img" alt="" draggable="false" hidden><div class="pc-label"></div><button type="button" class="pc-close"></button>`;
+    el.innerHTML = `<img class="pc-img" alt="" draggable="false" hidden><button type="button" class="pc-close"></button>`;
     el.querySelector(".pc-img").addEventListener("error", (e) => (e.target.hidden = true)); // no picture to blur: a plain dark cover with the label, never a blank
     el.querySelector(".pc-img").addEventListener("load", (e) => (e.target.hidden = false));
     const x = el.querySelector(".pc-close");
     x.textContent = "×";
     x.addEventListener("click", () => closeProcessing());
     document.body.appendChild(el);
+    StatusCard.coverCard(el); // the card sits in the cover, over the picture
     return el;
+  }
+
+  /// The model's entries for the cover (owner "cover"): the title (the agent's label, or ours) and one row per agent call, in order.
+  const steps = new Map(); // fact id -> entry fields
+  function say() {
+    if (!cover) return StatusModel.sync("cover", []);
+    const list = [{ id: "cover:title", kind: "task", photo: cover.path, text: cover.label || PROCESSING_WORDS.label, state: "running", started: null }];
+    for (const [id, s] of steps) list.push({ id: `cover:step:${id}`, kind: "step", photo: cover.path, text: s.text, state: s.state, started: s.started, done: s.done });
+    StatusModel.sync("cover", list);
+  }
+  /// A `processing.step` fact: one row per call, ticked when it ends.
+  function stepFact(f) {
+    if (!f || !cover || key(f.path) !== key(cover.path)) return;
+    const was = steps.get(f.id);
+    const now = Date.now();
+    steps.set(f.id, { text: processingStepWords(f.tool), state: f.state, started: was ? was.started : now, done: f.state === "running" ? null : now });
+    if (steps.size > 40) steps.delete(steps.keys().next().value); // a long job keeps the latest rows only
+    say();
   }
 
   /// THE way the cover comes off the screen, for every reason: it is hidden, the native photo window is given back (to the placeholder's own
@@ -95,7 +147,6 @@ const { processingShown, processingUp, paintProcessing, closeProcessing, process
     el.style.top = `${r.top}px`;
     el.style.width = `${r.width}px`;
     el.style.height = `${r.height}px`;
-    el.querySelector(".pc-label").textContent = cover.label || PROCESSING_WORDS.label;
     const x = el.querySelector(".pc-close");
     x.title = PROCESSING_WORDS.close;
     x.setAttribute("aria-label", PROCESSING_WORDS.close);
@@ -137,6 +188,8 @@ const { processingShown, processingUp, paintProcessing, closeProcessing, process
   /// Everything about the cover ends: the state, the timers, and what is on the screen.
   function clear() {
     cover = null;
+    steps.clear();
+    say();
     if (fallback !== null) clearTimeout(fallback);
     fallback = null;
     if (follow !== null) clearInterval(follow);
@@ -155,7 +208,9 @@ const { processingShown, processingUp, paintProcessing, closeProcessing, process
   /// A `processing.changed` fact (or the answer of a page that was reloaded under one).
   function processingFact(f) {
     if (!f || !f.path) return clear();
+    if (!cover || key(cover.path) !== key(f.path)) steps.clear(); // another photo: its own rows
     cover = { path: f.path, label: f.label || null };
+    say();
     if (fallback !== null) clearTimeout(fallback);
     fallback = setTimeout(clear, (Number(f.ttl_ms) || 120000) + FALLBACK_EXTRA_MS);
     if (follow === null) follow = setInterval(paintProcessing, FOLLOW_MS);
@@ -163,6 +218,7 @@ const { processingShown, processingUp, paintProcessing, closeProcessing, process
   }
 
   if (window.Bus) window.Bus.on("processing.changed", processingFact);
+  if (window.Bus) window.Bus.on("processing.step", stepFact);
   const label = document.getElementById("processing-cover-label");
   if (label) label.textContent = PROCESSING_WORDS.setting;
   // A page that was not there for the start (reloaded while a cover is up) asks for it.

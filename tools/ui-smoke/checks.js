@@ -1719,7 +1719,7 @@
         ok("a cover on another photo is not over this one", !showing());
         emitP({ path: "e:\\x\\B.CR3", label: "Fixing the sky", gen: 2, ttl_ms: 120000 });
         paintProcessing();
-        ok("a cover on the photo shown (spelled another way) is over full-view, with the agent's label", showing() && processingShown() === "full" && cov().querySelector(".pc-label").textContent === "Fixing the sky", cov() && cov().outerHTML.slice(0, 200));
+        ok("a cover on the photo shown (spelled another way) is over full-view, with the agent's label", showing() && processingShown() === "full" && cov().querySelector(".wc-title").textContent === "Fixing the sky", cov() && cov().outerHTML.slice(0, 200));
         const fvr = document.getElementById("fullview").getBoundingClientRect(), cr = cov().getBoundingClientRect();
         ok("...laid over the sheet's whole box", Math.abs(cr.width - fvr.width) < 1 && Math.abs(cr.height - fvr.height) < 1);
         ok("...it takes no clicks but its x", getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto");
@@ -23620,13 +23620,37 @@
         emitP(fact());
         paintProcessing();
         await wait(60);
-        ok("the cover is over Develop's photo with the default label, and the native photo has stepped aside", showing() && processingShown() === "develop" && cov().querySelector(".pc-label").textContent === words.label && rect().w === 0 && rect().h === 0, JSON.stringify(rect()));
+        ok("the cover is over Develop's photo with the default label, and the native photo has stepped aside", showing() && processingShown() === "develop" && cov().querySelector(".wc-title").textContent === words.label && rect().w === 0 && rect().h === 0, JSON.stringify(rect()));
         ok("...no still is asked of the renderer: the cover brings its own picture", stills() === s0 && $("viewport-still").hidden);
+        {
+          // #1029 S4: the agent's calls on this photo are rows on the card, ticked when each returns
+          const rows = () => [...cov().querySelectorAll("#cover-card .wc-row")].map((r) => r.querySelector(".wc-what").textContent + "|" + (r.classList.contains("done") ? "done" : r.classList.contains("failed") ? "failed" : "running"));
+          const step = (id, tool, state, path = "E:/x/a.cr3") => window.Bus.publish("processing.step", { path, id, tool, state, at_ms: 1 });
+          ok("(#1029 S4) the card is in the cover, titled with the label, and has no rows before any call", !!cov().querySelector("#cover-card") && !cov().querySelector("#cover-card").hidden && rows().length === 0);
+          step(1, "frame_render", "running");
+          step(2, "develop_wb_eyedropper_run", "running");
+          step(1, "frame_render", "done");
+          await wait(30);
+          ok("...each call is a row in the Tech Lead's words, ticked when it returns", rows().join(",") === "Looking at the photo|done,Setting the white balance|running", rows().join(","));
+          step(2, "develop_wb_eyedropper_run", "failed");
+          step(3, "some_new_tool", "running");
+          step(4, "frame_render", "running", "E:/x/other.cr3");
+          await wait(30);
+          ok("...a failed call is marked failed, an unlisted tool reads 'Working on it', another photo's call adds nothing", rows().join(",") === "Looking at the photo|done,Setting the white balance|failed,Working on it|running", rows().join(","));
+          const box = () => [...cov().querySelectorAll("#cover-card .wc-title, #cover-card .wc-row")].slice(0, 3).map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top].map(Math.round).join(","); }).join("|");
+          const b0 = box();
+          step(5, "frame_metrics_get", "running");
+          await wait(30);
+          ok("...a new row moves neither the title nor the rows above it", box() === b0, b0 + " vs " + box());
+          const cc = cov().querySelector("#cover-card").getBoundingClientRect(), cv = cov().getBoundingClientRect();
+          ok("...the card is centred over the photo, its top a little below the middle", Math.abs(cc.left + cc.width / 2 - (cv.left + cv.width / 2)) < 2 && cc.top > cv.top + cv.height * 0.45 && cc.top < cv.top + cv.height * 0.7, JSON.stringify([cc.top, cv.top, cv.height]));
+          ok("...the model holds them under the owner 'cover' and the corner card shows none of them", StatusModel.owned("cover").length === 5 && !document.querySelector('#wait-card .wc-row[data-key^="cover:"]'), String(StatusModel.owned("cover").length));
+        }
         const v = viewportEl.getBoundingClientRect(), cr = cov().getBoundingClientRect();
         ok("...it lies over the photo's own box", Math.abs(cr.left - v.left) < 1 && Math.abs(cr.top - v.top) < 1 && Math.abs(cr.width - v.width) < 1 && Math.abs(cr.height - v.height) < 1);
         ok("...it shows the blurred copy of the thumbnail, and takes no clicks but its x", /blur=1/.test(cov().querySelector(".pc-img").src) && getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto" && cov().querySelector(".pc-close").title === words.close);
         cov().querySelector(".pc-img").dispatchEvent(new Event("error"));
-        ok("a thumbnail that does not come leaves a plain dark cover with the label, never a blank", showing() && cov().querySelector(".pc-img").hidden && cov().querySelector(".pc-label").textContent.length > 0);
+        ok("a thumbnail that does not come leaves a plain dark cover with the label, never a blank", showing() && cov().querySelector(".pc-img").hidden && cov().querySelector(".wc-title").textContent.length > 0);
         // the placeholder resized while covered: the photo comes back at the NEW size, not the remembered one
         viewportEl.style.width = `${Math.floor(v.width / 2)}px`;
         await wait(450); // the cover follows the box within a tick (400 ms) at the latest
