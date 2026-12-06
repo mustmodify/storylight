@@ -2281,7 +2281,7 @@ fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> Result<devtools::Set
     devtools::view(&cat.0)
 }
 
-// Saving dev mode's settings is the row `dev.settings.save` (commands/saves.rs): `max_builds` is clamped to 1..=3, and MCP sessions see the change on their next
+// Saving dev mode's settings is the row `dev.settings.set` (commands/saves.rs): `max_builds` is clamped to 1..=3, and MCP sessions see the change on their next
 // tools/list or call.
 
 /// The dev tab's read of the dev store (see `devtools::overview`): read-only,
