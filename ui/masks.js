@@ -786,7 +786,7 @@ function maskMenuAct(act, i, head, host) {
   }
   if (act === "flatten") {
     const before = { ...developState };
-    invoke("mask_flatten", { path: currentDevelopPath, masks: masks, id: masks[i].id, aspect: baseDisplayAspect })
+    Bus.request("develop.mask.flatten.run", { path: currentDevelopPath, masks: masks, id: masks[i].id, aspect: baseDisplayAspect })
       .then((next) => { replaceMasks(next, before); renderMasksPanel(host); })
       .catch((why) => showKeyHint(MASK_WORDS.flattenFailed(String(why).replace(/^Not flattened: /, ""))));
     return;

@@ -810,6 +810,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::Window], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
+        id: "develop.mask.flatten.run",
+        label: "Flatten a mask",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"masks":{"type":"array","description":"The photo's masks as the Develop screen has them."},"id":{"type":"string","description":"The mask to bake into one raster."},"aspect":{"type":"number","description":"The picture's width over its height (oriented, uncropped)."}},"required":["path","masks","id"]}"#,
+        enabled: always,
+        run: |c| mask::flatten_row(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "catalog.damage.close",
         label: "Dismiss the damaged catalog notice",
         bindings: &[],
@@ -1108,7 +1118,7 @@ pub fn init(cat: Arc<Catalog>) {
 
 /// The commands that run OFF the lane, each on its own thread (its requests in the order sent): they read the disk or take seconds, and a read never runs on the
 /// lane (#1048): the gold dot's `photo.pending.list` reads the photo's stored record. Each sends the lane the quick steps that write the catalog.
-pub const OFF_LANE: &[&str] = &["stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "photo.pending.list"];
+pub const OFF_LANE: &[&str] = &["stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list"];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
 /// thread): they change the user's data and undo steps through the same history,
@@ -1125,7 +1135,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
     // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
     // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE]);
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, mask::WRITE]);
     super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
@@ -1141,6 +1151,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         hdr::FINISH => hdr::finish(&lane_cat, m),
         crate::ui_writes::INGEST_SETTINGS_WRITE => crate::ui_writes::ingest_settings_write(&lane_cat, m),
         super::saves::DEV_SETTINGS_WRITE => super::saves::dev_settings_write(&lane_cat, m),
+        mask::WRITE => mask::write(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),
