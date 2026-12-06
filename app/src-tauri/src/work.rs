@@ -2844,6 +2844,7 @@ mod tests {
         assert_eq!(kinds(&pending_json(queued(analysis), false, false, false)), ["subjects:queued", "signature:queued"], "no embedding needed: not listed");
         assert_eq!(kinds(&pending_json(None, false, false, true)), ["auto:queued"], "Auto alone, nothing in the queue");
         assert_eq!(kinds(&pending_json(queued(Want { sharp: true, ..Default::default() }), false, true, false)), ["sharp:queued"], "an embedding is made only by an analysis pass");
+        assert!(crate::commands::list::OFF_LANE.contains(&"photo.pending.list"), "it reads the stored record of the photo, so it runs off the lane (#1048)");
         let held = pending_json(None, false, false, true);
         assert_eq!(held["held"], serde_json::Value::Null, "Auto waits for the import, not for the queue: no reason is given");
     }
