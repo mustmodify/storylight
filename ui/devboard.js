@@ -483,7 +483,7 @@ function renderDevEff() {
   if (traceNow) {
     traceNow.onclick = async () => {
       try {
-        const r = await Bus.request("trace.run", {}); // the command row (it also shows the file)
+        const r = await Bus.request("trace.run", { reveal: false }); // the command row; this tab has its own Show file
         devEff.traceNote = `Wrote ${r.name}`; // kept across the redraw the refresh makes
         devEffRefresh();
       } catch (e) {

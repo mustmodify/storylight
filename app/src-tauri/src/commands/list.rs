@@ -675,13 +675,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "trace.run",
         label: "Write a trace now",
         bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
+        params: r#"{"type":"object","properties":{"reveal":{"type":"boolean"}}}"#,
         enabled: always,
-        // the flight recorder (#763) runs in every build: this writes the last 30 s of what ran, shows the file, and says its name
-        run: |_| {
+        // the flight recorder (#763) runs in every build: this writes the last 30 s of what ran, shows the file (unless `reveal` is false: the
+        // Efficiency tab has its own Show file button), and says its name
+        run: |c| {
             let path = crate::flight_trace::write_now()?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let _ = crate::ingest_cmds::ingest_reveal(path.to_string_lossy().into_owned());
+            if super::reveal_wanted(&c.msg.payload) {
+                let _ = crate::ingest_cmds::ingest_reveal(path.to_string_lossy().into_owned());
+            }
             Ok(Run::Done(json!({ "path": path.to_string_lossy(), "name": name })))
         },
         mcp: None,

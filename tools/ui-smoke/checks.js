@@ -9712,7 +9712,7 @@
       const nTr = traceAsks();
       tr.querySelector("[data-trace-now]").click();
       await wait(40);
-      ok("...Write a trace now asks the app for one (the trace.run command row) and says which file", traceAsks() === nTr + 1 && /Wrote trace-/.test(view.querySelector("[data-trace-note]").textContent), view.querySelector("[data-trace-note]")?.textContent);
+      ok("...Write a trace now asks the app for one (the trace.run command row, reveal:false: no file manager pops) and says which file", traceAsks() === nTr + 1 && window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "trace.run").slice(-1)[0].args.payload.reveal === false && /Wrote trace-/.test(view.querySelector("[data-trace-note]").textContent), view.querySelector("[data-trace-note]")?.textContent);
       // #762: "Long frames": the script that held up most frames first, then the worst frames with their scripts.
       const lf = view.querySelector("[data-frames-section]");
       ok("(#762) the Efficiency tab has a Long frames section naming the script that held up most frames",
