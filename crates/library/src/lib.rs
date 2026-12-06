@@ -947,6 +947,10 @@ impl ScanBuffer {
             v.push(item);
         }
     }
+    /// The signatures of what has been fingerprinted, by frame path.
+    pub fn signatures(&self) -> std::collections::HashMap<String, Signature> {
+        self.inner.lock().map(|v| v.iter().map(|(f, s)| (f.path.clone(), *s)).collect()).unwrap_or_default()
+    }
     fn take(&self) -> Vec<(Frame, Signature)> {
         self.inner.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
     }

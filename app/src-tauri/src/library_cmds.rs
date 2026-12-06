@@ -1124,6 +1124,22 @@ pub(crate) async fn scan_job(
     let clusters: Vec<Vec<String>> =
         groupings.iter().map(|g| g.frames.iter().map(|f| f.filename.clone()).collect()).collect();
     let decorated = apply_stored(groupings, &path, &final_deco);
+    // Subject continuity (#1031): neighbouring stacks that hold the same subject join, before anything is saved or announced, so the page never sees the split
+    // version and then the joined one. Only stacks the clustering alone made take part.
+    let (decorated, subject_merge) = {
+        let (names, merges, splits) = (&final_deco.names, &final_deco.merges, &final_deco.splits);
+        let mergeable = |g: &lib::Grouping| {
+            !g.is_stack
+                && g.name.is_none()
+                && !names.contains_key(&g.key)
+                && !merges.iter().any(|set| set.contains(&g.key))
+                && !splits.iter().any(|(k, f)| *k == g.key || *f == g.anchor_file)
+        };
+        lib::subject_merge::merge(&path, decorated, &buf.signatures(), mergeable, lib::subject_merge::stored_boxes)
+    };
+    if subject_merge.joined > 0 || !subject_merge.to_measure.is_empty() {
+        crate::applog::proc(&format!("subject merge: {name}: {} stacks joined, {} frames without subject boxes", subject_merge.joined, subject_merge.to_measure.len()));
+    }
 
     // Per-frame cost distinguishes a cold first pass (real raw decodes, tens of
     // ms/frame) from a warm re-open off the fingerprint cache (sub-ms). The perf
