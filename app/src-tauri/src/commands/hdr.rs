@@ -287,6 +287,10 @@ const STEPS: usize = 10;
 pub(super) fn load(path: &Path) -> anyhow::Result<(Src, rawler::decoders::RawMetadata)> {
     use anyhow::Context;
     let name = base_name(path);
+    // a damaged header makes rawler read bogus sizes and try a multi-GB allocation that aborts the process: the one guard every decode uses (#127, #1040 d)
+    if !storylight_ingest::looks_like_raw(path) {
+        anyhow::bail!("{name}: not a recognizable raw file (its header is damaged)");
+    }
     let facts = storylight_ingest::capture::read_exif(path).with_context(|| format!("{name}: no header facts"))?;
     if facts.multi_exposure {
         anyhow::bail!("{name}: a multiple exposure the camera blended itself is not one exposure of a bracket");
@@ -300,8 +304,14 @@ pub(super) fn load(path: &Path) -> anyhow::Result<(Src, rawler::decoders::RawMet
     let decoder = rawler::get_decoder(&source).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
     let meta = decoder.raw_metadata(&source, &Default::default()).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
     let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
-    let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
+    let white = merge_white(&raw.camera.make, &raw.camera.model, raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32));
     Ok((Src { name, raw, ev, black, white }, meta))
+}
+
+/// The white a frame is merged against: where the body's data really tops out when it is linear above the white level the file states (the R5, #1000),
+/// else the stated white. The same table every other decode reads.
+pub(super) fn merge_white(make: &str, model: &str, stated: u32) -> f32 {
+    storylight_ingest::rawwhite::real_top(make, model, stated).unwrap_or(stated) as f32
 }
 
 /// Write the file next to its name as `<name>.part`, then rename it into place, so a crash or a
@@ -779,6 +789,27 @@ fn redo_entry(cat: &Catalog, msg: &Message, coll: &str, base: &str, file: &str, 
 
 #[cfg(test)]
 mod tests {
+    /// #1040 (d): a frame whose header is damaged is refused by the shared guard before rawler is asked to decode it (rawler would try a huge allocation).
+    #[test]
+    fn a_frame_with_a_damaged_header_is_refused_before_rawler_reads_it() {
+        let dir = std::env::temp_dir().join(format!("sl-hdr1040-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let bad = dir.join("zeroed.cr3");
+        std::fs::write(&bad, [0u8; 4096]).unwrap();
+        let err = load(&bad).err().expect("refused").to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.contains("not a recognizable raw file"), "the guard's sentence, not rawler's or the header reader's: {err}");
+    }
+
+    /// #1040 (d): the merge's white is the real top for a body that has one (an R5), as every other decode has it, and the stated white otherwise.
+    #[test]
+    fn the_merge_white_is_the_real_top_where_the_body_has_one() {
+        assert_eq!(merge_white("Canon", "EOS R5", 14008), 15000.0);
+        assert_eq!(merge_white("Canon", "Canon EOS R5", 14888), 16000.0);
+        assert_eq!(merge_white("Canon", "EOS R5", 12000), 12000.0, "an R5 white we did not measure stays as stated");
+        assert_eq!(merge_white("Sony", "ILCE-7M4", 16383), 16383.0);
+    }
+
     use super::*;
     use storylight_library::brackets::{BracketTag, Role};
 
