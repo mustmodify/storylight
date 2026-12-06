@@ -1283,7 +1283,9 @@ static MERGE_ON_OPEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec:
 /// the later pass runs over its stored stacks (frames still lacking boxes are measured at the bottom order first), and the mark is stored when it has run. The same
 /// limits as after a scan: a join is one short write that re-checks the stacks, the page holds the result while a stack is open. Returns at once; the work is on a thread.
 pub(crate) fn subject_merge_on_open(cat: Arc<storylight_catalog::Catalog>, path: String) {
-    if !subject_merge_due(&cat, &path) || crate::reach::is_offline(&cat, &path) {
+    // Nothing here touches the disk: this runs inside the open's `completed` check, and on a sleeping network share a folder check waits for the system's timeout. The
+    // offline check is the thread's first step.
+    if !subject_merge_due(&cat, &path) {
         return;
     }
     let key = pathkey_of(&path);
@@ -1294,32 +1296,42 @@ pub(crate) fn subject_merge_on_open(cat: Arc<storylight_catalog::Catalog>, path:
         }
         running.push(key.clone());
     }
-    let end = {
-        let (cat, path, key) = (cat.clone(), path.clone(), key.clone());
-        move || {
-            subject_merge_mark(&cat, &path);
-            MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != key);
-        }
+    let release = {
+        let key = key.clone();
+        move || MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != key)
     };
     let started = crate::spawn::spawn_named("subject-merge-open", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, {
-        let (cat, path, end) = (cat.clone(), path.clone(), end.clone());
+        let (cat, path, release) = (cat.clone(), path.clone(), release.clone());
         move || {
-            let (_, to_measure) = late_subject_merge(&cat, &path);
-            if to_measure.is_empty() {
-                end();
-                return;
-            }
-            let files: Vec<PathBuf> = to_measure.iter().map(PathBuf::from).collect();
-            let (cat2, path2) = (cat.clone(), path.clone());
-            crate::work::start_subject_merge(&path, &files, Box::new(move || {
-                late_subject_merge(&cat2, &path2);
-                end();
-            }));
+            let offline = crate::reach::is_offline(&cat, &path);
+            open_pass(cat, path, offline, release);
         }
     });
     if started.is_err() {
-        MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != key);
+        release();
     }
+}
+
+/// The later pass of one open, on its thread. A collection that is offline is let go without a mark (its next open, with the drive there, does it). Otherwise the pass
+/// runs over the stored stacks, frames lacking boxes are measured first, and the mark is stored when it has run.
+fn open_pass(cat: Arc<storylight_catalog::Catalog>, path: String, offline: bool, release: impl Fn() + Send + Clone + 'static) {
+    if offline {
+        release();
+        return;
+    }
+    let (_, to_measure) = late_subject_merge(&cat, &path);
+    if to_measure.is_empty() {
+        subject_merge_mark(&cat, &path);
+        release();
+        return;
+    }
+    let files: Vec<PathBuf> = to_measure.iter().map(PathBuf::from).collect();
+    let (cat2, path2) = (cat.clone(), path.clone());
+    crate::work::start_subject_merge(&path, &files, Box::new(move || {
+        late_subject_merge(&cat2, &path2);
+        subject_merge_mark(&cat2, &path2);
+        release();
+    }));
 }
 
 /// The stored stacks, when grouping is complete for `path`: every media file in
@@ -3036,6 +3048,19 @@ mod stacking_marker_tests {
         subject_merge_on_open(cat.clone(), path.clone());
         assert!(subject_merge_due(&cat, &path), "an open while it runs starts nothing");
         MERGE_ON_OPEN.lock().unwrap().clear();
+        // the thread's pass lets an offline collection go without a mark (its next open does it)
+        cat.meta_set(&merge_mark_key(&path), "0").unwrap();
+        open_pass(cat.clone(), path.clone(), true, || {});
+        assert!(subject_merge_due(&cat, &path), "an offline collection is let go without a mark");
+        // a due open returns at once: no disk check before the spawn (a sleeping network share would stall the open's reply); its own thread then runs the pass
+        let t = std::time::Instant::now();
+        subject_merge_on_open(cat.clone(), path.clone());
+        assert!(t.elapsed() < std::time::Duration::from_millis(100), "a due open returns at once: {:?}", t.elapsed());
+        let key = pathkey_of(&path);
+        assert!((0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !MERGE_ON_OPEN.lock().unwrap().contains(&key)
+        }), "the pass ended and let go of the collection");
     }
 
     /// The app's own scan path on a real bracketed shoot: HDR WP2's "the app was not
