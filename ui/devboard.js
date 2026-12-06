@@ -483,7 +483,7 @@ function renderDevEff() {
   if (traceNow) {
     traceNow.onclick = async () => {
       try {
-        const r = await invoke("flight_trace_now");
+        const r = await Bus.request("trace.run", {}); // the command row (it also shows the file)
         devEff.traceNote = `Wrote ${r.name}`; // kept across the redraw the refresh makes
         devEffRefresh();
       } catch (e) {

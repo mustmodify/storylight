@@ -74,8 +74,6 @@ pub struct CommandSpec {
     pub id: &'static str,
     /// Human words: "Flag as pick".
     pub label: &'static str,
-    /// Where a menu would put it; empty until a menu exists.
-    pub menu: &'static [&'static str],
     /// The UI actions this command runs and the keys that run them by default.
     /// One command can have several (P, X and U are `photo.flag.set` with
     /// three values).
@@ -960,7 +958,7 @@ mod tests {
         fn boom(_: &Ctx) -> Result<Run, String> {
             panic!("ran a disabled command")
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: never, run: boom, mcp: None, effects: Effects::WINDOW_ONLY };
+        let spec = CommandSpec { id: "x.y.set", label: "", bindings: &[], params: "{}", enabled: never, run: boom, mcp: None, effects: Effects::WINDOW_ONLY };
         let d = std::env::temp_dir().join(format!("sl-cmd-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -1074,7 +1072,7 @@ mod tests {
                 }),
             }))
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: ok, run, mcp: None, effects: Effects::WINDOW_ONLY };
+        let spec = CommandSpec { id: "x.y.set", label: "", bindings: &[], params: "{}", enabled: ok, run, mcp: None, effects: Effects::WINDOW_ONLY };
         let d = std::env::temp_dir().join(format!("sl-cmd-stamps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

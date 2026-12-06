@@ -136,7 +136,6 @@ What stands out:
 | handler | line | page uses | what it does |
 |---|---|---|---|
 | `flight_traces_list` | 122 | yes | The Efficiency tab's Traces list (dev mode): the newest trace files, and whether the recorder |
-| `flight_trace_now` | 128 | yes | "Write a trace now": the last 30 s of the ring, whatever came before. The new file's path. |
 
 ### ingest_cmds.rs (16)
 

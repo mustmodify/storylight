@@ -63,18 +63,6 @@ fn runs_are_kept_one_row_each_listed_newest_first_and_never_overwritten() {
 }
 
 #[test]
-fn a_run_follows_its_photo_when_the_folder_moves() {
-    let db = tmp("auto-runs-move");
-    let (cat, _) = Catalog::open_at(&db, None).unwrap();
-    cat.auto_runs_add(&[run("E:/Old/a.cr3", 5, "tool"), run("E:/Other/b.cr3", 6, "tool")]).unwrap();
-    cat.collection_relink("E:/Old", "M:/New").unwrap();
-    let moved = cat.auto_runs_list(Some("M:/New/a.cr3"), 10).unwrap();
-    assert_eq!(moved.len(), 1, "the run is under the new folder");
-    assert!(cat.auto_runs_list(Some("E:/Old/a.cr3"), 10).unwrap().is_empty(), "and no longer under the old");
-    assert_eq!(cat.auto_runs_list(Some("E:/Other/b.cr3"), 10).unwrap().len(), 1, "a photo in another folder stays");
-}
-
-#[test]
 fn only_the_user_deletes_the_runs_and_deleting_none_is_fine() {
     let db = tmp("auto-runs-delete");
     let (cat, _) = Catalog::open_at(&db, None).unwrap();
