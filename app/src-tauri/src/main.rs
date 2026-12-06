@@ -3119,6 +3119,9 @@ fn main() {
                 // (hosted below, in this process). Shared as an Arc so the MCP thread
                 // holds only this, nothing Tauri-owned.
                 let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
+                // an edit the app cannot read is kept, not overwritten, by the next write (#267). Before the receivers below and the MCP pipe:
+                // a develop write that arrives the moment they are live must meet the check (#1040 f)
+                storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 // Changes to the user's data are requests with one receiver
                 // each; register them before anything can send one, the MCP
                 // server's tool calls included (MSG-24).
@@ -3161,8 +3164,6 @@ fn main() {
                 // photos deleted from disk wait in a hidden holding folder; the due ones go to the Recycle Bin, now and every minute (#859)
                 commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
-                // an edit the app cannot read is kept, not overwritten, by the next write (#267)
-                storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
                 // A child window belongs to the thread that makes it and needs that thread's message loop: the window's own thread makes
@@ -4041,6 +4042,17 @@ mod exit_overlay_tests {
     fn a_slow_drain_shows_shutting_down_once_and_then_the_long_line_once() {
         assert_eq!(shown_when_the_drain_lasts(1000), vec![ExitLine::Shutting]);
         assert_eq!(shown_when_the_drain_lasts(3500), vec![ExitLine::Shutting, ExitLine::Long]);
+    }
+
+    /// #1040 (f): the check that keeps an edit the app cannot read is installed before anything can send a develop write: before the command receivers and the
+    /// MCP pipe are live.
+    #[test]
+    fn the_develop_validator_is_installed_before_the_receivers_and_the_mcp_pipe() {
+        let src = include_str!("main.rs");
+        let setup = src.split("commands::init(catalog.clone());").next().unwrap();
+        assert!(setup.contains("set_develop_validator("), "the validator is installed before commands::init");
+        let pipe = src.find("mcp::serve_pipe(ctx)").expect("the MCP pipe");
+        assert!(src.find("set_develop_validator(|").unwrap() < pipe, "and before the MCP pipe");
     }
 
     /// The backup step alone never triggers the overlay: the drain is declared over before the purge and the backup, and only the drain is watched.
