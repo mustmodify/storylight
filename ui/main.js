@@ -272,7 +272,8 @@ function askCropHints() {
   }
   if (!keys.length) { releaseCropWaiting(); return; }
   for (const k of keys) cropAsked.add(k);
-  invoke("crop_hints", { paths: keys.slice(0, 400) })
+  Bus.request("crop.hints.get", { paths: keys.slice(0, 400) })
+    .then((r) => r.hints)
     .then((found) => {
       for (const k of keys) cropHintsOf.set(k, (found && found[k]) || null);
       for (const img of cropImgs) applyCropFocus(img);

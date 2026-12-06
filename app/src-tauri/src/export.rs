@@ -1685,14 +1685,7 @@ pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths:
     start_export(cat.0.clone(), paths, out_dir.as_deref(), long_edge, storylight_catalog::Actor::User)
 }
 
-/// How many of `paths` would find their name `<name>.jpg` already taken in `dir` (the Export screen says so before it starts: those are written as
-/// `<name>-2.jpg`, never over the file there). 0 for a folder that is not there yet.
-#[tauri::command]
-pub async fn export_name_clashes(dir: String, paths: Vec<String>) -> Result<usize, String> {
-    Ok(name_clashes(Path::new(dir.trim()), &paths))
-}
-
-fn name_clashes(dir: &Path, paths: &[String]) -> usize {
+pub fn name_clashes(dir: &Path, paths: &[String]) -> usize {
     // two photos with one name in this export: the second is -2 inside the export itself, so a name counts once per photo that will find it taken
     let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut n = 0;

@@ -542,7 +542,7 @@ mod tests {
     fn the_export_the_recycle_and_the_shot_info_say_what_they_do() {
         let row = find("photo.export.run").expect("the agent's export row");
         let handler = |name: &str| handlers::HANDLERS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("handler {name}")).1;
-        let (export, recycle, shot) = (handler("photo_export_run"), handler("library_recycle_file"), handler("photo_shot_info"));
+        let (export, recycle) = (handler("photo_export_run"), handler("library_recycle_file"));
         // the agent's row (Actor::Assistant) records one history step; the Export screen's handler (Actor::User) records none (export.rs, FPA 4061)
         let e = row.effects;
         assert_eq!((e.undo, e.kept), (Undo::Undoable, Kept::Decision), "the agent's export records a history step the user can undo");
@@ -550,8 +550,6 @@ mod tests {
         assert_eq!((export.undo, export.kept), (Undo::Not, Kept::Recomputable), "the Export screen's own call records no history step");
         assert!(export.writes.contains(&Store::PhotoFiles) && !export.writes.contains(&Store::Catalog), "it writes files, not the catalog");
         assert!(recycle.writes.contains(&Store::PhotoFiles) && recycle.writes.contains(&Store::Catalog), "a recycle drops the photo from the catalog too");
-        let twin = find("photo.shot.get").expect("the shot row").effects;
-        assert_eq!((shot.reads, shot.writes, shot.kept, shot.undo), (twin.reads, twin.writes, twin.kept, twin.undo), "photo_shot_info and photo.shot.get call one function");
     }
 
     /// #988: a row that reaches a catalog call that dirties a sidecar (the flag, a develop edit, a label, a label's name, a caption, moved files:

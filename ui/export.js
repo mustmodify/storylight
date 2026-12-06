@@ -244,7 +244,7 @@ async function exportCheckNames() {
   const st = exportScreen, token = ++st.clashToken;
   if (!st.dir.trim()) { st.clashes = 0; return; }
   try {
-    const n = await invoke("export_name_clashes", { dir: st.dir.trim(), paths: exportCurrentPaths() });
+    const n = (await Bus.request("photo.export.clashes.get", { dir: st.dir.trim(), paths: exportCurrentPaths() })).clashes;
     if (token !== st.clashToken || st.run) return;
     st.clashes = n;
     const line = $("export-names");
