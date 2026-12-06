@@ -1111,6 +1111,11 @@
     .wait-card { position: fixed; right: 16px; bottom: 16px; width: 280px; z-index: calc(var(--z-popover) + 1); background: var(--panel, #1c1c22); color: var(--text, #e8e8e8); border: 1px solid var(--line, #3a3a44); border-radius: 8px; padding: 10px 12px; box-shadow: 0 8px 24px #0009; font-size: 12px; opacity: 0; transform: translateY(10px); transition: opacity .25s, transform .25s; pointer-events: none; }
     .wait-card.on { opacity: 1; transform: none; pointer-events: auto; }
     .wait-card[hidden] { display: none; }
+    /* The same card beside a tile's dot (#1032): drawn where the dot is (left/top set by the renderer), not slid in from the corner. */
+    .wait-card.photo-card { right: auto; bottom: auto; transition: none; transform: none; pointer-events: none; width: 260px; }
+    .wait-card .wc-row.running .wc-icon { color: #e0a43a; }
+    /* The dot's hover target: about 20 px over the 9 px dot, transparent. */
+    .frame-grid figure.standin > .standin-hit, .stack.standin > .standin-hit { position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; z-index: 61; background: transparent; }
     /* #1029: the card's rows are a grid of icon / label (wraps in its own column) / time; the warning has no icon and starts at the card's left edge, in the top section */
     .wait-card .wc-row { display: grid; grid-template-columns: 14px 1fr auto; gap: 8px; align-items: baseline; margin: 3px 0; }
     .wait-card .wc-icon { color: var(--muted, #9aa); text-align: center; }
@@ -2940,6 +2945,7 @@
   <script src="./fullview.js"></script>
   <script src="./previewview.js"></script>
   <script src="./renderfill.js"></script>
+  <script src="./photo-pending.js"></script>
   <script src="./marks.js"></script>
   <script src="./auto-pending.js"></script>
   <script src="./processing.js"></script>
