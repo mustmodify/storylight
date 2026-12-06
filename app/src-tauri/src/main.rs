@@ -563,27 +563,6 @@ struct OpenResult {
     lens_on: bool,
 }
 
-/// The Info tab's Technical card: how the shot was taken (aperture, shutter,
-/// ISO, lens, metering…), as (label, value) rows — only the ones the file has.
-/// Read live from the raw's header on a blocking-pool thread (milliseconds, no
-/// pixel decode); empty for a non-raw or an unreadable file.
-#[tauri::command]
-async fn photo_shot_info(path: String) -> Result<Vec<(String, String)>, String> {
-    tauri::async_runtime::spawn_blocking(move || commands::queries::shot_rows(&path))
-    .await
-    .map_err(|e| e.to_string())
-}
-
-/// Every colour profile for a camera, for the picker. Waits for the DCP index
-/// if the startup scan has not finished — on a blocking-pool thread, so the
-/// wait holds up nothing but the dropdown's contents.
-#[tauri::command]
-async fn list_profiles(model: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || commands::queries::profiles_of(&model))
-    .await
-    .map_err(|e| e.to_string())
-}
-
 #[derive(Serialize)]
 struct RenderResult {
     latency_ms: f32,
@@ -700,16 +679,6 @@ fn winnow_release() {
     previews::release();
 }
 
-/// The white balance eyedropper (#648): the Temp and Tint (Develop's units) that make the spot at
-/// (`x`, `y`), fractions of the developed frame, neutral. Reads only; the page sets the two sliders
-/// as one gesture, so the click is one undo step like moving them. An error is the reason the spot
-/// cannot be judged.
-#[tauri::command(async)]
-fn wb_sample(cat: tauri::State<'_, CatalogState>, path: String, x: f32, y: f32) -> Result<serde_json::Value, String> {
-    let (temp, tint) = commands::develop::wb_eyedropper(&cat.0, &path, x, y)?;
-    Ok(serde_json::json!({ "temp": temp, "tint": tint }))
-}
-
 /// Full-view closed or moved to another photo: let go of the photo its full-resolution windows
 /// were drawn from (#636), 400 MB of the graphics memory for a 45 MP raw.
 #[tauri::command(async)]
@@ -723,42 +692,6 @@ fn fullview_release() {
 #[tauri::command(async)]
 fn winnow_points(held: String, x: f32, y: f32, paths: Vec<String>) -> Vec<previews::Point> {
     previews::points(&held, x, y, &paths)
-}
-
-/// A photo's stored edit, alone: one catalog read, so Develop can put it on the
-/// sliders before the picture's decode is done, and read it ahead for a frame
-/// under the pointer or one or two arrows away (#251). `None` for a photo
-/// without one; an error when the read failed (the UI then leaves saving off
-/// rather than take it for "no edit", #341). Writes nothing.
-#[tauri::command(async)]
-fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<DevelopEdit>, String> {
-    stored_edit(&cat.0, &path)
-}
-
-/// The tags (hand corrections included) of some photos, by canonical path: what the palette's search of the open
-/// collection or stack matches besides filenames (#691). Photos with no tag are left out.
-#[tauri::command(async)]
-fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::collections::HashMap<String, Vec<String>> {
-    commands::queries::tags_of(&cat.0, &paths)
-}
-
-/// Where the eyes, faces and heads are in some photos, from the detections already stored (#758), by canonical path: what
-/// a cropped thumbnail keeps inside. Photos with nothing stored are left out (nothing is decoded or detected here).
-#[tauri::command(async)]
-fn crop_hints(paths: Vec<String>) -> std::collections::HashMap<String, storylight_library::CropHints> {
-    commands::queries::hints_of(paths)
-}
-
-/// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
-#[tauri::command(async)]
-fn tag_vocabulary() -> Vec<String> {
-    storylight_library::tags::vocabulary()
-}
-
-/// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
-#[tauri::command(async)]
-fn photo_caption_get(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<String>, String> {
-    commands::queries::caption_of(&cat.0, &path)
 }
 
 /// An open's decode, in two steps: the stored edit (it settles which profile to
@@ -3179,13 +3112,7 @@ fn main() {
             winnow_page,
             winnow_release,
             fullview_release,
-            photo_caption_get,
-            tag_vocabulary,
-            frames_tags,
-            crop_hints,
-            wb_sample,
             winnow_points,
-            develop_peek,
             open_image,
             set_params,
             set_lens_correction,
@@ -3202,8 +3129,6 @@ fn main() {
             look_previews_stop,
             mask_thumb,
             set_zoom_panes,
-            list_profiles,
-            photo_shot_info,
             set_window_title,
             set_viewport_cursor,
             histogram,
@@ -3302,7 +3227,6 @@ fn main() {
             library_cmds::library_verify_failures,
             library_cmds::library_recycle_file,
             export::photo_export_run,
-            export::export_name_clashes,
             export_room::export_room,
             export::export_status,
         ])

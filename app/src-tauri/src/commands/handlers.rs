@@ -16,13 +16,7 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("winnow_page", Effects { reads: &[Store::PhotoFiles, Store::Cache], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not }),
     ("winnow_release", Effects::WINDOW_ONLY),
     ("fullview_release", Effects::WINDOW_ONLY),
-    ("photo_caption_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("tag_vocabulary", Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("frames_tags", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("crop_hints", Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("wb_sample", Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("winnow_points", Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("develop_peek", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("open_image", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Cache], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not }),
     ("set_params", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Cache], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not }),
     ("set_lens_correction", Effects::WINDOW_ONLY),
@@ -39,8 +33,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("look_previews_stop", Effects::WINDOW_ONLY),
     ("mask_thumb", Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("set_zoom_panes", Effects::WINDOW_ONLY),
-    ("list_profiles", Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("photo_shot_info", Effects { reads: &[Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }), // reads the file only, as its row photo.shot.get (#1047)
     ("set_window_title", Effects::WINDOW_ONLY),
     ("set_viewport_cursor", Effects::WINDOW_ONLY),
     ("histogram", Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
@@ -140,6 +132,5 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("library_recycle_file", Effects { reads: &[Store::PhotoFiles], writes: &[Store::PhotoFiles, Store::Catalog], kept: Kept::Decision, undo: Undo::Not }), // the Recycle Bin restores the file; the catalog forgets the photo (#1047)
     ("photo_export_run", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }), // the Export screen calls as Actor::User, which records no history step; the agent's row does (#1047, FPA 4061)
     ("export_room", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("export_name_clashes", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("export_status", Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
 ];

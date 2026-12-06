@@ -96,6 +96,21 @@ pub fn profiles_list(c: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "profiles": profiles_of(text(c, "model")?) })))
 }
 
+/// `photo.export.clashes.get { dir, paths }` -> `{ clashes }`: how many of the export's names are already taken in the folder (the Export screen says so
+/// before it starts). Reads the folder; 0 for one that is not there yet.
+pub fn export_clashes_get(c: &Ctx) -> Result<Run, String> {
+    let paths = texts(c, "paths");
+    Ok(Run::Done(json!({ "clashes": crate::export::name_clashes(std::path::Path::new(text(c, "dir")?.trim()), &paths) })))
+}
+
+/// `develop.wb.eyedropper.get { path, x, y }` -> `{ temp, tint }`: the Temp and Tint that make the spot neutral. Reads only (the page sets the two sliders as
+/// one gesture of its own); `develop.wb.eyedropper.run` is the same computation that also stores them, for the agent.
+pub fn wb_eyedropper_get(c: &Ctx) -> Result<Run, String> {
+    let coord = |k: &str| c.msg.payload.get(k).and_then(Value::as_f64).map(|v| v as f32).ok_or(format!("{k} is required (0 to 1, a fraction of the frame)"));
+    let (temp, tint) = super::develop::wb_eyedropper(c.cat, text(c, "path")?, coord("x")?, coord("y")?)?;
+    Ok(Run::Done(json!({ "temp": temp, "tint": tint })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +124,30 @@ mod tests {
             Run::Done(v) => Ok(v),
             Run::Ops(_) => panic!("{id} is a question: it changes nothing"),
         }
+    }
+
+    /// #1048 step 4a: the page asks every one of these through the bus now (its Tauri twins are gone), and each runs on its own thread, not the command lane:
+    /// they read the disk, the catalog or the GPU, and a read never waits behind a write.
+    #[test]
+    fn the_page_reads_are_rows_off_the_lane() {
+        for id in [
+            "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
+            "photo.export.clashes.get", "develop.wb.eyedropper.get",
+        ] {
+            let spec = find(id).unwrap_or_else(|| panic!("{id} is a row"));
+            assert!(spec.effects.writes.is_empty() && spec.mcp.is_none(), "{id} only reads and is the page's");
+            assert!(crate::commands::list::OFF_LANE.contains(&id), "{id} runs off the command lane");
+        }
+        let d = std::env::temp_dir().join(format!("sl-queries4a-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.jpg"), b"x").unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
+        let n = |paths: Value| ask(&cat, "photo.export.clashes.get", json!({ "dir": d.to_string_lossy(), "paths": paths })).unwrap()["clashes"].clone();
+        assert_eq!(n(json!(["c:/x/a.cr3", "c:/x/b.cr3"])), 1, "a.jpg is taken, b.jpg is not");
+        assert_eq!(n(json!(["c:/x/b.cr3", "c:/y/b.cr3"])), 1, "two photos with one name: the second is -2 inside the export");
+        assert!(ask(&cat, "develop.wb.eyedropper.get", json!({ "path": "c:/x/a.cr3", "x": 2.0, "y": 0.5 })).unwrap_err().contains("0 to 1"), "a spot off the frame is refused by the same function");
+        assert_eq!(ask(&cat, "develop.wb.eyedropper.get", json!({ "path": "c:/x/a.cr3", "x": 0.5 })).unwrap_err(), "y is required (0 to 1, a fraction of the frame)");
     }
 
     #[test]

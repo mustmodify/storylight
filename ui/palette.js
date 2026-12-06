@@ -390,7 +390,8 @@ function paletteEnsureTags() {
   const key = `${paths.length}|${paths[0] || ""}|${paths[paths.length - 1] || ""}`;
   if (palette.tags.key === key || !paths.length) return;
   palette.tags = { key, map: new Map() };
-  invoke("frames_tags", { paths })
+  Bus.request("photo.tags.list", { paths })
+    .then((r) => r.tags)
     .then((m) => {
       if (palette.tags.key !== key) return;
       palette.tags.map = new Map(Object.entries(m || {}).map(([p, t]) => [pathKey(p), t]));
