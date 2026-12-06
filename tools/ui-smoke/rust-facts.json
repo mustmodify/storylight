@@ -430,6 +430,14 @@
       "on": false
     },
     {
+      "id": "remove",
+      "keys": [
+        "removals"
+      ],
+      "name": "Remove spots",
+      "on": false
+    },
+    {
       "id": "trained_denoise",
       "keys": [
         "trained_denoise"

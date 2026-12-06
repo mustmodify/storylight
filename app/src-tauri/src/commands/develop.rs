@@ -179,6 +179,9 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
     ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"]),
     ("masks", "Masks", &["masks"]),
+    // The spots Remove has filled (#913): off unless ticked, like the masks. Positions are fractions of the upright picture, so they carry across crops and sizes; the fill is
+    // made again on each target. A target of another shape is given none (see `set`'s `spots_from`).
+    ("remove", "Remove spots", &["removals"]),
     // Trained denoise (#933): off unless ticked, like the crop: it costs minutes of the graphics card and disk, so it is never a surprise.
     ("trained_denoise", "Trained denoise", &["trained_denoise"]),
 ];
@@ -399,6 +402,11 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     let skipped: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
     let skipped_in = skipped.clone();
     let from_reply = from.clone();
+    // #913: spots go only to a photo of the shape of the one they were made on (dust is on the sensor, and a spot on a turned photo would sit in the wrong place). The
+    // source is `from`, or `spots_from` for a paste the page carries the values of. Without a source (spots given outright) they go as given.
+    let spots_from: Option<String> = from.clone().or_else(|| payload.get("spots_from").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string));
+    let spots_skipped: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let spots_skipped_in = spots_skipped.clone();
     let vibe = payload.get("vibe").and_then(Value::as_str).map(str::to_string);
     let auto = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
     Ok(Run::Ops(Change {
@@ -414,6 +422,12 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                     let (shown, _) = as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(src)));
                     settings.keys().filter_map(|k| shown.get(k).map(|v| (k.clone(), v.clone()))).collect()
                 }
+            };
+            // the shape of the spots' source: true landscape (or square), false portrait; `None` when none is stored
+            let carries_spots = settings.contains_key("removals") || per.values().any(|m| m.contains_key("removals"));
+            let source_shape: Option<Option<bool>> = match (&spots_from, carries_spots) {
+                (Some(src), true) => Some(tx.photo_dims(src)?.map(|(w, h)| w >= h)),
+                _ => None,
             };
             let mut ops = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -446,6 +460,19 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                     };
                     // Through DevelopEdit, so the stored number has the f32 rounding every other edit has.
                     keys.insert(k.clone(), normalize(&json!({ k: given })).get(k).cloned().unwrap_or(Value::Null));
+                }
+                // spots only onto a photo of the same shape as their source; a photo or a source with no size stored is skipped too, and listed
+                if let Some(source) = source_shape {
+                    if keys.contains_key("removals") {
+                        let same = match (source, tx.photo_dims(path)?.map(|(w, h)| w >= h)) {
+                            (Some(a), Some(b)) => a == b,
+                            _ => false,
+                        };
+                        if !same {
+                            keys.remove("removals");
+                            spots_skipped_in.lock().unwrap_or_else(|e| e.into_inner()).push(path.clone());
+                        }
+                    }
                 }
                 // the run's mask list was made from the photo as it stood at the start: what is stored now is the base, and only Auto Texture's own
                 // mask goes into it (replacing its old one, or added)
@@ -484,7 +511,8 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         }),
         reply: Box::new(move |_, d| {
             let skipped = skipped.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply, "skipped": skipped }))
+            let skipped_spots = spots_skipped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply, "skipped": skipped, "skipped_spots": skipped_spots }))
         }),
     }))
 }
@@ -773,8 +801,8 @@ mod tests {
     fn every_develop_setting_is_in_exactly_one_group_and_geometry_is_off_by_default() {
         let all: Vec<String> = normalize(&Value::Null).keys().cloned().collect();
         for key in &all {
-            if key == "auto" || key == "removals" {
-                continue; // Auto's proposal (#71) is no setting, and a photo's spots (#913) are its own pixels': a copy, a paste and a vibe leave them out
+            if key == "auto" {
+                continue; // Auto's proposal (#71) is no setting
             }
             let n = GROUPS.iter().filter(|(_, _, keys)| keys.contains(&key.as_str())).count();
             assert_eq!(n, 1, "{key} is in {n} groups");
@@ -785,11 +813,52 @@ mod tests {
             }
         }
         let default: Vec<&str> = DEFAULT_GROUPS.to_vec();
-        assert!(!default.contains(&"geometry") && !default.contains(&"masks") && default.len() == GROUPS.len() - 3 && !default.contains(&"trained_denoise"), "{default:?}");
+        assert!(!default.contains(&"geometry") && !default.contains(&"masks") && default.len() == GROUPS.len() - 4 && !default.contains(&"trained_denoise") && !default.contains(&"remove"), "{default:?}");
         assert_eq!(group_keys(&[]).unwrap().len(), default.iter().map(|g| GROUPS.iter().find(|(n, ..)| n == g).unwrap().2.len()).sum::<usize>(), "no groups named means the default ones");
         assert!(!group_keys(&[]).unwrap().contains(&"crop_left"), "a paste with no groups named never carries the crop");
         assert!(group_keys(&["geometry".to_string()]).unwrap().contains(&"crop_left"));
         assert!(group_keys(&["wibble".to_string()]).unwrap_err().contains("wibble"), "an unknown group is named");
+    }
+
+    /// #913 3c: spots are pasted only onto a photo of the shape of the one they were made on. A target (or a source) with no size stored is skipped too and listed in
+    /// `skipped_spots`; every other setting of the paste still lands on every photo, in ONE history step. Both routes: the page's values with `spots_from`, and `from`.
+    #[test]
+    fn spots_are_pasted_only_onto_a_photo_of_the_same_shape_and_the_others_are_listed() {
+        use crate::commands::{execute, find};
+        let d = std::env::temp_dir().join(format!("sl-paste-spots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
+        let photo = |name: &str, dims: Option<(u32, u32)>| -> String {
+            std::fs::write(d.join(name), b"raw").unwrap();
+            let p = d.join(name).to_string_lossy().replace('\\', "/");
+            cat.transaction(|tx| tx.set_exif(&p, None, None, None, dims.map(|x| x.0), dims.map(|x| x.1))).unwrap();
+            p
+        };
+        let (src, same, other, unknown) = (photo("src.cr3", Some((4000, 6000))), photo("same.cr3", Some((3000, 4500))), photo("other.cr3", Some((6000, 4000))), photo("unknown.cr3", None));
+        let spot = json!({ "kind": "circle", "cx": 0.3, "cy": 0.4, "r": 0.02, "feather": 20 });
+        let send = |payload: Value| execute(find("develop.set").unwrap(), &cat, storylight_bus::bus(), &storylight_bus::Message::backend("develop.set", payload));
+        send(json!({ "paths": [src], "settings": { "removals": [spot] } })).unwrap();
+        let spots = |p: &str| super::super::remove::spots_of(&cat, p).unwrap().len();
+        assert_eq!(spots(&src), 1, "spots given outright go as given (no source named)");
+        let history = || cat.history_list("library", 50).unwrap().len();
+        let before = history();
+        // the page's route: the values with the photo they were copied from
+        let r = send(json!({ "paths": [same, other, unknown], "settings": { "removals": [spot], "exposure": 0.5 }, "spots_from": src })).unwrap();
+        let listed = |r: &Value| -> Vec<String> { r["skipped_spots"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect() };
+        assert_eq!(listed(&r), vec![other.clone(), unknown.clone()], "the other way round, and one with no size stored, are skipped and listed");
+        assert_eq!((spots(&same), spots(&other), spots(&unknown)), (1, 0, 0));
+        for p in [&same, &other, &unknown] {
+            assert_eq!(as_shown(&cat.develop_get(p).unwrap().unwrap().0, true).0["exposure"], json!(0.5), "every other setting still lands on {p}");
+        }
+        assert_eq!(history(), before + 1, "one paste, one step");
+        // Claude's route: from and the group
+        let r = send(json!({ "paths": [other, same], "from": src, "groups": ["remove"] })).unwrap();
+        assert_eq!(listed(&r), vec![other.clone()]);
+        // a source with no size stored: nothing is carried
+        let r = send(json!({ "paths": [same], "from": unknown, "groups": ["remove"] })).unwrap();
+        assert_eq!(listed(&r), vec![same.clone()], "no size for the source: skipped, not carried");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// #147: masks are an ordinary setting: Claude sets them with develop_set, a bad one is named, and Masks is
