@@ -281,7 +281,6 @@ async function renderLibraryRoot() {
   scanActive = false; // no open collection: no scan of one is showing (a late partial for the one left is dropped by its guards)
   visibleKeys.clear();
   publishOpenStack(null); // no collection now: nothing is held behind another
-  invoke("library_exif_idle").catch(() => {}); // the list of collections: paused camera-info passes may run (#692)
   // After the clear, not before: this records "the root", and going up is an
   // explicit choice that should survive a restart like any other.
   rememberLocation();
