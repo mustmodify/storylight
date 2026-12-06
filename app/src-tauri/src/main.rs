@@ -1963,18 +1963,7 @@ async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<s
     tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
 }
 
-/// Flatten (#934): mask `id` of the photo's `masks` baked into one stored raster (see `commands::mask::flatten`). Returns the edit's masks with
-/// that one replaced; the Develop screen puts them in as ONE undo step. `aspect` is the picture's width over its height (oriented, uncropped).
-#[tauri::command]
-async fn mask_flatten(path: String, masks: Vec<serde_json::Value>, id: String, aspect: f32) -> Result<Vec<serde_json::Value>, String> {
-    // a CPU pass over the stored rasters and a catalog write: off the window thread (CONTRIBUTING 6b)
-    tauri::async_runtime::spawn_blocking(move || {
-        let cat = CATALOG.get().ok_or("the catalog is not ready")?;
-        commands::mask::flatten(cat, &path, &masks, &id, Some(aspect))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
+// Flatten (#934) is the row `develop.mask.set` (commands/mask.rs, #1048 3c): off the command lane for the draw, one lane step for the raster's write.
 
 fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
     use base64::Engine;
@@ -3212,7 +3201,6 @@ fn main() {
             look_previews_start,
             look_previews_stop,
             mask_thumb,
-            mask_flatten,
             set_zoom_panes,
             list_profiles,
             photo_shot_info,

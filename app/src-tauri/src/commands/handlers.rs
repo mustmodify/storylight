@@ -38,7 +38,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("look_previews_start", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Window, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),
     ("look_previews_stop", Effects::WINDOW_ONLY),
     ("mask_thumb", Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("mask_flatten", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
     ("set_zoom_panes", Effects::WINDOW_ONLY),
     ("list_profiles", Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("photo_shot_info", Effects { reads: &[Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }), // reads the file only, as its row photo.shot.get (#1047)
