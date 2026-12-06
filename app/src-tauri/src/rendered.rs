@@ -145,6 +145,13 @@ fn look_context(lens: Option<bool>, deep: Option<bool>, rcd: Option<bool>) -> St
     out
 }
 
+/// Does the demosaic setting go in a picture's key? For a size past the fit branch (every draw there chooses a demosaic), and for a raw whose edit
+/// crops, at a fit size too: the fit branch of a cropped photo reaches the full-size demosaic window and takes the setting (#1040 e). An uncropped photo at
+/// a fit size is drawn from the working image and never reads it, so its key (and its cached pictures) stay as they are.
+fn rcd_in_key(long_edge: u32, raw: bool, cropped: bool) -> bool {
+    long_edge > crate::export::FIT_MAX || (raw && cropped)
+}
+
 /// The stored edit as the cache keys it: the Develop JSON as saved, or empty for none, and what the picture is made with beyond it
 /// ([`look_context`]) for a picture `long_edge` pixels long.
 fn stored_text(cat: &Catalog, path: &str, long_edge: u32) -> String {
@@ -153,7 +160,8 @@ fn stored_text(cat: &Catalog, path: &str, long_edge: u32) -> String {
     let edit = serde_json::from_str::<crate::DevelopEdit>(&json).ok();
     let lens = raw.then(|| crate::lens::wanted(cat, edit.as_ref().and_then(|e| e.lens_correction)));
     let deep = (raw && edit.as_ref().is_some_and(|e| e.trained_denoise)).then(|| deep_ready_in(crate::deep_worker::cache(), path));
-    let rcd = (long_edge > crate::export::FIT_MAX).then(|| cat.settings().rcd_export);
+    let cropped = edit.as_ref().is_some_and(crate::export::fit_reaches_the_demosaic);
+    let rcd = rcd_in_key(long_edge, raw, cropped).then(|| cat.settings().rcd_export);
     format!("{json}{}", look_context(lens, deep, rcd))
 }
 
@@ -292,6 +300,18 @@ mod tests {
         cat.save_settings(&storylight_ingest::Settings { rcd_export: false, ..cat.settings() }).unwrap();
         assert_eq!(key_for(&cat, &a, LONG_EDGE).unwrap(), fit_on, "the fit branch's picture does not depend on the setting");
         assert_ne!(key_for(&cat, &a, big).unwrap(), big_on, "a full-size draw does");
+    }
+
+    /// #1040 (e): at a fit size the demosaic setting is in the key of a CROPPED raw only (its draw reaches the full-size demosaic); an uncropped raw, a
+    /// cropped non-raw and every size past the fit branch are as before.
+    #[test]
+    fn a_cropped_raw_at_a_fit_size_is_keyed_by_the_demosaic_setting_and_nothing_else_there_changes() {
+        let fit = crate::export::FIT_MAX;
+        assert!(rcd_in_key(256, true, true), "a cropped raw at a fit size");
+        assert!(!rcd_in_key(256, true, false), "an uncropped raw at a fit size: its cached pictures stay");
+        assert!(!rcd_in_key(256, false, true), "a cropped non-raw has no demosaic");
+        assert!(!rcd_in_key(fit, false, false) && !rcd_in_key(fit, true, false));
+        assert!(rcd_in_key(fit + 1, false, false) && rcd_in_key(fit + 1, true, false), "past the fit branch: keyed, as before");
     }
 
     /// #1038 (FPA item c): a picture drawn before the Trained-denoise frame existed is not the one drawn after.
