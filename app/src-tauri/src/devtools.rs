@@ -44,8 +44,8 @@ pub fn save_catalog_half(cat: &Catalog, s: &DevSettings) -> Result<(), String> {
 /// The rest of a save, which reads the disk (a git lookup) and writes the dev store's own file: off the lane.
 pub fn save_store_half(s: &DevSettings) -> Result<(), String> {
     let s = s.normalised();
-    // a test that names no repo never writes the shared dev store of the checkout it runs in (the build lease cap lives there)
-    if !(cfg!(test) && s.repo.is_empty()) && storylight_devtools::resolve(&s).is_ok() {
+    // under a test the resolver refuses the real dev store (storylight_devtools::resolve, #1053), so no test writes it
+    if storylight_devtools::resolve(&s).is_ok() {
         storylight_devtools::save_store_settings(&s)?;
     }
     crate::timing::configure(&s);

@@ -33,9 +33,36 @@ pub fn local_data_dir() -> PathBuf {
     redirected.unwrap_or_else(real_local_data_dir)
 }
 
-/// [`local_data_dir`] as it is with no redirect: the folder a test must never
-/// write to.
+/// Whether this code is running under a test: the crate's own tests (`cfg(test)`), or an exe that cargo put in a `deps\` or `examples\` folder, which is where every
+/// crate's test binaries, integration tests and examples run from. The app exe (`target\release\storylight.exe`) is in neither. A test of another crate does not see
+/// `cfg(test)` here, so the exe's place is the check that covers it with no per-crate work (incident 4152, Tech Lead 4157).
+pub fn running_under_test() -> bool {
+    cfg!(test) || exe_in_deps_or_examples()
+}
+
+fn exe_in_deps_or_examples() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().and_then(|p| p.file_name()).map(|n| n == "deps" || n == "examples"))
+        .unwrap_or(false)
+}
+
+/// [`local_data_dir`] as it is with no redirect. Under a test it is NOT the person's folder: a test that forgot [`redirect_local_data`] writes a folder of its own under
+/// the temp folder (one per process), never `%LOCALAPPDATA%\Storylight`. The app exe's answer is unchanged.
 pub fn real_local_data_dir() -> PathBuf {
+    if running_under_test() {
+        return std::env::temp_dir().join(format!("sl-test-local-data-{}", std::process::id())).join("Storylight");
+    }
+    env_local_data_dir()
+}
+
+/// The person's real folder, even under a test: for the leak check ([`LocalDataRedirect::assert_cached_only_here`]) alone, which looks in it to see that a test
+/// wrote nothing there. A test that needs the real folder for anything else is wrong; a source scan pins that nothing else calls this.
+pub fn real_local_data_dir_for_leak_check() -> PathBuf {
+    env_local_data_dir()
+}
+
+fn env_local_data_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA")
         .or_else(|_| std::env::var("APPDATA"))
         .unwrap_or_else(|_| ".".into());
@@ -83,7 +110,7 @@ impl LocalDataRedirect {
     /// temp folder, so the same name in the real folder means a write went
     /// there.
     pub fn assert_cached_only_here(&self) {
-        if let Err(why) = only_here(&self.files(), &real_local_data_dir()) {
+        if let Err(why) = only_here(&self.files(), &real_local_data_dir_for_leak_check()) {
             panic!("{why}");
         }
     }
@@ -126,6 +153,43 @@ fn only_here(cached: &[PathBuf], real: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use rayon::prelude::*;
+
+    /// Incident 4152: a test that forgot `redirect_local_data` wrote the person's real folder. The default is the test's own temp folder; the person's folder is
+    /// reached under test only by the second, explicit name.
+    #[test]
+    fn a_test_that_did_not_redirect_gets_a_temp_folder_never_the_real_one() {
+        assert!(running_under_test());
+        assert!(exe_in_deps_or_examples(), "the test exe is in a deps folder: the rule that covers every crate's tests and examples");
+        let safe = real_local_data_dir();
+        assert!(safe.starts_with(std::env::temp_dir()), "{}", safe.display());
+        assert_ne!(safe, real_local_data_dir_for_leak_check());
+        assert_eq!(real_local_data_dir_for_leak_check(), env_local_data_dir());
+    }
+
+    /// Only the leak check names the person's real folder under test: no other file calls `real_local_data_dir_for_leak_check`.
+    #[test]
+    fn only_the_leak_check_names_the_real_folder() {
+        fn walk(dir: &Path, hits: &mut Vec<PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                let name = e.file_name();
+                if p.is_dir() {
+                    if name != "target" && name != ".git" && name != "node_modules" {
+                        walk(&p, hits);
+                    }
+                } else if p.extension().is_some_and(|x| x == "rs") && std::fs::read_to_string(&p).is_ok_and(|s| s.contains(concat!("real_local_data_dir", "_for_leak_check"))) {
+                    hits.push(p);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let mut hits = Vec::new();
+        walk(&root.join("crates"), &mut hits);
+        walk(&root.join("app"), &mut hits);
+        assert_eq!(hits.len(), 1, "only localdata.rs names it: {hits:?}");
+        assert!(hits[0].ends_with("localdata.rs"), "{hits:?}");
+    }
 
     /// Redirects taken at once each show their own folder, on the test's thread
     /// and on the threads its work runs on (a spawned thread, a rayon worker),
