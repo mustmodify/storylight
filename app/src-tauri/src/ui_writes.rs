@@ -32,6 +32,9 @@ pub const INGEST_SETTINGS_SET: &str = "ingest.settings.set";
 /// An event's name at import: `{key, name}`. A command row (#1048).
 pub const INGEST_NAME_SET: &str = "ingest.name.set";
 
+/// The write half of `ingest.settings.set`, served on the command lane (not a command: the row's own thread sends it once the settings are checked).
+pub const INGEST_SETTINGS_WRITE: &str = "ingest.settings.write";
+
 pub const TOPICS: &[&str] = &[
     LOG_ADD,
     RECENT_COLLECTION_ADD,
@@ -133,10 +136,8 @@ pub fn ingest_name_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-/// `ingest.settings.set`: check the settings and save them. A command row, no history step. A new library root is walked in the background: that needs the
-/// catalog handle the lane holds ([`crate::commands::arc_of`]).
-pub fn ingest_settings_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
-    let err = |e: anyhow::Error| e.to_string();
+/// The settings as the screen sent them, with the parts a caller that does not name them left as they are (#896, #870).
+fn settings_as_sent(cat: &Catalog, m: &Message) -> Result<storylight_ingest::Settings, String> {
     let mut settings: storylight_ingest::Settings =
         serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
     // The Settings screen sends the folder list and NOT the library root or the Overflow places (#896); a caller that names the library root (a tool, a
@@ -152,10 +153,32 @@ pub fn ingest_settings_set(cat: &Catalog, m: &Message) -> Result<Value, String> 
             settings.import_destination = cat.settings().import_destination;
         }
     }
+    Ok(settings)
+}
+
+/// `ingest.settings.set`, the part that reads the disk: refuse what cannot be saved (a folder that is not there, a pattern that cannot be a folder name, a number out
+/// of range) by field name. It runs on the row's own thread and not on the command lane (#1048): a folder on an offline network drive can take the OS's timeout to
+/// answer, and nothing queued behind it should wait for that.
+pub fn ingest_settings_check(cat: &Catalog, m: &Message) -> Result<(), String> {
+    let settings = settings_as_sent(cat, m)?;
+    #[cfg(test)]
+    if settings.folder_template == "SLOW-CHECK" {
+        let _held = SLOW_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    }
     // the screen's folder list (with the import destination) becomes the library root and the read-in-place places before anything is checked or saved (#896)
     storylight_catalog::validate_folders(&settings)?; // on the list as the screen sent it: the import folder has to be inside a listed folder
-    let settings = settings.from_folder_list();
-    validate_settings(&settings)?;
+    validate_settings(&settings.from_folder_list())
+}
+
+/// A test holds this to make a settings check slow (a settings whose folder template is `SLOW-CHECK`).
+#[cfg(test)]
+pub static SLOW_CHECK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `ingest.settings.write` (a step on the command lane, not a command): the transaction alone. The settings were checked by [`ingest_settings_check`]; save them, tell the
+/// renderer, and walk a new library root in the background.
+pub fn ingest_settings_write(cat: &Catalog, m: &Message) -> Result<Value, String> {
+    let err = |e: anyhow::Error| e.to_string();
+    let settings = settings_as_sent(cat, m)?.from_folder_list();
     let before = root_key(&cat.settings().library_root);
     cat.save_settings(&settings).map_err(err)?;
     crate::render::note_settings(&settings);
@@ -168,6 +191,13 @@ pub fn ingest_settings_set(cat: &Catalog, m: &Message) -> Result<Value, String> 
         }
     }
     Ok(Value::Null)
+}
+
+/// `ingest.settings.set`: check the settings off the lane, then send the lane the write. A command row that runs on its own thread, like `stack.reset`; no history step.
+/// A refused setting sends nothing.
+pub fn ingest_settings_set(cat: &Catalog, bus: &storylight_bus::Bus, m: &Message) -> Result<Value, String> {
+    ingest_settings_check(cat, m)?;
+    bus.call(Message::backend(INGEST_SETTINGS_WRITE, m.payload.clone()), std::time::Duration::from_secs(300))
 }
 
 fn handle(cat: &Arc<Catalog>, m: &Message) -> Result<Value, String> {
@@ -204,10 +234,12 @@ mod tests {
         // the saves of what the person chose are rows of the command lane (#1048): served here by the same `execute`, in a lane of their own for the test
         crate::commands::remember_arc(&cat);
         let c = cat.clone();
-        receivers.extend(bus.receive_lane(&[KEYMAP_SET, INGEST_SETTINGS_SET, INGEST_NAME_SET], move |m| match crate::commands::find(&m.topic) {
-            Some(spec) => crate::commands::execute(spec, &c, bus, m),
-            None => Err(format!("{} is not a command row", m.topic)),
+        receivers.extend(bus.receive_lane(&[KEYMAP_SET, INGEST_NAME_SET, INGEST_SETTINGS_WRITE], move |m| match m.topic.as_str() {
+            INGEST_SETTINGS_WRITE => ingest_settings_write(&c, m),
+            topic => crate::commands::execute(crate::commands::find(topic).expect("a row"), &c, bus, m),
         }));
+        let c = cat.clone();
+        receivers.push(bus.receive(INGEST_SETTINGS_SET, move |m| crate::commands::execute(crate::commands::find(INGEST_SETTINGS_SET).expect("a row"), &c, bus, m)));
         (bus, cat, receivers)
     }
 
@@ -319,6 +351,43 @@ mod tests {
         crate::commands::execute(spec, &cat, _bus, &Message::backend(KEYMAP_SET, json!({ "json": "bindings" }))).unwrap();
         assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("bindings"));
         assert!(cat.history_list("library", 10).unwrap().is_empty(), "no history step");
+    }
+
+    /// #1048: a settings save checks its folders off the command lane. While one check is slow (an offline network drive), a row on the lane is served at once, and the
+    /// slow save is written when its check ends; the lane's step for the write is the transaction alone (its time is printed).
+    #[test]
+    fn a_slow_folder_check_does_not_hold_the_command_lane() {
+        let d = std::env::temp_dir().join(format!("sl-ui-writes-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
+        let _lanes = crate::commands::init_on(bus, cat.clone());
+        let mut slow = cat.settings();
+        slow.folder_template = "SLOW-CHECK".into();
+        let held = SLOW_CHECK.lock().unwrap();
+        bus.request(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": slow }))).unwrap();
+        // the check is blocked now; the lane serves another row at once
+        let t = std::time::Instant::now();
+        bus.call(Message::backend(KEYMAP_SET, json!({ "json": "while the check waits" })), WAIT).unwrap();
+        let waited = t.elapsed();
+        assert!(waited < Duration::from_millis(500), "the lane waited for the folder check: {waited:?}");
+        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("while the check waits"));
+        assert_ne!(cat.settings().folder_template, "SLOW-CHECK", "not written while the check runs");
+        drop(held);
+        // the check ends and the write follows
+        let until = std::time::Instant::now() + WAIT;
+        while cat.settings().folder_template != "SLOW-CHECK" && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(cat.settings().folder_template, "SLOW-CHECK");
+        // the lane step alone: the write of already-checked settings
+        let write = Message::backend(INGEST_SETTINGS_WRITE, json!({ "settings": cat.settings() }));
+        let t = std::time::Instant::now();
+        bus.call(write, WAIT).unwrap();
+        let held_for = t.elapsed();
+        eprintln!("ingest.settings.write holds the command lane for {held_for:?} (a keymap row while the check waited: {waited:?})");
+        assert!(held_for < Duration::from_millis(50), "the write step holds the lane too long: {held_for:?}");
     }
 
     #[test]
