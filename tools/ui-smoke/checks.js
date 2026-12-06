@@ -14207,6 +14207,31 @@
       held[2].resolve({ ...real, edit: null });
       await opening3;
 
+      // #913: the photo's spots ride in the page's edit like the masks: a slider move saves and renders them, never a bare [].
+      {
+        const spots = [{ kind: "circle", cx: 0.25, cy: 0.5, r: 0.01 }, { kind: "circle", cx: 0.5, cy: 0.5, r: 0.02 }, { kind: "circle", cx: 0.75, cy: 0.5, r: 0.03 }];
+        window.__SL_PEEK = () => ({ removals: spots });
+        const Z = "E:/Photography/peek-spots.cr3";
+        const nSet = calls("set_params").length;
+        const openingZ = loadDevelopPhoto(Z);
+        await wait(40);
+        ok("the page's edit holds the stored spots", Array.isArray(developState.removals) && developState.removals.length === 3, JSON.stringify(developState.removals));
+        held.pop().resolve({ ...real, edit: { removals: spots } }); // out of the list: the checks below count their own opens
+        await openingZ;
+        developState.exposure = 0.7;
+        await pushDevelop();
+        saveDevelop();
+        await wait(450);
+        const savedZ = devSaves().filter((c) => c.args.path === Z).pop();
+        ok("moving a slider saves the photo's spots with it", !!savedZ && JSON.stringify(savedZ.args.edit.removals) === JSON.stringify(spots), JSON.stringify(savedZ && savedZ.args.edit.removals));
+        const renderedZ = calls("set_params").slice(nSet).pop();
+        ok("...and the render carries them (the fills job is not told there are none)", !!renderedZ && renderedZ.args.edit.removals.length === 3, JSON.stringify(renderedZ && renderedZ.args.edit.removals));
+        // Reset of the sliders (the Shape group's, the only one that clears non-slider keys) leaves the spots, as it leaves the masks.
+        Object.keys(DEVELOP_EXTRA_DEFAULTS).forEach((k) => (developState[k] = DEVELOP_EXTRA_DEFAULTS[k]));
+        ok("a reset of the extra settings keeps the spots", developState.removals.length === 3);
+        window.__SL_PEEK = () => null;
+      }
+
       // Freeze, not grey: while the edit has not been read, the sliders ignore the
       // pointer and the keys, and look like themselves.
       delete window.__SL_PEEK; // the peek never answers

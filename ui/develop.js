@@ -259,6 +259,9 @@ Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
 // The masks (#147, ui/masks.js): not in DEVELOP_EXTRA_DEFAULTS, which the Shape group's Reset clears. Only
 // ever replaced, never edited in place: the undo snapshot is a shallow copy of this object.
 developState.masks = [];
+// The photo's spots (#913, Remove): the stored edit's `removals`, carried like the masks. Without it the page saved [] over the agent's spots and the
+// first slider move told the fills job there were none. Only ever replaced; no slider, no Reset and no Shape group touches it.
+developState.removals = [];
 // The remembered colour profile (#124). Deliberately NOT in
 // DEVELOP_EXTRA_DEFAULTS: everything in there is reset by `applyDevelop` and
 // the group Reset, and a profile should survive both — it says which picture
@@ -2723,6 +2726,7 @@ function applyDevelop(edit) {
   developState.auto = edit && edit.auto && typeof edit.auto === "object" ? edit.auto : null;
   syncLens();
   developState.masks = edit && Array.isArray(edit.masks) ? edit.masks.map((m) => JSON.parse(JSON.stringify(m))) : [];
+  developState.removals = edit && Array.isArray(edit.removals) ? edit.removals.map((m) => JSON.parse(JSON.stringify(m))) : [];
   if (typeof maskOverlayOff === "function") maskOverlayOff(); // the red overlay is for setting a mask up on this photo
   if (developTab === "masks" && document.getElementById("develop-controls")) buildDevelopPanel();
   DEVELOP_SECTIONS.forEach((s) =>
