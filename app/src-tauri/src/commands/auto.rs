@@ -254,6 +254,16 @@ fn add_reports(results: &mut [Value], reports: &std::collections::HashMap<String
     }
 }
 
+/// What each photo's stored edit is now (path -> its params text, or null), taken before a task reads: the apply skips a photo that has changed
+/// since (#977).
+fn snapshot_of(cat: &storylight_catalog::Catalog, list: &[String]) -> Value {
+    let mut m = Map::new();
+    for p in list {
+        m.insert(p.clone(), cat.develop_get(p).ok().flatten().map_or(Value::Null, |(j, _)| Value::String(j)));
+    }
+    Value::Object(m)
+}
+
 /// The `develop.set` payload (develop::many) and the per-photo values for the reply.
 fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, strength: f64, parts: &Parts, shots: &Shots, actor: Option<&Value>, seq: Option<&Value>) -> (Value, Vec<Value>) {
     let mut payload = json!({ "paths": list, "mode": "set", "auto": true });
@@ -469,13 +479,14 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
             let began = std::time::Instant::now();
+            let snapshot = snapshot_of(cat, &list);
             crate::export::take_decode_notes(); // this thread's, from the start of this run
             let (readings, shots) = read_all(cat, &list, parts.wb, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
             let read_ms = began.elapsed().as_secs_f64() * 1000.0;
             let (mut payload, _) = plan(&list, &readings, pooled, strength, &parts, &shots, actor.as_ref(), seq.as_ref());
-            let mut with_texture = 0;
+            let mut textured: Vec<String> = Vec::new();
             let mut decided = std::collections::HashMap::new();
             let mut texture_wall_ms = None;
             if texture {
@@ -489,19 +500,30 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
                         crate::applog::warn("auto-texture", &format!("{path}: {why}"));
                     }
                 }
-                with_texture = masks.len();
+                textured = masks.iter().map(|(p, _)| storylight_catalog::pathkey::canon(p)).collect();
                 add_masks(&mut payload, &masks);
                 decided = reports;
                 texture_wall_ms = Some(texture_began.elapsed().as_secs_f64() * 1000.0);
             }
+            payload["read"] = snapshot;
             let apply_began = std::time::Instant::now();
-            storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+            let reply = storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+            let skipped: Vec<String> = reply.get("skipped").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            for path in &skipped {
+                crate::applog::warn("auto-977", &format!("{path}: changed while Auto ran, left as it is"));
+            }
+            let skipped_keys: std::collections::HashSet<String> = skipped.iter().map(|p| storylight_catalog::pathkey::canon(p)).collect();
             let apply_ms = apply_began.elapsed().as_secs_f64() * 1000.0;
             // one line for the run, its steps in milliseconds (#1009; measure only, no photo is named)
             let total_ms = began.elapsed().as_secs_f64() * 1000.0;
             crate::applog::event(&crate::applog::Event::new("auto.timing").ms(total_ms).extra(timing_extra(readings.len(), read_ms, texture_wall_ms, &decided, apply_ms, total_ms, &crate::export::take_decode_notes())));
-            record(cat, run_rows(&readings, pooled, strength, &parts, &shots, source, texture, &decided));
-            Ok(if texture { format!("Auto applied to {} photos, Auto Texture on {with_texture}", readings.len()) } else { format!("Auto applied to {} photos", readings.len()) })
+            let applied: Vec<(String, f32)> = readings.iter().filter(|(p, _)| !skipped_keys.contains(&storylight_catalog::pathkey::canon(p))).cloned().collect();
+            record(cat, run_rows(&applied, pooled, strength, &parts, &shots, source, texture, &decided));
+            let mut line = if texture { format!("Auto applied to {} photos, Auto Texture on {}", applied.len(), textured.iter().filter(|p| !skipped_keys.contains(*p)).count()) } else { format!("Auto applied to {} photos", applied.len()) };
+            if !skipped.is_empty() {
+                line.push_str(&format!("; skipped {} you changed while it ran", skipped.len())); // placeholder words, pending JW
+            }
+            Ok(line)
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "pooled": pooled })));
     }
@@ -683,6 +705,87 @@ mod tests {
             v[k] = x;
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    /// #977: Auto run as a task reads the photos, plans its payload and (with Auto Texture) renders, which takes a while, and only then writes the whole
+    /// plan. The edit the user makes to one of its photos in between is what these tests ask about: the run's snapshot (`read`, what the task stored
+    /// before it read) is taken, the plan is made, the user's edit is stored, then the payload is applied by the same `develop.set` command the task
+    /// calls. A catalog stands for the app; no GPU: the Auto Texture mask list is the one the render would have returned at the start of the run.
+    /// Returns what is stored for the first (edited) and second (untouched) photo, and the command's reply.
+    fn auto_run_with_a_mid_run_edit(user_edit: Value) -> (Value, Value, Value) {
+        let dir = std::env::temp_dir().join(format!("sl-auto977-{}-{}", std::process::id(), std::thread::current().name().unwrap_or("t").len()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap().0;
+        let paths: Vec<String> = ["a", "b", "c"].iter().map(|n| format!("c:/shoot/{n}.jpg")).collect();
+        cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
+        let read = snapshot_of(&cat, &paths);
+        let readings: Vec<(String, f32)> = paths.iter().zip([-1.0f32, 0.2, 0.9]).map(|(p, s)| (p.clone(), s)).collect();
+        let (mut payload, _) = plan(&paths, &readings, false, 100.0, &Parts::ALL, &Shots::new(), None, None);
+        let texture: Vec<(String, Vec<Value>)> =
+            paths.iter().map(|p| (p.clone(), crate::commands::auto_texture::merge_masks(&[], crate::commands::auto_texture::mask_value("raster", 100.0)).unwrap())).collect();
+        add_masks(&mut payload, &texture);
+        payload["read"] = read;
+        // meanwhile the user edits the first photo in Develop: what Develop stores
+        cat.develop_set(&paths[0], &user_edit.to_string()).unwrap();
+        // the run ends: its payload is applied
+        let msg = storylight_bus::Message::backend("develop.set", payload);
+        let reply = crate::commands::execute(crate::commands::find("develop.set").unwrap(), &cat, storylight_bus::bus(), &msg).unwrap();
+        let stored = |p: &str| serde_json::from_str::<Value>(&cat.develop_get(p).unwrap().unwrap().0).unwrap();
+        let out = (stored(&paths[0]), stored(&paths[1]), reply);
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    /// #977 (a key Auto sets): the user moves Exposure on a photo while Auto runs: his value stays, that photo is skipped whole and counted, and the
+    /// photos nobody touched get Auto's work.
+    #[test]
+    fn a_slider_the_user_sets_while_auto_runs_is_the_users_and_the_photo_is_skipped() {
+        let (mine, other, reply) = auto_run_with_a_mid_run_edit(json!({ "exposure": 0.7 }));
+        assert_eq!(other["exposure"].as_f64().map(|v| v != 0.0), Some(true), "Auto did its work on the photos nobody touched: {other}");
+        assert_eq!(mine["exposure"].as_f64(), Some(0.7), "the user's Exposure, set while Auto ran, is what is stored: {mine}");
+        assert!(mine.get("auto").is_none() && mine["masks"].is_null(), "and nothing else of Auto's went onto that photo: {mine}");
+        assert_eq!(reply["skipped"], json!(["c:/shoot/a.jpg"]), "the photo is counted as skipped: {reply}");
+    }
+
+    /// #977 (a key Auto does not set): a slider outside Auto's eight is the user's too, and the photo is skipped (any change but masks skips).
+    #[test]
+    fn a_slider_auto_does_not_set_keeps_the_users_value_when_the_run_lands() {
+        let (mine, _, reply) = auto_run_with_a_mid_run_edit(json!({ "clarity": 35 }));
+        assert_eq!(mine["clarity"].as_f64(), Some(35.0), "Clarity is not one of Auto's sliders: {mine}");
+        assert_eq!(reply["skipped"], json!(["c:/shoot/a.jpg"]));
+    }
+
+    /// #977 (the masks): the user adds a mask while Auto Texture renders. Only the masks changed, so Auto is applied, his mask is kept, and Auto
+    /// Texture's mask is added once.
+    #[test]
+    fn a_mask_the_user_adds_while_auto_runs_is_still_there_afterwards_and_auto_is_applied() {
+        let mask = json!({ "id": "mine", "name": "Mine", "components": [{ "op": "add", "kind": "radial", "cx": 50.0, "cy": 50.0, "rx": 20.0, "ry": 20.0 }] });
+        let (mine, _, reply) = auto_run_with_a_mid_run_edit(json!({ "masks": [mask] }));
+        assert_eq!(reply["skipped"], json!([]), "nothing skipped: {reply} / {mine}");
+        let ids: Vec<&str> = mine["masks"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str()).collect()).unwrap_or_default();
+        assert!(ids.contains(&"mine"), "the user's mask is kept: {ids:?}");
+        assert_eq!(ids.iter().filter(|i| **i == "auto-texture").count(), 1, "and Auto Texture's mask is added once: {ids:?}");
+        assert!(mine["exposure"].as_f64().is_some_and(|v| v != 0.0), "Auto's sliders are applied: {mine}");
+        assert_eq!(reply["skipped"], json!([]), "nothing skipped: {reply}");
+    }
+
+    /// #977: a payload with no snapshot (Auto on the spot, an import, a vibe, a paste) is applied exactly as before.
+    #[test]
+    fn a_payload_with_no_snapshot_is_applied_whole() {
+        let dir = std::env::temp_dir().join(format!("sl-auto977n-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap().0;
+        cat.photo_add(&[("c:/shoot/a.jpg".to_string(), 1)]).unwrap();
+        cat.develop_set("c:/shoot/a.jpg", &json!({ "exposure": 0.7 }).to_string()).unwrap();
+        let readings = vec![("c:/shoot/a.jpg".to_string(), -1.0f32)];
+        let (payload, _) = plan(&["c:/shoot/a.jpg".to_string()], &readings, false, 100.0, &Parts::ALL, &Shots::new(), None, None);
+        let msg = storylight_bus::Message::backend("develop.set", payload);
+        crate::commands::execute(crate::commands::find("develop.set").unwrap(), &cat, storylight_bus::bus(), &msg).unwrap();
+        let now: Value = serde_json::from_str(&cat.develop_get("c:/shoot/a.jpg").unwrap().unwrap().0).unwrap();
+        assert_ne!(now["exposure"].as_f64(), Some(0.7), "Auto's value, as it always was: {now}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #794 S4: a photo that already has an edit keeps it; Auto on import goes only on the ones without.
