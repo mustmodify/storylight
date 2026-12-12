@@ -35,7 +35,7 @@ no bundler, no framework**. Consequences:
 
 ## The views
 
-Eight, toggled by `showView(name)` (@ui/main.js), which shows one `.view` section
+Nine, toggled by `showView(name)` (@ui/main.js), which shows one `.view` section
 and hides the others:
 
 - **Home** (@ui/home.js `showHome`) — a screen-filling grid of square tiles.
@@ -46,6 +46,7 @@ and hides the others:
 - **Analysis** (@ui/analysis.js) — per-photo measurements and tags.
 - **Settings** (@ui/main.js) — the Settings tab, with the keymap editor.
 - **HDR** (@ui/hdr.js) — the HDR merge screen; no tab, opened from a bracket's badge.
+- **Export** (@ui/export.js) — the Export screen: destination, size and format, and whether the photos fit on the disk.
 - **Dev** (@ui/devboard.js) — the developer board (dev mode only).
 
 `showView` also **hides the native viewport** whenever you leave Develop (it is a

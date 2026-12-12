@@ -182,7 +182,7 @@ view says why.
 
 ## "New collection" moves files — safely
 
-`library_new_collection` (@app/src-tauri/src/library_cmds.rs) is the only
+`new_collection_request` (@app/src-tauri/src/library_cmds.rs) is the only
 file-*moving* operation, and it was rewritten after an adversarial review found 11
 data-loss bugs in the first version. The order guarantees the worst case is a
 harmless duplicate, never a loss:
@@ -210,18 +210,19 @@ network share has no Recycle Bin, and the shell would delete there for good, so
 
 ## Background execution
 
-This crate has two dedicated rayon pools, so nothing here contends with
-foreground raw decode on the global pool, and the chores cannot hold up a scan:
+This crate has one dedicated rayon pool for the app, so nothing here contends with
+foreground raw decode on the global pool:
 
 - `index_pool` (cores/2−1 threads, below-normal priority): the grouping
-  fingerprint scan, the EXIF pass and `load_captures`.
-- `chore_pool` (lowest priority, background mode): the analysis chores, the
-  sharpness pass, image stats and the post-import analysis, when the library
-  runs them itself (its own passes, the examples, the tests). In the app they run
-  as jobs on the work queue (@docs/async.md), whose workers are the same lowest-priority threads.
+  fingerprint scan (`scan_collection_into`, `signatures_of`) and the camera-data
+  read of a list of paths (`read_exif_paths`).
+- `chore_pool` is test-only now (`#[cfg(test)]`): the library's own whole-folder
+  passes that ran on it were deleted (#1047), and the tests keep it to pin the
+  claim machinery's thread priority. In the app, analysis, sharpness, image stats
+  and the post-import analysis run as jobs on the work queue (@docs/async.md),
+  whose workers are lowest-priority threads.
 
-**A new per-frame chore goes on `chore_pool` (or the work queue), never on
-`index_pool`.** Rayon workers finish their own queue before taking a new job, so a
+**A new per-frame chore goes on the work queue, never on `index_pool`.** Rayon workers finish their own queue before taking a new job, so a
 chore on the scan's pool kept a just-opened collection on "Grouping 0/N" until the
 chore was nearly done (the reason the pools were split, 2026-08-23). `scan_collection_into` streams each fingerprinted frame into a
 `ScanBuffer`, and `cluster_items` is a pure function over any snapshot of it —

@@ -140,7 +140,7 @@ its jobs continue but behind the open collection's, #224; the quality and stats 
 analysis `Background`). Each finished stack is published
 as `quality/ranked {collection, frames}` (a frame in no stack alone), then
 `{collection, done: true}`; the UI merges and repaints that stack's card
-(`ui/library.js` `qualityPartial`). Chores are kept back by **lane limits**,
+(`ui/stack-quality.js` `qualityPartial`). Chores are kept back by **lane limits**,
 never by a worker sleeping on a job it holds: a machine at red limits
 the queue to `Open` (`work.rs` `apply_band`, called
 by `health.rs` once per sample, every 1.5 s), so a job the user is waiting on always finds a free worker;

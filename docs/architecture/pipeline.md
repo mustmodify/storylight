@@ -524,16 +524,14 @@ sharpening, noise reduction and vignette (`histogram` in lib.rs,
   colour noise reduction stored as unset mean 40 and 25 for a raw and 0 for
   anything else; and this shader, since `params_version` is always 1 and
   nothing stamps which render an edit was made under.
-- Not built: export of edited pixels (TODO #84). `render_frames` (MCP) writes
-  the camera's own rendition (a raw's embedded JPEG, or a JPEG/TIFF/PNG itself)
-  at the size asked for, never enlarged, and applies no Develop edit. The design
-  intent is that export runs this same shader at full resolution
-  (@docs/design/mutations-refactor.md, "Shader vs export").
+- Export of edited pixels is built (@app/src-tauri/src/export.rs): it runs this
+  same display shader offscreen, at full resolution or a fit size. Claude's
+  `frame_render` tool draws through the same path.
 - Only the demosaic stages (row 1) and the default look have CPU versions (the
   demosaic is kept for `slcli` and for the parity tests); every other stage in
   the table exists only as WGSL. The one fallback is Windows' software DX12
   adapter (WARP), which the app flags in its log. The backend is DX12 only, the
-  display shader renders offscreen only in tests, and `Viewport::new` needs a
+  display shader also renders offscreen (export, the rendered cache), and `Viewport::new` needs a
   Win32 window handle. With no adapter there is no viewport: the render thread
   answers `viewport not ready` and Develop cannot open a photo.
 
@@ -542,8 +540,7 @@ sharpening, noise reduction and vignette (`histogram` in lib.rs,
 (Edits *do* persist now — per photo in the catalog, saved on slider release,
 restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
 
-- Crop, rotate, straighten and flip **are built** (2026-08-23, @TODO.md
-  #143/#144; `set_crop_tool`, `PipelineParams::straighten`/`effective_crop`),
+- Crop, rotate, straighten and flip **are built** (2026-08-23, #143/#144; `set_crop_tool`, `PipelineParams::straighten`/`effective_crop`),
   and the overlay fork #142 is settled: overlays draw in the wgpu layer, pointer
   input is forwarded from `viewport_wndproc`. Still missing: perspective (#145),
   masks and HDR merge (@docs/SPEC.md §6–8, todo #145–#152, design in
