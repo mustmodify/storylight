@@ -213,6 +213,10 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                         reply["path"] = json!(path);
                         reply["privacy"] = json!({ "archived": archived, "sensitive": sensitive });
                     }
+                    Fact::Status { path, status } => {
+                        reply["path"] = json!(path);
+                        reply["status"] = json!(status);
+                    }
                     Fact::Moved { from, to, files } => reply["moved"] = json!({ "from": from, "to": to, "files": files }),
                     Fact::Removed { collection, files, back } => reply["removed"] = json!({ "collection": collection, "files": files, "back": back }),
                     Fact::EventEdits { scope } => reply["event_edits"] = json!({ "scope": scope }),

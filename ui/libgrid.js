@@ -61,7 +61,7 @@ function libraryGridMount({ wrap, scroller, list, showing, open }) {
   // catalog's alone), and opening it reads it.
   const unread = (c, i) => !shut(c) && (c.unread || (c.count > 0 && lists.has(i) && lists.get(i).length === 0));
   const headHtml = (c, i) =>
-    `<h3>${c.locked ? `<span class="lock-mark">🔒</span> ` : ""}${esc(c.name)}</h3>` +
+    `<h3>${collStatusDotHtml(c.path)}${c.locked ? `<span class="lock-mark">🔒</span> ` : ""}${esc(c.name)}</h3>` +
     `<small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span> · ` : ""}${c.start ? esc(dateAndRange(c.start, c.end)) : ""}${c.start && !shut(c) ? " · " : ""}${shut(c) ? "" : c.unread ? esc(NOT_READ_YET) : plural(c.count, "photo")}${!c.unread && unread(c, i) ? ` · ${esc(NOT_READ_YET)}` : ""}</small>`;
 
   function place(el, left, top, width, height) {

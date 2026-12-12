@@ -52,6 +52,7 @@ pub mod vibe;
 pub mod stack;
 pub mod collection;
 pub mod collection_privacy;
+pub mod collection_status;
 pub mod score;
 pub mod shortlist;
 pub mod tag;
@@ -237,6 +238,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Shortlist { path, on } => shortlist::publish_changed(path, *on),
             Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
             Fact::Privacy { path, archived, sensitive } => collection_privacy::publish_changed(path, *archived, *sensitive),
+            Fact::Status { path, status } => collection_status::publish_changed(path, *status),
             Fact::Moved { from, to, files } => photo_collection::publish_changed(from, to, files),
             Fact::Removed { collection, files, back } => photo_remove::publish_changed(collection, files, *back),
             Fact::EventEdits { scope } => event_edits::publish_changed(scope),
