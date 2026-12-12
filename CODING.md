@@ -261,6 +261,15 @@ change to the catalog's data is an **Op** (`crates/catalog/src/ops.rs`): plain
 data whose `apply` returns the Op that reverses it. Design:
 @docs/design/commands-and-ops.md.
 
+- **Anything that changes the catalog or a photo's files MUST be a command**
+  (JW, 2026-12-05). It is a row in `COMMANDS` with its `Effects` entry, and it
+  goes through the one entry point: `commands::execute` and the two doors in
+  `commands/change.rs` (`apply_change` for Op lists, `record_change` for the
+  rest). No new Tauri handler, MCP-only path, page `invoke()` or direct catalog
+  write does it instead, whether or not it is undoable. The only exceptions are
+  named in the exempt list (`view state`, the lock window, scans, analysis,
+  seeding, import), each added by the Tech Lead's ruling. The parity test
+  (#1048 step 6) fails on any other.
 - **A new undoable change is a command row**, not a new Tauri command, bus
   topic or MCP tool on its own. `commands::init` registers one bus receiver per
   row; the row's `bindings` are the keyboard defaults (the UI's `KEYMAP` is a
