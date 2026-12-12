@@ -465,12 +465,13 @@
     .order-row { display: flex; align-items: center; gap: 8px; padding: 1px 0; }
     .order-pos { flex: 0 0 22px; color: var(--faint); font-variant-numeric: tabular-nums; text-align: right; }
     .order-name { flex: 0 0 150px; color: var(--text); }
-    .order-btn {
-      cursor: pointer; padding: 1px 8px; font: inherit; line-height: 1.3;
-      color: var(--dim); background: var(--raised); border: 1px solid var(--line); border-radius: 4px;
-    }
-    .order-btn:hover:not(:disabled) { color: var(--text); border-color: var(--dim); }
-    .order-btn:disabled { opacity: .3; cursor: default; }
+    /* The grip of a reorderable list (#1063, ui/reorder-list.js). The drop line and the lifted row are inset shadows and a background: no element moves, nothing fades. */
+    .drag-handle { cursor: grab; touch-action: none; flex: none; padding: 0 4px; font: inherit; line-height: 1.3; color: var(--dim); background: none; border: 1px solid transparent; border-radius: 4px; user-select: none; }
+    .drag-handle:hover, .drag-handle:focus-visible { color: var(--text); border-color: var(--dim); }
+    .drag-handle:active { cursor: grabbing; }
+    .reorder-lifted { background: var(--raised); box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+    .reorder-drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+    .reorder-drop-end { box-shadow: inset 0 -2px 0 var(--accent); }
     /* A button that stays pressed — a mode, not an action (auto-advance, #83). */
     .btn.toggle.on { background: var(--accent); border-color: var(--accent); color: #16130d; font-weight: 600; }
     .btn:disabled { opacity: .4; cursor: default; }
@@ -1522,23 +1523,44 @@
     /* Settings tab (#674) */
     .settings-screen { display: flex; flex-direction: column; min-height: 0; width: 100%; }
     .settings-head { padding: 12px 24px 8px; border-bottom: 1px solid var(--line); }
-    .settings-title { font-size: 17px; font-weight: 600; }
+    /* #1061: ONE variable scales the Settings text (JW 12-14: "increase font sizes by 30%ish"), and nothing in Settings is faded: the grey and the faint colour are the text colour here. */
+    .settings-screen { --settings-scale: 1.3; --dim: var(--text); --faint: var(--text); --sub-indent: 26px; font-size: calc(13px * var(--settings-scale)); }
+    .settings-title { font-size: calc(17px * var(--settings-scale)); font-weight: 600; }
     .settings-body { display: flex; flex: 1; min-height: 0; }
-    .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px; width: 190px; flex: none; border-right: 1px solid var(--line); }
+    .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px; width: 230px; flex: none; border-right: 1px solid var(--line); }
     .settings-nav button { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: var(--dim); padding: 8px 10px; border-radius: 6px; cursor: pointer; font: inherit; text-align: left; }
     .settings-nav button:hover { background: var(--raised); color: var(--text); }
     .settings-nav button.active { background: var(--raised); color: var(--accent); }
     .settings-panes { flex: 1; overflow-y: auto; padding: 18px 28px 40px; }
-    .settings-pane { max-width: 640px; }
-    .settings-pane h2 { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+    .settings-pane { max-width: calc(640px * var(--settings-scale)); }
+    .settings-pane h2 { font-size: calc(17px * var(--settings-scale)); font-weight: 600; margin-bottom: 4px; }
+    .settings-screen .dest, .settings-screen .keymap-add { font-size: calc(12px * var(--settings-scale)); }
+    .settings-screen .keymap-x, .settings-screen .removed-list .rm-row, .settings-screen .removed-list h4, .settings-screen .removed-list .rm-when, .settings-screen .removed-list .rm-gone { font-size: calc(13px * var(--settings-scale)); }
+    .settings-pane .adv-head { font-size: calc(13px * var(--settings-scale)); }
+    /* A group with no checkbox gets a small heading (#1061); what belongs to it sits under it, indented like a sub-setting. */
+    .settings-pane .group-head { font-size: 1em; font-weight: 600; margin: 16px 0 6px; color: var(--text); }
+    .settings-pane .checkline > input[type=checkbox] { flex: none; width: 18px; height: 18px; margin: 3px 0 0; }
+    /* A sub-setting: its left edge is on the label text of the checkbox it belongs to (checkbox 18 px + gap 8 px = --sub-indent). data-under names the parent. */
+    .sub-line { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+    /* A short input sits on one line with its words: "Show it after [ 5 ] seconds". */
+    .inline-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0; }
+    .inline-setting[hidden] { display: none; }
+    .settings-pane .inline-setting > label { margin: 0; display: inline-block; }
+    .settings-pane .inline-setting input[type=number] { width: 4.5em; flex: none; }
+    .settings-pane .inline-setting > small, .settings-pane .inline-setting > .dest { flex: 1 1 100%; margin: 0; }
+    .settings-pane .inline-setting > select { flex: none; }
+    .settings-pane .sub-setting { margin-left: var(--sub-indent); }
+    .token-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
+    .token-row .btn { padding: 2px 8px; font-family: Consolas, monospace; }
     .settings-pane p.hint { color: var(--dim); margin-bottom: 16px; }
     .field-error { color: #e07a6b; margin-top: 6px; min-height: 1lh; }
     .field-error[hidden] { display: block; visibility: hidden; } /* #973: an error line that is not showing still holds its line */
     .border-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0; }
-    .border-setting > label { width: 130px; margin: 0; }
-    .border-setting input[type=number] { width: 64px; }
+    .settings-pane .border-setting > label { width: 11em; margin: 0; }
+    .settings-pane .border-setting input[type=number] { width: 4.5em; flex: none; }
     .border-setting .unit { color: var(--dim); }
-    .border-setting small { flex: 1 1 100%; color: var(--dim); margin-left: 138px; }
+    .border-setting small { flex: 1 1 100%; color: var(--dim); margin-left: 11.5em; }
+    .settings-pane .inline-setting.border-setting > small { margin-left: 0; }
     .tasks-panel {
       position: fixed; top: 48px; right: 12px; z-index: calc(var(--z-popover) + 10); width: 360px;
       max-width: calc(100vw - 24px); max-height: min(70vh, calc(100vh - 60px)); overflow-y: auto;
@@ -2600,14 +2622,21 @@
               <p class="field-error" data-error="library_root" hidden></p>
             </div>
             <div class="field">
-              <label for="tmpl">Subfolder pattern &mdash; tokens: {name} {yyyy} {mm} {dd} {date}</label>
+              <label for="tmpl">Subfolder pattern</label>
               <input type="text" id="tmpl" />
+              <div class="token-row" id="import-tokens"><span class="dest">Insert:</span>
+                <button type="button" class="btn" data-token="{name}">{name}</button>
+                <button type="button" class="btn" data-token="{yyyy}">{yyyy}</button>
+                <button type="button" class="btn" data-token="{mm}">{mm}</button>
+                <button type="button" class="btn" data-token="{dd}">{dd}</button>
+                <button type="button" class="btn" data-token="{date}">{date}</button>
+              </div>
               <div class="dest" id="tmpl-preview" style="margin-top:6px"></div>
               <p class="field-error" data-error="folder_template" hidden></p>
             </div>
             <div class="field">
-              <label for="gap">Start a new event after a gap of</label>
-              <div class="row">
+              <div class="inline-setting" style="margin:0">
+                <label for="gap-preset">Start a new event after a gap of</label>
                 <select id="gap-preset">
                   <option value="1800">30 minutes</option>
                   <option value="3600">1 hour</option>
@@ -2616,8 +2645,11 @@
                   <option value="86400">a day</option>
                   <option value="">Custom&hellip;</option>
                 </select>
-                <input type="number" id="gap" min="30" max="172800" style="max-width:120px" />
-                <span style="align-self:center;color:var(--dim)">seconds</span>
+              </div>
+              <input type="hidden" id="gap" />
+              <div class="inline-setting sub-setting" id="gap-custom" data-under="gap-preset" hidden>
+                <input type="number" id="gap-minutes" min="0.5" max="2880" step="any" aria-label="Minutes" />
+                <span class="unit">minutes</span>
               </div>
               <div class="dest" style="margin-top:6px">An <b>event</b> is a whole shoot &mdash; the thing you name and import once.
                 Splitting a shoot into scenes for culling happens later, in the library.</div>
@@ -2625,7 +2657,7 @@
             </div>
             <div class="checkline">
               <input type="checkbox" id="verify" />
-              <label for="verify" style="margin:0">After import, re-read and verify every file before deleting?
+              <label for="verify" style="margin:0">Read every file back after import and check it
                 <small>While copying, Storylight already checks every byte that comes off the card, and each copy's size and header. This option also reads each file back from your library drive after the import and checks it again, so you know the copy on disk is exactly what the card held before you delete the originals. Without it, Storylight will not offer to delete the originals of files it has just copied. It runs in the background at low CPU priority, so it does not hold up the import, and turning it off saves a full re-read of every file. The check during import already stops a copy that was cut short, a copy with a bad header and a full disk, and warns you when a file on the card is itself empty or cut short (it is copied as it is). Only the re-read catches a single flipped bit inside the picture data, which modern drives and cables make very rare.</small>
               </label>
             </div>
@@ -2675,7 +2707,7 @@
                 <small id="locked-warning" class="privacy-warning">Locking only restricts access within Storylight. It doesn't stop anyone opening the files on disk.</small>
               </label>
             </div>
-            <div class="border-setting"><label for="unlock-minutes">Unlock for</label>
+            <div class="border-setting inline-setting sub-setting" id="unlock-row" data-under="allow-locked"><label for="unlock-minutes">Unlock for</label>
               <input type="number" id="unlock-minutes" min="1" max="240" step="1" /> <span class="unit">minutes</span>
               <small>How long a Locked collection stays open after its password is entered. Quitting Storylight locks everything again. 1-240.</small></div>
             <p class="field-error" data-error="unlock_minutes" hidden></p>
@@ -2705,21 +2737,21 @@
               </label>
             </div>
             <div class="field" id="photo-borders">
-              <label>Photo borders</label>
+              <h3 class="group-head" id="photo-borders-head" style="margin-top:0">Photo borders</h3>
               <div class="dest" style="margin:0 0 6px">The border drawn round a photo in the stack drawer, the frame column and Winnow. The palette sets the same values: <code>/border active 3</code>.</div>
-              <div class="border-setting"><label for="border-flagged">Flagged photo</label>
+              <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="border-flagged">Flagged photo</label>
                 <input type="number" id="border-flagged" min="1" max="4" step="1" /> <span class="unit">px</span>
                 <small>The border of a picked or rejected photo that is neither selected nor active. 1-4.</small></div>
               <p class="field-error" data-error="border_flagged" hidden></p>
-              <div class="border-setting"><label for="border-selected">Selected photo</label>
+              <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="border-selected">Selected photo</label>
                 <input type="number" id="border-selected" min="1" max="4" step="1" /> <span class="unit">px</span>
                 <small>The border of every photo you have selected. 1-4.</small></div>
               <p class="field-error" data-error="border_selected" hidden></p>
-              <div class="border-setting"><label for="border-active">Active photo</label>
+              <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="border-active">Active photo</label>
                 <input type="number" id="border-active" min="1" max="4" step="1" /> <span class="unit">px</span>
                 <small>The border of the photo the cursor is on. 1-4.</small></div>
               <p class="field-error" data-error="border_active" hidden></p>
-              <div class="border-setting"><label for="select-wash">Selection wash</label>
+              <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="select-wash">Selection wash</label>
                 <input type="number" id="select-wash" min="0" max="60" step="1" /> <span class="unit">%</span>
                 <small>The gold tint over a selected photo. 0 turns it off. 0-60.</small></div>
               <p class="field-error" data-error="select_wash" hidden></p>
@@ -2733,7 +2765,7 @@
             <div class="field">
               <label>Culling shortcuts</label>
               <div class="keymap" data-keymap-editor="culling"></div>
-              <div class="dest" style="margin-top:6px">These settings also available under keyboard</div>
+              <div class="dest" style="margin-top:6px">The same shortcuts are under Keyboard.</div>
             </div>
           </section>
 
@@ -2760,7 +2792,7 @@
                   Turning this off stops new records; what is already stored stays until you delete it.</small>
               </label>
             </div>
-            <div class="row" style="margin:0 0 12px 24px">
+            <div class="sub-setting sub-line" data-under="store-auto-training">
               <span class="dest" id="auto-runs-count" style="flex:1;align-self:center"></span>
               <button type="button" class="btn" id="auto-runs-delete" disabled>Delete stored runs</button>
             </div>
@@ -2778,24 +2810,22 @@
           <section class="settings-pane" data-section="quality" hidden>
             <h2>Image quality</h2>
             <p class="hint">How the picture is made from the sensor's data, where it matters most.</p>
-            <div class="field">
-              <label>Demosaic</label>
-              <div class="dest">How the camera's single-colour sensor dots become full-colour pixels. RCD gives cleaner fine detail and less false colour at edges than the standard method. It is a little slower, and Storylight sharpens it slightly to match. Thumbnails, fit views and exports smaller than full size never change.</div>
-            </div>
-            <div class="checkline">
+            <h3 class="group-head" id="demosaic-head">Demosaic</h3>
+            <div class="dest" style="margin-bottom:10px">How the camera's single-colour sensor dots become full-colour pixels. RCD gives cleaner fine detail and less false colour at edges than the standard method. It is a little slower, and Storylight sharpens it slightly to match. Thumbnails, fit views and exports smaller than full size never change.</div>
+            <div class="checkline sub-setting" data-under="demosaic-head">
               <input type="checkbox" id="rcd-preview-view" />
               <label for="rcd-preview-view" style="margin:0">Use RCD at 100% zoom and above in preview-view and full-view</label>
             </div>
-            <div class="checkline">
+            <div class="checkline sub-setting" data-under="demosaic-head">
               <input type="checkbox" id="rcd-develop" />
               <label for="rcd-develop" style="margin:0">Use RCD at 100% zoom and above in Develop</label>
             </div>
-            <div class="checkline">
+            <div class="checkline sub-setting" data-under="demosaic-head">
               <input type="checkbox" id="rcd-export" />
               <label for="rcd-export" style="margin:0">Use RCD in full-size exports, and exports larger than full size</label>
             </div>
+            <h3 class="group-head" id="trained-head">Trained denoise</h3>
             <div class="field">
-              <label>Trained denoise</label>
               <div class="dest">The cleaned pictures are kept so a photo you turned Trained denoise on for shows cleaned at once. The oldest-used go first once they pass 10 GB. Clear sends them to the Recycle Bin; an export makes a cleaned picture again when it needs one.</div>
               <div class="row" style="margin-top:6px">
                 <span class="dest" id="trained-cache-size" style="flex:1;align-self:center"></span>
@@ -2827,8 +2857,8 @@
             </div>
             <h3 class="adv-head">Command palette</h3>
             <div class="field">
-              <label for="palette-edge">Where the palette sits</label>
-              <select id="palette-edge" style="max-width:160px"><option value="top">Top</option><option value="bottom">Bottom</option></select>
+              <div class="inline-setting" style="margin:0"><label for="palette-edge">Where the palette sits</label>
+                <select id="palette-edge" style="max-width:160px"><option value="top">Top</option><option value="bottom">Bottom</option></select></div>
               <div class="dest" style="margin-top:6px">Press <kbd>/</kbd> in the Library or Develop. At the bottom, the matches grow upward from the line. Applies at once.</div>
             </div>
           </section>
@@ -2857,7 +2887,7 @@
                 database opens with its distortion, vignetting and colour fringing corrected.</p>
               <p class="field-error" data-error="lensfun_folder" hidden></p>
             </div>
-            <div class="checkline">
+            <div class="checkline sub-setting" data-under="lensfun-folder">
               <input type="checkbox" id="lens-correction-default" />
               <label for="lens-correction-default" style="margin:0">Apply lens corrections to new photos
                 <small>A raw whose lens is in the database opens corrected, as Lightroom shows it. A photo you have
@@ -2889,11 +2919,11 @@
             <div class="field">
               <div class="checkline">
                 <input type="checkbox" id="wait-card-on" />
-                <label for="wait-card-on" style="margin:0">Show the waiting card
+                <label for="wait-card-on" style="margin:0">Show a "Waiting Reason" Card
                   <small>A small card in the corner that says what the screen is waiting for, once something has waited a while.</small>
                 </label>
               </div>
-              <div class="border-setting"><label for="wait-card-secs">Show it after</label>
+              <div class="inline-setting sub-setting" data-under="wait-card-on"><label for="wait-card-secs">Show it after</label>
                 <input type="number" id="wait-card-secs" min="1" max="60" step="1" /> <span class="unit">seconds</span></div>
               <p class="field-error" data-error="wait_card_secs" hidden></p>
             </div>
@@ -2908,14 +2938,20 @@
                     saved into the dev store, where that program reads them.</small>
                 </label>
               </div>
-              <div class="dest" id="dev-server-note" hidden style="margin:4px 0 8px 0"></div>
-              <label for="dev-repo">Repo folder</label>
-              <input type="text" id="dev-repo" />
-              <label for="dev-wt-root" style="margin-top:6px">Worktree folder (claims must name a worktree inside it)</label>
-              <input type="text" id="dev-wt-root" />
-              <label for="dev-max-builds" style="margin-top:6px">Builds at once (the build lease)</label>
-              <input type="number" id="dev-max-builds" min="1" max="3" style="max-width:120px" />
-              <div class="dest" id="dev-paths" style="margin-top:6px"></div>
+              <div class="dest sub-setting" id="dev-server-note" data-under="dev-mode" hidden style="margin-top:4px;margin-bottom:8px"></div>
+              <div class="sub-setting" data-under="dev-mode" id="dev-repo-row">
+                <label for="dev-repo">Repo folder</label>
+                <input type="text" id="dev-repo" />
+              </div>
+              <div class="sub-setting" data-under="dev-mode" id="dev-wt-row" style="margin-top:6px">
+                <label for="dev-wt-root">Worktree folder (claims must name a worktree inside it)</label>
+                <input type="text" id="dev-wt-root" />
+              </div>
+              <div class="inline-setting sub-setting" data-under="dev-mode" id="dev-builds-row">
+                <input type="number" id="dev-max-builds" min="1" max="3" />
+                <label for="dev-max-builds">Concurrent builds</label>
+              </div>
+              <div class="dest sub-setting" id="dev-paths" data-under="dev-mode" style="margin-top:6px"></div>
             </div>
           </section>
 
@@ -2961,6 +2997,7 @@
   <script src="./import_dups.js"></script>
   <script src="./cards.js"></script>
   <script src="./labels.js"></script>
+  <script src="./reorder-list.js"></script>
   <script src="./collection-status.js"></script>
   <script src="./scores.js"></script>
   <script src="./shortlist.js"></script>
