@@ -632,6 +632,7 @@
     filterEl.placeholder = "filter (topic / origin / payload)";
     filterEl.addEventListener("input", renderAll);
     const clearBtn = document.createElement("button");
+    clearBtn.className = "btn small";
     clearBtn.textContent = "Clear";
     clearBtn.title = "Clear the buffer";
     clearBtn.addEventListener("click", () => {
@@ -639,6 +640,7 @@
       renderAll();
     });
     const closeBtn = document.createElement("button");
+    closeBtn.className = "btn small";
     closeBtn.textContent = "✕";
     closeBtn.title = "Close (Ctrl+Shift+M)";
     closeBtn.addEventListener("click", closePanel);

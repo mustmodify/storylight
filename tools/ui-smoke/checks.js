@@ -139,6 +139,7 @@
       probe.hidden = false;
       const cardBg = cs.backgroundColor;
       probe.remove();
+      ok("...its OK and its own buttons are the one button style: .btn.small (#1072)", [...bar.querySelectorAll("button")].length === 2 && [...bar.querySelectorAll("button")].every((b) => b.classList.contains("btn") && b.classList.contains("small")));
       ok("...fixed, so it moves nothing in the page", bs.position === "fixed");
       ok("...in a colour of its own: not the card's grey nor the raised grey, with a 3 px accent edge", bs.backgroundColor !== cardBg && bs.backgroundColor !== getComputedStyle(document.body).getPropertyValue("--raised") && parseFloat(bs.borderLeftWidth) === 3 && bs.borderLeftColor === getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().replace(/^#(..)(..)(..)$/, (m, x, y, z) => "rgb(" + [x, y, z].map((h) => parseInt(h, 16)).join(", ") + ")"), JSON.stringify([bs.backgroundColor, cardBg, bs.borderLeftColor]));
       ok("...the text is the page's text colour", bs.color === getComputedStyle(document.body).color, bs.color);

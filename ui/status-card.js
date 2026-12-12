@@ -59,6 +59,7 @@ const StatusCard = (() => {
     for (const b of buttons) {
       const btn = document.createElement("button");
       btn.type = "button";
+      btn.className = "btn small";
       btn.dataset.wc = b.key;
       btn.textContent = b.label;
       btn.onclick = b.onclick;
@@ -117,6 +118,7 @@ const StatusCard = (() => {
           for (const a of acts) {
             const b = document.createElement("button");
             b.type = "button";
+            b.className = "btn small";
             b.textContent = a.label;
             host.appendChild(b);
           }
@@ -127,7 +129,7 @@ const StatusCard = (() => {
         if (e.ack && !ok) {
           ok = document.createElement("button");
           ok.type = "button";
-          ok.className = "wc-ok";
+          ok.className = "btn small wc-ok";
           ok.textContent = "OK";
           ok.onclick = () => {
             const cur = StatusModel.get(e.id);
