@@ -340,8 +340,8 @@ function bracketBadgeInfo(f) {
   if (mates.length < 2) return null;
   const raws = mates.filter((x) => bracketOf(x).role !== "result").length;
   const extra = mates.length - raws;
-  // "Merge HDR..." beside the badge (ui/hdr.js): only when two or more of the bracket's frames are
-  // raws that can be merged.
+  // the badge opens the HDR screen (ui/hdr.js, #1033): only when two or more of the bracket's frames are
+  // raws that can be merged; otherwise it keeps the toggle.
   const mergeable = mates.filter((x) => ["base", "wing"].includes(bracketOf(x).role)).length >= 2;
   return { id: b.id, raws, extra, open: expandedBrackets.has(b.id), mergeable };
 }
@@ -349,11 +349,12 @@ function bracketBadge(f) {
   const info = bracketBadgeInfo(f);
   if (!info) return "";
   const { id, raws, extra, open, mergeable } = info;
-  const merge = mergeable
-    ? `<button class="bracket-badge merge-open" data-merge-open="${esc(id)}" title="${esc(HDR_WORDS.openTitle)}">${esc(HDR_WORDS.open)}</button>`
-    : "";
+  // ONE badge (#1033): a bracket that can be merged opens the HDR screen on a click; one that cannot keeps the toggle (show / tuck away the other frames)
+  if (mergeable) {
+    return `<button class="bracket-badge merge-open" data-merge-open="${esc(id)}" title="${esc(HDR_WORDS.badgeOpenTitle(raws, extra))}">${esc(HDR_WORDS.badge(raws, extra))}</button>`;
+  }
   return `<button class="bracket-badge${open ? " open" : ""}" data-bracket-toggle="${esc(id)}"
-            title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>${merge}`;
+            title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">${esc(HDR_WORDS.badge(raws, extra))}</button>`;
 }
 
 /// The labels on a frame's tile, side by side: DNG (for any .dng) and, when the
