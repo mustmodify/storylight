@@ -3049,7 +3049,7 @@ impl Settings {
         if dir.is_empty() {
             return;
         }
-        let key = |s: &str| s.trim().replace('\\', "/").trim_end_matches('/').to_lowercase();
+        let key = |s: &str| pathkey::canon(s.trim());
         self.export_recent.retain(|r| key(r) != key(dir));
         self.export_recent.insert(0, dir.to_string());
         self.export_recent.truncate(EXPORT_RECENT_MAX);
@@ -3187,7 +3187,7 @@ pub fn destination_for(settings: &Settings, name: &str, start: &str) -> PathBuf 
     // an import goes under the import destination (#896): a folder inside a listed folder; before the list, under the library root
     let base = if settings.import_destination.trim().is_empty() { &settings.library_root } else { &settings.import_destination };
     let mut p = PathBuf::from(base);
-    for part in rel.split(['/', '\\']).filter(|s| !s.is_empty()) {
+    for part in location::parts(&rel) {
         p.push(part);
     }
     p

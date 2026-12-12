@@ -188,6 +188,71 @@ pub fn parent(path: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
+    /// #1070 A2: no hand-written slash handling outside the location module and the text rules in this file. The crates converted so far are scanned (ingest and
+    /// the cli); a crate joins the list when its slice lands. Test code (items under `#[cfg(test)]`) may spell a path the other way on purpose.
+    #[test]
+    fn no_hand_written_slash_swaps_in_converted_crates() {
+        fn code_outside_tests(src: &str) -> Vec<(usize, &str)> {
+            let mut out = Vec::new();
+            let mut skip_depth: Option<i32> = None;
+            let mut pending = false;
+            for (i, line) in src.lines().enumerate() {
+                let t = line.trim();
+                if skip_depth.is_none() && t.starts_with("#[cfg(test)]") {
+                    pending = true;
+                    continue;
+                }
+                if pending || skip_depth.is_some() {
+                    let d = skip_depth.unwrap_or(0) + line.matches('{').count() as i32 - line.matches('}').count() as i32;
+                    if pending && !line.contains('{') && t.ends_with(';') {
+                        pending = false; // a one-line item (use ...;)
+                        continue;
+                    }
+                    if pending && !line.contains('{') {
+                        continue; // more attributes or the item's head
+                    }
+                    pending = false;
+                    skip_depth = if d <= 0 { None } else { Some(d) };
+                    continue;
+                }
+                out.push((i + 1, line));
+            }
+            out
+        }
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        walk(&here.join("src"), &mut files);
+        walk(&here.join("../cli/src"), &mut files);
+        let mut found = Vec::new();
+        for f in files {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            if name == "pathkey.rs" || name == "location.rs" {
+                continue; // the one home of the text rules
+            }
+            let src = std::fs::read_to_string(&f).unwrap();
+            for (n, line) in code_outside_tests(&src) {
+                let swaps = line.contains(".replace('\\\\', \"/\")")
+                    || line.contains(".replace(\"\\\\\", \"/\")")
+                    || line.contains(".replace('/', \"\\\\\")")
+                    || line.contains("['/', '\\\\']");
+                if swaps {
+                    found.push(format!("{name}:{n}: {}", line.trim()));
+                }
+            }
+        }
+        assert!(found.is_empty(), "hand-written slash handling (use ingest::location / pathkey):\n{}", found.join("\n"));
+    }
+
     #[test]
     fn canon_is_portable_ascii_folded_and_trimmed() {
         assert_eq!(canon(r"E:\Photos\Shoot"), "e:/photos/shoot");

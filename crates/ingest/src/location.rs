@@ -137,6 +137,11 @@ pub struct File {
 
 // ---------------------------------------------------------------------------------------------- parsing
 
+/// The names in a relative path written with either separator (a folder template: `{yyyy}/{name}` or `{yyyy}\{name}`), empty ones dropped.
+pub fn parts(rel: &str) -> impl Iterator<Item = &str> {
+    rel.split(is_sep).filter(|p| !p.is_empty())
+}
+
 fn is_sep(c: char) -> bool {
     c == '/' || c == '\\'
 }
@@ -599,6 +604,13 @@ fn windows_place(text: &str) -> Option<Folder> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn template_parts_split_on_either_separator() {
+        assert_eq!(parts(r"{yyyy}\{name}/x").collect::<Vec<_>>(), ["{yyyy}", "{name}", "x"]);
+        assert_eq!(parts("//a///b/").collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(parts("").count(), 0);
+    }
+
     use super::*;
     use crate::pathkey;
 

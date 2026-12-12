@@ -298,7 +298,7 @@ fn read_lr_catalog(catalog: &Path) -> Result<HashMap<String, LrEntry>> {
 }
 
 fn normalize_path(p: &str) -> String {
-    p.replace('\\', "/").to_ascii_lowercase()
+    storylight_ingest::pathkey::canon(p)
 }
 
 /// Tag exposure brackets in a time-sorted list.
