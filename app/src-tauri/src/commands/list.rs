@@ -10,7 +10,7 @@ use storylight_bus::{bus, Receiver};
 use storylight_catalog::{Actor, Catalog};
 
 use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
-use super::{collection, collection_privacy, collection_status, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
+use super::{event_edits, collection, collection_privacy, collection_status, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
 use super::{Agent, Binding, CommandSpec, Ctx, Effects, Kept, Run, Store, Undo, execute};
 
 /// The MCP tool name for a command id: noun first, dots as underscores.
@@ -1125,6 +1125,46 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
+        id: "ingest.event.merge.run",
+        label: "Merge events",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"root":{"type":"string","description":"The card."},"volume_id":{"type":"string"},"keys":{"type":"array","items":{"type":"string"},"description":"The events to merge."}},"required":["root","volume_id","keys"]}"#,
+        enabled: always,
+        run: event_edits::merge_run,
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable },
+    },
+    CommandSpec {
+        id: "ingest.event.split.run",
+        label: "Split an event",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"root":{"type":"string","description":"The card."},"volume_id":{"type":"string"},"key":{"type":"string"},"filename":{"type":"string","description":"The first frame of the new event."}},"required":["root","volume_id","key","filename"]}"#,
+        enabled: always,
+        run: event_edits::split_run,
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable },
+    },
+    CommandSpec {
+        id: "ingest.event.edits.reset",
+        label: "Reset an event",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"root":{"type":"string","description":"The card."},"volume_id":{"type":"string"},"key":{"type":"string"}},"required":["root","volume_id","key"]}"#,
+        enabled: always,
+        run: event_edits::edits_reset,
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable },
+    },
+    CommandSpec {
+        id: "ingest.event.folder.set",
+        label: "Point an import at its moved folder",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"key":{"type":"string"},"new_path":{"type":"string"}},"required":["key","new_path"]}"#,
+        enabled: always,
+        run: event_edits::folder_set,
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "camera.profiles.list",
         label: "Colour profiles of a camera",
         bindings: &[],
@@ -1179,6 +1219,8 @@ pub const OFF_LANE: &[&str] = &[
     // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
+    // the Import screen's choices (#1048 4d): they scan the card or check a folder, so they run off the lane and send it the write as one step
+    "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
 ];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
@@ -1196,7 +1238,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
     // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
     // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, mask::WRITE]);
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE]);
     super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
@@ -1213,6 +1255,8 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         crate::ui_writes::INGEST_SETTINGS_WRITE => crate::ui_writes::ingest_settings_write(&lane_cat, m),
         super::saves::DEV_SETTINGS_WRITE => super::saves::dev_settings_write(&lane_cat, m),
         mask::WRITE => mask::write(&lane_cat, m),
+        super::event_edits::EDITS_WRITE => super::event_edits::edits_write(&lane_cat, m),
+        super::event_edits::RELINK_WRITE => super::event_edits::relink_write(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),

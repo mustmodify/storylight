@@ -647,6 +647,33 @@ impl CatalogTx<'_> {
     /// The caption on one photo (None when it has none, was cleared, or is unknown). In the column,
     /// NULL means Storylight never had a say (a sidecar's description is left alone) and `''` means
     /// the caption was cleared here (the sidecar's is removed): both read as no caption.
+    /// A scope's merge sets, in recorded order (the Import screen's manual merges, #1048 4d).
+    pub fn event_merges(&self, scope: &str) -> Result<Vec<Vec<String>>> {
+        let mut st = self.tx.prepare("SELECT keys FROM merges WHERE scope=?1 ORDER BY id")?;
+        let rows = st.query_map([scope], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().filter_map(|s| serde_json::from_str(&s).ok()).collect())
+    }
+
+    /// A scope's manual splits, in recorded order.
+    pub fn event_splits(&self, scope: &str) -> Result<Vec<(String, String)>> {
+        let mut st = self.tx.prepare("SELECT key, filename FROM splits WHERE scope=?1 ORDER BY rowid")?;
+        let rows = st.query_map([scope], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Replace a scope's merge sets and splits wholesale, in the order given.
+    pub fn set_event_edits(&self, scope: &str, merges: &[Vec<String>], splits: &[(String, String)]) -> Result<()> {
+        self.tx.execute("DELETE FROM merges WHERE scope=?1", [scope])?;
+        for set in merges {
+            self.tx.execute("INSERT INTO merges(scope, keys) VALUES(?1, ?2)", params![scope, serde_json::to_string(set)?])?;
+        }
+        self.tx.execute("DELETE FROM splits WHERE scope=?1", [scope])?;
+        for (key, filename) in splits {
+            self.tx.execute("INSERT OR IGNORE INTO splits(scope,key,filename) VALUES(?1,?2,?3)", params![scope, key, filename])?;
+        }
+        Ok(())
+    }
+
     pub fn caption_of(&self, path: &str) -> Result<Option<String>> {
         Ok(self
             .tx

@@ -900,14 +900,6 @@ pub(crate) async fn scan_job(
 ) -> Result<Vec<lib::Grouping>, String> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
-    // However this ends, the scan of this collection is over: the paused camera-info passes may take their turn (#692).
-    struct ScanDone(String);
-    impl Drop for ScanDone {
-        fn drop(&mut self) {
-            crate::exif_queue::scan_done(&self.0);
-        }
-    }
-    let _scan_done = ScanDone(path.clone());
     // On a drive that is not there there is nothing to read: the stored stacks, no scan events, no writes (#870)
     if crate::reach::is_offline(&cat, &path) {
         return open_stacks(&cat, &path);
@@ -2427,12 +2419,6 @@ pub(crate) async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Cata
     active.finish("done");
     crate::applog::proc(&format!("exif pass DONE: {label} — {n} new in {:.0} ms (per photo)", t0.elapsed().as_secs_f64() * 1000.0));
     Ok(n)
-}
-
-/// `library_exif_idle`: no collection is on screen any more (the Library was left); the paused passes may run.
-#[tauri::command(async)]
-pub fn library_exif_idle() {
-    crate::exif_queue::idle();
 }
 
 /// Image-stats pass (#120 develop-state tags): store each frame's tone

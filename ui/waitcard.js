@@ -42,6 +42,20 @@ const { WaitCard, waitCardClock } = (() => {
     "collection.add": "adding the collection",
     "develop.edit.set": "saving your edit",
     "develop.set": "saving your edit",
+    // the rows the page sends that can be slow (#1048 step 4, Tech Lead 4221)
+    "photo.shot.get": "reading the photo's camera details",
+    "develop.wb.eyedropper.get": "sampling the white balance",
+    "develop.wb.eyedropper.run": "setting the white balance",
+    "develop.mask.flatten.run": "flattening the mask",
+    "develop.remove.run": "removing spots",
+    "ingest.settings.set": "checking the import folders",
+    "photo.export.run": "starting the export",
+    "collection.lock.set": "locking the collection",
+    "collection.lock.remove": "taking the lock off",
+    "ingest.event.merge.run": "merging the collections",
+    "ingest.event.split.run": "splitting the collection",
+    "ingest.event.edits.reset": "forgetting the edits",
+    "ingest.event.folder.set": "finding the moved folder",
   };
   const WORDS = {
     title: "Still waiting on:",

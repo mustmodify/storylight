@@ -854,8 +854,6 @@ function showView(name) {
   // The title tracks where you are. Library and Develop name the collection and
   // the frame from their own render paths (they know more than the view name);
   // these two have nothing more specific to say.
-  // No collection on screen any more: the camera-info passes that gave way to it (#692) may take their turn.
-  if (name !== "library") invoke("library_exif_idle").catch(() => {});
   if (name === "home") setWindowTitle();
   else if (name === "import") {
     setWindowTitle("Import");
@@ -1166,6 +1164,9 @@ async function scan() {
   }
 }
 
+// An undo or a redo of an event edit (Ctrl+Z after a merge, a split or a reset, #1048 4d): the card's events group differently, so the screen reads the card again.
+if (window.Bus) window.Bus.on("ingest.event.edits.changed", () => { if (onScreen("import")) scan(); });
+
 // ------------------------------------------------------------------ render
 
 function render() {
@@ -1376,11 +1377,7 @@ function wireGroup(g) {
   if (forget)
     forget.onclick = async () => {
       try {
-        groups = await invoke("ingest_forget_edits", {
-          root: device.root,
-          volumeId: device.volume_id,
-          key: g.key,
-        });
+        groups = (await Bus.request("ingest.event.edits.reset", { root: device.root, volume_id: device.volume_id, key: g.key })).groups;
       } catch (e) {
         alert(`Could not reset this event: ${e}`);
         return;
@@ -1419,7 +1416,7 @@ Has this collection moved? Choose its new folder to relink it.`,
       const dir = await open({ directory: true, title: "Locate this collection" });
       if (!dir) return;
       try {
-        await invoke("ingest_relink", { key: g.key, newPath: dir });
+        await Bus.request("ingest.event.folder.set", { key: g.key, new_path: dir });
         await scan();
       } catch (e2) {
         alert(e2);
@@ -1438,12 +1435,7 @@ Has this collection moved? Choose its new folder to relink it.`,
       img.onclick = async (ev) => {
         if (!ev.shiftKey) return;
         try {
-          groups = await invoke("ingest_split", {
-            root: device.root,
-            volumeId: device.volume_id,
-            key: g.key,
-            filename: img.dataset.file,
-          });
+          groups = (await Bus.request("ingest.event.split.run", { root: device.root, volume_id: device.volume_id, key: g.key, filename: img.dataset.file })).groups;
         } catch (e) {
           alert(`Could not split this event: ${e}`);
           return;

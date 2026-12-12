@@ -45,6 +45,7 @@ pub mod photo_remove;
 pub mod photo_export;
 pub mod handlers;
 pub mod saves;
+pub mod event_edits;
 pub mod mcp_tools;
 pub mod queries;
 pub mod vibe;
@@ -240,6 +241,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Status { path, status } => collection_status::publish_changed(path, *status),
             Fact::Moved { from, to, files } => photo_collection::publish_changed(from, to, files),
             Fact::Removed { collection, files, back } => photo_remove::publish_changed(collection, files, *back),
+            Fact::EventEdits { scope } => event_edits::publish_changed(scope),
         }
     }
 }

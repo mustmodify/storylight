@@ -219,6 +219,7 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                     }
                     Fact::Moved { from, to, files } => reply["moved"] = json!({ "from": from, "to": to, "files": files }),
                     Fact::Removed { collection, files, back } => reply["removed"] = json!({ "collection": collection, "files": files, "back": back }),
+                    Fact::EventEdits { scope } => reply["event_edits"] = json!({ "scope": scope }),
                 }
             }
             Ok(reply)
