@@ -4682,7 +4682,7 @@
       const dng = both && both.querySelector(".dng-badge"), hdr = both && both.querySelector(".bracket-badge");
       ok("a frame with both labels shows both", !!dng && !!hdr, both && both.innerHTML.slice(0, 300));
       ok("...side by side in one row, DNG first", !!dng && !!hdr && dng.parentElement === hdr.parentElement && !!(dng.compareDocumentPosition(hdr) & Node.DOCUMENT_POSITION_FOLLOWING), dng && dng.parentElement && dng.parentElement.className);
-      ok("the HDR badge still toggles (it is still a button)", !!hdr && hdr.tagName === "BUTTON");
+      ok("the HDR badge is a button (one badge, #1033)", !!hdr && hdr.tagName === "BUTTON");
 
       // A stack tile whose cover is a DNG.
       bracketMap = {};
@@ -4732,18 +4732,35 @@
         src.map((x) => hdrOffsetLabel(x.offset)).join(" / ") === "\u22122 EV / 0 / +2 EV" && src[1].base && src[0].filename === "m2.CR3",
         src.map((x) => hdrOffsetLabel(x.offset)).join(" / "));
 
-      // The button beside the badge, only where there is something to merge.
+      // ONE badge on the base frame (#1033, JW 333): where there is something to merge it opens the HDR screen; where there is not it keeps the toggle.
       openLoupeG = { frames: set };
       const host = document.createElement("div");
       host.innerHTML = framePanel({ key: "k", name: null, count: set.length, frames: set });
       const base = host.querySelector('figure[data-file="m1.CR3"]');
-      const btn = base && base.querySelector("[data-merge-open]");
-      ok("the base frame of a bracket carries Merge HDR... beside its HDR badge",
-        !!btn && btn.textContent.trim() === HDR_WORDS.open && btn.parentElement === base.querySelector(".bracket-badge").parentElement, base && base.innerHTML.slice(0, 400));
+      const badges = base ? [...base.querySelectorAll(".bracket-badge")] : [];
+      ok("#1033: the base frame of a mergeable bracket has exactly ONE HDR badge, no Merge HDR... button beside it", badges.length === 1 && !base.querySelector("button:not(.bracket-badge)[data-merge-open]") && !/Merge HDR/.test(base.textContent), base && base.innerHTML.slice(0, 400));
+      const one = badges[0];
+      ok("...it reads HDR 3+1 (three raws and a finished picture), is the opener (data-merge-open), not the toggle, and says what a click does",
+        !!one && one.textContent.trim() === "HDR 3+1" && one.hasAttribute("data-merge-open") && !one.hasAttribute("data-bracket-toggle") && one.title === "HDR bracket: 3 raws + 1 finished. Click to open it in the HDR screen.",
+        one && one.outerHTML.slice(0, 300));
+      const wasOnHdr = onScreen("hdr");
+      wireFrameFigures(openLoupeG, host);
+      one.click();
+      ok("#1033: a click on that one badge opens the HDR screen", !wasOnHdr && onScreen("hdr"), `was on hdr: ${wasOnHdr}, now: ${onScreen("hdr")}`);
+      if (onScreen("hdr")) showView("library");
+      bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6) };
+      host.innerHTML = framePanel({ key: "k", name: null, count: set.length, frames: set });
+      const noResult = host.querySelector('figure[data-file="m1.CR3"] .bracket-badge');
+      ok("...with no finished picture it reads HDR 3 and the title has no 'finished'", !!noResult && noResult.textContent.trim() === "HDR 3" && noResult.title === "HDR bracket: 3 raws. Click to open it in the HDR screen.", noResult && noResult.outerHTML.slice(0, 300));
       bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m.jpg": tag("m1.CR3", "result", null), "c:/p/m2.cr3": tag("m1.CR3", "result", null) };
       openLoupeG = { frames: set };
       host.innerHTML = framePanel({ key: "k", name: null, count: set.length, frames: set });
-      ok("a bracket with fewer than two raws that can be merged has none", !host.querySelector("[data-merge-open]"));
+      const split = host.querySelector(".bracket-badge");
+      ok("a bracket with fewer than two raws that can be merged has no opener: its one badge keeps the toggle", !host.querySelector("[data-merge-open]") && !!split && split.hasAttribute("data-bracket-toggle"), split && split.outerHTML.slice(0, 200));
+      bracketMap = {
+        "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6), "c:/p/m.jpg": tag("m1.CR3", "result", null),
+      };
+      openLoupeG = { frames: set };
 
       // Open the screen.
       bracketMap = {
@@ -8735,6 +8752,97 @@
       }
     } catch (e) {
       results.push({ name: "#893 the Library's screen side (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    // --- #922: collection statuses on the Library's tiles, its Filter, and the Settings list ---
+    try {
+      const saved = { collections, openCollection, was: CANNED.library_collections, status: window.__SL_BUS_DEFAULT["collection.statuses.list"], filter: collStatus.filter, assigned: collStatus.assigned };
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const c0 = window.__SL_CALLS.length;
+      const colors = ["orange", "blue", "green", "red", "yellow", "purple", "teal", "grey"];
+      const listed = () => [{ id: 1, name: "Unprocessed", color: "orange" }, { id: 2, name: "To post", color: "blue" }, { id: 3, name: "Done and posted", color: "green" }];
+      try {
+        CANNED.library_collections = ["Fresh", "Waiting", "Plain"].map((n) => ({ name: n, path: `E:/s922/${n.toLowerCase()}`, count: 3, total_bytes: 10, start: "", end: "", present: true, cover: null }));
+        window.__SL_BUS_DEFAULT["collection.statuses.list"] = { statuses: listed(), assigned: { "e:/s922/fresh": 1, "e:/s922/waiting": 2 }, counts: { 1: 1, 2: 1 }, colors };
+        collStatus.filter = [];
+        await renderLibraryRoot();
+        const names = () => [...document.querySelectorAll("#library-body .coll-card h3")].map((h) => h.textContent.trim());
+        const dots = () => [...document.querySelectorAll("#library-body .coll-card")].map((c) => { const d = c.querySelector(".coll-status-dot"); return d ? `${d.dataset.statusColor}:${d.title}` : "none"; });
+        ok("#922: each Library tile shows its collection's status as a colour with the name on hover", dots().join("|") === "orange:Unprocessed|blue:To post|:", dots().join("|"));
+        ok("...a collection with no status shows no dot", getComputedStyle(document.querySelectorAll("#library-body .coll-card .coll-status-dot")[2]).display === "none");
+        const box = (v) => document.querySelector(`#card-library-status [data-status-filter="${v}"]`);
+        const tick = async (v, on) => { box(v).checked = on; box(v).dispatchEvent(new Event("change", { bubbles: true })); await sleep(80); };
+        ok("#922: the Library's Filter has a box for each status and for No status", !!document.getElementById("menu-library-status") && /Filter/.test(document.getElementById("menu-library-status").textContent) && document.querySelectorAll("#card-library-status [data-status-filter]").length === 4);
+        await tick("2", true);
+        ok("#922: ticking To post shows only the collections that have it", names().join("|") === "Waiting", names().join("|"));
+        ok("...and the card stays open for the next box", !document.getElementById("card-library-status").hidden);
+        await tick("none", true);
+        ok("...No status adds the collections that have none", names().join("|") === "Waiting|Plain", names().join("|"));
+        await tick("2", false);
+        await tick("none", false);
+        ok("...nothing ticked shows every collection", names().length === 3);
+        ok("...the choice is remembered", (() => { try { return localStorage.getItem("sl.collStatusFilter") === "[]"; } catch (_) { return true; } })());
+        collStatus.filter = [3];
+        await renderLibraryRoot();
+        ok("#922: a Filter that matches none says so, not that there are no collections", /No collections have the status chosen/.test(document.getElementById("library-body").textContent) && !/No collections yet/.test(document.getElementById("library-body").textContent));
+        collStatus.filter = [];
+        await renderLibraryRoot();
+        window.__SL_EMIT("bus://message", { topic: "collection.status.changed", payload: { path: "E:/s922/plain", status: 3 }, origin: "backend" });
+        ok("#922: a status changed by anything else shows on its tile at once", dots()[2] === "green:Done and posted", dots().join("|"));
+        window.__SL_EMIT("bus://message", { topic: "collection.status.changed", payload: { path: "E:/s922/plain", status: null }, origin: "backend" });
+        ok("...and clearing it takes the dot away", dots()[2] === ":");
+
+        // Settings > Organize > Collection statuses
+        await renderCollectionStatusSettings();
+        const rows = () => [...document.querySelectorAll("#coll-status-list .coll-status-row")];
+        const sends = () => window.__SL_CALLS.slice(c0).filter((c) => c.cmd === "bus_request" && c.args.topic === "collection.statuses.set").map((c) => c.args.payload);
+        const shape = (a) => JSON.stringify(a.edits.map((e) => [e.id, e.name, e.color]));
+        ok("#922: Organize has the list: JW's three words in order, with their colours", rows().map((r) => `${r.querySelector("input").value}:${r.querySelector("select").value}`).join("|") === "Unprocessed:orange|To post:blue|Done and posted:green" && /Collection statuses/.test(document.getElementById("coll-status-heading").textContent));
+        const type = (input, text) => { input.value = text; input.dispatchEvent(new Event("change", { bubbles: true })); };
+        type(rows()[1].querySelector("input"), "  Ready to post ");
+        await sleep(40);
+        ok("#922: a rename sends the whole list, the status keeping its id, the name trimmed", sends().length === 1 && shape(sends()[0]) === '[[1,"Unprocessed","orange"],[2,"Ready to post","blue"],[3,"Done and posted","green"]]', sends().map(shape).join());
+        rows()[0].querySelector("select").value = "purple";
+        rows()[0].querySelector("select").dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(40);
+        ok("...a new colour sends the list with it", sends().length === 2 && shape(sends()[1]).startsWith('[[1,"Unprocessed","purple"]'), sends().map(shape).join());
+        rows()[2].querySelector(".coll-status-up").click();
+        await sleep(40);
+        ok("...moving a status up sends the new order", sends().length === 3 && sends()[2].edits.map((e) => e.id).join() === "1,3,2", sends()[2] && sends()[2].edits.map((e) => e.id).join());
+        ok("...the first cannot move up and the last cannot move down", rows()[0].querySelector(".coll-status-up").disabled && rows()[2].querySelector(".coll-status-down").disabled);
+        document.getElementById("coll-status-add").click();
+        await sleep(40);
+        const added = sends()[3] && sends()[3].edits[3];
+        ok("...Add sends a new status (no id) with a free name and the first colour not used", sends().length === 4 && added && added.id === null && added.name === "Status 4" && added.color === "red", JSON.stringify(added));
+        // removing a status nobody has
+        rows()[2].querySelector(".coll-status-remove").click();
+        await sleep(40);
+        ok("#922: removing a status no collection has just removes it", sends().length === 5 && sends()[4].edits.map((e) => e.id).join() === "1,2" && sends()[4].on_removed === null && !document.querySelector(".coll-status-becomes"), JSON.stringify(sends()[4]));
+        // removing one in use asks what they become
+        rows()[0].querySelector(".coll-status-remove").click();
+        const ask = document.querySelector("#coll-status-list .coll-status-ask");
+        ok("#922: removing a status in use asks what its collections become, and sends nothing yet", !!ask && /1 collection has/.test(ask.textContent) && sends().length === 5, ask && ask.textContent);
+        ok("...the choices are No status and the other statuses", [...document.querySelectorAll(".coll-status-becomes option")].map((o) => o.textContent).join("|") === "No status|To post|Done and posted");
+        document.querySelector(".coll-status-keep").click();
+        ok("...Keep it puts the row back and sends nothing", sends().length === 5 && rows().length === 3);
+        rows()[0].querySelector(".coll-status-remove").click();
+        document.querySelector(".coll-status-becomes").value = "2";
+        document.querySelector(".coll-status-confirm").click();
+        await sleep(40);
+        ok("...Remove sends the list without it and where its collections go", sends().length === 6 && sends()[5].edits.map((e) => e.id).join() === "2,3" && sends()[5].on_removed === 2, JSON.stringify(sends()[5]));
+        window.__SL_EMIT("bus://message", { topic: "collection.statuses.changed", payload: {}, origin: "backend" });
+        await sleep(40);
+        ok("#922: a list edited elsewhere is read again (Settings, the tiles)", window.__SL_CALLS.slice(c0).filter((c) => c.cmd === "bus_request" && c.args.topic === "collection.statuses.list").length >= 3);
+      } finally {
+        CANNED.library_collections = saved.was;
+        window.__SL_BUS_DEFAULT["collection.statuses.list"] = saved.status;
+        collStatus.filter = saved.filter;
+        collections = saved.collections;
+        openCollection = saved.openCollection;
+        window.__SL_CALLS.splice(c0);
+        await collStatusLoad();
+      }
+    } catch (e) {
+      results.push({ name: "#922 collection statuses (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     // --- #59: a collection answered from the catalog with no photo recorded says "not read yet", not "0 photos · 0 B" ---
     try {
@@ -18363,6 +18471,47 @@
           const sentR = renames().slice(r0);
           ok("#901: Enter sends one rename, trimmed, by the collection's folder", sentR.length === 1 && sentR[0].args.payload.name === "Lighting class" && sentR[0].args.payload.path === "E:/x876" && sentR[0].args.payload.actor === "user", JSON.stringify(sentR.map((s) => s.args.payload)));
           ok("...and the title shows it", h2().textContent === "Lighting class" && openCollection.name === "Lighting class" && !h2().querySelector("input"));
+          // #922: the collection's status dropdown sits beside the title
+          {
+            const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "collection.status.set");
+            const btn = () => document.getElementById("coll-status-btn");
+            const menu = () => document.querySelector("#frame-menu.coll-status-menu");
+            const s0 = sets().length;
+            const savedAssigned = JSON.stringify(collStatus.assigned);
+            try {
+              ok("#922: the header has a status dropdown on the title's row, saying No status when it has none", !!btn() && btn().closest(".coll-title-row") === h2().closest(".coll-title-row") && /No status/.test(btn().textContent) && btn().querySelector(".coll-status-caret"), btn() && btn().textContent);
+              btn().click();
+              ok("#922: it opens the statuses with their colours, then No status", !!menu() && [...menu().querySelectorAll("button")].map((b) => b.textContent.trim().replace(/\s+/g, " ")).join("|").replace(/✓/g, "") === "Unprocessed|To post|Done and posted|No status" && [...menu().querySelectorAll(".coll-status-dot")].map((d) => d.dataset.statusColor).join(",") === "orange,blue,green,", [...(menu() || document.body).querySelectorAll("button")].map((b) => b.textContent).join("|"));
+              menu().querySelector('[data-status-id="2"]').click();
+              await wait();
+              const q = sets().slice(s0);
+              ok("#922: choosing one sends one collection.status.set, by the collection's folder and the status's id", q.length === 1 && q[0].args.payload.path === "E:/x876" && q[0].args.payload.status === 2 && q[0].args.payload.actor === "user", JSON.stringify(q.map((s) => s.args.payload)));
+              ok("...the button shows it at once, in its colour, and the menu is gone", /To post/.test(btn().textContent) && btn().querySelector(".coll-status-dot").dataset.statusColor === "blue" && !menu());
+              btn().click();
+              ok("...the menu ticks the one the collection has", menu().querySelector('[data-status-id="2"]').getAttribute("aria-checked") === "true" && menu().querySelector('[data-status-id="1"]').getAttribute("aria-checked") === "false");
+              menu().querySelector('[data-status-id=""]').click();
+              await wait();
+              ok("#922: No status clears it: one request with status null", sets().slice(s0).length === 2 && sets().slice(-1)[0].args.payload.status === null && /No status/.test(btn().textContent));
+              btn().click();
+              menu().querySelector('[data-status-id=""]').click();
+              await wait();
+              ok("...choosing what it has already sends nothing", sets().slice(s0).length === 2);
+              window.__SL_EMIT("bus://message", { topic: "collection.status.changed", payload: { path: "E:/x876", status: 3 }, origin: "backend" });
+              ok("#922: a change made by anything else (Claude, an undo) shows at once", /Done and posted/.test(btn().textContent) && btn().querySelector(".coll-status-dot").dataset.statusColor === "green");
+              window.__SL_BUS_FAIL = window.__SL_BUS_FAIL || {};
+              window.__SL_BUS_FAIL["collection.status.set"] = "no such status";
+              btn().click();
+              menu().querySelector('[data-status-id="1"]').click();
+              await wait();
+              ok("#922: a refused change is put back", /Done and posted/.test(btn().textContent) && collStatusOf("E:/x876").id === 3, btn().textContent);
+              ok("#922: there is no hotkey for a status", !btn().accessKey && !JSON.stringify(KEYMAP).toLowerCase().includes("status") && !JSON.stringify(KEYMAP_LABELS).toLowerCase().includes("status"));
+            } finally {
+              if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["collection.status.set"];
+              collStatus.assigned = JSON.parse(savedAssigned);
+              collStatusPaintAll();
+              window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => !(c.cmd === "bus_request" && c.args.topic === "collection.status.set")));
+            }
+          }
           // inside a stack the header is hidden; the collection's name there is the link back (its own crumb), not a rename
           expandStack(groupings[0], null);
           await wait();
@@ -23239,7 +23388,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "sl.collStatusFilter", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];

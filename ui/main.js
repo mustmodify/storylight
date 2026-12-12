@@ -2230,6 +2230,8 @@ function openSettings(section) {
   renderTechOrderEditor();
   // labels.js, likewise: the names of the five color labels.
   renderLabelNames();
+  // collection-status.js, likewise: the list of collection statuses.
+  renderCollectionStatusSettings();
   showView("settings");
 }
 // Ctrl+, (the keymap's openSettings, rebindable) and the openSettings command open the tab.

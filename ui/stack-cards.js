@@ -758,7 +758,7 @@ function renderCollectionNow(keepLoupe = false) {
   const shown = visibleStacks(groupings, flagFilter);
   const head = `
     <div class="collection-head">
-      <h2>${esc(c.name)}</h2>
+      <div class="coll-title-row"><h2>${esc(c.name)}</h2>${collStatusButtonHtml(c.path)}</div>
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
         <span>${importingColls.has(c.path) ? `<span id="import-status">${esc(importStatusText(importingColls.get(c.path)))}</span>` : shownCountText()}</span>
@@ -814,6 +814,7 @@ function renderCollectionNow(keepLoupe = false) {
   lb.querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   wireChildCollections();
   wireCollectionTitle(c);
+  collStatusWireHeader(); // #922: the status dropdown beside the title
   $("reset-groupings").onclick = async () => {
     // A request: the reset receiver records every kept stack first, so Ctrl+Z
     // brings them all back. Counted as in flight so its own stack.changed fact

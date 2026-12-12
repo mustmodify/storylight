@@ -10,7 +10,7 @@ use storylight_bus::{bus, Receiver};
 use storylight_catalog::{Actor, Catalog};
 
 use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
-use super::{event_edits, collection, collection_privacy, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
+use super::{event_edits, collection, collection_privacy, collection_status, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
 use super::{Agent, Binding, CommandSpec, Ctx, Effects, Kept, Run, Store, Undo, execute};
 
 /// The MCP tool name for a command id: noun first, dots as underscores.
@@ -203,6 +203,11 @@ const COLLECTION_RENAME_AGENT: Agent = Agent {
 const COLLECTION_REMOVE_AGENT: Agent = Agent {
     about: "Remove a collection from the library: the catalog forgets it (it leaves every list and search). Its photos, flags, edits and stacks stay stored, and NO file or folder is touched or deleted; adding the folder again, or history_undo, brings it back whole. One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."}},"required":["collection_id"],"additionalProperties":false}"#,
+};
+
+const COLLECTION_STATUS_AGENT: Agent = Agent {
+    about: "Set, or clear, a collection's status: one of the user's own named, coloured statuses (collection_list shows the list and each collection's; the defaults are Unprocessed, To post, Done and posted, and the user can rename, add and remove them in Settings). Pass `status` (a status's name, whatever the case; null or an empty string clears it). A collection has one status or none; it is kept in the catalog (not the Lightroom sidecar) and the app shows it as a colour on the collection's tile and a dropdown in its header. One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"status":{"type":["string","null"],"description":"The status's name from collection_list; null or an empty string clears it."}},"required":["collection_id","status"],"additionalProperties":false}"#,
 };
 
 const SCORE_AGENT: Agent = Agent {
@@ -465,6 +470,37 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: |c| collection_privacy::run(c),
         mcp: None,
         effects: Effects::CATALOG_STEP,
+    },
+    CommandSpec {
+        id: "collection.status.set",
+        label: "Set a collection's status",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"status":{"type":["integer","string","null"],"description":"A status's id or name; null clears it."},"actor":{"type":"string"}},"required":["path","status"]}"#,
+        enabled: always,
+        run: |c| collection_status::run(c),
+        mcp: Some(COLLECTION_STATUS_AGENT),
+        effects: Effects::CATALOG_STEP,
+    },
+    CommandSpec {
+        id: "collection.statuses.list",
+        label: "The collection statuses",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: |c| collection_status::list(c),
+        mcp: None,
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
+        id: "collection.statuses.set",
+        label: "Edit the collection statuses",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"edits":{"type":"array","description":"The whole list in its new order: each {id (null for a new status), name, color}."},"on_removed":{"type":["integer","null"],"description":"Where the collections of a removed status go: a status that stays, or null for none."}},"required":["edits"]}"#,
+        enabled: always,
+        run: |c| collection_status::set_list(c),
+        mcp: None,
+        // a setting, no history step: the list; a removed status moves its collections in the same transaction (#922)
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
         id: "develop.set",
@@ -1182,7 +1218,7 @@ pub const OFF_LANE: &[&str] = &[
     "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list",
     // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
-    "photo.export.clashes.get", "develop.wb.eyedropper.get",
+    "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
     // the Import screen's choices (#1048 4d): they scan the card or check a folder, so they run off the lane and send it the write as one step
     "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
     // the export: the folder and room checks read the disk (#1048 4c)

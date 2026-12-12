@@ -252,16 +252,17 @@ function photoNumberT(n) {
   return html`<svg class="photo-num" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><text x="50" y="50" text-anchor="middle" dominant-baseline="central" font-size="40">${n}</text></svg>`;
 }
 
-/// The HDR badge (and the Merge button beside it) on the base frame of a bracket, or nothing: bracketBadge as a template.
+/// The HDR badge on the base frame of a bracket, or nothing: bracketBadge as a template. ONE badge (#1033): where the bracket can be merged a click opens the
+/// HDR screen; where it cannot (a split bracket, fewer than two raws) it keeps the toggle that shows and tucks away the bracket's other frames.
 function bracketBadgeT(f) {
   const { html, nothing } = cardLit();
   const info = bracketBadgeInfo(f);
   if (!info) return nothing;
-  const merge = info.mergeable
-    ? html`<button class="bracket-badge merge-open" data-merge-open=${info.id} title=${HDR_WORDS.openTitle}>${HDR_WORDS.open}</button>`
-    : nothing;
+  if (info.mergeable) {
+    return html`<button class="bracket-badge merge-open" data-merge-open=${info.id} title=${HDR_WORDS.badgeOpenTitle(info.raws, info.extra)}>${HDR_WORDS.badge(info.raws, info.extra)}</button>`;
+  }
   return html`<button class=${"bracket-badge" + (info.open ? " open" : "")} data-bracket-toggle=${info.id}
-            title=${`HDR bracket: ${info.raws} raws${info.extra ? ` + ${info.extra} finished` : ""}. Click to ${info.open ? "tuck away" : "show"} the other frames.`}>HDR ${info.raws}${info.extra ? `+${info.extra}` : ""}</button>${merge}`;
+            title=${`HDR bracket: ${info.raws} raws${info.extra ? ` + ${info.extra} finished` : ""}. Click to ${info.open ? "tuck away" : "show"} the other frames.`}>${HDR_WORDS.badge(info.raws, info.extra)}</button>`;
 }
 
 /// The labels on a frame's tile: DNG and the bracket badge side by side, or nothing.
