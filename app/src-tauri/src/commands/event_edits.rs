@@ -150,6 +150,14 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(20);
 
+    /// The fact `ingest.event.edits.changed` is published on the process-wide bus, which every test in this binary shares: a test that counts it (or undoes a step, which
+    /// publishes it) takes this lock, so another test's undo cannot land in its count (a full filtered run once counted 3 for 1, #1057).
+    static FACT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        FACT.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn lanes(name: &str) -> (&'static storylight_bus::Bus, Arc<Catalog>, Vec<storylight_bus::Receiver>, std::path::PathBuf) {
         let d = std::env::temp_dir().join(format!("sl-event-edits-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -181,6 +189,7 @@ mod tests {
     /// A merge, a split and a reset each leave one step; the reset's undo restores the merges and splits exactly; undoing the steps in turn walks back to nothing.
     #[test]
     fn merge_split_and_reset_are_steps_and_undo_restores_the_lists_exactly() {
+        let _one = one_at_a_time();
         let (bus, cat, _rx, d) = lanes("steps");
         let card = d.join("card").to_string_lossy().into_owned();
         let base = json!({ "root": card, "volume_id": "vol" });
@@ -228,6 +237,7 @@ mod tests {
     /// and an import that cannot start (merge, then undo) leaves nothing to undo.
     #[test]
     fn the_import_screens_edits_have_their_own_history() {
+        let _one = one_at_a_time();
         let (bus, cat, _rx, d) = lanes("scope");
         let card = d.join("card").to_string_lossy().into_owned();
         let first = ask(bus, MERGE, json!({ "root": card, "volume_id": "vol", "keys": ["a", "b"] })).unwrap();
@@ -263,6 +273,7 @@ mod tests {
     /// another card makes the guarded undo `stale`.
     #[test]
     fn a_card_finds_only_its_own_steps_and_never_undoes_another_cards() {
+        let _one = one_at_a_time();
         let (bus, cat, _rx, d) = lanes("source");
         let card = d.join("card").to_string_lossy().into_owned();
         let step = |vol: &str, redo: bool| ask(bus, STEP_GET, json!({ "volume_id": vol, "redo": redo })).unwrap()["step"].as_i64();

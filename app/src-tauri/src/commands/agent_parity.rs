@@ -24,7 +24,7 @@ const NO_BUTTON: &[(&str, &str)] = &[];
 const PERSON_ONLY: &[(&str, &str)] = &[
     ("collection.lock.set", "password-bearing (Tech Lead 4082): the password never goes over the bus, the person's page holds the token"),
     ("collection.lock.remove", "password-bearing (Tech Lead 4082): the password never goes over the bus, the person's page holds the token"),
-    ("ingest.card.delete.run", "deletes the photos from a card, which has no Recycle Bin (Tech Lead 4331 e): the person's alone, after their own confirmation"),
+    ("ingest.card.delete.run", "deletes photo files: never offered (hard rule 1, Tech Lead 4349)"),
 ];
 
 /// (row, why it is here): rows the person can press and agents cannot, with NO ruling yet. Each is a to-do for the Tech Lead: offer it (an agent face, `mcp: Some`), or rule
