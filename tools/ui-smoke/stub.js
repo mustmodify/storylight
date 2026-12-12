@@ -6,6 +6,14 @@
 // Unknown commands resolve to null rather than throwing: the point is to
 // exercise UI logic, not to model the backend.
 window.__SL_CALLS = [];
+// What a bus request is answered with when a check has set nothing in __SL_BUS_REPLY for its topic (a check that replaces __SL_BUS_REPLY wholesale keeps these).
+window.__SL_BUS_DEFAULT = {
+  // #922: the statuses as a fresh catalog has them; nobody has one; a check sets __SL_BUS_DEFAULT["collection.statuses.list"]
+  "collection.statuses.list": {
+    statuses: [{ id: 1, name: "Unprocessed", color: "orange" }, { id: 2, name: "To post", color: "blue" }, { id: 3, name: "Done and posted", color: "green" }],
+    assigned: {}, counts: {}, colors: ["orange", "blue", "green", "red", "yellow", "purple", "teal", "grey"],
+  },
+};
 
 // The harness runs on a virtual clock, where an animation stays at its first frame: a card sliding to its place
 // (#668) would be measured where it started. So the slide's own question, `(prefers-reduced-motion)`, answers "reduced"
@@ -404,7 +412,7 @@ window.__TAURI__ = {
             window.__SL_EMIT("bus://message", {
               topic: `${t}/${err ? "failed" : "done"}`,
               reply_to: args.id,
-              payload: err ? { error: err } : (window.__SL_BUS_REPLY || {})[t] ?? null,
+              payload: err ? { error: err } : (window.__SL_BUS_REPLY || {})[t] ?? (window.__SL_BUS_DEFAULT || {})[t] ?? null,
               origin: "backend",
             })
           );

@@ -231,6 +231,7 @@ function libraryRootHeadHtml(place = "") {
     `<div class="screen-head" id="library-root-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
     // The everyday actions on the left, Utilities alone at the right end of the row, as on every screen (#804, STYLE.md).
     `<div class="actions actions-split"><div class="actions-main">` +
+    collStatusFilterMenuHtml() +
     headerMenuHtml("library-view", "View", "view", libraryViewCardHtml(libraryViewOf(currentCollectionSet()))) +
     `</div>` +
     `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", libraryUtilitiesCardHtml())}</div>` +
@@ -254,6 +255,7 @@ function wireLibraryRootHead() {
   wireAddCollection();
   wireHeaderMenus($("library-body"));
   wireViewCollections($("library-body"));
+  collStatusWireFilter($("library-body")); // #922
   $("library-body").querySelectorAll("[data-library-view]").forEach((r) => {
     r.onchange = () => {
       if (!r.checked) return;
@@ -288,6 +290,7 @@ async function renderLibraryRoot() {
   verifyFailed = {};
   // STYLE.md "Screen layout" (#673): no breadcrumbs at the top level; the name row, then the actions row.
   $("library-crumbs").innerHTML = "";
+  const statusLoad = collStatusLoad(); // #922: the statuses the tiles and the Filter show, read while the list is
   let rootHead = libraryRootHeadHtml(libraryPlaceOf(showing));
   $("library-body").innerHTML = rootHead + '<div class="empty">Reading library…</div>';
   wireLibraryRootHead();
@@ -302,6 +305,7 @@ async function renderLibraryRoot() {
     }
     return;
   }
+  await statusLoad;
   // The user opened a collection while this was reading: its screen is not for the list to draw over.
   if (openCollection) return;
   // The places (#884, #896): the same list, each folder's collections apart from the rest (one folder, or none: all of them)
@@ -309,6 +313,13 @@ async function renderLibraryRoot() {
   rootHead = libraryRootHeadHtml(place);
   const placeName = (libraryPlaces().find((p) => samePlace(p.id, place)) || {}).label || "";
   collections = libraryPlaces().length < 2 ? listed : listed.filter((c) => samePlace(libraryPlaceOfTile(c), place));
+  const unfiltered = collections.length;
+  collections = collStatusFilterApply(collections); // #922: the Filter's statuses
+  if (unfiltered && !collections.length) {
+    $("library-body").innerHTML = rootHead + `<div class="empty">No collections have the status chosen in Filter.<br><small>Untick it in Filter to see them all.</small></div>`;
+    wireLibraryRootHead();
+    return;
+  }
   if (!collections.length) {
     $("library-body").innerHTML =
       rootHead +
@@ -339,7 +350,7 @@ async function renderLibraryRoot() {
         (c, i) =>
           `<div class="coll-card ${c.present ? "" : "missing"}${isClosedTile(c) ? " locked" : ""}" data-i="${i}">
              ${isClosedTile(c) ? LOCK_ART_HTML : prints ? `<div class="stack print">${printStackHtml(c, null, showing === "sensitive" && c.sensitive)}</div>` : `<img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover, undefined, showing === "sensitive" && c.sensitive))}"` : ""} alt="">`}
-             <h3>${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
+             <h3>${collStatusDotHtml(c.path)}${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
              <small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span>${c.start ? " · " : ""}` : ""}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>

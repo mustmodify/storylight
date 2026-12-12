@@ -33,6 +33,7 @@ pub const TAGS: &str = "tags";
 pub const SCORE: &str = "score";
 pub const COLLECTION: &str = "collection";
 pub const PRIVACY: &str = "privacy";
+pub const STATUS: &str = "status";
 
 /// The most a hand score can be, in hundredths: the best-of-stack scores run 0 to 4, and a photo scored by hand may sit a
 /// little above the best the measurement gives (#710).
@@ -130,6 +131,8 @@ pub enum Op {
     SetName { scope: String, key: String, name: Option<String>, stack: Option<StackName> },
     /// A collection's own Archived and Sensitive flags (#707); they exclude each other.
     SetCollectionPrivacy { path: String, archived: bool, sensitive: bool },
+    /// A collection's status (#922), by the status's id; `None` clears it.
+    SetCollectionStatus { path: String, status: Option<i64> },
     /// A collection's pinned cover frame.
     SetCover { collection: String, cover: Option<String> },
     /// Put these stacks back exactly as recorded, delete the stacks in `remove`
@@ -281,6 +284,8 @@ pub enum Fact {
     Shortlist { path: String, on: bool },
     /// This collection's own Archived and Sensitive flags are now these (#707).
     Privacy { path: String, archived: bool, sensitive: bool },
+    /// This collection's status is now `status` (None: no status) (#922).
+    Status { path: String, status: Option<i64> },
     /// This collection changed (#55): added, renamed, removed or brought back; `removed` is what it is now.
     Collection { path: String, name: String, removed: bool },
     /// These photos (bare filenames) are now in collection `to`, no longer in `from` (#55).
@@ -466,6 +471,20 @@ impl Op {
                 tx.set_collection_flags(path, *archived, *sensitive)?;
                 Ok(Op::SetCollectionPrivacy { path: path.clone(), archived: was_archived, sensitive: was_sensitive })
             }
+            Op::SetCollectionStatus { path, status } => {
+                let Some(was) = tx.collection_status_of(path)? else { anyhow::bail!("no collection at {path}") };
+                // An older step naming a status the list no longer has (it was removed in Settings since) is a Conflict, like a cover that moved.
+                if let Some(id) = status {
+                    if !tx.status_exists(*id)? {
+                        return Err(Conflict { paths: vec![pathkey::canon(path)] }.into());
+                    }
+                }
+                if was == *status {
+                    return Ok(Op::none());
+                }
+                tx.set_collection_status(path, *status)?;
+                Ok(Op::SetCollectionStatus { path: path.clone(), status: was })
+            }
             Op::SetCover { collection, cover } => {
                 // A cover is a photo of its own collection. An older cover step whose photo has since moved to another
                 // collection (the history is rewritten to the photo's new path) must not point this one at it: that is a Conflict (#486).
@@ -626,7 +645,7 @@ impl Op {
         for op in self.flat() {
             match op {
                 Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } | Op::SetTag { path, .. } | Op::SetScore { path, .. } | Op::SetShortlist { path, .. } | Op::SetDevelop { path, .. } => out.extend(home(path)),
-                Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } | Op::SetCollectionPrivacy { path, .. } => out.push(path.clone()),
+                Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } | Op::SetCollectionPrivacy { path, .. } | Op::SetCollectionStatus { path, .. } => out.push(path.clone()),
                 Op::SetCover { collection, .. } | Op::SetOrder { collection, .. } | Op::SetStacks { collection, .. } | Op::SetHeld { collection, .. } | Op::RemoveFiles { collection, .. } | Op::RestoreFiles { collection, .. } => out.push(collection.clone()),
                 Op::MoveFiles { from, to, .. } => out.extend([from.clone(), to.clone()]),
                 _ => {}
@@ -686,6 +705,7 @@ impl Op {
                 Op::SetLabelName { slot, .. } => add((format!("labelname:{slot}"), LABELNAME)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCollectionPrivacy { path, .. } => add((pathkey::canon(path), PRIVACY)),
+                Op::SetCollectionStatus { path, .. } => add((pathkey::canon(path), STATUS)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
                 Op::SetHdrRegions { merge, .. } => add((hdr_key(merge), HDR)),
                 Op::SetStacks { stacks, remove, .. } => {
@@ -780,6 +800,7 @@ impl Op {
             (Op::SetCollectionPrivacy { path: p, archived: a, sensitive: s }, Op::SetCollectionPrivacy { path: q, archived: b, sensitive: t }) => {
                 pathkey::canon(p) == pathkey::canon(q) && a == b && s == t
             }
+            (Op::SetCollectionStatus { path: p, status: a }, Op::SetCollectionStatus { path: q, status: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::SetCover { collection: c, cover: v }, Op::SetCover { collection: d, cover: w }) => {
                 pathkey::canon(c) == pathkey::canon(d) && v == w
             }
@@ -864,6 +885,10 @@ impl Op {
                 Op::SetCollectionPrivacy { path, .. } => {
                     let (archived, sensitive) = tx.collection_own_flags(path)?.unwrap_or_default();
                     out.push(Fact::Privacy { path: pathkey::canon(path), archived, sensitive });
+                }
+                Op::SetCollectionStatus { path, .. } => {
+                    let status = tx.collection_status_of(path)?.flatten();
+                    out.push(Fact::Status { path: pathkey::canon(path), status });
                 }
                 Op::SetCover { collection, cover } => {
                     out.push(Fact::Cover { collection: collection.clone(), cover: cover.clone() })
