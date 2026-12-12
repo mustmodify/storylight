@@ -99,7 +99,7 @@ function collStatusMenu(btn) {
   menu.className = "ctx-menu coll-status-menu";
   menu.dataset.for = "status";
   const item = (id, color, name) =>
-    `<button type="button" data-status-id="${id}" role="menuitemradio" aria-checked="${(now ? now.id : "") === id}">` +
+    `<button type="button" class="menu-item" data-status-id="${id}" role="menuitemradio" aria-checked="${(now ? now.id : "") === id}">` +
     `<span class="coll-status-dot" data-status-color="${esc(color)}"></span>${esc(name)}</button>`;
   menu.innerHTML = collStatus.list.map((s) => item(s.id, s.color, s.name)).join("") + (collStatus.list.length ? `<div class="ctx-sep"></div>` : "") + item("", "", "No status");
   document.body.appendChild(menu);

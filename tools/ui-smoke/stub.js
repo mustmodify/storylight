@@ -8,6 +8,8 @@
 window.__SL_CALLS = [];
 // What a bus request is answered with when a check has set nothing in __SL_BUS_REPLY for its topic (a check that replaces __SL_BUS_REPLY wholesale keeps these).
 window.__SL_BUS_DEFAULT = {
+  "history.undo": { status: "applied", label: "Merge events" }, // the answer a step gets (the Import screen's Ctrl+Z, #1057)
+  "history.redo": { status: "applied", label: "Merge events" },
   // #922: the statuses as a fresh catalog has them; nobody has one; a check sets __SL_BUS_DEFAULT["collection.statuses.list"]
   "collection.statuses.list": {
     statuses: [{ id: 1, name: "Unprocessed", color: "orange" }, { id: 2, name: "To post", color: "blue" }, { id: 3, name: "Done and posted", color: "green" }],
@@ -74,7 +76,6 @@ const CANNED = {
   },
   set_params: { latency_ms: 1 },
   photo_clipboard_set: { width: 2560, height: 1707 },
-  ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null },
   ingest_delete_preview: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null },
   // A scan of the card (the Import screen re-reads an event's record with it once
   // the background verify ends): no events. A check sets CANNED.ingest_scan to
@@ -332,6 +333,7 @@ window.__SL_CANNED = CANNED;
 const READS = {
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
   photo_export_run: 7, // #954: the export task's id
+  ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null }, // the card delete is a row now (#1048 step 6)
   export_name_clashes: 0, // #954: how many of the export's names are already in the folder
   frames_tags: {}, // the palette's tag search
   crop_hints: {}, // where the eyes, faces and heads are (#758)
@@ -351,7 +353,8 @@ const BUS_READS = {
   "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
   "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge }), (v) => ({ task: v })],
   "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
-  "ingest.event.merge.run": ["ingest_merge", (p) => ({ root: p.root, volumeId: p.volume_id, keys: p.keys }), (v) => ({ groups: v })],
+  "ingest.card.delete.run": ["ingest_delete_from_card", (p) => ({ key: p.key, shots: p.shots, partial: p.partial }), (v) => v],
+  "ingest.event.merge.run": ["ingest_merge", (p) => ({ root: p.root, volumeId: p.volume_id, keys: p.keys }), (v) => ({ groups: v, step: window.__SL_MERGE_STEP === undefined ? 41 : window.__SL_MERGE_STEP })], // step: the history step the merge recorded (null: none)
   "ingest.event.split.run": ["ingest_split", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key, filename: p.filename }), (v) => ({ groups: v })],
   "ingest.event.edits.reset": ["ingest_forget_edits", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key }), (v) => ({ groups: v })],
   "ingest.event.folder.set": ["ingest_relink", (p) => ({ key: p.key, newPath: p.new_path }), () => null],
@@ -417,6 +420,8 @@ window.__TAURI__ = {
               origin: "backend",
             })
           );
+          // an undo or a redo of the Import screen's edits publishes the fact the screen reads the card again on, as the app does (#1057)
+          if (!err && /^history\.(undo|redo)$/.test(t) && args.payload && args.payload.scope === "import") setTimeout(() => window.__SL_EMIT("bus://message", { topic: "ingest.event.edits.changed", payload: { scope: "event" }, origin: "backend" }), 5);
         }
         return Promise.resolve(args.id);
       }

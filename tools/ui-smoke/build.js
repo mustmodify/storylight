@@ -85,6 +85,8 @@ const contractProblems = [
   ...checked.problems,
   ...canned.filter((k) => !registered.includes(k)).map((k) => `tools/ui-smoke/stub.js has a canned reply for "${k}", which is not a registered command`),
 ];
+// one button style (#1072): tools/ui-smoke/buttons.js
+for (const p of require("./buttons.js").check(root)) contractProblems.push(`${p.file}:${p.line}: a <button> with no .btn / .link class and none of the allowed components (tools/ui-smoke/buttons.js): ${p.text}`);
 if (contractProblems.length) {
   console.error("the UI/backend contract does not hold:\n  " + contractProblems.join("\n  "));
   process.exit(1);
