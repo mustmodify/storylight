@@ -223,7 +223,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let _cache = storylight_ingest::localdata::redirect_local_data(&root); // the old file's folder is this one, never JW's own
         let (bus, cat, _rx) = lanes("words-row");
-        let file = root.join(dw::WORDS_FILE);
+        let file = storylight_ingest::localdata::local_data_dir().join(dw::WORDS_FILE); // where the app's resolver says (redirected here), not a guess
+        assert!(file.starts_with(&root) || file.starts_with(std::env::temp_dir()), "redirected: {}", file.display());
         let mine = vec![dw::TagWord { word: "beach".into(), cut: Some(3.0), phrases: vec!["sand and surf".into()] }, dw::TagWord { word: "fog".into(), cut: None, phrases: vec![] }];
 
         // no row, no file: the defaults stay in force and nothing is written
@@ -233,7 +234,7 @@ mod tests {
         assert_eq!(cat.meta_get(DESCRIBE_WORDS_KEY).unwrap(), None, "nothing to keep: no row");
 
         // an old file: its list moves into the row ONCE, and the file is left exactly as it was
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let json = serde_json::to_string_pretty(&mine).unwrap();
         std::fs::write(&file, &json).unwrap();
         assert_eq!(describe_words_load(&cat), "migrated");
