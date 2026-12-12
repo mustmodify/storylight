@@ -8805,10 +8805,25 @@
         rows()[0].querySelector("select").dispatchEvent(new Event("change", { bubbles: true }));
         await sleep(40);
         ok("...a new colour sends the list with it", sends().length === 2 && shape(sends()[1]).startsWith('[[1,"Unprocessed","purple"]'), sends().map(shape).join());
-        rows()[2].querySelector(".coll-status-up").click();
+        ok("#1063: each status row has a drag handle and no ↑/↓ buttons", rows().every((r) => r.querySelector(".drag-handle")) && !document.querySelector("#coll-status-list .coll-status-up, #coll-status-list .coll-status-down"));
+        {
+          const tops = () => [...document.querySelectorAll("#coll-status-list ~ *, header, #library-body")].map((e) => Math.round(e.getBoundingClientRect().top)).join();
+          const screenWas = SL.getState().view.screen; showView("settings"); showSettingsSection("organize");
+          const before = tops();
+          const h = rows()[2].querySelector(".drag-handle"), r0 = rows()[1].getBoundingClientRect();
+          const ptr = (type, y) => new PointerEvent(type, { clientY: y, clientX: r0.left + 5, pointerId: 7, button: 0, bubbles: true, cancelable: true });
+          h.dispatchEvent(ptr("pointerdown", rows()[2].getBoundingClientRect().top + 4));
+          document.dispatchEvent(ptr("pointermove", r0.top + 2));
+          ok("#1063: dragging shows where the row lands (a line on the second row) and moves no element", rows()[1].classList.contains("reorder-drop-before") && rows()[2].classList.contains("reorder-lifted") && tops() === before, tops() + " vs " + before);
+          document.dispatchEvent(ptr("pointerup", r0.top + 2));
+          await sleep(40);
+          ok("...dropping the third status above the second sends the new order", sends().length === 3 && sends()[2].edits.map((e) => e.id).join() === "1,3,2", sends()[2] && sends()[2].edits.map((e) => e.id).join());
+          ok("...and the lift and the line are gone", !document.querySelector(".reorder-lifted, .reorder-drop-before, .reorder-drop-end"));
+          if (screenWas !== "settings") setScreen(screenWas);
+        }
+        rows()[0].querySelector(".drag-handle").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
         await sleep(40);
-        ok("...moving a status up sends the new order", sends().length === 3 && sends()[2].edits.map((e) => e.id).join() === "1,3,2", sends()[2] && sends()[2].edits.map((e) => e.id).join());
-        ok("...the first cannot move up and the last cannot move down", rows()[0].querySelector(".coll-status-up").disabled && rows()[2].querySelector(".coll-status-down").disabled);
+        ok("...Alt+Up on the first status's handle moves nothing and sends nothing", sends().length === 3);
         document.getElementById("coll-status-add").click();
         await sleep(40);
         const added = sends()[3] && sends()[3].edits[3];
@@ -20482,11 +20497,11 @@
       const editor = document.getElementById("tech-order-editor");
       const names = () => [...editor.querySelectorAll(".order-name")].map((n) => n.textContent);
       ok("the order editor lists every field, default first", names().slice(0, 8).join(",") === "ISO,Aperture,Shutter,Focal length,Lens,Size,Exp. comp.,White bal." && names().length === TECH_FIELDS_DEFAULT.length, names().join(","));
-      ok("...with the first row's ↑ and the last row's ↓ disabled",
-        editor.querySelector('[data-move="0"][data-dir="-1"]').disabled &&
-        editor.querySelector(`[data-move="${names().length - 1}"][data-dir="1"]`).disabled);
-      editor.querySelector('[data-move="2"][data-dir="-1"]').click(); // Shutter up
-      editor.querySelector('[data-move="1"][data-dir="-1"]').click(); // ...and up again
+      ok("#1063: every row has a drag handle, and no ↑/↓ buttons are left", editor.querySelectorAll(".drag-handle").length === names().length && !editor.querySelector(".order-btn, [data-move]"));
+      // Alt+Down on the third row's handle, then Alt+Up twice on the row it became: the keyboard moves a row, and the handle keeps the focus
+      const key = (el, k, alt = true) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, altKey: alt, bubbles: true, cancelable: true }));
+      key(editor.querySelectorAll(".drag-handle")[2], "ArrowUp"); // Shutter up
+      key(editor.querySelectorAll(".drag-handle")[1], "ArrowUp"); // ...and up again
       ok("moving Shutter to the top reorders the editor", names().slice(0, 3).join(",") === "Shutter,ISO,Aperture", names().slice(0, 3).join(","));
       ok("...and the open card at once, without a reload", labels() === "Shutter,ISO,Aperture", labels());
       ok("...and it is remembered", techOrder().slice(0, 3).join(",") === "Shutter,ISO,Aperture");

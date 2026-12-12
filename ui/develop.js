@@ -1948,8 +1948,8 @@ function paintTechCard() {
   };
 }
 
-/// Settings → Develop: the Technical card's order, one row per field with
-/// up/down buttons. Like the keyboard shortcuts above it, a change applies and
+/// Settings → Develop: the Technical card's order, one row per field with a
+/// drag handle (reorder-list.js; Alt+Up / Alt+Down from the keyboard). Like the keyboard shortcuts above it, a change applies and
 /// saves at once rather than waiting for Save.
 function renderTechOrderEditor() {
   const host = $("tech-order-editor");
@@ -1958,25 +1958,19 @@ function renderTechOrderEditor() {
   host.innerHTML = order
     .map(
       (k, i) => `<div class="order-row">
+        ${reorderHandleHtml(k, i, order.length)}
         <span class="order-pos">${i + 1}</span>
         <span class="order-name">${esc(k)}</span>
-        <button type="button" class="order-btn" data-move="${i}" data-dir="-1" title="Move up" ${i === 0 ? "disabled" : ""}>↑</button>
-        <button type="button" class="order-btn" data-move="${i}" data-dir="1" title="Move down" ${i === order.length - 1 ? "disabled" : ""}>↓</button>
       </div>`
     )
     .join("");
-  host.querySelectorAll("[data-move]").forEach((b) => {
-    b.onclick = () => {
-      const i = Number(b.dataset.move), j = i + Number(b.dataset.dir);
+  wireReorder(host, {
+    onMove: (from, to) => {
       const next = techOrder();
-      if (j < 0 || j >= next.length) return;
-      [next[i], next[j]] = [next[j], next[i]];
-      setTechOrder(next);
-      // Keep the pressed button's row under the pointer's attention: refocus
-      // the same button on the row's new position, so repeated presses walk it.
-      const again = $("tech-order-editor").querySelector(`[data-move="${j}"][data-dir="${b.dataset.dir}"]`);
-      if (again && !again.disabled) again.focus();
-    };
+      const [it] = next.splice(from, 1);
+      next.splice(to, 0, it);
+      setTechOrder(next); // draws the editor and the open card again; the helper puts the focus back on the moved row's handle
+    },
   });
   const reset = $("tech-order-reset");
   if (reset) reset.onclick = () => setTechOrder(null);
