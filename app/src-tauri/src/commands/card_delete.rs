@@ -260,6 +260,23 @@ mod tests {
         assert!(!crate::commands::handlers::HANDLERS.iter().any(|(n, _)| *n == "ingest_delete_from_card"), "one path: the Tauri handler is gone");
     }
 
+    /// Through `run()`, past every refusal that needs only the catalog: a verified record, an existing folder, and a volume no drive has. It exercises the task, the wait
+    /// on it and the way back to the caller (the part no other test runs): the answer is the card's own refusal, and nothing was touched.
+    #[test]
+    fn run_goes_through_the_task_and_answers_that_the_card_is_not_attached() {
+        let dir = scratch("run");
+        let lib = dir.join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let cat = Catalog::open_at(&dir.join("c.slcat"), None).unwrap().0;
+        let key = "no-such-volume-zz-7f3a|IMG_0001.CR3|1";
+        cat.import_put(key, &record(&lib, true)).unwrap();
+        let bus = storylight_bus::bus();
+        let msg = storylight_bus::Message::backend(ID, json!({ "key": key, "shots": [] }));
+        let e = run(&Ctx { cat: &cat, msg: &msg, bus }).err().expect("a refusal");
+        assert!(e.contains("The card this event came from is not attached"), "{e}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn a_request_naming_the_assistant_is_refused_before_anything_is_read() {
         let dir = scratch("actor");

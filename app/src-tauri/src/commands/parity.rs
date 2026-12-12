@@ -105,6 +105,7 @@ const EXEMPT_FILES: &[FileEx] = &[
     ("mcp.rs", "fs::remove_file(", 1, "derived", "its own half-written render"),
     ("applog.rs", "OpenOptions::new(", 3, "log", "the log files"),
     ("mcp.rs", "OpenOptions::new(", 1, "derived", "the agent's render files (not a photo)"),
+    ("main.rs", "drain_shared(", 1, "row-callee", "at exit: writes the sidecars (.xmp) the flag and develop rows left pending, through the sidecar writer"),
     ("main.rs", "fs::write(", 1, "derived", "a backup of Claude's own config file (~/.claude.json) before the MCP server is registered: not the library, not a photo"),
     ("ingest_cmds.rs", "import_group", 2, "import", "the importer's copy of a card into the library (ingest_import)"),
 ];
@@ -112,7 +113,7 @@ const EXEMPT_FILES: &[FileEx] = &[
 /// What a file-write check looks for: the file-system calls, and our own writers of photo files (the recycle bin, the sidecar writer, the importer's copy and card delete).
 const FILE_CALLS: &[&str] = &[
     "fs::remove_file(", "fs::remove_dir(", "fs::remove_dir_all(", "fs::rename(", "fs::copy(", "fs::write(", "OpenOptions::new(", "File::create(",
-    "recycle(", "write_sidecar(", "copy_verified(", "delete_verified_from_card", "import_group",
+    "recycle(", "write_sidecar(", "copy_verified(", "delete_verified_from_card", "import_group", "drain_shared(",
 ];
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------

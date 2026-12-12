@@ -18068,6 +18068,17 @@
           delete window.__SL_BUS_SILENT["ingest.card.delete.run"];
           for (const p of mine) window.__SL_EMIT("bus://message", { topic: "ingest.card.delete.run/done", reply_to: p.id, payload: { deleted: 0, missing: [], failed: [], not_on_card: [] }, origin: "backend" });
           await slow;
+          // the wait ends while the delete goes on: it must not say "Not deleted" (the bus's own words for a request it gave up on)
+          window.__SL_BUS_FAIL = window.__SL_BUS_FAIL || {};
+          window.__SL_BUS_FAIL["ingest.card.delete.run"] = "no reply to ingest.card.delete.run yet after 1800 s; it may still finish";
+          said.length = 0;
+          await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+          ok("when the long wait ends the page says it is still deleting and points at Tasks, never 'Not deleted'", said.length === 1 && /Still deleting/.test(said[0]) && /Tasks/.test(said[0]) && !/Not deleted/.test(said[0]), JSON.stringify(said));
+          window.__SL_BUS_FAIL["ingest.card.delete.run"] = "The card this event came from is not attached.";
+          said.length = 0;
+          await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+          ok("...but a real refusal is still 'Not deleted', with its reason", said.length === 1 && /^Not deleted: .*not attached/.test(said[0]), JSON.stringify(said));
+          delete window.__SL_BUS_FAIL["ingest.card.delete.run"];
         }
         // the unfinished event offers it beside Finish import (and still not the plain Delete from card)
         const unfinished = { key: "smoke-132u", name: "Roadside Flowers", start: "2026-09-07 10:00:00", end: "2026-09-07 10:00:00", count: 207, total_bytes: 10, shots: [g.shots[0]], content_hash: "h", changed_since_import: false, imported: { destination: "E:/Photography/2026/Roadside Flowers", content_hash: "h", copies: [], imported_at: "2026-09-07 12:00:00", file_count: 96, verified: false } };

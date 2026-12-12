@@ -1875,7 +1875,7 @@ async function confirmDelete(g) {
     alert(deleteSummary(r));
     await loadDevices();
   } catch (e) {
-    alert(`Not deleted: ${e}`);
+    alert(cardDeleteNotDone(e));
   } finally {
     deletingFromCard.delete(g.key);
   }
@@ -1926,7 +1926,7 @@ Cards have no Recycle Bin — this cannot be undone.`,
     alert(deleteSummary(r));
     await loadDevices();
   } catch (e) {
-    alert(`Not deleted: ${e}`);
+    alert(cardDeleteNotDone(e));
   } finally {
     deletingFromCard.delete(g.key);
   }
@@ -1940,6 +1940,13 @@ const deletingFromCard = new Set();
 
 // The card delete reads every card file and its copy: a full card takes minutes, so its request waits far longer than the bus default of 60 s (#1048 step 6).
 const CARD_DELETE_WAIT_MS = 30 * 60 * 1000;
+
+// What a failed card delete says. When the long wait ends and the delete is still going (the bus's "no reply yet": the work may still finish), it is NOT "Not deleted":
+// the files are still being deleted, and the Tasks panel shows how far it has got.
+function cardDeleteNotDone(e) {
+  if (/^no reply to ingest\.card\.delete\.run yet/.test(String(e))) return "Still deleting from the card: see Tasks for how far it has got.";
+  return `Not deleted: ${e}`;
+}
 
 /// What a delete from the card did, in words: how many went, and which were
 /// kept because no identical copy was found, or could not be removed.
