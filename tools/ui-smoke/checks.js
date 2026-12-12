@@ -8506,7 +8506,7 @@
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
       ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
       ok("...and the help line shows rebound keys", (() => { const keep = KEYMAP.rejectNext; KEYMAP.rejectNext = ["x"]; const t = advanceHelpText(); KEYMAP.rejectNext = keep; return t.includes("X (Nope)"); })());
-      ok("...with JW's line under Culling's", /These settings also available under keyboard/.test(document.querySelector('.settings-pane[data-section="culling"]').textContent));
+      ok("...with the line under Culling's pointing at Keyboard (#1061; JW's older words, 'also available under keyboard', are gone)", /The same shortcuts are under Keyboard\./.test(document.querySelector('.settings-pane[data-section="culling"]').textContent));
 
       // one keymap, two editors
       renderKeymapEditor();
@@ -11164,6 +11164,93 @@
       const light = boxes.filter((e) => { const l = lum(getComputedStyle(e).backgroundColor); return l !== null && l > panelLum(e) + 0.02; });
       ok("#1065: the page asks for dark controls (color-scheme: dark on the root)", getComputedStyle(document.documentElement).colorScheme.includes("dark"), getComputedStyle(document.documentElement).colorScheme);
       ok("...no input, textarea or select in the page is lighter than the panel it sits on", boxes.length > 20 && light.length === 0, `${boxes.length} boxes; light: ` + light.map((e) => `${e.tagName.toLowerCase()}#${e.id || ""}.${e.className}[${e.type || ""}]=${getComputedStyle(e).backgroundColor}`).join(" | "));
+    }
+
+    // --- #1061 (JW 12-14; docs/design/settings-pass.md): sub-settings indented under their parent, short inputs inline, nothing faded, the text 30% larger --------------
+    {
+      const savedSection = (() => { try { return localStorage.getItem("settingsSection"); } catch (e) { return null; } })();
+      const savedScreen = SL.getState().view.screen;
+      const pane = (n) => document.querySelector(`.settings-pane[data-section="${n}"]`);
+      const sections = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
+      const labelOf = (id) => document.querySelector(`label[for="${id}"]`);
+      const line = (a, b) => { if (!a || !b) return false; const x = a.getBoundingClientRect(), y = b.getBoundingClientRect(); return x.width > 0 && y.width > 0 && Math.abs((x.top + x.bottom) / 2 - (y.top + y.bottom) / 2) < 10; };
+      try {
+        showView("settings");
+        fillSettingsForm();
+        $("dev-mode").checked = true; paintDevServerNote(); // the dev rows show only while Developer mode is on
+        if (!$("dev-paths").textContent) $("dev-paths").textContent = "Dev data is kept in C:\\x\\dev.sqlite";
+        const gapWas = $("gap").value; $("gap").value = "5400"; syncGapPreset(); // 90 minutes is no preset: the custom box shows
+        const rows = [];
+        for (const sec of sections) {
+          showSettingsSection(sec);
+          for (const el of pane(sec).querySelectorAll("[data-under]")) {
+            const par = document.getElementById(el.dataset.under);
+            const lab = par && (labelOf(par.id) || par);
+            const r = el.getBoundingClientRect();
+            rows.push({ id: el.id || el.className, under: el.dataset.under, par: !!par, shown: r.width > 0 && r.height > 0, left: r.left, parLeft: par ? par.getBoundingClientRect().left : 0, labLeft: lab ? lab.getBoundingClientRect().left : 0, parIsBox: !!par && par.type === "checkbox" });
+          }
+        }
+        const underOf = (p) => rows.filter((r) => r.under === p);
+        const badPlace = rows.filter((r) => !(r.parIsBox ? r.left > r.parLeft + 4 && Math.abs(r.left - r.labLeft) <= 2 : r.left > r.labLeft + 4));
+        ok("#1061: the sub-settings say what they belong to (data-under names a real element, and every .sub-setting has one)", rows.length === 17 && rows.every((r) => r.par) && [...document.querySelectorAll(".settings-pane .sub-setting")].every((e) => e.dataset.under), `${rows.length} rows; no parent: ` + rows.filter((r) => !r.par).map((r) => r.id).join(","));
+        ok("...they are all showing in this state (the dev rows with Developer mode on, the minutes box with a custom gap)", rows.length > 0 && rows.every((r) => r.shown), rows.filter((r) => !r.shown).map((r) => r.id + "<" + r.under).join(" "));
+        ok("...each sits right of its parent's label, and under a checkbox its left edge is on the checkbox's label text", rows.length > 0 && badPlace.length === 0, badPlace.map((r) => `${r.id}<${r.under}: ${r.left.toFixed(0)} vs ${r.parLeft.toFixed(0)}/${r.labLeft.toFixed(0)}`).join(" "));
+        const pairs = { "wait-card-on": 1, "dev-mode": 5, "allow-locked": 1, "store-auto-training": 1, "lensfun-folder": 1, "gap-preset": 1 };
+        ok("...the pairs JW named: Waiting Reason (1), Developer mode (5: note, repo, worktree, builds, data line), Allow Locked (1), training (1), lensfun (1), the gap's custom box (1)", Object.entries(pairs).every(([p, n]) => underOf(p).length === n), Object.keys(pairs).map((p) => `${p}:${underOf(p).length}`).join(" "));
+        ok("...and the groups with no checkbox: four border rows under Photo borders, three RCD boxes under Demosaic", underOf("photo-borders-head").length === 4 && underOf("demosaic-head").length === 3, `${underOf("photo-borders-head").length} / ${underOf("demosaic-head").length}`);
+        $("gap").value = gapWas; syncGapPreset();
+
+        // the words JW gave
+        showSettingsSection("advanced");
+        ok('#1061: the label reads exactly: Show a "Waiting Reason" Card', labelOf("wait-card-on").firstChild.textContent.trim() === 'Show a "Waiting Reason" Card', labelOf("wait-card-on").firstChild.textContent);
+        ok("...'Show it after [ 5 ] seconds' is one line with a two-digit box", line(labelOf("wait-card-secs"), $("wait-card-secs")) && $("wait-card-secs").getBoundingClientRect().width < 90 && line($("wait-card-secs"), $("wait-card-secs").parentElement.querySelector(".unit")));
+        ok("...'[ 2 ] Concurrent builds': the box comes before the words, on one line", !!labelOf("dev-max-builds") && /^Concurrent builds$/i.test(labelOf("dev-max-builds").textContent.trim()) && line($("dev-max-builds"), labelOf("dev-max-builds")) && $("dev-max-builds").getBoundingClientRect().right <= labelOf("dev-max-builds").getBoundingClientRect().left && $("dev-max-builds").getBoundingClientRect().width < 90);
+        showSettingsSection("import");
+        ok("#1061 Import: the pattern's label is 'Subfolder pattern', and the tokens are buttons that insert themselves at the cursor", labelOf("tmpl").textContent.trim() === "Subfolder pattern" && document.querySelectorAll("#import-tokens [data-token]").length === 5, labelOf("tmpl").textContent);
+        {
+          const t = $("tmpl"), before = t.value; t.value = "{yyyy}/"; t.focus(); t.setSelectionRange(7, 7);
+          const b = document.querySelector('#import-tokens [data-token="{mm}"]');
+          if (b) b.click();
+          ok("...clicking {mm} puts it at the cursor and the preview follows", t.value === "{yyyy}/{mm}" && /2026\\08$/.test($("tmpl-preview").textContent), t.value + " | " + $("tmpl-preview").textContent);
+          t.value = before; updateTmplPreview();
+        }
+        ok("...'Start a new event after a gap of [ 1 hour ]' is one line", line(labelOf("gap-preset"), $("gap-preset")));
+        ok("...the verify box reads as a statement", /^Read every file back after import and check it/.test(labelOf("verify").textContent.trim()), labelOf("verify").textContent.trim().slice(0, 60));
+        showSettingsSection("culling");
+        ok("...Culling: the shortcuts line says the same keys are under Keyboard", /The same shortcuts are under Keyboard\./.test(pane("culling").textContent));
+        showSettingsSection("keyboard");
+        ok("...Keyboard: 'Where the palette sits [ Top ]' is one line", line(labelOf("palette-edge"), $("palette-edge")));
+        showSettingsSection("organize");
+        ok("...Organize: 'Unlock for [ 15 ] minutes' is one line", line(labelOf("unlock-minutes"), $("unlock-minutes")) && line($("unlock-minutes"), pane("organize").querySelector("#unlock-row .unit")));
+
+        // nothing faded, and bigger
+        const fades = [];
+        for (const sec of sections) {
+          showSettingsSection(sec);
+          for (const el of pane(sec).querySelectorAll("*")) {
+            const r = el.getBoundingClientRect(); if (!r.width || !r.height || el.disabled || el.closest(":disabled")) continue;
+            for (let p = el; p && p !== pane(sec).parentElement; p = p.parentElement) if (parseFloat(getComputedStyle(p).opacity) < 1) { fades.push(`${sec}:${el.tagName.toLowerCase()}#${el.id || ""}.${el.className}`); break; }
+          }
+        }
+        ok("#1061: no text in any Settings tab is faded (opacity 1 all the way up)", fades.length === 0, fades.slice(0, 6).join(" | "));
+        const full = getComputedStyle(document.body).color;
+        const helps = [];
+        for (const sec of sections) { showSettingsSection(sec); helps.push(...pane(sec).querySelectorAll(".dest, small, p.hint")); }
+        const grey = []; let shownHelps = 0;
+        for (const sec of sections) { showSettingsSection(sec); for (const e of pane(sec).querySelectorAll(".dest, small, p.hint")) if (e.getBoundingClientRect().width > 0) { shownHelps++; if (getComputedStyle(e).color !== full) grey.push(`${sec}:${e.id || e.className || e.tagName}=${getComputedStyle(e).color}`); } }
+        ok("...help lines (.dest, small, .hint) use the normal text colour", shownHelps > 20 && grey.length === 0, `${helps.length} lines; grey: ` + grey.slice(0, 4).join(" | "));
+        const scale = parseFloat(getComputedStyle(document.querySelector(".settings-screen")).getPropertyValue("--settings-scale"));
+        showSettingsSection("import");
+        const sz = parseFloat(getComputedStyle(labelOf("lib-root")).fontSize);
+        ok("...the Settings text is 30% larger, from one variable (--settings-scale: 1.3; a label is 13 px x 1.3)", scale === 1.3 && Math.abs(sz - 16.9) < 0.3, `scale ${scale}, label ${sz}px`);
+        const over = [];
+        for (const sec of sections) { showSettingsSection(sec); const b = document.querySelector(".settings-panes"); if (b.scrollWidth > b.clientWidth + 1) over.push(`${sec}: ${b.scrollWidth} > ${b.clientWidth}`); }
+        ok("...and nothing runs sideways in any tab", over.length === 0, over.join(" | "));
+      } finally {
+        try { if (savedSection) localStorage.setItem("settingsSection", savedSection); else localStorage.removeItem("settingsSection"); } catch (e) {}
+        $("dev-mode").checked = false; paintDevServerNote();
+        if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
+      }
     }
 
     // --- #1050 (JW 335): the Export screen says what the export needs and whether the folder's drive has room; Export is off when it does not -------------
