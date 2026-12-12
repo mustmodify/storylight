@@ -116,6 +116,25 @@
   // #1068 (JW via Tech Lead 4378: "as long as it defaults to 100% I'm fine with trying it"): a fresh profile, with no stored value, runs Auto at 100%
   section("Auto defaults to 100%", () => {
     ok("a fresh profile (nothing stored) has Auto's one Strength at 100%", localStorage.getItem("autoFixStrength") === null && autoFixStrength === 100, String(autoFixStrength));
+    // ...and a run from it carries 100: the stored value cleared, the page reads its start value again, Auto runs, and the request asks for all of the proposal
+    // (no `strength` field: 100 is what the backend does when it is left out)
+    const keep = { stored: localStorage.getItem("autoFixStrength"), now: autoFixStrength, parts: { ...autoParts } };
+    const mark = window.__SL_CALLS.length;
+    try {
+      localStorage.removeItem("autoFixStrength");
+      autoFixStrength = 50; // as if moved by hand, then the profile is "fresh" again
+      autoFixStrength = storedAutoFixStrength();
+      autoParts = { ...autoParts, exposure: true };
+      autoRun(["E:/x/fresh.cr3"], false, "button");
+      autoBusyDrop(["E:/x/fresh.cr3"]);
+      const ran = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
+      ok("a fresh profile's Auto run asks for 100% of the proposal (no strength below 100 is sent)", autoFixStrength === 100 && ran.length === 1 && (ran[0].args.payload.strength === undefined || ran[0].args.payload.strength === 100), JSON.stringify(ran.map((c) => c.args.payload)));
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      autoFixStrength = keep.now;
+      autoParts = keep.parts;
+      if (keep.stored !== null) localStorage.setItem("autoFixStrength", keep.stored);
+    }
   });
   section("built-in vibes in the card", () => {
     const saved = vibeList;

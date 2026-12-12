@@ -58,8 +58,13 @@ const AUTO_WORDS = {
 /// How much of its proposal Auto fix puts on the sliders (percent). One value for the stack drawer's Utilities panel and
 /// Develop's Utilities row; it is a convenience, so it comes back next time.
 // (autoFixStrength is view.prefs.autoFixStrength)
-try { autoFixStrength = Math.min(100, Math.max(0, Number(localStorage.getItem("autoFixStrength") ?? 100))); } catch (e) {}
-if (!Number.isFinite(autoFixStrength)) autoFixStrength = 100;
+/// The strength a profile starts with: what was stored, and 100 (all of Auto's proposal) when nothing is (JW via Tech Lead 4378, #1068).
+function storedAutoFixStrength() {
+  let v = 100;
+  try { v = Math.min(100, Math.max(0, Number(localStorage.getItem("autoFixStrength") ?? 100))); } catch (e) {}
+  return Number.isFinite(v) ? v : 100;
+}
+autoFixStrength = storedAutoFixStrength();
 function setAutoFixStrength(pct) {
   autoFixStrength = Math.min(100, Math.max(0, Math.round(pct)));
   try { localStorage.setItem("autoFixStrength", String(autoFixStrength)); } catch (e) {}
