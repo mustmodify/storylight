@@ -11558,7 +11558,8 @@ mod tests {
             ..<DemosaicUniform as bytemuck::Zeroable>::zeroed()
         };
         let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
-        let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+        // signed, as the demosaic is since #999 (the one clamp at black is at the top of graded_color)
+        let norm = |v: u16| (v as f32 - black) / range;
         let px = |dx: u32, dy: u32, x: u32, y: u32| data[((y * 2 + dy) * full_w + x * 2 + dx) as usize];
         let mut lifted_between = 0;
         for y in 0..h {
