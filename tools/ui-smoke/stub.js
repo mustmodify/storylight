@@ -351,7 +351,7 @@ const BUS_READS = {
   "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
   "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge }), (v) => ({ task: v })],
   "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
-  "ingest.event.merge.run": ["ingest_merge", (p) => ({ root: p.root, volumeId: p.volume_id, keys: p.keys }), (v) => ({ groups: v })],
+  "ingest.event.merge.run": ["ingest_merge", (p) => ({ root: p.root, volumeId: p.volume_id, keys: p.keys }), (v) => ({ groups: v, step: window.__SL_MERGE_STEP === undefined ? 41 : window.__SL_MERGE_STEP })], // step: the history step the merge recorded (null: none)
   "ingest.event.split.run": ["ingest_split", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key, filename: p.filename }), (v) => ({ groups: v })],
   "ingest.event.edits.reset": ["ingest_forget_edits", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key }), (v) => ({ groups: v })],
   "ingest.event.folder.set": ["ingest_relink", (p) => ({ key: p.key, newPath: p.new_path }), () => null],
@@ -417,6 +417,8 @@ window.__TAURI__ = {
               origin: "backend",
             })
           );
+          // an undo or a redo of the Import screen's edits publishes the fact the screen reads the card again on, as the app does (#1057)
+          if (!err && /^history\.(undo|redo)$/.test(t) && args.payload && args.payload.scope === "import") setTimeout(() => window.__SL_EMIT("bus://message", { topic: "ingest.event.edits.changed", payload: { scope: "event" }, origin: "backend" }), 5);
         }
         return Promise.resolve(args.id);
       }

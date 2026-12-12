@@ -48,21 +48,24 @@ pub fn edits_write(cat: &Catalog, m: &Message) -> Result<Value, String> {
     let topic = p.get("topic").and_then(Value::as_str).unwrap_or(MERGE).to_string();
     let actor = super::actor_of(p);
     let op = Op::SetEventEdits { scope, merges, splits };
-    super::record_change(cat, &topic, &m.id, history::IMPORT, actor, |tx| {
+    let recorded = super::record_change(cat, &topic, &m.id, history::IMPORT, actor, |tx| {
         let (forward, inverse) = op.apply_recorded(tx, &By { actor, seq: SeqId::next() })?;
         if inverse.is_empty() {
-            return Ok(((), None));
+            return Ok((false, None));
         }
-        Ok(((), Some(super::Recorded { forward, inverse, label })))
+        Ok((true, Some(super::Recorded { forward, inverse, label })))
     })
     .map_err(|e| e.to_string())?;
-    Ok(Value::Null)
+    // The id of the step just recorded, for the sender's own undo guard (#379): this runs on the lane, so nothing is recorded between the write and this read.
+    let step = if recorded { cat.history_list(history::IMPORT, 1).map_err(|e| e.to_string())?.first().map(|e| e.id) } else { None };
+    Ok(json!({ "step": step }))
 }
 
 /// Read the stored lists (a read, off the lane), let `change` make the new ones, send the lane the write, then scan the card for the answer. Two of these at once could
 /// interleave their read and write and lose one, so the lists are held across the read and the write ([`crate::ingest_cmds::EVENT_EDITS`]).
 fn edit(c: &Ctx, label: &str, change: impl FnOnce(&mut Vec<Vec<String>>, &mut Vec<(String, String)>)) -> Result<Run, String> {
     let (root, volume_id) = (text(c, "root")?, text(c, "volume_id")?);
+    let step;
     {
         let _held = crate::ingest_cmds::EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
         let scope = crate::ingest_cmds::SCOPE;
@@ -73,10 +76,10 @@ fn edit(c: &Ctx, label: &str, change: impl FnOnce(&mut Vec<Vec<String>>, &mut Ve
         if let Some(a) = c.msg.payload.get("actor") {
             payload["actor"] = a.clone();
         }
-        c.bus.call(Message::backend(EDITS_WRITE, payload), LANE_TURN)?;
+        step = c.bus.call(Message::backend(EDITS_WRITE, payload), LANE_TURN)?.get("step").cloned().unwrap_or(Value::Null);
     }
     let groups = crate::ingest_cmds::ingest_scan_now(c.cat, root, volume_id)?;
-    Ok(Run::Done(json!({ "groups": groups })))
+    Ok(Run::Done(json!({ "groups": groups, "step": step })))
 }
 
 pub fn merge_run(c: &Ctx) -> Result<Run, String> {
@@ -211,13 +214,25 @@ mod tests {
     fn the_import_screens_edits_have_their_own_history() {
         let (bus, cat, _rx, d) = lanes("scope");
         let card = d.join("card").to_string_lossy().into_owned();
-        ask(bus, MERGE, json!({ "root": card, "volume_id": "vol", "keys": ["a", "b"] })).unwrap();
+        let first = ask(bus, MERGE, json!({ "root": card, "volume_id": "vol", "keys": ["a", "b"] })).unwrap();
+        assert_eq!(first["step"].as_i64(), cat.history_list("import", 20).unwrap().first().map(|e| e.id), "the merge answers the id of the step it recorded: {first}");
         assert_eq!(cat.history_list("library", 20).unwrap().len(), 0, "the library history has no Import step");
         assert_eq!(cat.history_list("import", 20).unwrap().len(), 1);
+        let top = || cat.history_list("import", 20).unwrap().first().map(|e| e.id);
+        let again_merge = ask(bus, MERGE, json!({ "root": card, "volume_id": "vol", "keys": ["a", "b"] })).unwrap();
+        assert!(again_merge["step"].is_null(), "a merge that changed nothing recorded no step and says so: {again_merge}");
         let lib = ask(bus, "history.undo", json!({ "scope": "library" })).unwrap();
         assert_eq!(lib["status"], "nothing", "the library's Ctrl+Z finds nothing to undo: {lib}");
         assert_eq!(cat.merges("event").unwrap().len(), 1, "the merge is still there");
-        let u = ask(bus, "history.undo", json!({ "scope": "import" })).unwrap();
+        // another edit lands between the merge and a refusal: the guard names the step the sender means, so the undo does not reverse the wrong one
+        ask(bus, SPLIT, json!({ "root": card, "volume_id": "vol", "key": "c", "filename": "IMG_3.CR3" })).unwrap();
+        let stale = ask(bus, "history.undo", json!({ "scope": "import", "expected": first["step"] })).unwrap();
+        assert_eq!(stale["status"], "stale", "{stale}");
+        assert!((cat.merges("event").unwrap().len(), cat.splits("event").unwrap().len()) == (1, 1), "a stale undo leaves both the merge and the split");
+        assert_eq!(top().is_some(), true);
+        let _ = ask(bus, "history.undo", json!({ "scope": "import" })).unwrap(); // the split, by hand
+        assert!(cat.splits("event").unwrap().is_empty());
+        let u = ask(bus, "history.undo", json!({ "scope": "import", "expected": first["step"] })).unwrap();
         assert_eq!(u["status"], "applied", "{u}");
         assert!(cat.merges("event").unwrap().is_empty(), "the Import screen's Ctrl+Z undid it");
         let again = ask(bus, "history.undo", json!({ "scope": "import" })).unwrap();

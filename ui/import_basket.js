@@ -368,9 +368,12 @@ async function importBasket() {
   const keys = gs.map((g) => g.key);
   let target = gs[0];
   let merged = false;
+  let mergeStep = null; // the history step the merge recorded: what an import that cannot start undoes (null: the merge changed nothing)
   if (gs.length > 1) {
     try {
-      groups = (await Bus.request("ingest.event.merge.run", { root: device.root, volume_id: device.volume_id, keys })).groups;
+      const reply = await Bus.request("ingest.event.merge.run", { root: device.root, volume_id: device.volume_id, keys });
+      groups = reply.groups;
+      mergeStep = reply.step == null ? null : reply.step;
     } catch (e) {
       alert(`Could not merge these events: ${e}`);
       return;
@@ -389,7 +392,7 @@ async function importBasket() {
     target.name = name;
   } catch (e) {
     alert(`Could not name this import: ${e}`);
-    if (merged) await basketUndoMerge(target.key, ownName, snap);
+    if (merged) await basketUndoMerge(target.key, ownName, snap, mergeStep);
     return;
   }
   // the duplicates are decided per ORIGINAL event, before they merge: what each asked for (#795)
@@ -409,7 +412,7 @@ async function importBasket() {
   // It did not start (the folder could not be made, the backend refused): nothing was copied and no record was made.
   if (r && !r.started && r.failed && !importing.has(target.key)) {
     deleteAfter.delete(target.key);
-    if (merged) await basketUndoMerge(target.key, ownName, snap);
+    if (merged) await basketUndoMerge(target.key, ownName, snap, mergeStep);
     else if (!snap.stay) basketRestore(snap);
     render();
     alert(`The import could not start: ${r.failed}`);
@@ -418,10 +421,11 @@ async function importBasket() {
 
 /// An import that could not start leaves its events merged: undo the merge (its step is popped from the Import screen's own history, #1057, so a
 /// refused import leaves no step), give the first one back its own name, and put the basket back as it was.
-async function basketUndoMerge(key, ownName, snap) {
+async function basketUndoMerge(key, ownName, snap, step) {
   try {
-    await Bus.request("history.undo", { scope: "import" });
-    await scan();
+    // Only the step the merge recorded, and only while it is still the newest ('expected', #379): a merge that recorded nothing, or an edit made since, is not ours to reverse.
+    // The card reads again from the fact the undo publishes (ingest.event.edits.changed), so this does not scan a second time.
+    if (step != null) await Bus.request("history.undo", { scope: "import", expected: step });
     await Bus.request("ingest.name.set", { key, name: ownName });
   } catch (e) {
     slog(`could not undo the merge of ${key}: ${e}`, "error");

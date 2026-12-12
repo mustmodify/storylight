@@ -16950,9 +16950,24 @@
         panel().querySelector("[data-basket-import]").click();
         await wait(150);
         const undone = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo");
-        ok("an import that cannot start undoes its merge: the step is popped from the 'import' history, not a reset (#1057)", calls("ingest_merge", n0).length === 1 && undone.length === 1 && undone[0].args.payload.scope === "import" && calls("ingest_forget_edits", n0).length === 0, JSON.stringify(undone.map((c) => c.args)));
+        ok("an import that cannot start undoes its merge: the step is popped from the 'import' history, guarded by the step id the merge answered, not a reset (#1057)", calls("ingest_merge", n0).length === 1 && undone.length === 1 && undone[0].args.payload.scope === "import" && undone[0].args.payload.expected === 41 && calls("ingest_forget_edits", n0).length === 0, JSON.stringify(undone.map((c) => c.args)));
         ok("...the events are separate on the left again and still in the import", groups.length === 2 && basketState().keys.join() === [a.key, b.key].join() && panel().hidden === false);
         ok("...and it says why", told.some((m) => /could not start: the folder could not be made/.test(m)), JSON.stringify(told));
+        // a merge that recorded no step has nothing to undo: the refused import sends no undo at all
+        {
+          told.length = 0;
+          window.__SL_MERGE_STEP = null;
+          groups = [a, b];
+          window.render();
+          basketClear();
+          row(a.key).querySelector('[data-act="basket-add"]').click();
+          row(b.key).querySelector('[data-act="basket-add"]').click();
+          const m0 = window.__SL_CALLS.length;
+          panel().querySelector("[data-basket-import]").click();
+          await wait(150);
+          ok("a merge that recorded no step is not undone when the import cannot start", window.__SL_CALLS.slice(m0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo").length === 0 && told.some((m) => /could not start/.test(m)), JSON.stringify(told));
+          delete window.__SL_MERGE_STEP;
+        }
         // Ctrl+Z and Ctrl+Y on the Import screen step the 'import' history, and only there (#1057)
         {
           const asked = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && /^history\.(undo|redo)$/.test(c.args.topic)).map((c) => c.args.topic + ":" + c.args.payload.scope);
