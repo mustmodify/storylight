@@ -2916,6 +2916,7 @@
 
       const a0 = sentTo("develop.vibe.run").length;
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/a.cr3", "E:/x/c.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]); // its reply has not come (a sync check): it counts as ended, or the photos stay held (#1025)
       const ap = sentTo("develop.vibe.run").slice(a0);
       ok("Apply is ONE request for all the photos (one step in the history), each once", ap.length === 1 && ap[0].args.payload.name === "Warm" && JSON.stringify(ap[0].args.payload.paths) === '["E:/x/a.cr3","E:/x/b.cr3","E:/x/c.cr3"]', JSON.stringify(ap));
       applyVibe("Warm", []);
@@ -2934,6 +2935,7 @@
       ok("the Strength slider shows its value", document.getElementById("vibe-strength-val").textContent === "40%");
       const s0 = sentTo("develop.vibe.run").length;
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3"]);
       const sp = sentTo("develop.vibe.run").slice(s0)[0];
       ok("...and the apply sends that strength", sp && sp.args.payload.strength === 40 && sp.args.payload.pooled === undefined, JSON.stringify(sp));
       const pooled = document.getElementById("vibe-pooled");
@@ -2941,6 +2943,8 @@
       pooled.dispatchEvent(new Event("change", { bubbles: true }));
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
       applyVibe("Warm", ["E:/x/a.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3"]);
       const pp = sentTo("develop.vibe.run").slice(s0 + 1);
       ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
 
@@ -19979,6 +19983,19 @@
       ok("...and Auto is no longer busy on the photo", !autoBusyHas("E:/x/held.cr3"));
       clearInterval(timer);
       await Promise.allSettled([save, undo, other, otherUndo]);
+      // a vibe (its solve is off the lane too) holds the same way: the photo is busy until the reply, then free
+      window.__SL_BUS_SILENT = { ...(wasSilent || {}), "develop.vibe.run": true };
+      const vibeDone = applyVibe("Warm", ["E:/x/vibed.cr3"]);
+      await wait(30);
+      const heldByVibe = autoBusyHas("E:/x/vibed.cr3");
+      const heldSave = afterAuto("E:/x/vibed.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/vibed.cr3", edit: {} }));
+      await wait(30);
+      ok("a vibe being solved holds the photo's edit save too", heldByVibe && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 0);
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK();
+      await vibeDone;
+      await heldSave;
+      ok("...and lets it go with the vibe's reply", !autoBusyHas("E:/x/vibed.cr3") && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 1);
       // with no Auto on the photo, nothing is held: the request goes out in the same tick
       const n = sentTo("develop.edit.set").length;
       afterAuto("E:/x/free.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/free.cr3", edit: {} }));

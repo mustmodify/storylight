@@ -237,11 +237,15 @@ async function applyVibe(name, paths) {
     showKeyHint(VIBE_WORDS.nowhere);
     return false;
   }
+  // the vibe's solve runs off the command lane (#1025): the photos count as busy until its reply, so an edit or undo of them waits for it (afterAuto) and Auto is not
+  // started on them meanwhile
+  autoBusyAdd(targets);
   try {
     const req = { name, paths: targets };
     if (vibeStrength !== 100) req.strength = vibeStrength;
     if (vibePooled && targets.length > 1) req.pooled = true;
     const r = await Bus.request("develop.vibe.run", req);
+    autoBusyDrop(targets);
     if (r && r.task) {
       // A vibe that matches a look on many photos solves in the background; the Tasks panel shows it, and its end says the result.
       showKeyHint(VIBE_WORDS.applying(name, r.photos || targets.length));
@@ -251,6 +255,7 @@ async function applyVibe(name, paths) {
     showKeyHint(VIBE_WORDS.applied(name, targets.length) + (r && r.line ? `: ${r.line}` : ""));
     return true;
   } catch (err) {
+    autoBusyDrop(targets);
     showKeyHint(String((err && err.message) || err));
     return false;
   }
