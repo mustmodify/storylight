@@ -99,7 +99,7 @@ function collStatusMenu(btn) {
   menu.className = "ctx-menu coll-status-menu";
   menu.dataset.for = "status";
   const item = (id, color, name) =>
-    `<button type="button" data-status-id="${id}" role="menuitemradio" aria-checked="${(now ? now.id : "") === id}">` +
+    `<button type="button" class="menu-item" data-status-id="${id}" role="menuitemradio" aria-checked="${(now ? now.id : "") === id}">` +
     `<span class="coll-status-dot" data-status-color="${esc(color)}"></span>${esc(name)}</button>`;
   menu.innerHTML = collStatus.list.map((s) => item(s.id, s.color, s.name)).join("") + (collStatus.list.length ? `<div class="ctx-sep"></div>` : "") + item("", "", "No status");
   document.body.appendChild(menu);
@@ -218,7 +218,7 @@ function collStatusColorSelectHtml(color) {
   return collStatus.colors.map((c) => `<option value="${esc(c)}"${c === color ? " selected" : ""}>${esc(COLL_STATUS_COLOR_NAMES[c] || c)}</option>`).join("");
 }
 
-/// Draw the rows: a colour (a dot and a picker), the name, move up, move down, remove; and under them Add.
+/// Draw the rows: a drag handle (reorder-list.js), a colour (a dot and a picker), the name, remove; and under them Add.
 function collStatusRenderSettings() {
   const host = document.getElementById("coll-status-list");
   if (!host) return;
@@ -228,11 +228,10 @@ function collStatusRenderSettings() {
     row.className = "coll-status-row";
     row.dataset.id = String(s.id);
     row.innerHTML =
+      reorderHandleHtml(s.name, i, collStatus.list.length) +
       `<span class="coll-status-dot" data-status-color="${esc(s.color)}"></span>` +
       `<select class="coll-status-color" aria-label="Colour of ${esc(s.name)}">${collStatusColorSelectHtml(s.color)}</select>` +
       `<input type="text" class="coll-status-input" maxlength="40" value="${esc(s.name)}" aria-label="Name of the status ${esc(s.name)}">` +
-      `<button type="button" class="btn coll-status-up" aria-label="Move ${esc(s.name)} up"${i === 0 ? " disabled" : ""}>↑</button>` +
-      `<button type="button" class="btn coll-status-down" aria-label="Move ${esc(s.name)} down"${i === collStatus.list.length - 1 ? " disabled" : ""}>↓</button>` +
       `<button type="button" class="btn coll-status-remove" aria-label="Remove ${esc(s.name)}">Remove</button>` +
       `<span class="coll-status-count">${collStatus.counts[s.id] ? plural(collStatus.counts[s.id], "collection") : ""}</span>`;
     const input = row.querySelector("input");
@@ -250,12 +249,11 @@ function collStatusRenderSettings() {
       edits[i].color = e.target.value;
       collStatusSave(edits);
     };
-    row.querySelector(".coll-status-up").onclick = () => collStatusMove(i, -1);
-    row.querySelector(".coll-status-down").onclick = () => collStatusMove(i, 1);
     row.querySelector(".coll-status-remove").onclick = () => collStatusRemove(i);
     host.append(row);
   });
   if (!collStatus.list.length) host.innerHTML = `<div class="dest">No statuses. A collection can have none; Add makes one.</div>`;
+  else wireReorder(host, { onMove: (from, to) => collStatusMove(from, to - from) });
 }
 
 function collStatusMove(i, by) {

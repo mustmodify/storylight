@@ -189,7 +189,7 @@ function fullViewEl() {
     `<div class="fv-bar"><span class="fv-name"></span><span class="fv-pos"></span><span class="fv-flag"></span><span class="fv-sl" title="${SHORTLIST_MARK_TITLE}" hidden>Shortlisted</span></div>` +
     `<div class="fv-pct"></div>` +
     `<div class="fv-chip" role="status" hidden></div>` +
-    `<button class="fv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
+    `<button class="btn small fv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
   document.body.appendChild(el);
   el.querySelector(".fv-edit").addEventListener("click", () => fullViewEdit());
   el.addEventListener("pointermove", () => { if (fullView) { fullViewChipHold(FV_CHIP_MOUSE_MS); fullViewChipPaint(); } }); // the chip is up while the mouse moves, then 2 s (#958)
@@ -418,7 +418,7 @@ function fullViewChipHtml(s) {
   let h = one(s.cur, false);
   if (s.target) {
     h += `<span class="fv-arrow${s.failed ? " failed" : ""}" aria-hidden="true">\u25B6</span>${one(s.target, true)}`;
-    h += s.failed ? `<button type="button" class="fv-retry" data-chip-retry>Retry</button>` : `<span class="fv-working" aria-label="working"></span>`;
+    h += s.failed ? `<button type="button" class="btn small fv-retry" data-chip-retry>Retry</button>` : `<span class="fv-working" aria-label="working"></span>`;
   }
   return h;
 }

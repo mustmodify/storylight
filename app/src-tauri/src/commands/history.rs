@@ -32,6 +32,9 @@ pub const REDO: &str = "history.redo";
 /// The library's history scope: flags, stacks (stacking, names, order) and covers.
 pub const LIBRARY: &str = "library";
 
+/// The Import screen's history scope: its merges, splits and resets of events (#1057). The library's Ctrl+Z never reaches them, and the Import screen's never reaches the library's.
+pub const IMPORT: &str = "import";
+
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     /// Nothing to undo (or redo) in this scope.
