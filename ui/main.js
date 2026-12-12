@@ -1172,15 +1172,20 @@ if (window.Bus) window.Bus.on("ingest.event.edits.changed", () => { if (onScreen
 // Ctrl+Z / Ctrl+Y on the Import screen step the Import screen's own history: its merges, splits and resets (#1057). The library's Ctrl+Z never reaches them.
 // Each step records the card it was made for; the screen asks for THIS card's newest one (ingest.event.step.get) and sends its id back as 'expected' (#379), so an edit
 // made for another card is never undone from here (Tech Lead 4292). The card repaints from the fact the undo publishes (ingest.event.edits.changed).
+/// A line the Import screen's Ctrl+Z says: on screen (the toast) and in the log.
+function importSays(text) {
+  slog(text);
+  StatusModel.news(text);
+}
 async function stepImportHistory(redo) {
   const verb = redo ? "redo" : "undo";
   if (!device) return;
   try {
     const { step } = await Bus.request("ingest.event.step.get", { volume_id: device.volume_id, redo });
-    if (step == null) return slog(`Nothing to ${verb} for this card`);
+    if (step == null) return importSays(`Nothing to ${verb} for this card`);
     const r = await Bus.request(redo ? "history.redo" : "history.undo", { scope: "import", expected: step });
     if (r.status === "applied") slog(`${verb}: ${r.label}`);
-    else if (r.status === "stale") slog(`Newer edits were made for another card: nothing to ${verb} for this card`);
+    else if (r.status === "stale") importSays(`Newer edits were made for another card: nothing to ${verb} for this card`);
     else slog(`nothing to ${verb}`);
   } catch (e) {
     slog(`${verb} failed: ${e}`, "error");

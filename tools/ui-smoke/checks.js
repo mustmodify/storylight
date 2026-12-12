@@ -16995,6 +16995,16 @@
           press("z");
           await wait(60);
           ok("a card with no step of its own sends no undo ('Nothing to undo for this card'): another card's merge stays", asked(k0).length === 0, asked(k0).join());
+          const toastText = () => [...document.querySelectorAll(".key-hint")].map((n) => n.textContent).join("|");
+          ok("...and the line is ON SCREEN (the toast), not only in the log", toastText() === "Nothing to undo for this card", toastText());
+          // a newer step of another card: the history answers stale; the screen says so and undoes nothing
+          document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+          onCard(cardA); reply(41);
+          window.__SL_BUS_REPLY = { ...window.__SL_BUS_REPLY, "history.undo": { status: "stale", top: { id: 42 } } };
+          press("z");
+          await wait(100);
+          ok("a stale answer shows its line on screen too", /^Newer edits were made for another card/.test(toastText()), toastText());
+          delete window.__SL_BUS_REPLY["history.undo"];
           delete window.__SL_BUS_REPLY["ingest.event.step.get"];
           setScreen("home");
           const k1 = window.__SL_CALLS.length;
