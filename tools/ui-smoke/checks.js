@@ -8738,14 +8738,14 @@
     }
     // --- #922: collection statuses on the Library's tiles, its Filter, and the Settings list ---
     try {
-      const saved = { collections, openCollection, was: CANNED.library_collections, status: CANNED.collection_statuses_get, filter: collStatus.filter, assigned: collStatus.assigned };
+      const saved = { collections, openCollection, was: CANNED.library_collections, status: window.__SL_BUS_DEFAULT["collection.statuses.list"], filter: collStatus.filter, assigned: collStatus.assigned };
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const c0 = window.__SL_CALLS.length;
       const colors = ["orange", "blue", "green", "red", "yellow", "purple", "teal", "grey"];
       const listed = () => [{ id: 1, name: "Unprocessed", color: "orange" }, { id: 2, name: "To post", color: "blue" }, { id: 3, name: "Done and posted", color: "green" }];
       try {
         CANNED.library_collections = ["Fresh", "Waiting", "Plain"].map((n) => ({ name: n, path: `E:/s922/${n.toLowerCase()}`, count: 3, total_bytes: 10, start: "", end: "", present: true, cover: null }));
-        CANNED.collection_statuses_get = { statuses: listed(), assigned: { "e:/s922/fresh": 1, "e:/s922/waiting": 2 }, counts: { 1: 1, 2: 1 }, colors };
+        window.__SL_BUS_DEFAULT["collection.statuses.list"] = { statuses: listed(), assigned: { "e:/s922/fresh": 1, "e:/s922/waiting": 2 }, counts: { 1: 1, 2: 1 }, colors };
         collStatus.filter = [];
         await renderLibraryRoot();
         const names = () => [...document.querySelectorAll("#library-body .coll-card h3")].map((h) => h.textContent.trim());
@@ -8777,7 +8777,7 @@
         // Settings > Organize > Collection statuses
         await renderCollectionStatusSettings();
         const rows = () => [...document.querySelectorAll("#coll-status-list .coll-status-row")];
-        const sends = () => window.__SL_CALLS.slice(c0).filter((c) => c.cmd === "collection_statuses_set").map((c) => c.args);
+        const sends = () => window.__SL_CALLS.slice(c0).filter((c) => c.cmd === "bus_request" && c.args.topic === "collection.statuses.set").map((c) => c.args.payload);
         const shape = (a) => JSON.stringify(a.edits.map((e) => [e.id, e.name, e.color]));
         ok("#922: Organize has the list: JW's three words in order, with their colours", rows().map((r) => `${r.querySelector("input").value}:${r.querySelector("select").value}`).join("|") === "Unprocessed:orange|To post:blue|Done and posted:green" && /Collection statuses/.test(document.getElementById("coll-status-heading").textContent));
         const type = (input, text) => { input.value = text; input.dispatchEvent(new Event("change", { bubbles: true })); };
@@ -8799,7 +8799,7 @@
         // removing a status nobody has
         rows()[2].querySelector(".coll-status-remove").click();
         await sleep(40);
-        ok("#922: removing a status no collection has just removes it", sends().length === 5 && sends()[4].edits.map((e) => e.id).join() === "1,2" && sends()[4].onRemoved === null && !document.querySelector(".coll-status-becomes"), JSON.stringify(sends()[4]));
+        ok("#922: removing a status no collection has just removes it", sends().length === 5 && sends()[4].edits.map((e) => e.id).join() === "1,2" && sends()[4].on_removed === null && !document.querySelector(".coll-status-becomes"), JSON.stringify(sends()[4]));
         // removing one in use asks what they become
         rows()[0].querySelector(".coll-status-remove").click();
         const ask = document.querySelector("#coll-status-list .coll-status-ask");
@@ -8811,13 +8811,13 @@
         document.querySelector(".coll-status-becomes").value = "2";
         document.querySelector(".coll-status-confirm").click();
         await sleep(40);
-        ok("...Remove sends the list without it and where its collections go", sends().length === 6 && sends()[5].edits.map((e) => e.id).join() === "2,3" && sends()[5].onRemoved === 2, JSON.stringify(sends()[5]));
+        ok("...Remove sends the list without it and where its collections go", sends().length === 6 && sends()[5].edits.map((e) => e.id).join() === "2,3" && sends()[5].on_removed === 2, JSON.stringify(sends()[5]));
         window.__SL_EMIT("bus://message", { topic: "collection.statuses.changed", payload: {}, origin: "backend" });
         await sleep(40);
-        ok("#922: a list edited elsewhere is read again (Settings, the tiles)", window.__SL_CALLS.slice(c0).filter((c) => c.cmd === "collection_statuses_get").length >= 3);
+        ok("#922: a list edited elsewhere is read again (Settings, the tiles)", window.__SL_CALLS.slice(c0).filter((c) => c.cmd === "bus_request" && c.args.topic === "collection.statuses.list").length >= 3);
       } finally {
         CANNED.library_collections = saved.was;
-        CANNED.collection_statuses_get = saved.status;
+        window.__SL_BUS_DEFAULT["collection.statuses.list"] = saved.status;
         collStatus.filter = saved.filter;
         collections = saved.collections;
         openCollection = saved.openCollection;

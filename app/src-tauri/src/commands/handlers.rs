@@ -94,9 +94,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("library_words_search", Effects { reads: &[Store::Catalog, Store::Models], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_grid", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("collection_privacy_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("collection_statuses_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    // the list of statuses is a setting (rename, recolour, add, remove, reorder): no history step; a removed status moves its collections in the same transaction (#922)
-    ("collection_statuses_set", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
     ("collection_lock_prepare", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("collection_unlock", Effects { reads: &[], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not }),
     ("collection_relock", Effects { reads: &[], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not }),

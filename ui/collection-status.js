@@ -2,7 +2,7 @@
 // start with; Settings > Organize > Collection statuses edits the list). It is a SEPARATE list from the photo colour labels (labels.js) and has no
 // hotkey. The collection's page header holds the dropdown (the colour dot, the name and a ▾); the Library's tiles (Covers, Prints, and the Grid's
 // headers) show a colour dot with the name on hover; the Library's Filter shows one status or more. The catalog keeps it (`collection.status.set`,
-// one undo step, "Set <collection> to <status>"); the list is edited with the `collection_statuses_set` command. Never in the XMP.
+// one undo step, "Set <collection> to <status>"); the list is edited with the `collection.statuses.set` row (read with `collection.statuses.list`). Never in the XMP.
 
 /// The fixed palette's words (the backend's STATUS_COLORS; `colors` of the answer says the same) with the name the picker shows.
 const COLL_STATUS_COLOR_NAMES = { orange: "Orange", blue: "Blue", green: "Green", red: "Red", yellow: "Yellow", purple: "Purple", teal: "Teal", grey: "Grey" };
@@ -28,7 +28,7 @@ function collStatusFilterSave() {
 
 /// Read the list and who has what from the catalog, and paint every place a status shows.
 function collStatusLoad() {
-  return invoke("collection_statuses_get")
+  return Bus.request("collection.statuses.list", {})
     .then((s) => {
       collStatus.list = (s && s.statuses) || [];
       collStatus.counts = (s && s.counts) || {};
@@ -206,7 +206,7 @@ function collStatusEdits() {
 /// refusal is shown in words and the rows go back to what the catalog has.
 function collStatusSave(edits, onRemoved = null) {
   collStatusSettingsError("");
-  return invoke("collection_statuses_set", { edits, onRemoved })
+  return Bus.request("collection.statuses.set", { edits, on_removed: onRemoved })
     .then(() => collStatusLoad())
     .catch((e) => {
       collStatusSettingsError(String((e && e.message) || e).replace(/^Error:\s*/, ""));

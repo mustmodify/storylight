@@ -482,6 +482,27 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
+        id: "collection.statuses.list",
+        label: "The collection statuses",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: |c| collection_status::list(c),
+        mcp: None,
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
+        id: "collection.statuses.set",
+        label: "Edit the collection statuses",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"edits":{"type":"array","description":"The whole list in its new order: each {id (null for a new status), name, color}."},"on_removed":{"type":["integer","null"],"description":"Where the collections of a removed status go: a status that stays, or null for none."}},"required":["edits"]}"#,
+        enabled: always,
+        run: |c| collection_status::set_list(c),
+        mcp: None,
+        // a setting, no history step: the list; a removed status moves its collections in the same transaction (#922)
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "develop.set",
         label: "Develop edit",
         bindings: &[],
@@ -1157,7 +1178,7 @@ pub const OFF_LANE: &[&str] = &[
     "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list",
     // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
-    "photo.export.clashes.get", "develop.wb.eyedropper.get",
+    "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
 ];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one

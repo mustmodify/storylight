@@ -1408,36 +1408,6 @@ pub fn library_label_names(cat: tauri::State<'_, CatalogState>) -> Result<Vec<st
     cat.0.labels().map_err(err)
 }
 
-/// The collection statuses as the page draws them (#922): the list in the user's order, which status each collection has (canonical path to
-/// status id; a collection with none is absent), how many collections have each (for the "what do these become" question when one is removed)
-/// and the palette the colours come from.
-#[derive(serde::Serialize)]
-pub struct StatusState {
-    pub statuses: Vec<storylight_catalog::CollectionStatus>,
-    pub assigned: std::collections::HashMap<String, i64>,
-    pub counts: std::collections::HashMap<i64, usize>,
-    pub colors: Vec<&'static str>,
-}
-
-#[tauri::command(async)]
-pub fn collection_statuses_get(cat: tauri::State<'_, CatalogState>) -> Result<StatusState, String> {
-    Ok(StatusState {
-        statuses: cat.0.collection_statuses().map_err(err)?,
-        assigned: cat.0.collection_status_map().map_err(err)?,
-        counts: cat.0.collection_status_counts().map_err(err)?,
-        colors: storylight_catalog::STATUS_COLORS.to_vec(),
-    })
-}
-
-/// Replace the list of collection statuses (Settings > Organize > Collection statuses, #922): rename, recolour, add, remove and reorder in one
-/// edit. The collections that had a removed status become `on_removed` (a status that stays) or have none.
-#[tauri::command(async)]
-pub fn collection_statuses_set(cat: tauri::State<'_, CatalogState>, edits: Vec<storylight_catalog::StatusEdit>, on_removed: Option<i64>) -> Result<(), String> {
-    cat.0.collection_statuses_replace(&edits, on_removed).map_err(err)?;
-    crate::commands::collection_status::publish_list_changed();
-    Ok(())
-}
-
 /// The hand scores of the photos under a collection folder, keyed like [`library_flags`], as the number (0 to 4.3, #710).
 /// Only photos that have one are in it.
 #[tauri::command(async)]
