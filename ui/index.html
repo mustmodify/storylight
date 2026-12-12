@@ -1761,7 +1761,14 @@
     .hdr-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; margin: 6px 0; }
     /* Every select, and the list it opens, has a solid menu surface (#964, JW 2026-11-21: "dropdown menus should not have a transparent background"):
        an unstyled option was transparent over the popup. Rules with a class below keep their own solid fill. */
-    select { background-color: var(--raised); color: var(--text); color-scheme: dark; }
+    /* #1065: the page is dark, so the browser draws its own controls dark (an input, a textarea, a select, a date or colour box, the scroll bars): the one
+       root setting, and ONE base rule that every text box, number box, search box, textarea and select inherits. :where() keeps it at no weight, so a
+       panel's own rule (a width, a padding, a different fill) still wins; checkboxes, radios, ranges and the file and colour pickers keep what they have. */
+    :root { color-scheme: dark; }
+    :where(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]):not([type=hidden]), textarea, select) {
+      background-color: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px; font: inherit;
+    }
+    :where(select) { background-color: var(--raised); }
     select option, select optgroup { background-color: var(--raised); color: var(--text); }
     .hdr-cond select { font: inherit; max-width: 10em; }
     .hdr-crop { margin: 6px 0; }
