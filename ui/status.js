@@ -13,7 +13,7 @@
 const StatusModel = (() => {
   /// Where each kind goes. An entry with a `photo` goes to that photo's card instead (the agent cover, a later slice). One table, so moving some
   /// messages to a status bar later is a row.
-  const ROUTES = { task: "card", step: "card", warning: "card", news: "toast" };
+  const ROUTES = { task: "card", step: "card", warning: "notice", news: "toast" };
   const STATES = ["waiting", "running", "done", "failed"];
   let clock = () => Date.now();
   const entries = new Map(); // id -> entry, in the order first added
