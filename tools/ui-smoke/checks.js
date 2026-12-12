@@ -333,7 +333,9 @@
       ok("a photo with no proposal shows no Auto strength row", document.getElementById("dev-auto").hidden);
       applyDevelop({ exposure: 0.8, contrast: 40, highlights: -20, shadows: 10, vibrance: 30, auto: { proposed, strength: 100 } });
       const row = document.getElementById("dev-auto");
-      ok("a stored proposal shows the row at its strength, not edited", !row.hidden && document.getElementById("dev-auto-out").textContent === "100%" && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      ok("a stored proposal shows the row, not edited", !row.hidden && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      // #1068 (Tech Lead 4377): ONE strength control in Develop, the card's; none in the panel
+      ok("#1068: exactly one strength slider in Develop, in Auto's card, and the panel has none", document.querySelectorAll("#dev-auto-card-strength").length === 1 && !document.getElementById("dev-auto-strength") && !document.getElementById("dev-auto-out") && document.querySelectorAll("#dev-autobar input[type=range], #dev-auto input[type=range], #develop-controls input[type=range][id*=strength]").length === 1);
       { // #973 slice A: the "edited [show auto]" line keeps its place
         const dn = document.getElementById("dev-auto-note");
         const keep = dn.innerHTML;
@@ -363,14 +365,32 @@
       currentDevelopPath = "E:/x/a.cr3";
       developEditLoaded = true;
       const n0 = sentTo("develop.auto.strength.set").length;
-      const sl = document.getElementById("dev-auto-strength");
+      const sl = document.getElementById("dev-auto-card-strength");
       sl.value = "50";
+      sl.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("moving the card's Strength shows its percent", document.getElementById("dev-auto-card-out").textContent === "50%" && autoFixStrength === 50);
       sl.dispatchEvent(new Event("change", { bubbles: true }));
       const sent = sentTo("develop.auto.strength.set").slice(n0);
-      ok("releasing the slider sends ONE strength request for the open photo", sent.length === 1 && sent[0].args.payload.strength === 50 && JSON.stringify(sent[0].args.payload.paths) === '["E:/x/a.cr3"]', JSON.stringify(sent.map((c) => c.args.payload)));
+      ok("releasing it after a run sends ONE strength request for the open photo (the sliders re-scale)", sent.length === 1 && sent[0].args.payload.strength === 50 && JSON.stringify(sent[0].args.payload.paths) === '["E:/x/a.cr3"]', JSON.stringify(sent.map((c) => c.args.payload)));
       // the answer comes back as the photo's changed edit
       applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
-      ok("...and the panel shows 50% and not edited", document.getElementById("dev-auto-out").textContent === "50%" && document.getElementById("dev-auto-note").textContent === "");
+      ok("...and the panel is not edited", document.getElementById("dev-auto-note").textContent === "");
+      // the same value is the next run's strength
+      const r0 = sentTo("develop.auto.run").length;
+      autoRun(["E:/x/a.cr3"], false, "button");
+      autoBusyDrop(["E:/x/a.cr3"]);
+      const next = sentTo("develop.auto.run").slice(r0);
+      ok("...and the next Auto run uses that same value", next.length === 1 && next[0].args.payload.strength === 50, JSON.stringify(next.map((c) => c.args.payload)));
+      // no run on this photo: the slider only sets the next run's strength, nothing is sent for the photo
+      applyDevelop(null);
+      const n1 = sentTo("develop.auto.strength.set").length;
+      const sl2 = document.getElementById("dev-auto-card-strength");
+      sl2.value = "70";
+      sl2.dispatchEvent(new Event("input", { bubbles: true }));
+      sl2.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("with no Auto on the photo the card's Strength sends nothing for it, and is still 70%", sentTo("develop.auto.strength.set").length === n1 && autoFixStrength === 70);
+      setAutoFixStrength(100);
+      applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
       // Reset of the Light group clears the proposal (no render is started: pushDevelop returns early with no picture)
       developPictureReady = false;
       resetGroup();
