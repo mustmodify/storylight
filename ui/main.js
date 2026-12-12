@@ -2949,7 +2949,7 @@ async function exportPhotos(paths, { change = false } = {}) {
   }
   const dest = settings.export_folder;
   try {
-    const id = await invoke("photo_export_run", { paths });
+    const id = (await Bus.request("photo.export.run", { paths })).task;
     exportsRunning.set(id, dest);
     slog(`export started: ${paths.length} photo(s) to ${dest}`);
   } catch (e) {

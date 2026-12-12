@@ -191,7 +191,11 @@ mod tests {
         };
         let u = ask(bus, "history.undo", json!({ "scope": "library" })).unwrap();
         assert_eq!(u["status"], "applied", "{u}");
-        storylight_bus::bus().wait_idle(Duration::from_secs(5));
+        // the bus delivers on its own thread: wait for the fact itself, not for an idle moment
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while *seen.lock().unwrap() == 0 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(*seen.lock().unwrap(), 1, "the undo published the fact the Import screen repaints on");
         assert_eq!((cat.merges("event").unwrap(), cat.splits("event").unwrap()), (merges, splits), "undoing the reset puts back exactly what was there, in order");
         // a reset that finds nothing to forget records nothing

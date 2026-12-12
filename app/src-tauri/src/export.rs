@@ -1649,7 +1649,7 @@ pub const EXPORT_LONG_EDGE_MAX: u32 = 20_000;
 /// The folder Export writes to: `out_dir` (Claude's tool may name one), else the `export_folder` setting, made if it is missing. Refused
 /// when it is unset or relative ("Choose a folder to export into.": the UI asks for one first)
 /// or inside the photo library (an export never lands among the originals).
-fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> {
+pub(crate) fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> {
     let dest = export_dest_path(cat, out_dir)?;
     std::fs::create_dir_all(&dest).map_err(|e| format!("Could not create the folder {}: {e}", dest.display()))?;
     Ok(dest)
@@ -1667,24 +1667,6 @@ pub(crate) fn export_dest_path(cat: &Catalog, out_dir: Option<&str>) -> Result<P
     Ok(dest)
 }
 
-/// Export these photos, each with its own edit, into the export folder setting, one after
-/// another as one task (an action: the user is waiting). Returns the task id at once; the
-/// outcome is the task's (`task/done` or `task/error`, with its text in the detail: "3
-/// exported", "2 exported, 1 failed", or why nothing was). The folder is read when the command
-/// runs, so a change made at export time (the Export control saves it first) is the one used.
-/// (A working name: the command.)
-#[tauri::command]
-pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>, out_dir: Option<String>, long_edge: Option<u32>) -> Result<u64, String> {
-    // The Export screen (#954) names the folder and the size; the folder becomes the export folder and the newest of the recent ones.
-    if let Some(dir) = out_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-        export_dest(&cat.0, Some(dir))?; // refused (a library folder, a relative one) before anything is remembered
-        let mut s = cat.0.settings();
-        s.remember_export_folder(dir);
-        cat.0.save_settings(&s).map_err(|e| format!("Could not remember the export folder: {e}"))?;
-    }
-    start_export(cat.0.clone(), paths, out_dir.as_deref(), long_edge, storylight_catalog::Actor::User)
-}
-
 pub fn name_clashes(dir: &Path, paths: &[String]) -> usize {
     // two photos with one name in this export: the second is -2 inside the export itself, so a name counts once per photo that will find it taken
     let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1699,7 +1681,7 @@ pub fn name_clashes(dir: &Path, paths: &[String]) -> usize {
     n
 }
 
-/// [`photo_export_run`]'s work, for the user's Export control and for Claude's `photo.export.run`. What Claude exported is
+/// The work of the row `photo.export.run`, for the user's Export control and for Claude. What Claude exported is
 /// recorded as one library history step when the task has written its files (undo sends them to the Recycle Bin, #55);
 /// the user's own exports are not history.
 pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>, long_edge: Option<u32>, actor: storylight_catalog::Actor) -> Result<u64, String> {
