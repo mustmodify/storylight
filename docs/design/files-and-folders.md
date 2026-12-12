@@ -55,8 +55,10 @@ open file handle). Our code says `File` for ours, and always writes `std::fs::Fi
    kept where it doesn't (Linux; S3; GitHub). It's a property of the store, not of the computer the code runs on.
 5. **Every platform is testable on every platform.** The path grammar (separators, roots, case) is a value
    (`Style::Windows`, `Style::Unix`, `Style::Url`), not a `cfg!`. So the Linux rules are tested on JW's Windows
-   machine too. The `typed-path` crate parses and prints Windows and Unix paths on any OS. Use it for the grammar, and
-   use `std::path::PathBuf` for real disk I/O.
+   machine too. The grammar is our own (about 200 lines in `ingest::location`), not the `typed-path` crate: keys must
+   stay byte-identical to today's `canon` text rules, which a component model would re-normalise (Dev-3, #1070 A1,
+   ruled 12-15). An oracle test holds it to the old `canon` over thousands of spellings. `std::path::PathBuf` is still
+   what real disk I/O uses.
 6. **One set of operations:**
    - `parent`, `join`, `name`, `stem`, `extension`, `with_extension`;
    - `sidecar()` (the `.xmp` beside a raw);
