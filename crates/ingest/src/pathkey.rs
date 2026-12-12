@@ -39,6 +39,10 @@
 /// The canonical key form: forward slashes, ASCII-lowercased, no trailing
 /// separator (so `x/y` and `x/y/` are one key).
 pub fn canon(path: &str) -> String {
+    // a drive or share path is read by the location module (#1070 A1); everything else keeps the text rules below
+    if let Some(key) = crate::location::canon_if_windows_place(path) {
+        return key;
+    }
     let swapped = path.replace('\\', "/");
     let trimmed = swapped.trim_end_matches('/');
     // A bare drive root ("e:") must keep its separator to remain a valid path.
@@ -62,6 +66,9 @@ pub fn canon_grouping_key(key: &str) -> String {
 /// to the user (a collection's folder, an import destination) rather than a
 /// key matched against other keys.
 pub fn canon_keep_case(path: &str) -> String {
+    if let Some(key) = crate::location::keep_case_if_windows_place(path) {
+        return key;
+    }
     let swapped = path.replace('\\', "/");
     let trimmed = swapped.trim_end_matches('/');
     if trimmed.len() == 2 && trimmed.ends_with(':') {

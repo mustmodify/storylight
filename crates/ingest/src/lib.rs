@@ -12,6 +12,7 @@ pub mod diskfree;
 pub mod evictlog;
 pub mod export_file;
 pub mod localdata;
+pub mod location;
 pub mod multiexp;
 pub mod password;
 pub mod pathkey;
