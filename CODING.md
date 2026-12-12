@@ -219,6 +219,15 @@ So:
   readback held the window ~96 ms. Before choosing (c) or a direct call for
   speed, show the numbers for both, on this machine, in the commit or TODO;
   "adds a hop" or "simpler" is not a measurement.
+- **Every command row shares ONE command lane, so a row's hold time is a cost to every other row.** The lane serves requests in the order sent
+  (that order is what makes a slider gesture and a save land as the person made them). A row that reads the disk, decodes, draws or takes seconds
+  does NOT run on the lane: it is listed in `OFF_LANE` (`commands/list.rs`), runs on its own thread, and sends the lane the quick steps that write
+  the catalog (a **lane step**: a receiver registered with the lane, named in `init_on`, `resource.property.write`; it is not a command, has no row,
+  and the page never sends it). So: a read of the catalog is off the lane; a write is a lane step that is only the write; the page's state reads are
+  `Bus.request` rows, never an `invoke()` of a handler that reads the catalog. Each sha that adds or moves a row says what the lane holds and for how
+  long, and whether either UI thread can block; a row's test asserts which side of `OFF_LANE` it is on (e.g. `the_export_row_runs_off_the_lane_...`).
+  The waiting card (ui/waitcard.js) names what a slow request is for: a row the page sends has words in `TOPIC_WORDS` or is on `NEVER_SLOW` with a
+  one-word reason, and a ui-smoke check fails on any other.
 - **The receiver owns dedupe and ordering**, and a repeated message is
   harmless. A receiver that merges repeats (one job per folder) must
   correlate its results by **subject** (the folder), or answer every id that
@@ -310,6 +319,22 @@ data whose `apply` returns the Op that reverses it. Design:
   for a selection yet.
 - **Messages carry the command id and its params; Ops never travel the bus.**
   The request topic is the id. The UI sends without waiting where it can (§6b).
-- **Not a command yet, so not undoable:** scans, analysis passes, sidecar
-  seeding, imports. When one becomes a row it records no history (a test
-  asserts the history length is unchanged), as a no-op change already doesn't.
+- **Exempt from the rule, by name:** scans, analysis passes, sidecar seeding, imports, view state (the screen, the keymap, panel layout), the lock
+  window (unlock and relock keep the unlocked state in memory only), and logs and run records. They are not undoable. When one becomes a row it
+  records no history (a test asserts the history length is unchanged), as a no-op change already doesn't. **The parity test**
+  (`commands/parity.rs`, #1048 step 6) enforces the rule: a Tauri handler that writes the catalog or the photo files, a call of a catalog write
+  method outside `commands/`, or a file-system write outside `commands/` fails unless it is a named exemption in that file, with its category and
+  its reason. The write methods are read from the catalog crate, so a new one needs no edit; a stale exemption fails too. A new exemption is the Tech
+  Lead's ruling, never a dev's edit to the list.
+- **A row that needs several writes in order, or the answer to one, uses lane steps** (above, §6b): the row reads off the lane, sends the quick
+  write steps through `bus.call`, and answers. A row that holds a lock across its read and write (`EVENT_EDITS`) says so. The step records through
+  `record_change`, so the step and the change commit together.
+- **Edits kept as a whole list are one Op that stores the whole list** and returns the same Op holding what was there (`Op::SetEventEdits`: the Import
+  screen's merges and splits), so an undo restores the same contents in the same order; a test proves the inverse exact and fails against a mutated
+  one. `same_leaf` needs an arm for every new Op, or undo reports a conflict.
+- **A history scope is a screen's own undo.** `library` is the library's; `import` is the Import screen's (its Ctrl+Z/Y). A step in a scope the
+  screen cannot show is a bug. A step that belongs to a source (a card) carries it inside its Op, so the screen asks for "the newest step for this
+  source" (a read row, off the lane) and sends it as `expected` (the #379 guard): another source's step is never undone from here. A row that
+  records a step answers its id (`null` when it changed nothing) for the sender's own guard.
+- **An undo or redo publishes the fact** of what it changed (`Fact` in `crates/catalog/src/ops.rs`, published by `publish_facts`), because a
+  screen that shows the data repaints on facts, not on having asked: a stale view after Ctrl+Z looks like the undo did nothing.
