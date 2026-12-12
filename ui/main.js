@@ -2752,7 +2752,7 @@ function saveSettings() {
       showSettingsProblem(e);
       return;
     }
-    SL.dispatch({ type: "fact/settings.loaded", settings: stored && typeof stored === "object" ? stored : withDerivedFolders({ ...settings, ...next }) }); // the page's copy is the backend's reply
+    SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders(stored && typeof stored === "object" ? stored : { ...settings, ...next }) }); // the page's copy is the backend's reply, with the folder fields derived as before
     applyBorderSettings();
     if (settings.gap_secs !== prevGap) await scan();
     else render();
