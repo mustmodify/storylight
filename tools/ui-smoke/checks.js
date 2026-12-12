@@ -24704,7 +24704,7 @@
     WRITE_SETTLE_MS = settleWas;
     // #1048 4a: the page asks for what it reads through the bus (rows off the lane); its old direct commands are gone from the backend, so none is called
     {
-      const gone = ["ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes"];
+      const gone = ["photo_export_run", "ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes"];
       const direct = window.__SL_CALLS.filter((c) => gone.includes(c.cmd) && c.via !== "bus").map((c) => c.cmd);
       ok("the page called none of the retired read and event commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
       // an undone event edit makes the Import screen read the card again (#1048 4d)
@@ -24726,7 +24726,7 @@
           ok("...and on another screen it reads nothing", !window.__SL_CALLS.slice(s1).some((c) => c.cmd === "ingest_scan"), SL.getState().view.screen + " " + JSON.stringify(device) + " " + JSON.stringify(window.__SL_CALLS.slice(s0).map((c) => c.cmd)));
         } finally { device = was; devices = wasDevices; setScreen(screenWas); }
       }
-      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset"];
+      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset", "photo.export.run"];
       const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
       ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
     }

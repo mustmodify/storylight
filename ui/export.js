@@ -302,7 +302,7 @@ async function exportStart() {
   if (bad || !paths.length || !st.dir.trim()) return;
   st.error = "";
   try {
-    const task = await invoke("photo_export_run", { paths, outDir: st.dir.trim(), longEdge: edge });
+    const task = (await Bus.request("photo.export.run", { paths, out_dir: st.dir.trim(), long_edge: edge })).task;
     st.run = { task };
     st.status = { task, total: paths.length, index: 0, current: "", written: [], problems: [], done: false, cancelled: false };
     slog(`export started: ${paths.length} photo(s) to ${st.dir}${edge ? ` at ${edge} px` : ""}`);
