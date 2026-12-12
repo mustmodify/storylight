@@ -33,6 +33,7 @@ pub mod hdr_mosaic;
 pub mod hdr_orient;
 pub mod hdr_region;
 pub mod history;
+mod change;
 pub mod look_match;
 pub mod mask;
 pub mod models;
@@ -43,21 +44,25 @@ pub mod photo_delete;
 pub mod photo_remove;
 pub mod photo_export;
 pub mod handlers;
+pub mod saves;
+pub mod event_edits;
 pub mod mcp_tools;
 pub mod queries;
 pub mod vibe;
 pub mod stack;
 pub mod collection;
 pub mod collection_privacy;
+pub mod collection_status;
 pub mod score;
 pub mod shortlist;
 pub mod tag;
 pub mod timeline;
+pub use change::{apply_change, record_change, Recorded};
 pub use list::{find, for_tool, init, init_on, list, tool_name, COMMANDS};
 
 use serde_json::{json, Value};
 use storylight_bus::{timing, Message};
-use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
+use storylight_catalog::{Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -68,14 +73,36 @@ pub struct Ctx<'a> {
     pub bus: &'a storylight_bus::Bus,
 }
 
+/// The catalog handles the command lane serves, by address: a row that starts background work needs the `Arc` (a job outlives the call) and its `Ctx` holds
+/// only a reference. [`init_on`] records its catalog here; a catalog nobody recorded has none (a test that runs a row by hand).
+static ARCS: std::sync::Mutex<Vec<(usize, std::sync::Arc<Catalog>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember the lane's catalog handle for [`arc_of`].
+pub fn remember_arc(cat: &std::sync::Arc<Catalog>) {
+    let mut v = ARCS.lock().unwrap_or_else(|e| e.into_inner());
+    let key = std::sync::Arc::as_ptr(cat) as usize;
+    if !v.iter().any(|(k, _)| *k == key) {
+        v.push((key, cat.clone()));
+    }
+}
+
+/// The handle of `cat`, if its lane recorded one.
+pub fn arc_of(cat: &Catalog) -> Option<std::sync::Arc<Catalog>> {
+    let key = cat as *const Catalog as usize;
+    ARCS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key).map(|(_, a)| a.clone())
+}
+
+/// Whether a command that shows the file it wrote should show it: yes unless the payload says `"reveal": false` (the palette sends none).
+pub(crate) fn reveal_wanted(payload: &Value) -> bool {
+    payload.get("reveal").and_then(Value::as_bool).unwrap_or(true)
+}
+
 /// One command.
 pub struct CommandSpec {
     /// Stable id and bus request topic: `photo.flag.set`.
     pub id: &'static str,
     /// Human words: "Flag as pick".
     pub label: &'static str,
-    /// Where a menu would put it; empty until a menu exists.
-    pub menu: &'static [&'static str],
     /// The UI actions this command runs and the keys that run them by default.
     /// One command can have several (P, X and U are `photo.flag.set` with
     /// three values).
@@ -193,49 +220,6 @@ pub struct Done {
     pub reply: Value,
 }
 
-/// Make a change: apply its Ops in one transaction, record only what changed
-/// (nothing, if nothing did: pressing P on a pick records no step), publish the
-/// facts after the commit, and build the reply. `topic` and `msg_id` are the
-/// command's id and the request's id.
-pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) -> Result<Done, String> {
-    let t0 = std::time::Instant::now();
-    let Change { build, scope, actor, seq, cause, label, reply } = change;
-    let facts = cat
-        .transaction(|tx| {
-            let op = Op::batch(build(tx)?);
-            let (forward, inverse) = op.apply_recorded(tx, &By { actor, seq })?;
-            if inverse.is_empty() {
-                return Ok(Vec::new());
-            }
-            let facts = forward.facts(&inverse, tx)?;
-            let label = label(&Done { facts: facts.clone(), reply: Value::Null });
-            history::record(
-                tx,
-                &history::Entry { scope: &scope, msg_id, topic, actor, label },
-                &forward,
-                &inverse,
-            )?;
-            Ok(facts)
-        })
-        .map_err(|e| e.to_string())?;
-    // The change is committed; reading the result back is the next piece (command
-    // timing, docs/design/command-timing.md section 3.2).
-    timing::log_event("applied");
-    publish_facts(&facts, msg_id, actor, cause);
-    let mut done = Done { facts, reply: Value::Null };
-    timing::log_event("readback_started");
-    let replied = reply(cat, &done);
-    timing::log_event("readback_done");
-    done.reply = replied?;
-    // A keystroke-rate command must stay single-digit ms; the log stays quiet
-    // unless it doesn't.
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    if ms > 20.0 {
-        crate::applog::perf(topic, ms, 20.0);
-    }
-    Ok(done)
-}
-
 /// Publish what a change made true, each fact on its own topic. `by` is the
 /// request's id; `cause` says why a stack changed (`update`, `order`, `undo`).
 pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
@@ -254,8 +238,10 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Shortlist { path, on } => shortlist::publish_changed(path, *on),
             Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
             Fact::Privacy { path, archived, sensitive } => collection_privacy::publish_changed(path, *archived, *sensitive),
+            Fact::Status { path, status } => collection_status::publish_changed(path, *status),
             Fact::Moved { from, to, files } => photo_collection::publish_changed(from, to, files),
             Fact::Removed { collection, files, back } => photo_remove::publish_changed(collection, files, *back),
+            Fact::EventEdits { scope } => event_edits::publish_changed(scope),
         }
     }
 }
@@ -545,6 +531,28 @@ mod tests {
         }
     }
 
+    /// #1047: four entries said what the code does not (found by the 12-13 review, each checked against its code): the export records one
+    /// library history step (`photo_export::record`: undoable, a catalog write and a decision, as every undoable entry is), a recycle forgets the
+    /// photo in the catalog (`photo_forget`), and a handler states what its twin row states when both call the same function.
+    #[test]
+    fn a_trace_is_shown_unless_the_sender_says_not_to() {
+        assert!(reveal_wanted(&json!({})), "the palette sends nothing: shown, as before");
+        assert!(reveal_wanted(&json!({ "reveal": true })));
+        assert!(!reveal_wanted(&json!({ "reveal": false })), "the Efficiency tab has its own Show file");
+        assert!(find("trace.run").unwrap().params.contains("reveal"), "the row's schema names it");
+    }
+
+    #[test]
+    fn the_export_the_recycle_and_the_shot_info_say_what_they_do() {
+        let row = find("photo.export.run").expect("the agent's export row");
+        let handler = |name: &str| handlers::HANDLERS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("handler {name}")).1;
+        assert!(handlers::HANDLERS.iter().all(|(n, _)| *n != "library_recycle_file" && *n != "photo_export_run"), "an undecodable file is deleted through photo.delete.run: no handler of its own (#1048 4b)");
+        // the row records one history step for the agent (Actor::Assistant) and none for the person's own Export screen (Actor::User; export.rs, FPA 4061)
+        let e = row.effects;
+        assert_eq!((e.undo, e.kept), (Undo::Undoable, Kept::Decision), "the agent's export records a history step the user can undo");
+        assert!(e.writes.contains(&Store::Catalog) && e.writes.contains(&Store::PhotoFiles), "it writes the files and the history step");
+    }
+
     /// #988: a row that reaches a catalog call that dirties a sidecar (the flag, a develop edit, a label, a label's name, a caption, moved files:
     /// each sets `xmp_dirty`, and the writer rewrites the .xmp beside the photo at its next drain) lists PhotoFiles. Keyed on the CAUSE, read from the
     /// source of each command module, not on the topic's prefix: a row named otherwise (a label, a caption, an Auto) dirties sidecars as well.
@@ -638,6 +646,39 @@ mod tests {
             }
         }
         assert_eq!(seen, 21, "pick, reject, unflag, the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
+    }
+
+    /// #1048 step 2: no file but `change.rs` can record a history step. Every catalog change goes through `apply_change` (an Op list) or
+    /// `record_change` (a writer that states its own forward and inverse Op), which share one tail: the entry only if something changed, the facts
+    /// after the commit, the timing and the 20 ms line. A writer that called the history itself would skip that tail.
+    #[test]
+    fn only_change_rs_records_a_history_step() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let (record, entry) = (concat!("history::", "record"), concat!("history::", "Entry"));
+        let mut offenders = Vec::new();
+        for f in files {
+            if f.file_name().is_some_and(|n| n == "change.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            for (i, line) in text.lines().enumerate() {
+                if !line.trim_start().starts_with("//") && (line.contains(record) || line.contains(entry)) {
+                    offenders.push(format!("{}:{}", f.file_name().unwrap().to_string_lossy(), i + 1));
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "these record a step themselves, not through apply_change or record_change: {offenders:?}");
     }
 
     /// A flag and the undo sent right after it are served in that order, every
@@ -941,7 +982,7 @@ mod tests {
         fn boom(_: &Ctx) -> Result<Run, String> {
             panic!("ran a disabled command")
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: never, run: boom, mcp: None, effects: Effects::WINDOW_ONLY };
+        let spec = CommandSpec { id: "x.y.set", label: "", bindings: &[], params: "{}", enabled: never, run: boom, mcp: None, effects: Effects::WINDOW_ONLY };
         let d = std::env::temp_dir().join(format!("sl-cmd-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -1055,7 +1096,7 @@ mod tests {
                 }),
             }))
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: ok, run, mcp: None, effects: Effects::WINDOW_ONLY };
+        let spec = CommandSpec { id: "x.y.set", label: "", bindings: &[], params: "{}", enabled: ok, run, mcp: None, effects: Effects::WINDOW_ONLY };
         let d = std::env::temp_dir().join(format!("sl-cmd-stamps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

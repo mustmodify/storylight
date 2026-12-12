@@ -131,7 +131,17 @@ pub async fn ensure(cat: Arc<Catalog>, path: String, params: Option<lib::Stackin
     let at = path.clone();
     ensure_core(
         &at,
-        move || crate::library_cmds::completed_stacking(&done_cat, &done_path),
+        {
+            let cat = done_cat.clone();
+            move || {
+                let complete = crate::library_cmds::completed_stacking(&done_cat, &done_path);
+                // a folder that is already grouped is looked at once per version of the subject rule (#1031)
+                if complete.is_some() {
+                    crate::library_cmds::subject_merge_on_open(cat, done_path);
+                }
+                complete
+            }
+        },
         move |job| crate::library_cmds::scan_job(cat, path, params, job),
     )
     .await

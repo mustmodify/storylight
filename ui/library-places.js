@@ -228,15 +228,25 @@ function libraryPlaceSwitchHtml(place) {
 function libraryRootHeadHtml(place = "") {
   // The name is the collection-set-view showing (#707): Library, Archived or Sensitive; Utilities > View Collections switches it.
   return (
-    `<div class="screen-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
+    `<div class="screen-head" id="library-root-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
     // The everyday actions on the left, Utilities alone at the right end of the row, as on every screen (#804, STYLE.md).
-    `<div class="actions actions-split"><div class="actions-main"><button class="btn" id="add-collection">+ Add collection</button>` +
-    `<button class="btn" id="sync-library">Synchronize</button>` +
+    `<div class="actions actions-split"><div class="actions-main">` +
+    collStatusFilterMenuHtml() +
     headerMenuHtml("library-view", "View", "view", libraryViewCardHtml(libraryViewOf(currentCollectionSet()))) +
     `</div>` +
-    `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", viewCollectionsCardHtml())}</div>` +
+    `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", libraryUtilitiesCardHtml())}</div>` +
     `</div></div>` +
     libraryPlaceSwitchHtml(place)
+  );
+}
+
+/// The Library root's Utilities card (JW 336, #1035): Add collection and Synchronize, which are not everyday actions, then View Collections.
+/// The buttons keep their ids (`add-collection`, `sync-library`); the root itself is marked by `library-root-head`, not by them.
+function libraryUtilitiesCardHtml() {
+  return (
+    `<button type="button" class="btn hrow-btn" id="add-collection">Add collection…</button>` +
+    `<button type="button" class="btn hrow-btn" id="sync-library">Synchronize</button>` +
+    viewCollectionsCardHtml()
   );
 }
 
@@ -245,6 +255,7 @@ function wireLibraryRootHead() {
   wireAddCollection();
   wireHeaderMenus($("library-body"));
   wireViewCollections($("library-body"));
+  collStatusWireFilter($("library-body")); // #922
   $("library-body").querySelectorAll("[data-library-view]").forEach((r) => {
     r.onchange = () => {
       if (!r.checked) return;
@@ -272,7 +283,6 @@ async function renderLibraryRoot() {
   scanActive = false; // no open collection: no scan of one is showing (a late partial for the one left is dropped by its guards)
   visibleKeys.clear();
   publishOpenStack(null); // no collection now: nothing is held behind another
-  invoke("library_exif_idle").catch(() => {}); // the list of collections: paused camera-info passes may run (#692)
   // After the clear, not before: this records "the root", and going up is an
   // explicit choice that should survive a restart like any other.
   rememberLocation();
@@ -280,6 +290,7 @@ async function renderLibraryRoot() {
   verifyFailed = {};
   // STYLE.md "Screen layout" (#673): no breadcrumbs at the top level; the name row, then the actions row.
   $("library-crumbs").innerHTML = "";
+  const statusLoad = collStatusLoad(); // #922: the statuses the tiles and the Filter show, read while the list is
   let rootHead = libraryRootHeadHtml(libraryPlaceOf(showing));
   $("library-body").innerHTML = rootHead + '<div class="empty">Reading library…</div>';
   wireLibraryRootHead();
@@ -294,6 +305,7 @@ async function renderLibraryRoot() {
     }
     return;
   }
+  await statusLoad;
   // The user opened a collection while this was reading: its screen is not for the list to draw over.
   if (openCollection) return;
   // The places (#884, #896): the same list, each folder's collections apart from the rest (one folder, or none: all of them)
@@ -301,6 +313,13 @@ async function renderLibraryRoot() {
   rootHead = libraryRootHeadHtml(place);
   const placeName = (libraryPlaces().find((p) => samePlace(p.id, place)) || {}).label || "";
   collections = libraryPlaces().length < 2 ? listed : listed.filter((c) => samePlace(libraryPlaceOfTile(c), place));
+  const unfiltered = collections.length;
+  collections = collStatusFilterApply(collections); // #922: the Filter's statuses
+  if (unfiltered && !collections.length) {
+    $("library-body").innerHTML = rootHead + `<div class="empty">No collections have the status chosen in Filter.<br><small>Untick it in Filter to see them all.</small></div>`;
+    wireLibraryRootHead();
+    return;
+  }
   if (!collections.length) {
     $("library-body").innerHTML =
       rootHead +
@@ -331,7 +350,7 @@ async function renderLibraryRoot() {
         (c, i) =>
           `<div class="coll-card ${c.present ? "" : "missing"}${isClosedTile(c) ? " locked" : ""}" data-i="${i}">
              ${isClosedTile(c) ? LOCK_ART_HTML : prints ? `<div class="stack print">${printStackHtml(c, null, showing === "sensitive" && c.sensitive)}</div>` : `<img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover, undefined, showing === "sensitive" && c.sensitive))}"` : ""} alt="">`}
-             <h3>${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
+             <h3>${collStatusDotHtml(c.path)}${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
              <small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span>${c.start ? " · " : ""}` : ""}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>
@@ -440,15 +459,38 @@ Bus.on("task/", (payload, msg) => {
   if (!openCollection && onScreen("library")) renderLibraryRoot();
 });
 
+/// Remove the open collection from Storylight's list (#1049, the palette's "remove collection"): ask first; the files stay on disk and Ctrl+Z brings it
+/// back. Then the Library list shows, as the Library tab does.
+async function removeOpenCollection() {
+  if (!openCollection) return false;
+  const { path, name } = openCollection;
+  if (!(await askUser(`Remove the collection "${name}" from Storylight?\n\nIts photos stay on disk, and Ctrl+Z brings it back.`, { title: "Remove collection", okLabel: "Remove", cancelLabel: "Cancel" }))) return false;
+  try {
+    await Bus.request("collection.remove", { path, actor: "user" });
+  } catch (e) {
+    alert(`Could not remove the collection: ${e}`);
+    return false;
+  }
+  if (openCollection && samePath(openCollection.path, path)) {
+    if (typeof closeLoupe === "function") closeLoupe();
+    if (tabs && tabs.library && tabs.library.onclick) tabs.library.onclick();
+  }
+  return true;
+}
+
 function wireAddCollection() {
   const sync = $("sync-library");
   if (sync) {
-    sync.onclick = syncLibrary;
+    sync.onclick = () => {
+      closeHeaderMenus();
+      syncLibrary();
+    };
     paintSyncButton();
   }
   const b = $("add-collection");
   if (!b) return;
   b.onclick = async () => {
+    closeHeaderMenus();
     const dir = await open({ directory: true, title: "Choose a folder of photos to add as a collection" });
     if (!dir) return;
     try {

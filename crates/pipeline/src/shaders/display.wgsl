@@ -529,6 +529,7 @@ fn photo_pixel(in: VsOut) -> vec4<f32> {
         c = mix(c, vec3<f32>(0.9, 0.1, 0.1), 0.55 * overlay);
     }
     c = gradient_handles(c, G_POS);
+    c = spot_guides(c, G_POS);
     // Sharpening changes brightness only, like Lightroom's, and in the encoded
     // values you see: the same amount added to each channel there, so colour
     // differences, colour noise included, aren't sharpened along with it. The

@@ -37,7 +37,6 @@ fn main() {
                     .map(|g| g.iter().map(|x| x.frames.len()).sum())
                     .unwrap_or(0)
             }
-            "analysis" => lib::analyse_folder(&dir),
             p => panic!("unknown phase {p}"),
         };
         println!("END   {ph} {} {n} frames in {:.1} s", stamp(), t.elapsed().as_secs_f64());

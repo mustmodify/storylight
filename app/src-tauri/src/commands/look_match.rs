@@ -78,7 +78,7 @@ fn solve_all(cat: &storylight_catalog::Catalog, from: &str, list: &[String], str
 }
 
 /// The change that puts the solved values on the photos, as `develop::many` takes them.
-fn apply_payload(from: &str, per: Map<String, Value>, actor: Option<&Value>, seq: Option<&Value>) -> Value {
+pub(super) fn apply_payload(from: &str, per: Map<String, Value>, actor: Option<&Value>, seq: Option<&Value>) -> Value {
     let list: Vec<&String> = per.keys().collect();
     let mut payload = json!({ "paths": list, "settings": {}, "per_photo": per, "mode": "set", "vibe": format!("look of {}", short_name(from)) });
     if let Some(actor) = actor {
@@ -131,13 +131,20 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             let cancel = CancelFlag::default();
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
+            let snapshot = develop::snapshot_of(cat, &list); // what the photos hold now: a photo the user changes meanwhile is left alone (#977)
             let solves = solve_all(cat, &from_task, &list, strength, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
             let (n, weak) = (solves.results.len(), solves.weak);
-            let payload = apply_payload(&from_task, solves.per, actor.as_ref(), seq.as_ref());
-            storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
-            Ok(format!("Applied: {}", line(n, &from_task, weak)))
+            let mut payload = apply_payload(&from_task, solves.per, actor.as_ref(), seq.as_ref());
+            payload["read"] = snapshot;
+            let reply = storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+            let skipped = develop::skipped_of(&reply);
+            for path in &skipped {
+                crate::applog::warn("look-977", &format!("{path}: changed while the look was matched, left as it is"));
+            }
+            let said = format!("Applied: {}", line(n.saturating_sub(skipped.len()), &from_task, weak));
+            Ok(if skipped.is_empty() { said } else { format!("{said}.{}", develop::left_alone(skipped.len())) })
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "strength": strength * 100.0 })));
     }
@@ -169,6 +176,13 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #933 S7b: a look match solves Light and Colour only; Trained denoise is not among its groups' keys.
+    #[test]
+    fn a_look_match_never_carries_trained_denoise() {
+        let keys = crate::commands::develop::group_keys(&groups()).unwrap();
+        assert!(!keys.contains(&"trained_denoise") && keys.contains(&"exposure"));
+    }
 
     #[test]
     fn the_line_names_the_photo_to_match_and_the_ones_that_fell_short() {

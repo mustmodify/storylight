@@ -79,6 +79,9 @@ impl Catalog {
         let now = self.collection_privacy_all()?;
         let Some(p) = now.get(&key) else { bail!("no collection at {path}") };
         if hash.is_some() {
+            if p.own_locked {
+                bail!("{path} is already locked; take its lock off first");
+            }
             if let Some(owner) = p.lock_owner.as_deref().filter(|o| pathkey::canon(o) != key) {
                 bail!("{path} is already locked by {owner}; unlock it with that folder's password");
             }

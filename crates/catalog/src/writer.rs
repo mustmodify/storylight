@@ -173,7 +173,7 @@ impl SidecarWriter {
     pub fn spawn(cat: Arc<Catalog>, sink: Arc<dyn DrainSink>, written: impl Fn(usize) + Send + 'static) -> SidecarWriter {
         let writer = SidecarWriter { wake: Arc::new((Mutex::new(false), Condvar::new())) };
         let wake = writer.wake.clone();
-        std::thread::spawn(move || {
+        let _ = storylight_threads::spawn_named("storylight-sidecar", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
             let (lock, cv) = &*wake;
             loop {
                 {

@@ -65,10 +65,15 @@ fn histogram_cs(
     workgroupBarrier();
 
     let dims = textureDimensions(img);
-    if (gid.x < dims.x && gid.y < dims.y) {
-        let suv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
+    // A sampled read (#1024) counts one texel of every `stride` x `stride` block, the one at its middle, a point sample of the full-size
+    // image (not an average): `vig_misc.y`, a slot the vignette does not use and the histogram skips it anyway. Stride 1 (an exact
+    // read; the slot is 0 on every other draw) is every texel, as before.
+    let stride = max(u32(params.vig_misc.y + 0.5), 1u);
+    let px = gid.xy * stride + vec2<u32>(stride / 2u);
+    if (px.x < dims.x && px.y < dims.y) {
+        let suv = (vec2<f32>(px) + vec2<f32>(0.5)) / vec2<f32>(dims);
         if (inside_crop(suv)) {
-            let raw = textureLoad(img, vec2<i32>(gid.xy), 0).rgb;
+            let raw = textureLoad(img, vec2<i32>(px), 0).rgb;
             // The lens's falloff lifted, as on screen: the corners are not a darker tone.
             let lens_gain = select(1.0, lens_vignette_gain(suv), (i32(params.lens_geom.w) & 2) != 0);
             G_POS = to_display(suv, i32(params.masks.z)); // the same place display.wgsl sets: the EXIF-oriented picture

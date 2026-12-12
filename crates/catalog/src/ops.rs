@@ -33,6 +33,7 @@ pub const TAGS: &str = "tags";
 pub const SCORE: &str = "score";
 pub const COLLECTION: &str = "collection";
 pub const PRIVACY: &str = "privacy";
+pub const STATUS: &str = "status";
 
 /// The most a hand score can be, in hundredths: the best-of-stack scores run 0 to 4, and a photo scored by hand may sit a
 /// little above the best the measurement gives (#710).
@@ -130,6 +131,8 @@ pub enum Op {
     SetName { scope: String, key: String, name: Option<String>, stack: Option<StackName> },
     /// A collection's own Archived and Sensitive flags (#707); they exclude each other.
     SetCollectionPrivacy { path: String, archived: bool, sensitive: bool },
+    /// A collection's status (#922), by the status's id; `None` clears it.
+    SetCollectionStatus { path: String, status: Option<i64> },
     /// A collection's pinned cover frame.
     SetCover { collection: String, cover: Option<String> },
     /// Put these stacks back exactly as recorded, delete the stacks in `remove`
@@ -173,6 +176,9 @@ pub enum Op {
     /// collection. The catalog holds nothing about them, so applying changes nothing and returns the same record with `held` flipped;
     /// the app moves the files before or after the history steps, as it does for a move.
     SetHeld { collection: String, dir: String, files: Vec<FileGuard>, held: bool },
+    /// The Import screen's manual merges and splits of events (#1048 4d), as a scope holds them: the whole list of merge sets and of splits, in their order. Applying
+    /// stores these and returns the same op holding what was there, so an undo restores the earlier lists exactly (content and order).
+    SetEventEdits { scope: String, merges: Vec<Vec<String>>, splits: Vec<(String, String)> },
     /// Put back what a [`Op::RemoveFiles`] took, exactly as it was. The inverse is the removal again.
     RestoreFiles { collection: String, removed: Box<crate::Removed> },
     /// Files Claude exported (#55): `files` (`name` is the full path; size and time as written) are on disk (`present`), or an
@@ -278,12 +284,16 @@ pub enum Fact {
     Shortlist { path: String, on: bool },
     /// This collection's own Archived and Sensitive flags are now these (#707).
     Privacy { path: String, archived: bool, sensitive: bool },
+    /// This collection's status is now `status` (None: no status) (#922).
+    Status { path: String, status: Option<i64> },
     /// This collection changed (#55): added, renamed, removed or brought back; `removed` is what it is now.
     Collection { path: String, name: String, removed: bool },
     /// These photos (bare filenames) are now in collection `to`, no longer in `from` (#55).
     Moved { from: String, to: String, files: Vec<String> },
     /// These photos (bare filenames) were removed from the catalog (`back` false) or put back by an undo (`back` true) (#859).
     Removed { collection: String, files: Vec<String>, back: bool },
+    /// The Import screen's merges and splits in this scope changed (an undo or a redo of an event edit, #1048 4d): the card's events group differently now.
+    EventEdits { scope: String },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -461,6 +471,20 @@ impl Op {
                 tx.set_collection_flags(path, *archived, *sensitive)?;
                 Ok(Op::SetCollectionPrivacy { path: path.clone(), archived: was_archived, sensitive: was_sensitive })
             }
+            Op::SetCollectionStatus { path, status } => {
+                let Some(was) = tx.collection_status_of(path)? else { anyhow::bail!("no collection at {path}") };
+                // An older step naming a status the list no longer has (it was removed in Settings since) is a Conflict, like a cover that moved.
+                if let Some(id) = status {
+                    if !tx.status_exists(*id)? {
+                        return Err(Conflict { paths: vec![pathkey::canon(path)] }.into());
+                    }
+                }
+                if was == *status {
+                    return Ok(Op::none());
+                }
+                tx.set_collection_status(path, *status)?;
+                Ok(Op::SetCollectionStatus { path: path.clone(), status: was })
+            }
             Op::SetCover { collection, cover } => {
                 // A cover is a photo of its own collection. An older cover step whose photo has since moved to another
                 // collection (the history is rewritten to the photo's new path) must not point this one at it: that is a Conflict (#486).
@@ -560,6 +584,14 @@ impl Op {
                 };
                 Ok(Op::MoveFiles { from: to.clone(), to: from.clone(), files: files.clone(), to_name: hidden, hide_from: created, guard: guard.clone() })
             }
+            Op::SetEventEdits { scope, merges, splits } => {
+                let (before_merges, before_splits) = (tx.event_merges(scope)?, tx.event_splits(scope)?);
+                if before_merges == *merges && before_splits == *splits {
+                    return Ok(Op::none());
+                }
+                tx.set_event_edits(scope, merges, splits)?;
+                Ok(Op::SetEventEdits { scope: scope.clone(), merges: before_merges, splits: before_splits })
+            }
             Op::SetHeld { collection, dir, files, held } => {
                 Ok(Op::SetHeld { collection: collection.clone(), dir: dir.clone(), files: files.clone(), held: !held })
             }
@@ -613,7 +645,7 @@ impl Op {
         for op in self.flat() {
             match op {
                 Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } | Op::SetTag { path, .. } | Op::SetScore { path, .. } | Op::SetShortlist { path, .. } | Op::SetDevelop { path, .. } => out.extend(home(path)),
-                Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } | Op::SetCollectionPrivacy { path, .. } => out.push(path.clone()),
+                Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } | Op::SetCollectionPrivacy { path, .. } | Op::SetCollectionStatus { path, .. } => out.push(path.clone()),
                 Op::SetCover { collection, .. } | Op::SetOrder { collection, .. } | Op::SetStacks { collection, .. } | Op::SetHeld { collection, .. } | Op::RemoveFiles { collection, .. } | Op::RestoreFiles { collection, .. } => out.push(collection.clone()),
                 Op::MoveFiles { from, to, .. } => out.extend([from.clone(), to.clone()]),
                 _ => {}
@@ -673,6 +705,7 @@ impl Op {
                 Op::SetLabelName { slot, .. } => add((format!("labelname:{slot}"), LABELNAME)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCollectionPrivacy { path, .. } => add((pathkey::canon(path), PRIVACY)),
+                Op::SetCollectionStatus { path, .. } => add((pathkey::canon(path), STATUS)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
                 Op::SetHdrRegions { merge, .. } => add((hdr_key(merge), HDR)),
                 Op::SetStacks { stacks, remove, .. } => {
@@ -685,7 +718,7 @@ impl Op {
                 Op::SetOrder { collection, .. } => add((order_key(collection), ORDER)),
                 Op::SetDevelop { path, .. } => add((path.clone(), DEVELOP)),
                 // Not tracked by `last_change`: the photos' rows follow the move, and the app checks the files.
-                Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetHeld { .. } | Op::SetExported { .. } | Op::Batch { .. } => {}
+                Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetHeld { .. } | Op::SetExported { .. } | Op::SetEventEdits { .. } | Op::Batch { .. } => {}
             }
         }
         out
@@ -734,6 +767,7 @@ impl Op {
             }
             (Op::SetScore { path: p, score: a }, Op::SetScore { path: q, score: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::SetShortlist { path: p, on: a }, Op::SetShortlist { path: q, on: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
+            (Op::SetEventEdits { scope: s, merges: m, splits: p }, Op::SetEventEdits { scope: t, merges: n, splits: q }) => s == t && m == n && p == q,
             (Op::AddCollection { path: p, name: a, .. }, Op::AddCollection { path: q, name: b, .. }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::RenameCollection { path: p, name: a }, Op::RenameCollection { path: q, name: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::SetCollectionRemoved { path: p, removed: a }, Op::SetCollectionRemoved { path: q, removed: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
@@ -766,6 +800,7 @@ impl Op {
             (Op::SetCollectionPrivacy { path: p, archived: a, sensitive: s }, Op::SetCollectionPrivacy { path: q, archived: b, sensitive: t }) => {
                 pathkey::canon(p) == pathkey::canon(q) && a == b && s == t
             }
+            (Op::SetCollectionStatus { path: p, status: a }, Op::SetCollectionStatus { path: q, status: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::SetCover { collection: c, cover: v }, Op::SetCover { collection: d, cover: w }) => {
                 pathkey::canon(c) == pathkey::canon(d) && v == w
             }
@@ -851,6 +886,10 @@ impl Op {
                     let (archived, sensitive) = tx.collection_own_flags(path)?.unwrap_or_default();
                     out.push(Fact::Privacy { path: pathkey::canon(path), archived, sensitive });
                 }
+                Op::SetCollectionStatus { path, .. } => {
+                    let status = tx.collection_status_of(path)?.flatten();
+                    out.push(Fact::Status { path: pathkey::canon(path), status });
+                }
                 Op::SetCover { collection, cover } => {
                     out.push(Fact::Cover { collection: collection.clone(), cover: cover.clone() })
                 }
@@ -885,6 +924,7 @@ impl Op {
                     }
                 }
                 Op::SetHeld { .. } => {}
+                Op::SetEventEdits { scope, .. } => out.push(Fact::EventEdits { scope: scope.clone() }),
                 Op::RemoveFiles { collection, files, .. } => {
                     out.push(Fact::Removed { collection: pathkey::canon(collection), files: files.clone(), back: false });
                 }

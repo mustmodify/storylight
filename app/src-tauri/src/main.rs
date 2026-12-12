@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod applog;
+mod auto_pending;
 mod bus_bridge;
 mod cache_keys;
 mod coalesce;
@@ -19,6 +20,7 @@ mod cutout;
 mod decodes;
 mod devtools;
 mod export;
+mod export_room;
 mod health;
 mod mcp;
 mod mcp_calls;
@@ -26,6 +28,7 @@ mod mcp_pipe;
 mod ranked_gate;
 mod units;
 mod previews;
+mod processing;
 mod process_lock;
 mod rendered;
 mod fill;
@@ -49,6 +52,7 @@ mod home_mix;
 mod library_cmds;
 mod render;
 mod splash;
+mod spawn;
 mod tag_index;
 mod flight_trace;
 mod tasks;
@@ -559,27 +563,6 @@ struct OpenResult {
     lens_on: bool,
 }
 
-/// The Info tab's Technical card: how the shot was taken (aperture, shutter,
-/// ISO, lens, metering…), as (label, value) rows — only the ones the file has.
-/// Read live from the raw's header on a blocking-pool thread (milliseconds, no
-/// pixel decode); empty for a non-raw or an unreadable file.
-#[tauri::command]
-async fn photo_shot_info(path: String) -> Result<Vec<(String, String)>, String> {
-    tauri::async_runtime::spawn_blocking(move || commands::queries::shot_rows(&path))
-    .await
-    .map_err(|e| e.to_string())
-}
-
-/// Every colour profile for a camera, for the picker. Waits for the DCP index
-/// if the startup scan has not finished — on a blocking-pool thread, so the
-/// wait holds up nothing but the dropdown's contents.
-#[tauri::command]
-async fn list_profiles(model: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || commands::queries::profiles_of(&model))
-    .await
-    .map_err(|e| e.to_string())
-}
-
 #[derive(Serialize)]
 struct RenderResult {
     latency_ms: f32,
@@ -696,16 +679,6 @@ fn winnow_release() {
     previews::release();
 }
 
-/// The white balance eyedropper (#648): the Temp and Tint (Develop's units) that make the spot at
-/// (`x`, `y`), fractions of the developed frame, neutral. Reads only; the page sets the two sliders
-/// as one gesture, so the click is one undo step like moving them. An error is the reason the spot
-/// cannot be judged.
-#[tauri::command(async)]
-fn wb_sample(cat: tauri::State<'_, CatalogState>, path: String, x: f32, y: f32) -> Result<serde_json::Value, String> {
-    let (temp, tint) = commands::develop::wb_eyedropper(&cat.0, &path, x, y)?;
-    Ok(serde_json::json!({ "temp": temp, "tint": tint }))
-}
-
 /// Full-view closed or moved to another photo: let go of the photo its full-resolution windows
 /// were drawn from (#636), 400 MB of the graphics memory for a 45 MP raw.
 #[tauri::command(async)]
@@ -719,42 +692,6 @@ fn fullview_release() {
 #[tauri::command(async)]
 fn winnow_points(held: String, x: f32, y: f32, paths: Vec<String>) -> Vec<previews::Point> {
     previews::points(&held, x, y, &paths)
-}
-
-/// A photo's stored edit, alone: one catalog read, so Develop can put it on the
-/// sliders before the picture's decode is done, and read it ahead for a frame
-/// under the pointer or one or two arrows away (#251). `None` for a photo
-/// without one; an error when the read failed (the UI then leaves saving off
-/// rather than take it for "no edit", #341). Writes nothing.
-#[tauri::command(async)]
-fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<DevelopEdit>, String> {
-    stored_edit(&cat.0, &path)
-}
-
-/// The tags (hand corrections included) of some photos, by canonical path: what the palette's search of the open
-/// collection or stack matches besides filenames (#691). Photos with no tag are left out.
-#[tauri::command(async)]
-fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::collections::HashMap<String, Vec<String>> {
-    commands::queries::tags_of(&cat.0, &paths)
-}
-
-/// Where the eyes, faces and heads are in some photos, from the detections already stored (#758), by canonical path: what
-/// a cropped thumbnail keeps inside. Photos with nothing stored are left out (nothing is decoded or detected here).
-#[tauri::command(async)]
-fn crop_hints(paths: Vec<String>) -> std::collections::HashMap<String, storylight_library::CropHints> {
-    commands::queries::hints_of(paths)
-}
-
-/// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
-#[tauri::command(async)]
-fn tag_vocabulary() -> Vec<String> {
-    storylight_library::tags::vocabulary()
-}
-
-/// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
-#[tauri::command(async)]
-fn photo_caption_get(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<String>, String> {
-    commands::queries::caption_of(&cat.0, &path)
 }
 
 /// An open's decode, in two steps: the stored edit (it settles which profile to
@@ -1341,6 +1278,8 @@ pub(crate) struct LocalEdit {
     clarity: f32,
     /// Smooth (#907): 0..100, how much of the mask's creases and broad ridges is flattened.
     smooth: f32,
+    /// Hue (#938): -180..180 degrees the selected pixels' hue is turned in OKLCH, times the mask's alpha. 0 when an edit has none.
+    hue: f32,
 }
 
 impl MaskEdit {
@@ -1414,6 +1353,7 @@ impl MaskEdit {
                 texture: (l.texture / 100.0).clamp(-1.0, storylight_pipeline::TEXTURE_MAX),
                 clarity: n(l.clarity),
                 smooth: (l.smooth / 100.0).clamp(0.0, 1.0),
+                hue: if l.hue.is_finite() { l.hue.clamp(-180.0, 180.0) } else { 0.0 },
             },
         };
         // a mask with its eye shut adds nothing: its sliders are zero in the render (zero is exactly "nothing", the tests of #147), while
@@ -1433,6 +1373,13 @@ pub(crate) fn mask_limit_problem(masks: &[MaskEdit]) -> Option<String> {
     let (max_masks, max_comps) = (storylight_pipeline::masks::MAX_MASKS, storylight_pipeline::masks::MAX_COMPONENTS);
     if masks.len() > max_masks {
         return Some(format!("a photo has {} masks; at most {max_masks}; delete one first", masks.len()));
+    }
+    // #938: Hue is a turn of -180..180 degrees; outside that is refused by name (the edit changes nothing), not clamped
+    for (i, m) in masks.iter().enumerate() {
+        if !m.local.hue.is_finite() || m.local.hue.abs() > 180.0 {
+            let label = if m.name.trim().is_empty() { format!("mask {}", i + 1) } else { format!("mask '{}'", m.name.trim()) };
+            return Some(format!("{label} has a Hue of {}; Hue is -180 to 180 degrees", m.local.hue));
+        }
     }
     for (i, m) in masks.iter().enumerate() {
         if m.components.len() > max_comps {
@@ -1698,6 +1645,18 @@ struct TrainedState {
     state: deep_worker::State,
 }
 
+/// Settings > Image quality > Trained denoise: how much the kept results hold and the cap (#933 S6). A walk of a folder: off the UI thread.
+#[tauri::command]
+async fn trained_denoise_cache() -> deep_worker::CacheInfo {
+    tokio::task::spawn_blocking(deep_worker::cache_info).await.unwrap_or(deep_worker::CacheInfo { bytes: 0, max_bytes: 0 })
+}
+
+/// The Clear button next to it: the results go to the Recycle Bin (never deleted for good); off the UI thread, since the shell takes its time.
+#[tauri::command]
+async fn trained_denoise_cache_clear() -> Result<deep_worker::Cleared, String> {
+    tokio::task::spawn_blocking(deep_worker::clear_cache).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn trained_denoise_state(path: String) -> TrainedState {
     tokio::task::spawn_blocking(move || TrainedState {
@@ -1783,6 +1742,28 @@ fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
 #[tauri::command]
 fn set_mask_overlay(state: tauri::State<'_, AppState>, which: u32) {
     state.render.send(render::Msg::MaskOverlay(which));
+}
+
+/// Draw the Remove tool's spots' outlines over the photo (#913): `spots` as the edit stores them (circle `{kind, cx, cy, r}` or brush `{kind, points, size}`,
+/// fractions of the upright picture), `selected` the chosen one (an index); an empty list takes the outlines away. View state like `set_mask_overlay`: sent
+/// to the render thread in order, the command never waits on it, and only the live draw ever shows them (never an export or a thumbnail).
+#[tauri::command]
+fn set_spot_guides(state: tauri::State<'_, AppState>, spots: Vec<serde_json::Value>, selected: Option<usize>) {
+    use storylight_pipeline::spot_guides::Guide;
+    let num = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_f64).map(|f| f as f32);
+    let guides: Vec<Guide> = spots
+        .iter()
+        .take(storylight_pipeline::spot_guides::MAX_SPOTS)
+        .filter_map(|s| match s.get("kind").and_then(serde_json::Value::as_str) {
+            Some("circle") => Some(Guide::Circle { cx: num(s, "cx")?, cy: num(s, "cy")?, r: num(s, "r")? }),
+            Some("brush") => {
+                let points = s.get("points")?.as_array()?.iter().filter_map(|p| Some([p.get(0)?.as_f64()? as f32, p.get(1)?.as_f64()? as f32])).collect();
+                Some(Guide::Brush { points, size: num(s, "size")? })
+            }
+            _ => None,
+        })
+        .collect();
+    state.render.send(render::Msg::SpotGuides(guides, selected));
 }
 
 /// How the shown mask is drawn (#855): bit 1 the heat map instead of red, bit 2 the photo under it greyer and darker; 0 = plain red.
@@ -1915,18 +1896,7 @@ async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<s
     tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
 }
 
-/// Flatten (#934): mask `id` of the photo's `masks` baked into one stored raster (see `commands::mask::flatten`). Returns the edit's masks with
-/// that one replaced; the Develop screen puts them in as ONE undo step. `aspect` is the picture's width over its height (oriented, uncropped).
-#[tauri::command]
-async fn mask_flatten(path: String, masks: Vec<serde_json::Value>, id: String, aspect: f32) -> Result<Vec<serde_json::Value>, String> {
-    // a CPU pass over the stored rasters and a catalog write: off the window thread (CONTRIBUTING 6b)
-    tauri::async_runtime::spawn_blocking(move || {
-        let cat = CATALOG.get().ok_or("the catalog is not ready")?;
-        commands::mask::flatten(cat, &path, &masks, &id, Some(aspect))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
+// Flatten (#934) is the row `develop.mask.flatten.run` (commands/mask.rs, #1048 3c): off the command lane for the draw, one lane step for the raster's write.
 
 fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
     use base64::Engine;
@@ -1964,10 +1934,13 @@ struct HistogramResult {
 /// which reads it only when nothing else is queued — rather than call it on
 /// every slider-drag tick the way `set_params` is. It is refused for the first seconds after the
 /// viewport is made, while the histogram shader compiles in the background (#598); the UI asks again.
+/// `sampled` (#1024 cut 2) takes a point sample of the picture, about 1/16 of the GPU work, for the frames of a drag; absent, or false, reads
+/// every texel, as every histogram at rest does. The read is sampled only when every ask waiting for it took one.
 #[tauri::command]
-async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
+async fn histogram(app: tauri::AppHandle, why: Option<String>, sampled: Option<bool>) -> Result<HistogramResult, String> {
+    frame_spans::spans().count_histogram_ask(why.as_deref().unwrap_or("other")); // #1024: who asked, counted in the roll-up
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.state::<AppState>().render.send(render::Msg::Histogram(tx));
+    app.state::<AppState>().render.send(render::Msg::Histogram { reply: tx, sampled: sampled.unwrap_or(false) });
     let h = render::await_reply("histogram", rx).await?;
     Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
 }
@@ -2060,7 +2033,7 @@ struct UiScreen(uistate::Shared);
 /// Where Claude Code keeps its user-level config. Not under %APPDATA%, so it
 /// is not subject to the MSIX redirection described in docs/app.md.
 fn claude_config_path() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude.json"))
+    storylight_ingest::localdata::profile_dir().map(|h| h.join(".claude.json"))
 }
 
 /// The Claude Code skills Storylight installs alongside the MCP registration
@@ -2081,7 +2054,7 @@ const CLAUDE_SKILLS: &[(&str, &str)] = &[
 /// `~/.claude/skills` — Claude Code's user-level skills folder. Like
 /// ~/.claude.json, outside %APPDATA%, so not MSIX-redirected.
 fn claude_skills_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude").join("skills"))
+    storylight_ingest::localdata::profile_dir().map(|h| h.join(".claude").join("skills"))
 }
 
 /// Every Storylight skill is installed and byte-identical to this build's copy.
@@ -2230,16 +2203,8 @@ fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> Result<devtools::Set
     devtools::view(&cat.0)
 }
 
-/// Save dev mode's settings and return the new view. `max_builds` is clamped
-/// to 1..=3. MCP sessions see the change on their next tools/list or call.
-#[tauri::command(async)]
-fn dev_settings_save(
-    cat: tauri::State<'_, CatalogState>,
-    settings: devtools::DevSettings,
-) -> Result<devtools::SettingsView, String> {
-    devtools::save_settings(&cat.0, &settings)?;
-    devtools::view(&cat.0)
-}
+// Saving dev mode's settings is the row `dev.settings.set` (commands/saves.rs): `max_builds` is clamped to 1..=3, and MCP sessions see the change on their next
+// tools/list or call.
 
 /// The dev tab's read of the dev store (see `devtools::overview`): read-only,
 /// refused while dev mode is off, and run as a task so the SQLite open and read
@@ -2290,14 +2255,11 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
 /// by the bus topic `catalog.check_failed` when it arrives later.
 static CHECK_FAILED_NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
-/// How long after the catalog opens the check waits, so the Library has painted and the first screen's own work is done.
-const CATALOG_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The whole-file `quick_check`, on a low-priority thread of its own after the launch (#949: it was 7.4 s of the open on a 319 MB catalog).
 fn spawn_catalog_check(db: std::path::PathBuf) {
-    let _ = std::thread::Builder::new().name("catalog-check".into()).spawn(move || {
-        std::thread::sleep(CATALOG_CHECK_DELAY);
-        storylight_library::lower_current_thread_priority();
+    let _ = crate::spawn::spawn_named("catalog-check", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Lower, move || {
+        crate::tasks::wait_after_splash_unless_red(); // was a fixed 20 s (#983 D2c): after the splash, and not while the processor is red
         check_catalog(&db);
     });
 }
@@ -2549,12 +2511,6 @@ fn catalog_damage_get(cat: tauri::State<'_, CatalogState>) -> Option<serde_json:
         // a check after this launch found damage (#949): nothing is set aside yet, so no copy to show
         CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|text| serde_json::json!({ "text": text, "path": null, "pending": true }))
     })
-}
-
-/// Dismiss the damage note for good. The damaged copy is never touched.
-#[tauri::command(async)]
-fn catalog_damage_dismiss(cat: tauri::State<'_, CatalogState>) -> Result<(), String> {
-    cat.0.dismiss_damage_note().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2960,7 +2916,7 @@ fn main() {
             // command that needs the catalog until `startup_error` answers (ui/startup-gate.js); a panic is reported the same way, so the
             // splash never waits for ever. Nothing before this line opens the catalog or touches a file of the library.
             let app = app.handle().clone();
-            std::thread::Builder::new().name("startup".into()).spawn(move || {
+            crate::spawn::spawn_named("startup", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
             let startup: Result<(), Box<dyn std::error::Error>> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), Box<dyn std::error::Error>> {
                 // Dev hook: force the fatal-startup path so the error dialog can be
                 // exercised without an actual bad catalog. Set SL_SIMULATE_STARTUP_ERROR.
@@ -3016,6 +2972,10 @@ fn main() {
                 }
                 let catalog = std::sync::Arc::new(catalog);
                 let _ = CATALOG.set(catalog.clone());
+                // The catalog step is the OPEN (and what it set aside), nothing after it: its time is the catalog's own (#1029; the 18:13 splash
+                // said 5.5 s for 44 ms because the step ran to the end of this worker). The services are the next step.
+                splash::step_end("catalog", true);
+                splash::step_start("services");
                 // The whole-file integrity check no longer holds the open back (#949): it runs here, once the launch has settled, at low priority.
                 spawn_catalog_check(storylight_catalog::catalog_path());
                 // The caches key on a file's content (#50); the catalog remembers each file's key beside its stamp.
@@ -3031,8 +2991,8 @@ fn main() {
                 // first screen has had its work, so the launch itself is no slower.
                 {
                     let cat = catalog.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(45));
+                    let _ = crate::spawn::spawn_named("backup-age-check", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, move || {
+                        crate::tasks::wait_after_splash_unless_red(); // was a fixed 45 s (#983 D2c): after the splash, and not while the processor is red
                         let age = cat.newest_backup_age();
                         let line = match age {
                             Some(a) => format!("newest catalog backup is {:.1} h old", a.as_secs_f64() / 3600.0),
@@ -3067,6 +3027,9 @@ fn main() {
                 // (hosted below, in this process). Shared as an Arc so the MCP thread
                 // holds only this, nothing Tauri-owned.
                 let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
+                // an edit the app cannot read is kept, not overwritten, by the next write (#267). Before the receivers below and the MCP pipe:
+                // a develop write that arrives the moment they are live must meet the check (#1040 f)
+                storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 // Changes to the user's data are requests with one receiver
                 // each; register them before anything can send one, the MCP
                 // server's tool calls included (MSG-24).
@@ -3085,20 +3048,19 @@ fn main() {
                 // of the catalog Arc and the live screen state.
                 {
                     let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone(), privacy: app.state::<privacy::PrivacyState>().inner().clone() };
-                    std::thread::spawn(move || mcp::serve_pipe(ctx));
+                    let _ = crate::spawn::spawn_named("mcp-pipe", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || mcp::serve_pipe(ctx));
                 }
                 // Command timing: the collector and the bus sink. The dev store takes its rows in dev mode only; the flight recorder (#763)
                 // runs in every build, and the traces folder is kept to its caps (a cache: pruned off the main path).
                 timing::init();
                 timing::configure(&devtools::settings(&catalog).unwrap_or_default());
-                let _ = std::thread::Builder::new().name("storylight-traces-prune".into()).spawn(flight_trace::prune_at_startup);
+                let _ = crate::spawn::spawn_named("storylight-traces-prune", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, flight_trace::prune_at_startup);
                 app.manage(UiScreen(screen));
                 // Read the lensfun database (if a folder is set) before the first open
                 // needs it: a startup chore, at below-normal priority.
                 {
                     let catalog = catalog.clone();
-                    let _ = std::thread::Builder::new().name("lensfun-warm".into()).spawn(move || {
-                        storylight_pipeline::lower_current_thread_priority();
+                    let _ = crate::spawn::spawn_named("lensfun-warm", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Lower, move || {
                         lens::warm(&catalog);
                     });
                 }
@@ -3110,12 +3072,12 @@ fn main() {
                 // photos deleted from disk wait in a hidden holding folder; the due ones go to the Recycle Bin, now and every minute (#859)
                 commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
-                // an edit the app cannot read is kept, not overwritten, by the next write (#267)
-                storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
                 // A child window belongs to the thread that makes it and needs that thread's message loop: the window's own thread makes
                 // it, and this one waits for the answer.
+                splash::step_end("services", true);
+                splash::step_start("window"); // the wait for the window's thread, which grows when the machine is busy
                 let window = app.get_webview_window("main").expect("main window");
                 let parent = window.hwnd()?.0 as isize;
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -3127,6 +3089,7 @@ fn main() {
                 cutout::init(child);
                 app.manage(AppState { render: render::spawn_viewport(child, app.clone()) });
                 app.manage(decodes::init(decode_job));
+                splash::step_end("window", true);
                 Ok(())
             }))
             .unwrap_or_else(|_| Err("Storylight's startup failed (a panic; see the log).".into()));
@@ -3136,7 +3099,7 @@ fn main() {
                 let _ = STARTUP_ERROR.set(e.to_string());
             }
             applog::startup("startup worker done (catalog and services ready)");
-            splash::step_end("catalog", startup_ok);
+            splash::fail_running(); // a failure or a panic anywhere above: the step that was running failed (a step already ended stays as it ended)
             startup_done();
             })?;
             applog::startup("setup returns (the webview loads now)");
@@ -3149,29 +3112,23 @@ fn main() {
             winnow_page,
             winnow_release,
             fullview_release,
-            photo_caption_get,
-            tag_vocabulary,
-            frames_tags,
-            crop_hints,
-            wb_sample,
             winnow_points,
-            develop_peek,
             open_image,
             set_params,
             set_lens_correction,
             trained_denoise_state,
+            trained_denoise_cache,
+            trained_denoise_cache_clear,
             set_crop_tool,
             set_mask_overlay,
+            set_spot_guides,
             set_mask_overlay_style,
             mask_overlay_coverage,
             mask_thumbs,
             look_previews_start,
             look_previews_stop,
             mask_thumb,
-            mask_flatten,
             set_zoom_panes,
-            list_profiles,
-            photo_shot_info,
             set_window_title,
             set_viewport_cursor,
             histogram,
@@ -3184,7 +3141,6 @@ fn main() {
             build_info,
             log_events,
             catalog_damage_get,
-            catalog_damage_dismiss,
             lightroom_running,
             ui_screen_report,
             claude_code_status,
@@ -3192,17 +3148,18 @@ fn main() {
             command_list,
             keymap_get,
             dev_settings_get,
-            dev_settings_save,
             dev_overview,
             ui_location_get,
             tasks_list,
+            auto_pending::auto_pending_list,
+            processing::processing_current,
+            processing::processing_close,
             bus_bridge::bus_publish,
             bus_bridge::bus_request,
             timing::timing_report,
             timing::long_frames_report,
             timing::dev_long_frames,
             flight_trace::flight_traces_list,
-            flight_trace::flight_trace_now,
             timing::inputs_report,
             timing::dev_inputs,
             timing::dev_timings,
@@ -3216,10 +3173,6 @@ fn main() {
             ingest_cmds::ingest_rename_preview,
             ingest_cmds::ingest_skipped,
             ingest_cmds::ingest_importing,
-            ingest_cmds::ingest_merge,
-            ingest_cmds::ingest_split,
-            ingest_cmds::ingest_forget_edits,
-            ingest_cmds::ingest_relink,
             ingest_cmds::ingest_destination,
             ingest_cmds::ingest_import,
             ingest_cmds::ingest_delete_from_card,
@@ -3230,14 +3183,13 @@ fn main() {
             library_cmds::folder_states,
             library_cmds::library_words_available,
             library_cmds::describe_words_get,
-            library_cmds::describe_words_set,
             library_cmds::library_words_search,
             library_cmds::library_grid,
             privacy::collection_privacy_get,
-            privacy::collection_lock_set,
+            privacy::collection_lock_prepare,
             privacy::collection_unlock,
             privacy::collection_relock,
-            privacy::collection_lock_clear,
+            privacy::collection_lock_remove_prepare,
             library_cmds::library_child_collections,
             library_cmds::library_describe,
             library_cmds::library_scan,
@@ -3261,18 +3213,15 @@ fn main() {
             library_cmds::library_brackets,
             library_cmds::library_search,
             library_cmds::home_data,
+            library_cmds::home_gone,
             library_cmds::collection_image_counts,
             library_cmds::library_quality,
             library_cmds::library_exif,
-            library_cmds::library_exif_idle,
             library_cmds::library_image_stats,
             library_cmds::photo_analysis,
             library_cmds::library_undecodable,
             library_cmds::library_verify_failures,
-            library_cmds::library_verify_dismiss,
-            library_cmds::library_recycle_file,
-            export::photo_export_run,
-            export::export_name_clashes,
+            export_room::export_room,
             export::export_status,
         ])
         .build(tauri::generate_context!())
@@ -3305,7 +3254,7 @@ fn main() {
                         use tauri::{Emitter, Manager};
                         let _ = app.emit_to(label.as_str(), "app://closing", serde_json::json!({}));
                         let (app, label) = (app.clone(), label.clone());
-                        std::thread::spawn(move || {
+                        let _ = crate::spawn::spawn_named("close-flush", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                             std::thread::sleep(CLOSE_FLUSH_WAIT);
                             if !CLOSE_FLUSHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
                                 applog::warn("sys", "the page did not answer the close in time; closing the window anyway");
@@ -3525,6 +3474,24 @@ mod mask_tests {
     use super::*;
 
     /// #147: a mask rides in the edit as JSON, in UI units, and reaches the pipeline in its own.
+    /// #938: Hue is in degrees both ways, an old edit has none (0), it survives a save and a load, and one past 180 is refused by name.
+    #[test]
+    fn a_masks_hue_defaults_to_zero_survives_a_round_trip_and_is_refused_past_180() {
+        let old: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "local": { "exposure": 0.5 } }] })).unwrap();
+        assert_eq!(old.masks[0].to_pipeline().local.hue, 0.0, "an edit written before Hue reads 0");
+        let set: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "name": "Lips", "local": { "hue": 45 } }] })).unwrap();
+        assert_eq!(set.masks[0].to_pipeline().local.hue, 45.0, "degrees stay degrees");
+        let back: DevelopEdit = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert_eq!(back.masks[0].to_pipeline().local.hue, 45.0, "saved and loaded");
+        assert!(mask_limit_problem(&set.masks).is_none(), "45 is in range");
+        let edge: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "local": { "hue": 180 } }, { "local": { "hue": -180 } }] })).unwrap();
+        assert!(mask_limit_problem(&edge.masks).is_none(), "both ends are allowed");
+        let past: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{}, { "name": "Lips", "local": { "hue": 200 } }] })).unwrap();
+        let why = mask_limit_problem(&past.masks).expect("refused");
+        assert!(why.contains("mask 'Lips'") && why.contains("Hue") && why.contains("-180 to 180"), "{why}");
+        assert_eq!(past.masks[1].to_pipeline().local.hue, 180.0, "the render clamps if one ever got through");
+    }
+
     #[test]
     fn a_mask_in_an_edit_reaches_the_pipeline_in_its_units() {
         let edit: DevelopEdit = serde_json::from_value(serde_json::json!({
@@ -3680,6 +3647,25 @@ mod mask_tests {
         assert_eq!(*asked.borrow(), vec!["gone".to_string()], "the one already on its layer is not read again");
     }
 
+    /// #861: an edit's rasters go to their tier by their own size: a precise one (2048 on its long side) to a hi slot, an old precise or any
+    /// other (1024) to the 1024 array as ever; no raster is re-made.
+    #[test]
+    fn applying_an_edit_puts_a_2048_raster_in_the_hi_tier_and_a_1024_one_where_it_always_went() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, storylight_pipeline::TextureFormat::Rgba8Unorm) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let get = |id: &str| match id {
+            "old" => Some((1024u32, 683u32, vec![255u8; 1024 * 683])),
+            "new" | "new2" | "new3" => Some((2048u32, 1366u32, vec![255u8; 2048 * 1366])),
+            _ => None,
+        };
+        let layers: Vec<String> = ["old", "new", "new2", "new3"].iter().map(|s| s.to_string()).collect();
+        sync_mask_rasters_with(&mut vp, &layers, &get);
+        assert_eq!([0, 1, 2, 3].map(|l| vp.mask_raster_slot(l)), [None, Some(0), Some(1), None], "the old 1024 one stays in the 1024 array, two new ones are hi, a third falls back");
+        assert_eq!(vp.mask_raster_tag(3), "new3", "and is on its layer");
+    }
+
     /// #147: more masks than the shader holds are left out, not an error.
     #[test]
     fn masks_beyond_the_limit_are_left_out_when_the_edit_is_applied() {
@@ -3757,7 +3743,7 @@ fn run_on_exit_thread(started: &std::sync::atomic::AtomicBool, done: &'static st
     run_once(started, || {
         let cell: std::sync::Arc<std::sync::Mutex<Pair>> = std::sync::Arc::new(std::sync::Mutex::new(Some((Box::new(work), Box::new(then)))));
         let for_thread = cell.clone();
-        if std::thread::Builder::new().name("exit".into()).spawn(move || run_pair(&for_thread, done)).is_err() {
+        if crate::spawn::spawn_named("exit", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || run_pair(&for_thread, done)).is_err() {
             applog::warn("sys", "the exit thread could not be made; the exit work runs on the asking thread");
             run_pair(&cell, done);
         }
@@ -3805,7 +3791,7 @@ fn exit_work(app: &tauri::AppHandle) {
         EXIT_DRAINING.store(true, std::sync::atomic::Ordering::SeqCst);
         let began = std::time::Instant::now();
         let watcher_app = app.clone();
-        let _ = std::thread::Builder::new().name("exit-overlay".into()).spawn(move || {
+        let _ = crate::spawn::spawn_named("exit-overlay", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
             watch_drain(
                 &|| EXIT_DRAINING.load(std::sync::atomic::Ordering::SeqCst),
                 &|| began.elapsed(),
@@ -3945,6 +3931,17 @@ mod exit_overlay_tests {
         assert_eq!(shown_when_the_drain_lasts(3500), vec![ExitLine::Shutting, ExitLine::Long]);
     }
 
+    /// #1040 (f): the check that keeps an edit the app cannot read is installed before anything can send a develop write: before the command receivers and the
+    /// MCP pipe are live.
+    #[test]
+    fn the_develop_validator_is_installed_before_the_receivers_and_the_mcp_pipe() {
+        let src = include_str!("main.rs");
+        let setup = src.split("commands::init(catalog.clone());").next().unwrap();
+        assert!(setup.contains("set_develop_validator("), "the validator is installed before commands::init");
+        let pipe = src.find("mcp::serve_pipe(ctx)").expect("the MCP pipe");
+        assert!(src.find("set_develop_validator(|").unwrap() < pipe, "and before the MCP pipe");
+    }
+
     /// The backup step alone never triggers the overlay: the drain is declared over before the purge and the backup, and only the drain is watched.
     #[test]
     fn the_backup_is_outside_the_watched_drain() {
@@ -3971,6 +3968,30 @@ mod exit_overlay_tests {
         assert!(begin.contains("if !startup_is_done()"), "and only when the catalog is still opening");
         assert!(begin.contains("exit: process ending"), "the exit logs that the process is ending");
         assert_eq!(src.matches("w.show()").count() >= 1, true);
+    }
+}
+
+#[cfg(test)]
+mod catalog_check_start_tests {
+    /// #983 D2c: the catalog's background check (#949) is Upkeep: it waits for the splash and rests while red, not a fixed 20 s.
+    #[test]
+    fn the_catalog_check_settles_on_the_splash_and_the_band_not_a_fixed_delay() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = src.split("fn spawn_catalog_check(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+        assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
+    }
+}
+
+#[cfg(test)]
+mod backup_age_start_tests {
+    /// #983 D2c: the startup backup-age check is Upkeep: it waits for the splash and rests while red, not a fixed 45 s.
+    #[test]
+    fn the_backup_age_check_settles_on_the_splash_and_the_band_not_a_fixed_delay() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = src.split("\"backup-age-check\"").nth(1).unwrap().split("cat.newest_backup_age()").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+        assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
     }
 }
 
@@ -4010,7 +4031,7 @@ mod startup_order_tests {
         let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
         let (_, setup) = src.split_once(".setup(|app| {").expect("the setup closure");
         let setup = setup.split(".invoke_handler(").next().unwrap();
-        let (before, worker) = setup.split_once("std::thread::Builder::new().name(\"startup\".into()).spawn(").expect("setup starts the startup worker");
+        let (before, worker) = setup.split_once("crate::spawn::spawn_named(\"startup\", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, ").expect("setup starts the startup worker");
         for heavy in ["open_default(", "commands::init(", "ui_writes::init(", "CatalogState(", "Catalog::open", "resume::spawn_after_startup", "create_viewport_child(", "mcp::serve_pipe"] {
             assert!(!before.contains(heavy), "{heavy} runs in setup before the worker: the splash would wait for it");
             assert!(worker.contains(heavy), "{heavy} runs on the startup worker");

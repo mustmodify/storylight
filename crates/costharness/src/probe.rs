@@ -14,6 +14,28 @@ pub const FRAME_PERIOD: Duration = Duration::from_micros(16_667);
 /// The fixed work of one stand-in frame, uncontended.
 pub const FRAME_WORK: Duration = Duration::from_millis(2);
 
+static ABOVE_NORMAL: AtomicBool = AtomicBool::new(false);
+
+/// Run the frame probes' threads (this one and the GPU reference frame) above normal priority from now on (#1006; off by default).
+pub fn set_frames_above_normal(on: bool) {
+    ABOVE_NORMAL.store(on, Relaxed);
+}
+
+pub fn frames_above_normal() -> bool {
+    ABOVE_NORMAL.load(Relaxed)
+}
+
+/// Called first thing on a probe's own thread: raises it to THREAD_PRIORITY_ABOVE_NORMAL when asked to.
+pub fn raise_this_frame_thread() {
+    #[cfg(windows)]
+    if frames_above_normal() {
+        unsafe {
+            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        }
+    }
+}
+
 pub struct FrameProbe {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<Vec<f64>>>,
@@ -24,6 +46,7 @@ impl FrameProbe {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let handle = std::thread::spawn(move || {
+            raise_this_frame_thread();
             // a 1 ms timer, as a render thread has: the default 15 ms sleep would be the whole measurement
             #[cfg(windows)]
             unsafe {
@@ -111,6 +134,25 @@ mod tests {
         s.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let median = s[s.len() / 2];
         assert!((0.5..9.0).contains(&median), "the median frame is near its 1 ms of work, got {median}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_probe_thread_is_raised_only_when_asked() {
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL};
+        let read = || {
+            std::thread::spawn(|| {
+                raise_this_frame_thread();
+                unsafe { GetThreadPriority(GetCurrentThread()) }
+            })
+            .join()
+            .unwrap()
+        };
+        set_frames_above_normal(false);
+        assert_eq!(read(), THREAD_PRIORITY_NORMAL.0);
+        set_frames_above_normal(true);
+        assert_eq!(read(), THREAD_PRIORITY_ABOVE_NORMAL.0);
+        set_frames_above_normal(false);
     }
 
     #[test]

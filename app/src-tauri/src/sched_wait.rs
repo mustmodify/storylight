@@ -78,16 +78,19 @@ struct Bin {
     buckets: [AtomicU32; BUCKETS],
     /// Waits by the place A1 computed for them (#985): index 0 not known, 1 to 7 the places.
     by_place: [AtomicU32; 8],
+    /// The same waits by the place they had when they were QUEUED (#1016), for work that waits long enough to leave the screen before it runs.
+    by_place_at_push: [AtomicU32; 8],
 }
 
 impl Bin {
     const fn new() -> Bin {
-        Bin { count: AtomicU32::new(0), over_100: AtomicU32::new(0), left: AtomicU32::new(0), sum_ms: AtomicU64::new(0), max_ms: AtomicU32::new(0), buckets: [const { AtomicU32::new(0) }; BUCKETS], by_place: [const { AtomicU32::new(0) }; 8] }
+        Bin { count: AtomicU32::new(0), over_100: AtomicU32::new(0), left: AtomicU32::new(0), sum_ms: AtomicU64::new(0), max_ms: AtomicU32::new(0), buckets: [const { AtomicU32::new(0) }; BUCKETS], by_place: [const { AtomicU32::new(0) }; 8], by_place_at_push: [const { AtomicU32::new(0) }; 8] }
     }
 
-    fn add(&self, ms: f64, left: bool, place: u8) {
+    fn add(&self, ms: f64, left: bool, place: u8, place_at_push: u8) {
         self.count.fetch_add(1, Relaxed);
         self.by_place[usize::from(place).min(7)].fetch_add(1, Relaxed);
+        self.by_place_at_push[usize::from(place_at_push).min(7)].fetch_add(1, Relaxed);
         if left {
             self.left.fetch_add(1, Relaxed);
         }
@@ -110,7 +113,11 @@ impl Bin {
         for (b, a) in by_place.iter_mut().zip(&self.by_place) {
             *b = a.swap(0, Relaxed);
         }
-        Taken { count, over_100: self.over_100.swap(0, Relaxed), left: self.left.swap(0, Relaxed), sum_ms: self.sum_ms.swap(0, Relaxed), max_ms: self.max_ms.swap(0, Relaxed), buckets, by_place }
+        let mut by_place_at_push = [0u32; 8];
+        for (b, a) in by_place_at_push.iter_mut().zip(&self.by_place_at_push) {
+            *b = a.swap(0, Relaxed);
+        }
+        Taken { count, over_100: self.over_100.swap(0, Relaxed), left: self.left.swap(0, Relaxed), sum_ms: self.sum_ms.swap(0, Relaxed), max_ms: self.max_ms.swap(0, Relaxed), buckets, by_place, by_place_at_push }
     }
 }
 
@@ -123,6 +130,7 @@ pub struct Taken {
     pub max_ms: u32,
     pub buckets: [u32; BUCKETS],
     pub by_place: [u32; 8],
+    pub by_place_at_push: [u32; 8],
 }
 
 static BINS: [[Bin; 2]; KINDS.len()] = [const { [Bin::new(), Bin::new()] }; KINDS.len()];
@@ -135,7 +143,12 @@ pub fn count(kind: &str, on_screen: Option<bool>, on_screen_end: Option<bool>, w
 
 /// [`count`] with the place A1 computed for the work (1 to 7; 0 when it is not known), for the roll-up's `by_place`.
 pub fn count_at(kind: &str, on_screen: Option<bool>, on_screen_end: Option<bool>, waited_ms: f64, place: u8) {
-    BINS[kind_index(kind)][usize::from(on_screen == Some(true))].add(waited_ms.max(0.0), on_screen == Some(true) && on_screen_end == Some(false), place);
+    count_at_push(kind, on_screen, on_screen_end, waited_ms, place, 0);
+}
+
+/// [`count_at`] with the place the work had when it was queued as well (0 when not known), for the roll-up's `by_place_at_push` (#1016).
+pub fn count_at_push(kind: &str, on_screen: Option<bool>, on_screen_end: Option<bool>, waited_ms: f64, place: u8, place_at_push: u8) {
+    BINS[kind_index(kind)][usize::from(on_screen == Some(true))].add(waited_ms.max(0.0), on_screen == Some(true) && on_screen_end == Some(false), place, place_at_push);
 }
 
 /// The roll-up lines for the span since the last flush: one per kind and side that had a wait.
@@ -157,7 +170,7 @@ pub fn rollup_lines_of(span: Duration, only: Option<&str>) -> Vec<serde_json::Va
             }
             out.push(serde_json::json!({
                 "kind": kind, "on_screen": side == 1, "span_ms": span.as_millis() as u64, "count": t.count, "over_100ms": t.over_100, "left_screen": t.left,
-                "p50_ms": quantile_ms(&t.buckets, 0.5), "p90_ms": quantile_ms(&t.buckets, 0.9), "max_ms": t.max_ms, "sum_ms": t.sum_ms, "by_place": t.by_place,
+                "p50_ms": quantile_ms(&t.buckets, 0.5), "p90_ms": quantile_ms(&t.buckets, 0.9), "max_ms": t.max_ms, "sum_ms": t.sum_ms, "by_place": t.by_place, "by_place_at_push": t.by_place_at_push,
             }));
         }
     }
@@ -266,6 +279,8 @@ pub struct Wait<'a> {
     pub collection: &'a str,
     pub on_screen_start: Option<bool>,
     pub on_screen_end: Option<bool>,
+    /// The place number the work had when it was queued (0 when not known): where it stood then, which can differ from its place now after a long wait (#1016).
+    pub place_at_push: u8,
     pub waited_ms: f64,
     /// How long the work then ran, when known.
     pub ran_ms: Option<f64>,
@@ -280,7 +295,7 @@ pub fn wait_line(w: &Wait, place_new: Option<storylight_metrics::place::Place>) 
     Some(serde_json::json!({
         "kind": w.kind, "subject_kind": w.subject_kind, "subject": if w.subject.is_empty() { serde_json::Value::Null } else { subject_key(w.subject).into() },
         "place": w.place, "reason": w.reason, "on_screen_start": w.on_screen_start, "on_screen_end": w.on_screen_end,
-        "place_new": place_new.map(|p| p.number()), "place_new_name": place_new.map(|p| p.name()),
+        "place_new": place_new.map(|p| p.number()), "place_new_name": place_new.map(|p| p.name()), "place_at_push": w.place_at_push,
         "waited_ms": w.waited_ms.round(), "ran_ms": w.ran_ms.map(f64::round),
     }))
 }
@@ -288,18 +303,83 @@ pub fn wait_line(w: &Wait, place_new: Option<storylight_metrics::place::Place>) 
 /// Record a finished wait: into the roll-up always, and as its own line when it gets one.
 pub fn record(w: &Wait) {
     let place_new = crate::work::shadow_place(w.subject_kind, w.subject, w.collection);
-    count_at(w.kind, w.on_screen_start, w.on_screen_end, w.waited_ms, place_new.map_or(0, |p| p.number()));
+    count_at_push(w.kind, w.on_screen_start, w.on_screen_end, w.waited_ms, place_new.map_or(0, |p| p.number()), w.place_at_push);
     if let Some(line) = wait_line(w, place_new) {
         crate::applog::event(&crate::applog::Event::new("sched.wait").extra(line));
     }
 }
 
+/// The fields of a `catalog.write.wait` line (#1005): who waited for the catalog writer, and the catalog-write band at that moment. The line
+/// carries the wait as its `ms`. #1014: also the LAST holder (the last thread to let go before the waiter got the lock; if the writer changed
+/// hands during the wait it is the final one, not the one the wait began behind): its thread, the catalog method that took the writer, and how
+/// long that hold lasted. Pure.
+pub fn catalog_write_wait_extra(s: &storylight_catalog::timing::SlowWrite, band: storylight_metrics::Band) -> serde_json::Value {
+    let mut x = serde_json::json!({ "waiter": s.thread, "band": band });
+    if let Some(h) = &s.last_holder {
+        x["last_holder"] = serde_json::json!(h.thread);
+        x["last_holder_site"] = serde_json::json!(h.site);
+        x["last_holder_held_ms"] = serde_json::json!(h.held_ms.round());
+    }
+    x
+}
+
+/// The fields of a `catalog.write.held` line (#1014): the thread that held the catalog writer over 100 ms and the catalog method that took it.
+/// The line carries the hold as its `ms`. Pure.
+pub fn catalog_write_held_extra(s: &storylight_catalog::timing::SlowHold) -> serde_json::Value {
+    // Where a transaction's time went (#1051), whole milliseconds: the wait at BEGIN for another connection's lock, the closure, the commit (the WAL autocheckpoint
+    // runs inside it). All 0 for a hold that was not a transaction.
+    serde_json::json!({ "holder": s.thread, "site": s.site, "begin_ms": s.phases.begin_ms.round(), "body_ms": s.phases.body_ms.round(), "commit_ms": s.phases.commit_ms.round() })
+}
+
+/// Writes `catalog.write.wait` whenever a thread waited over 100 ms for the catalog writer (#1005): before the writer is raised for its holder, the
+/// numbers come from JW's launches. Once, at startup. The hook runs on the waiting thread and only queues a log line.
+pub fn install_catalog_write_wait_line() {
+    storylight_catalog::timing::set_slow_write_hook(|s| {
+        let band = crate::tasks::band_for(crate::tasks::Resource::CatalogWrite);
+        crate::applog::event(&crate::applog::Event::new("catalog.write.wait").ms(s.waited_ms).extra(catalog_write_wait_extra(s, band)));
+    });
+    // #1014: one line per hold over 100 ms, written after the holder let go of the writer.
+    storylight_catalog::timing::set_slow_hold_hook(|s| {
+        crate::applog::event(&crate::applog::Event::new("catalog.write.held").ms(s.held_ms).extra(catalog_write_held_extra(s)));
+    });
+}
+
 #[cfg(test)]
 mod tests {
+    /// #1005: the line names the waiter and the band.
+    #[test]
+    fn a_catalog_write_wait_line_names_the_waiter_and_the_band() {
+        let s = storylight_catalog::timing::SlowWrite { waited_ms: 420.0, thread: "sl-work-1".into(), last_holder: None };
+        let x = super::catalog_write_wait_extra(&s, storylight_metrics::Band::Red);
+        assert_eq!((x["waiter"].as_str(), x["band"].as_str()), (Some("sl-work-1"), Some("red")), "{x}");
+        assert!(x.get("last_holder").is_none(), "no holder known, no holder fields: {x}");
+    }
+
+    /// #1014: the wait line names the last holder, the catalog method that took the writer and how long it held; the held line names the holder
+    /// and the method.
+    #[test]
+    fn the_catalog_lines_name_the_last_holder_and_the_method() {
+        use storylight_catalog::timing::{Holder, SlowHold, SlowWrite};
+        let w = SlowWrite {
+            waited_ms: 390.0,
+            thread: "tokio-rt-worker".into(),
+            last_holder: Some(Holder { thread: "sl-work-3".into(), site: "lib.rs:3392".into(), held_ms: 388.4 }),
+        };
+        let x = super::catalog_write_wait_extra(&w, storylight_metrics::Band::Green);
+        assert_eq!(
+            (x["last_holder"].as_str(), x["last_holder_site"].as_str(), x["last_holder_held_ms"].as_f64()),
+            (Some("sl-work-3"), Some("lib.rs:3392"), Some(388.0)),
+            "{x}"
+        );
+        let h = super::catalog_write_held_extra(&SlowHold { held_ms: 388.4, thread: "sl-work-3".into(), site: "lib.rs:3392".into(), phases: storylight_catalog::timing::Phases { begin_ms: 3.4, body_ms: 1.2, commit_ms: 383.6 } });
+        assert_eq!((h["holder"].as_str(), h["site"].as_str()), (Some("sl-work-3"), Some("lib.rs:3392")), "{h}");
+        assert_eq!((h["begin_ms"].as_f64(), h["body_ms"].as_f64(), h["commit_ms"].as_f64()), (Some(3.0), Some(1.0), Some(384.0)), "the three phases of a transaction are on the line (#1051): {h}");
+    }
+
     use super::*;
 
     fn w<'a>(kind: &'a str, waited_ms: f64) -> Wait<'a> {
-        Wait { kind, subject_kind: "photo", subject: "e:/photos/a.cr3", collection: "e:/photos", place: "Collection", reason: "health:red", on_screen_start: Some(true), on_screen_end: Some(false), waited_ms, ran_ms: Some(40.0) }
+        Wait { kind, subject_kind: "photo", subject: "e:/photos/a.cr3", collection: "e:/photos", place: "Collection", reason: "health:red", on_screen_start: Some(true), on_screen_end: Some(false), place_at_push: 2, waited_ms, ran_ms: Some(40.0) }
     }
 
     /// #985 (A2): every line carries the place A1 computes beside today's lane, as a number and a name, and null when the page has not
@@ -326,6 +406,20 @@ mod tests {
         let off = lines.iter().find(|l| l["on_screen"] == false).unwrap();
         assert_eq!(on["by_place"], serde_json::json!([0, 0, 2, 0, 0, 0, 0, 0]));
         assert_eq!(off["by_place"], serde_json::json!([1, 0, 0, 0, 0, 0, 1, 0]));
+    }
+
+    /// #1016: the roll-up also counts the waits by the place they had when they were queued, which differs from the place at the end for work that
+    /// waits long enough to leave the screen (sharpness: 8.9 s).
+    #[test]
+    fn the_rollup_counts_waits_by_the_place_they_had_when_queued() {
+        let kind = "search"; // a kind no other test in this process counts
+        count_at_push(kind, Some(true), Some(false), 10.0, 6, 2); // queued on screen, ended elsewhere
+        count_at_push(kind, Some(true), Some(true), 10.0, 2, 2);
+        count_at(kind, Some(true), Some(true), 10.0, 2); // queued place not known
+        let lines = rollup_lines_of(Duration::from_secs(1), Some(kind));
+        let on = lines.iter().find(|l| l["on_screen"] == true).unwrap();
+        assert_eq!(on["by_place"], serde_json::json!([0, 0, 2, 0, 0, 0, 1, 0]));
+        assert_eq!(on["by_place_at_push"], serde_json::json!([1, 0, 2, 0, 0, 0, 0, 0]));
     }
 
     /// #985: a pass of a kind for a photo that ran before in this process is a repeat; the photo's spelling does not matter, the kind does.

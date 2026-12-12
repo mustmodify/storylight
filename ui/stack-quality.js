@@ -9,6 +9,40 @@ const qualityRunning = new Set();
 // loose: a queue or set of work in flight: bookkeeping, not state
 const qualityRerun = new Set();
 
+/// How long the raw check's `quality/stale` rounds are gathered before one request is made for them (#994): its rounds end a few seconds apart,
+/// and each used to start a pass of its own over the stacks of its frames.
+const QUALITY_STALE_GATHER_MS = 1500;
+
+// The frames waiting to be asked for, per collection ({ frames: Set, all: bool, timer }), are private to this closure (bookkeeping of one message
+// stream, not page state), so they are not a top-level variable; the two functions are the whole surface.
+const { noteQualityStale, flushQualityStale } = (() => {
+  const pending = new Map();
+
+  /// Ask for what was gathered for `path`, as one request over the union. While a pass for the collection runs it is not asked (ensureQuality would
+  /// drop it): it waits, and `qualityDone` flushes it. Returns whether a request was sent.
+  function flushQualityStale(path) {
+    const e = pending.get(path);
+    if (!e) return false;
+    if (e.timer) clearTimeout(e.timer);
+    e.timer = null;
+    if (qualityRunning.has(path)) return false;
+    pending.delete(path);
+    ensureQuality(path, e.all ? undefined : [...e.frames]);
+    return true;
+  }
+
+  /// `quality/stale` for `frames` (all of the collection when empty): gather them, and ask once the burst is over.
+  function noteQualityStale(path, frames) {
+    const e = pending.get(path) || { frames: new Set(), all: false, timer: null };
+    if (Array.isArray(frames) && frames.length) for (const f of frames) e.frames.add(f);
+    else e.all = true;
+    pending.set(path, e);
+    if (!e.timer) e.timer = setTimeout(() => flushQualityStale(path), QUALITY_STALE_GATHER_MS);
+  }
+
+  return { noteQualityStale, flushQualityStale };
+})();
+
 /// Kick off (or reuse) the sharpness pass for the open collection. The backend
 /// queues it and answers at once (#45 Phase B); the scores come back as
 /// `quality/ranked` messages, a stack's frames at a time (`qualityPartial`), and a
@@ -31,6 +65,8 @@ async function ensureQuality(path, only) {
 /// and everything on screen is repainted from the scores in hand.
 function qualityDone(path) {
   qualityRunning.delete(path);
+  // what the raw check marked stale while the pass ran goes out now (#994); its own end comes back here, and the missing-scores check follows then
+  if (flushQualityStale(path)) return;
   // Scores that arrived while this collection was not open were not kept (and
   // opening a collection empties them): one more pass is quick, since the
   // frames are measured, and sends every stack again. Once, so a frame the pass
@@ -304,8 +340,8 @@ function bracketBadgeInfo(f) {
   if (mates.length < 2) return null;
   const raws = mates.filter((x) => bracketOf(x).role !== "result").length;
   const extra = mates.length - raws;
-  // "Merge HDR..." beside the badge (ui/hdr.js): only when two or more of the bracket's frames are
-  // raws that can be merged.
+  // the badge opens the HDR screen (ui/hdr.js, #1033): only when two or more of the bracket's frames are
+  // raws that can be merged; otherwise it keeps the toggle.
   const mergeable = mates.filter((x) => ["base", "wing"].includes(bracketOf(x).role)).length >= 2;
   return { id: b.id, raws, extra, open: expandedBrackets.has(b.id), mergeable };
 }
@@ -313,11 +349,12 @@ function bracketBadge(f) {
   const info = bracketBadgeInfo(f);
   if (!info) return "";
   const { id, raws, extra, open, mergeable } = info;
-  const merge = mergeable
-    ? `<button class="bracket-badge merge-open" data-merge-open="${esc(id)}" title="${esc(HDR_WORDS.openTitle)}">${esc(HDR_WORDS.open)}</button>`
-    : "";
+  // ONE badge (#1033): a bracket that can be merged opens the HDR screen on a click; one that cannot keeps the toggle (show / tuck away the other frames)
+  if (mergeable) {
+    return `<button class="bracket-badge merge-open" data-merge-open="${esc(id)}" title="${esc(HDR_WORDS.badgeOpenTitle(raws, extra))}">${esc(HDR_WORDS.badge(raws, extra))}</button>`;
+  }
   return `<button class="bracket-badge${open ? " open" : ""}" data-bracket-toggle="${esc(id)}"
-            title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>${merge}`;
+            title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">${esc(HDR_WORDS.badge(raws, extra))}</button>`;
 }
 
 /// The labels on a frame's tile, side by side: DNG (for any .dng) and, when the
@@ -442,7 +479,7 @@ function wireGrouping(g, card) {
   });
   // Selection is by rubber-band drag over the grid (see the marquee handler),
   // not a per-card checkbox — the checkbox was removed.
-  root.classList.toggle("selected", selectedGroupings.has(g.key));
+  root.classList.toggle("selected", stackLooksSelected(g));
 }
 
 /// Wire the figures inside an open stack loupe: click/shift/ctrl selection (which
@@ -470,12 +507,7 @@ function wireFrameFigures(g0, panel) {
       let plain = false;
       if (ev.shiftKey && frameAnchor) {
         // Range from the anchor to here, in displayed order.
-        const a = order.indexOf(frameAnchor);
-        const b = order.indexOf(file);
-        if (a >= 0 && b >= 0) {
-          const [lo, hi] = a < b ? [a, b] : [b, a];
-          for (let i = lo; i <= hi; i++) frameSelection.add(order[i]);
-        }
+        for (const n of rangeBetween(order, frameAnchor, file) || []) frameSelection.add(n);
       } else if (ev.ctrlKey || ev.metaKey) {
         if (frameSelection.has(file)) frameSelection.delete(file);
         else frameSelection.add(file);
@@ -560,7 +592,7 @@ function clearFrameSelection() {
 // one class from the store's selection count: `multi` on #library-body for stack cards, on every .stack-loupe for photos.
 function syncMulti() {
   const lb = document.getElementById("library-body");
-  if (lb) lb.classList.toggle("multi", selectedGroupings.size >= 2);
+  if (lb) lb.classList.toggle("multi", stackKeysSelectedNow().size >= 2);
   document.querySelectorAll(".stack-loupe").forEach((l) => l.classList.toggle("multi", frameSelection.size >= 2));
 }
 function paintFrameSelection(panel) {

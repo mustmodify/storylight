@@ -669,9 +669,10 @@ function renderGridCards(grid, shown, only = null) {
     const g = byKey.get(n.dataset.key);
     if (g) wireGrouping(g, n);
   }
+  const looks = stackKeysSelectedNow(); // #1042
   for (const n of grid.children) {
-    n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
-    n.parentElement.closest("#library-body")?.classList.toggle("multi", selectedGroupings.size >= 2);
+    n.classList.toggle("selected", looks.has(n.dataset.key));
+    n.parentElement.closest("#library-body")?.classList.toggle("multi", looks.size >= 2);
     if (n.__away) {
       n.__away = false; // a stack that was taken out for a merge and is still here (the merge was undone)
       n.style.display = "";
@@ -757,7 +758,7 @@ function renderCollectionNow(keepLoupe = false) {
   const shown = visibleStacks(groupings, flagFilter);
   const head = `
     <div class="collection-head">
-      <h2>${esc(c.name)}</h2>
+      <div class="coll-title-row"><h2>${esc(c.name)}</h2>${collStatusButtonHtml(c.path)}</div>
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
         <span>${importingColls.has(c.path) ? `<span id="import-status">${esc(importStatusText(importingColls.get(c.path)))}</span>` : shownCountText()}</span>
@@ -813,6 +814,7 @@ function renderCollectionNow(keepLoupe = false) {
   lb.querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   wireChildCollections();
   wireCollectionTitle(c);
+  collStatusWireHeader(); // #922: the status dropdown beside the title
   $("reset-groupings").onclick = async () => {
     // A request: the reset receiver records every kept stack first, so Ctrl+Z
     // brings them all back. Counted as in flight so its own stack.changed fact
@@ -898,11 +900,7 @@ function renderCollectionNow(keepLoupe = false) {
 /// The keys from `anchor` to `key` inclusive, in the order of `keys` (the cards as displayed), either way round; null
 /// when either is not among them, so a shift-click with no usable anchor acts as a plain click (#717).
 function gridRangeKeys(keys, anchor, key) {
-  const a = keys.indexOf(anchor);
-  const b = keys.indexOf(key);
-  if (a < 0 || b < 0) return null;
-  const [lo, hi] = a < b ? [a, b] : [b, a];
-  return keys.slice(lo, hi + 1);
+  return rangeBetween(keys, anchor, key);
 }
 
 /// What a click on a grid card does to the selection, by the drawer's rules (#717): a plain click selects just it and sets the
@@ -914,17 +912,20 @@ function gridClickSelect(key, e) {
   const range = e && e.shiftKey && !(e.ctrlKey || e.metaKey) && gridAnchor ? gridRangeKeys(shown, gridAnchor, key) : null;
   if (range) {
     for (const k of range) selectedGroupings.add(k);
+    gridFocus = key;
     return false;
   }
   if (e && (e.ctrlKey || e.metaKey)) {
     if (selectedGroupings.has(key)) selectedGroupings.delete(key);
     else selectedGroupings.add(key);
     gridAnchor = key;
+    gridFocus = key;
     return false;
   }
   selectedGroupings.clear();
   selectedGroupings.add(key);
   gridAnchor = key;
+  gridFocus = key;
   return true;
 }
 

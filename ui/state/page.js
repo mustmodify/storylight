@@ -605,7 +605,7 @@
   SL.StoreSet = StoreSet;
   SL.selectedStacks = new StoreSet(
     () => SL.getState().view.library.selection.stacks,
-    (stacks) => SL.dispatch({ type: "library.select", stacks })
+    (stacks) => SL.dispatch({ type: "library.select", stacks, picked: pickedAfter(stacks) }) // #1042: the photos picked follow the cards (ui/library-base.js)
   );
   // gridAnchor: the card a shift-click range starts from.
   Object.defineProperty(window, "gridAnchor", {
@@ -613,6 +613,15 @@
     get: () => SL.getState().view.library.selection.stackAnchor,
     set: (key) => {
       SL.dispatch({ type: "library.select", stackAnchor: key ?? null });
+    },
+  });
+
+  // gridFocus: the card the arrow keys are on in the collection view (#1011); a Shift+arrow range runs from gridAnchor to it.
+  Object.defineProperty(window, "gridFocus", {
+    configurable: true,
+    get: () => SL.getState().view.library.selection.stackFocus,
+    set: (key) => {
+      SL.dispatch({ type: "library.select", stackFocus: key ?? null });
     },
   });
 

@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 35;
+pub const CURRENT_VERSION: i64 = 36;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -136,6 +136,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         33 => v33_monotonic_edited_at(tx),
         34 => v34_excluded(tx),
         35 => v35_auto_runs(tx),
+        36 => v36_collection_statuses(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1239,6 +1240,24 @@ fn v35_auto_runs(tx: &Transaction) -> Result<()> {
              texture      TEXT
          );
          CREATE INDEX auto_runs_path ON auto_runs(path, at);",
+    )?;
+    Ok(())
+}
+
+/// v36 — collection statuses (#922): `collection_statuses`, the user's own list of named, coloured statuses (a SEPARATE list from the photo colour
+/// labels), and `collections.status_id`, the one status a collection has (NULL: none). The list starts with JW's three words in his order:
+/// Unprocessed (orange), To post (blue), Done and posted (green). No existing collection is given one: nothing is guessed. `status_id` has no
+/// foreign key on purpose; removing a status moves its collections in the same transaction (`Catalog::collection_statuses_replace`).
+fn v36_collection_statuses(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE collection_statuses (
+             id       INTEGER PRIMARY KEY,
+             position INTEGER NOT NULL,
+             name     TEXT NOT NULL COLLATE NOCASE UNIQUE,
+             color    TEXT NOT NULL
+         );
+         INSERT INTO collection_statuses(position, name, color) VALUES (0, 'Unprocessed', 'orange'), (1, 'To post', 'blue'), (2, 'Done and posted', 'green');
+         ALTER TABLE collections ADD COLUMN status_id INTEGER;",
     )?;
     Ok(())
 }

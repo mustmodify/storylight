@@ -117,6 +117,38 @@ pub fn cache() -> &'static DeepCache {
     })
 }
 
+/// What Settings shows beside the Clear button: the bytes the results hold and the cap they are kept under.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct CacheInfo {
+    pub bytes: u64,
+    pub max_bytes: u64,
+}
+
+/// A walk of the cache folder: call it off the UI thread.
+pub fn cache_info() -> CacheInfo {
+    CacheInfo { bytes: cache().size(), max_bytes: cache().max_bytes() }
+}
+
+/// What Clear did.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Cleared {
+    pub removed: usize,
+    pub bytes: u64,
+}
+
+/// The Clear button: every result goes to the Recycle Bin (never deleted for good, AGENTS 1.4) except the photo being made now. The shell's
+/// recycle takes its time: call it off the UI thread.
+pub fn clear_cache() -> Cleared {
+    let running = lock().running.as_ref().and_then(|(p, _)| key_for(Path::new(p)).ok());
+    clear_into(cache(), &running.iter().map(String::as_str).collect::<Vec<_>>(), &|p| crate::commands::photo_export::bin(p).map_err(std::io::Error::other))
+}
+
+/// [`clear_cache`] on a given cache with a given way to bin a file, for the test.
+fn clear_into(cache: &DeepCache, protect: &[&str], bin: &dyn Fn(&Path) -> std::io::Result<()>) -> Cleared {
+    let (removed, bytes) = cache.clear_with(protect, bin);
+    Cleared { removed, bytes }
+}
+
 /// Queue a photo for deep denoising and wake the worker (started on first use).
 pub fn enqueue(job: Job) -> bool {
     let added = lock().queue.enqueue(job);
@@ -237,7 +269,7 @@ fn ensure_worker() {
     if STARTED.swap(true, SeqCst) {
         return;
     }
-    if std::thread::Builder::new().name("deep-denoise".into()).spawn(worker).is_err() {
+    if crate::spawn::spawn_named("deep-denoise", crate::spawn::Kind::Worker, crate::spawn::Prio::Normal, worker).is_err() {
         STARTED.store(false, SeqCst);
     }
 }
@@ -282,7 +314,7 @@ pub struct Real {
     model: Option<PathBuf>,
     cancel: CancelFlag,
     decoded: Option<DecodedRaw>,
-    vp: Option<Viewport>,
+    vp: Option<export::EngineGuard>,
     /// Kept between photos of a batch (opening a session takes seconds and ~220 MB); dropped at a Red pause and when the queue runs dry.
     den: Option<SensorDenoiser<Scunet>>,
     /// The mean restore's sigma in pixels ([`RESTORE_SIGMA`]; a test sets it directly), and where the tile being
@@ -307,19 +339,19 @@ impl Real {
 
     fn engine(&mut self) -> Result<&mut Viewport> {
         if self.vp.is_none() {
-            let mut vp = export::engine_for_task().map_err(|e| anyhow!(e))?;
+            let mut vp = export::engine_for_task().map_err(|e| anyhow!(e))?; // held until end_photo or release: other takers wait (#996)
             if self.decoded.is_none() {
                 self.decoded = Some(Viewport::decode_raw(&self.path, None, &self.cancel, false)?); // after a Red pause: the raw again (not held through it)
             }
             // the decoded raw stays: the mean restore reads its signed mosaic (about 90 MB on a 45 MP frame; gone with the photo or at a Red pause)
             let loaded = vp.load_decoded(self.decoded.as_ref().expect("made above"));
             if let Err(e) = loaded {
-                export::park_engine(vp);
+                drop(vp);
                 return Err(e);
             }
             self.vp = Some(vp);
         }
-        Ok(self.vp.as_mut().expect("made above"))
+        Ok(&mut **self.vp.as_mut().expect("made above"))
     }
 
     /// Let the model go as well (the queue is dry).
@@ -330,9 +362,7 @@ impl Real {
     /// Hand the engine back (the photo is done or stopped); the model stays for the next photo.
     pub fn end_photo(&mut self) {
         self.decoded = None;
-        if let Some(vp) = self.vp.take() {
-            export::park_engine(vp);
-        }
+        drop(self.vp.take());
     }
 }
 
@@ -378,15 +408,14 @@ impl Resources for Real {
     fn release(&mut self) {
         self.den = None;
         self.decoded = None;
-        if let Some(vp) = self.vp.take() {
-            export::park_engine(vp);
-        }
+        drop(self.vp.take());
     }
 }
 
-/// The mean restore's Gaussian sigma in pixels (the Tech Lead's ruling, 2026-11-22: 32, on for everyone; measured on a real high-ISO raw:
-/// the shadow bias of the model's answer, -1.5 codes red and -1.15 green, is gone to within 0.05).
-pub const RESTORE_SIGMA: f32 = 32.0;
+/// The mean restore's Gaussian sigma in pixels (on for everyone). Was 32 (Tech Lead, 2026-11-22); 16 since the halo study (12-12): masked, 16 had the
+/// smaller dark bias on both real raws (Biltmore night -0.07/-0.03/-0.01 codes against 32's -0.14/-0.08/-0.03; the high-ISO raw +0.04/+0.01/+0.01)
+/// and the narrower blur leaves less to spread at an edge. See the masked restore in `storylight_vision::restore`.
+pub const RESTORE_SIGMA: f32 = 16.0;
 
 /// What a result is made with beyond the file: the model, and the mean restore's recipe (its version and sigma). This is what goes into the key's
 /// version part, so an entry made without the restore, or with another sigma or another restore, is a different key and is made again; raise
@@ -399,7 +428,7 @@ pub fn recipe(sigma: Option<f32>) -> String {
 }
 
 /// The version of the mean restore's method (the blur, the reference, the hot-site rule).
-pub const RESTORE_VERSION: u32 = 1;
+pub const RESTORE_VERSION: u32 = 2;
 
 /// The cache key of a photo as it is now (path, modified time, size, and the recipe: model + restore).
 pub fn key_for(path: &Path) -> Result<String> {
@@ -516,6 +545,37 @@ mod tests {
         assert!(first_say(&mut set, "a", true), "on again after off");
     }
 
+    /// S6: Clear sends every result to the bin it is given (here a folder of the test's own) and removes nothing for good; the photo being made
+    /// now is kept; the size is what the files hold; a file that is not the cache's own is left alone.
+    #[test]
+    fn clear_bins_every_result_but_the_running_ones_and_never_deletes() {
+        let dir = std::env::temp_dir().join(format!("storylight-clear-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DeepCache::new(dir.join("cache"), 1 << 30);
+        for key in ["aaaa", "bbbb", "cccc"] {
+            let mut w = cache.writer(key, 4, 4).unwrap();
+            w.write_rows(&[0.25; 4 * 4 * 3]).unwrap();
+            w.finish().unwrap();
+        }
+        std::fs::write(dir.join("cache").join("notes.txt"), b"not ours").unwrap();
+        let size = cache.size();
+        assert!(size > 0 && size == 3 * (size / 3), "the size is what the three files hold: {size}");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let moved = std::cell::RefCell::new(Vec::new());
+        let to_bin = |p: &Path| {
+            moved.borrow_mut().push(p.file_name().unwrap().to_string_lossy().to_string());
+            std::fs::rename(p, bin.join(p.file_name().unwrap()))
+        };
+        let out = clear_into(&cache, &["bbbb"], &to_bin);
+        assert_eq!(out, Cleared { removed: 2, bytes: size / 3 * 2 });
+        assert!(cache.has("bbbb") && !cache.has("aaaa") && !cache.has("cccc"), "the running photo's result stays");
+        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2, "the two went to the bin: they were moved, not deleted");
+        assert_eq!(moved.borrow().len(), 2, "only through the bin function");
+        assert!(dir.join("cache").join("notes.txt").exists(), "a file that is not the cache's own is left alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_queue_knows_which_photos_wait() {
         let mut q = Queue::default();
@@ -539,7 +599,7 @@ mod tests {
         let (p, m, n) = (f.to_string_lossy().to_string(), md.modified().unwrap(), md.len());
         assert_eq!(key_for(&f).unwrap(), cache_key(&p, m, n, &recipe(Some(RESTORE_SIGMA))), "key_for is the one function and uses the recipe");
         assert_ne!(key_for(&f).unwrap(), cache_key(&p, m, n, MODEL_VERSION), "not the key of an unrestored entry");
-        assert_ne!(key_for(&f).unwrap(), cache_key(&p, m, n, &recipe(Some(16.0))), "not the key of another sigma");
+        assert_ne!(key_for(&f).unwrap(), cache_key(&p, m, n, &recipe(Some(RESTORE_SIGMA * 2.0))), "not the key of another sigma");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

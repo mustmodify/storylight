@@ -68,6 +68,19 @@ impl Want {
     }
 }
 
+/// What the queue holds for one photo (#1032): see [`WorkQueue::pending_for`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pending {
+    /// What is waiting in the queue, if anything is.
+    pub queued: Option<Want>,
+    /// What a worker is doing for the photo now, if one is.
+    pub running: Option<Want>,
+    /// The lane limit that keeps the queued part from being served now (`"health"`, `"splash"`, ...), if one does.
+    pub held: Option<&'static str>,
+    /// A better-placed job is queued ahead of it (the photos on screen go first).
+    pub behind: bool,
+}
+
 /// One photo's pending work. `photo` is its canonical path key (one job per
 /// photo, whichever collection asked); `order` sorts jobs within a lane (the
 /// caller's choice: arrival, drawer position, capture time).
@@ -83,12 +96,21 @@ pub struct Job {
 /// The serving order: lane, then the caller's order, then arrival.
 type Key = (Lane, u64, u64);
 
+/// The place number (1 to 7; 0 unknown) a job stands in when it is queued, asked of the app that owns the screen: the library does not know places (#1016).
+static PLACE_HOOK: std::sync::OnceLock<fn(&str, &str) -> u8> = std::sync::OnceLock::new();
+
+/// Install the function that says a queued job's place number from its photo and its collection. Once; later calls are ignored.
+pub fn set_place_hook(f: fn(&str, &str) -> u8) {
+    let _ = PLACE_HOOK.set(f);
+}
+
 struct Entry {
     job: Job,
     arrival: u64,
     /// For the measuring line (#976): when the job was queued, its place then, and how many jobs had been served by then.
     pushed_at: Instant,
     lane_at_push: Lane,
+    place_at_push: u8,
     served_at_push: u64,
 }
 
@@ -98,6 +120,8 @@ pub struct WaitInfo {
     pub waited: Duration,
     /// Its place when it was queued and when it was taken (the screen moving changes it).
     pub lane_at_push: Lane,
+    /// The place number it had when it was queued (0 when not known): the same place function as `shadow_place`, asked at the push (#1016).
+    pub place_at_push: u8,
     pub lane_at_pop: Lane,
     /// What held it: a lane limit that covered its lane while it waited (`"health"`, `"splash"`, ...), if any.
     pub limit: Option<&'static str>,
@@ -127,6 +151,8 @@ struct State {
     next_arrival: u64,
     /// Jobs a worker has taken and not yet finished ([`WorkQueue::job_done`]).
     running: usize,
+    /// The photos those jobs are about, with what each was asked to do, so the hover card can say a photo's work is running now (#1032).
+    running_photos: HashMap<String, Want>,
     closed: bool,
     /// The worst lane the workers may take from right now, per reason
     /// ([`WorkQueue::set_limit`]); the best of them holds.
@@ -187,7 +213,8 @@ impl WorkQueue {
             None => {
                 let arrival = s.next_arrival;
                 s.next_arrival += 1;
-                let e = Entry { lane_at_push: job.lane, job, arrival, pushed_at: now, served_at_push: s.served };
+                let place_at_push = PLACE_HOOK.get().map_or(0, |f| f(&job.photo, &job.collection));
+                let e = Entry { lane_at_push: job.lane, place_at_push, job, arrival, pushed_at: now, served_at_push: s.served };
                 s.by_key.insert(e.key(), e.job.photo.clone());
                 s.jobs.insert(e.job.photo.clone(), e);
             }
@@ -265,6 +292,7 @@ impl WorkQueue {
         let photo = s.by_key.remove(&key)?;
         let entry = s.jobs.remove(&photo)?;
         s.running += 1;
+        s.running_photos.insert(entry.job.photo.clone(), entry.job.want);
         s.served += 1;
         // what held it: the strictest lane limit that covered its place and overlapped its wait (#976)
         let limit = s
@@ -276,6 +304,7 @@ impl WorkQueue {
         let info = WaitInfo {
             waited: now.saturating_duration_since(entry.pushed_at),
             lane_at_push: entry.lane_at_push,
+            place_at_push: entry.place_at_push,
             lane_at_pop: entry.job.lane,
             limit,
             // a hold of its collection that overlapped its wait: one lookup, no scan of the queue
@@ -368,11 +397,33 @@ impl WorkQueue {
         s.jobs.len() + s.running
     }
 
-    /// A worker finished the job it took. ([`Workers`] calls this; a caller that
+    /// A worker finished the job it took, about `photo`. ([`Workers`] calls this; a caller that
     /// pops by hand does too.)
-    pub fn job_done(&self) {
+    pub fn job_done(&self, photo: &str) {
         let mut s = self.lock();
         s.running = s.running.saturating_sub(1);
+        s.running_photos.remove(photo);
+    }
+
+    /// What the queue holds for one photo (`photo` is its canonical key), for the status card on the gold dot (#1032): what is queued, what is running
+    /// now, and why the queued part waits. One lookup under the lock; `None` when the photo has nothing in the queue.
+    pub fn pending_for(&self, photo: &str) -> Option<Pending> {
+        let s = self.lock();
+        let queued = s.jobs.get(photo);
+        let running = s.running_photos.get(photo).copied();
+        if queued.is_none() && running.is_none() {
+            return None;
+        }
+        let (held, behind) = match queued {
+            Some(e) => {
+                // the strictest lane limit covering its lane keeps it from being served now: the reason it names
+                let held = s.limits.iter().filter(|(_, lane)| e.job.lane > **lane).min_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(b.0))).map(|(r, _)| *r);
+                let behind = s.by_key.keys().next().is_some_and(|first| *first < e.key());
+                (held, behind)
+            }
+            None => (None, false),
+        };
+        Some(Pending { queued: queued.map(|e| e.job.want), running, held, behind })
     }
 
     /// No more jobs will be served: blocked pops return `None`, pushes are ignored.
@@ -431,17 +482,15 @@ impl Workers {
         let handles = (0..n.max(2))
             .map(|i| {
                 let (queue, run) = (queue.clone(), run.clone());
-                std::thread::Builder::new()
-                    .name(format!("sl-work-{i}"))
-                    .spawn(move || {
-                        crate::lowest_current_thread_priority();
+                storylight_threads::spawn_named(&format!("sl-work-{i}"), storylight_threads::Kind::Worker, storylight_threads::Prio::Lowest, move || {
                         ON_WORKER.with(|w| w.set(true));
                         while let Some(job) = queue.pop() {
                             BACKGROUND_JOB.with(|b| b.set(job.lane >= Lane::Collection));
                             // A job that panics must not take its worker with it.
+                            let photo = job.photo.clone();
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)));
                             BACKGROUND_JOB.with(|b| b.set(false));
-                            queue.job_done();
+                            queue.job_done(&photo);
                         }
                     })
                     .expect("work thread")
@@ -584,6 +633,57 @@ mod tests {
         q.push(job("c1", "a", Lane::Collection, 1));
         eventually("both workers to be busy with collection jobs", || started.load(SeqCst) == 2);
         gate.open();
+        w.stop();
+    }
+
+    /// #1032: the queue answers for one photo: its queued wants, why they wait (a lane limit, or better-placed jobs ahead), and nothing for a photo it
+    /// does not hold.
+    #[test]
+    fn what_the_queue_holds_for_one_photo_is_asked_by_path() {
+        let q = WorkQueue::new();
+        let mut a = job("a", "c", Lane::Collection, 0);
+        a.want = Want { sharp: true, stats: true, ..Default::default() };
+        q.push(a);
+        q.push(job("b", "c", Lane::Visible, 1));
+        let p = q.pending_for("a").expect("a is queued");
+        assert_eq!(p.queued, Some(Want { sharp: true, stats: true, ..Default::default() }));
+        assert_eq!((p.running, p.held, p.behind), (None, None, true), "b, on screen, is served first; nothing limits the lanes");
+        q.set_limit("health", Lane::Open);
+        assert_eq!(q.pending_for("a").and_then(|p| p.held), Some("health"), "a red processor holds it");
+        assert_eq!(q.pending_for("b").and_then(|p| p.held), Some("health"), "and the Visible job too");
+        q.set_limit("health", Lane::Background);
+        assert!(!q.pending_for("b").unwrap().behind, "the best-placed job is behind nothing");
+        assert!(q.pending_for("zzz").is_none(), "a photo with nothing queued has no answer");
+    }
+
+    /// #1032: a photo is reported as running from the moment a worker takes its job until the job ends, and not before or after.
+    #[test]
+    fn a_photo_is_running_while_its_job_runs_and_not_after() {
+        let q = WorkQueue::new();
+        let gate = Gate::default();
+        let w = {
+            let gate = gate.clone();
+            Workers::start(&q, 2, move |_| gate.wait())
+        };
+        q.push(job("a", "c", Lane::Collection, 0));
+        eventually("the job to be taken", || q.pending_for("a").is_some_and(|p| p.queued.is_none() && p.running.is_some()));
+        assert_eq!(q.pending_for("a").and_then(|p| p.running), Some(Want { sharp: true, ..Default::default() }));
+        gate.open();
+        eventually("the job to end", || q.pending_for("a").is_none());
+        w.stop();
+    }
+
+    /// #1032: the running set empties when a job ends by panicking, as the running count does (a photo never stays 'running' for good).
+    #[test]
+    fn a_photo_whose_job_panicked_is_not_left_running() {
+        let q = WorkQueue::new();
+        let w = Workers::start(&q, 2, |j| {
+            if j.photo == "boom" {
+                panic!("a job that panics");
+            }
+        });
+        q.push(job("boom", "c", Lane::Collection, 0));
+        eventually("the panicked job to be cleared", || q.pending() == 0 && q.pending_for("boom").is_none());
         w.stop();
     }
 
@@ -736,6 +836,21 @@ mod tests {
         s.limits.clear();
         WorkQueue::take_first(&mut s, Lane::Background, t0 + Duration::from_millis(330)).unwrap();
         assert_eq!(take_wait().unwrap().limit, Some("health"), "the Collection job waited through the health limit (splash ended before it was queued)");
+    }
+
+    /// #1016: a job remembers the place number it had when it was queued, from the app's hook, even when it is taken much later.
+    #[test]
+    fn a_job_remembers_the_place_it_was_queued_at() {
+        set_place_hook(|photo, _| if photo == "on" { 2 } else { 6 });
+        let q = WorkQueue::new();
+        let t0 = Instant::now();
+        q.push_at(job("on", "a", Lane::Visible, 0), t0);
+        q.push_at(job("off", "a", Lane::Collection, 1), t0);
+        let mut s = q.lock();
+        assert_eq!(WorkQueue::take_first(&mut s, Lane::Background, t0 + Duration::from_secs(9)).unwrap().photo, "on");
+        assert_eq!(take_wait().unwrap().place_at_push, 2);
+        assert_eq!(WorkQueue::take_first(&mut s, Lane::Background, t0 + Duration::from_secs(9)).unwrap().photo, "off");
+        assert_eq!(take_wait().unwrap().place_at_push, 6);
     }
 
     /// A collection hold that overlapped a job's wait is named, one that ended before the job was queued is not, and the jobs served

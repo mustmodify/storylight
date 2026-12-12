@@ -343,11 +343,11 @@ async function importBasket() {
   const gs = basketGroups();
   if (!gs.length) return;
   if (!importBase()) {
-    alert("Choose where imports go first (Settings, Import).");
+    await alert("Choose where imports go first (Settings, Import).");
     return openSettings("import");
   }
   if (!basketNamed(gs)) {
-    alert("Name this import first — type its name at the top of the panel. The name becomes its folder.");
+    await alert("Name this import first — type its name at the top of the panel. The name becomes its folder.");
     const t = $("basket-title");
     if (t) t.focus();
     return;
@@ -358,7 +358,7 @@ async function importBasket() {
     // The same check the import makes, before anything is merged: a name Windows refuses is refused with its reason, here.
     const p = rename ? await invoke("ingest_rename_preview", { base: rename, shots: gs.flatMap((g) => importShots(g)) }).catch(() => null) : null;
     if (!rename || (p && p.error)) {
-      alert(!rename ? "Type a name for the images, or untick Rename images." : p.error);
+      await alert(!rename ? "Type a name for the images, or untick Rename images." : p.error);
       const t = $("basket-rename-text");
       if (t) t.focus();
       return;
@@ -370,7 +370,7 @@ async function importBasket() {
   let merged = false;
   if (gs.length > 1) {
     try {
-      groups = await invoke("ingest_merge", { root: device.root, volumeId: device.volume_id, keys });
+      groups = (await Bus.request("ingest.event.merge.run", { root: device.root, volume_id: device.volume_id, keys })).groups;
     } catch (e) {
       alert(`Could not merge these events: ${e}`);
       return;
@@ -420,7 +420,7 @@ async function importBasket() {
 /// first one back its own name, and put the basket back as it was.
 async function basketUndoMerge(key, ownName, snap) {
   try {
-    groups = await invoke("ingest_forget_edits", { root: device.root, volumeId: device.volume_id, key });
+    groups = (await Bus.request("ingest.event.edits.reset", { root: device.root, volume_id: device.volume_id, key })).groups;
     await Bus.request("ingest.name.set", { key, name: ownName });
   } catch (e) {
     slog(`could not undo the merge of ${key}: ${e}`, "error");

@@ -27,6 +27,7 @@ pub mod lensfun;
 pub mod look;
 pub mod masks;
 pub mod noise;
+pub mod spot_guides;
 pub mod rcd;
 pub mod smooth;
 mod cancel;
@@ -36,41 +37,8 @@ pub use cancel::{CancelFlag, Cancelled};
 /// The texture format an offscreen viewport draws into (`Viewport::new_offscreen`).
 pub use wgpu::TextureFormat;
 
-/// Drop the calling thread to below-normal OS priority. Used for startup/index
-/// chores (the DCP scan warm-up) so they yield their core to any interactive
-/// open — principle 4 (chores yield to actions) and principle 2 (a good
-/// neighbour to the machine). Non-fatal if it fails; the thread just keeps
-/// normal priority.
-#[cfg(windows)]
-pub fn lower_current_thread_priority() {
-    use windows::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-    };
-    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; calling
-    // SetThreadPriority on it is always valid.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn lower_current_thread_priority() {}
-
-/// Return the calling thread to normal OS priority, for a thread that is below
-/// normal for some of its work ([`lower_current_thread_priority`]) and normal
-/// for the rest (a decoder that takes an entry the user is waiting for after one
-/// they are not). Non-fatal if it fails.
-#[cfg(windows)]
-pub fn restore_current_thread_priority() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL};
-    // SAFETY: as in lower_current_thread_priority.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn restore_current_thread_priority() {}
+/// The thread priority functions: the one copy is in `storylight-threads` (#983 D2b); library had its own.
+pub use storylight_threads::{lower_current_thread_priority, restore_current_thread_priority};
 
 use std::num::NonZeroIsize;
 use std::path::Path;
@@ -445,6 +413,23 @@ fn rasters_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("mask-rasters"),
         size: wgpu::Extent3d { width: masks::RASTER_SIZE, height: masks::RASTER_SIZE, depth_or_array_layers: masks::MAX_RASTERS as u32 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    (texture, view)
+}
+
+/// The hi tier of the masks' rasters (#861): [`masks::HI_LAYERS`] layers of [`masks::HI_RASTER_SIZE`] square, one byte a texel (8 MB). A raster
+/// is kept in a layer's top left corner at its own size.
+fn hi_rasters_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mask-rasters-hi"),
+        size: wgpu::Extent3d { width: masks::HI_RASTER_SIZE, height: masks::HI_RASTER_SIZE, depth_or_array_layers: masks::HI_LAYERS as u32 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -1706,6 +1691,7 @@ impl SmoothPass {
                 tex(5, true, d2),
                 uniform_entry(6, false),
                 tex(7, true, wgpu::TextureViewDimension::D2Array),
+                tex(11, true, wgpu::TextureViewDimension::D2Array),
                 tex(8, false, d2),
                 tex(20, false, d2),
                 tex(21, false, d2),
@@ -1761,6 +1747,7 @@ struct SmoothInputs<'a> {
     base: &'a wgpu::TextureView,
     masks: &'a wgpu::Buffer,
     rasters: &'a wgpu::TextureView,
+    rasters_hi: &'a wgpu::TextureView,
     lr: &'a wgpu::TextureView,
     /// The working image's size and mip count: a grid texel's input is read at the mip whose texel is as big.
     width: u32,
@@ -1841,9 +1828,7 @@ fn crop_worker() -> &'static std::sync::mpsc::Sender<CropJob> {
     static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<CropJob>> = std::sync::OnceLock::new();
     WORKER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<CropJob>();
-        std::thread::Builder::new()
-            .name("fill-crop".into())
-            .spawn(move || {
+        storylight_threads::spawn_named("fill-crop", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
                 for job in rx {
                     let CropJob { device, buffer, scratch, w, h, padded, done } = job;
                     let answer = (|| -> Result<(u32, u32, Vec<f32>)> {
@@ -1946,6 +1931,7 @@ fn build_smooth(device: &wgpu::Device, queue: &wgpu::Queue, pass: &SmoothPass, p
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(inp.base) },
                 wgpu::BindGroupEntry { binding: 6, resource: inp.masks.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(inp.rasters) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(inp.rasters_hi) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(inp.lr) },
                 wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(read(0)) },
                 wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(read(1)) },
@@ -2008,6 +1994,7 @@ const CONVERT_BAND_BYTES: usize = 8 * 1024 * 1024;
 
 /// 256 buckets x 4 channels (R, G, B, luma), matching histogram.wgsl's
 /// `buckets` storage buffer layout exactly.
+#[derive(Clone)]
 pub struct HistogramData {
     pub r: [u32; 256],
     pub g: [u32; 256],
@@ -2094,6 +2081,17 @@ impl HistogramPass {
                     },
                     count: None,
                 },
+                // The hi tier of the mask rasters (#861), as the display's binding 11.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 // Lightroom's measured slider effects (`lr_tone`), read with textureLoad.
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
@@ -2123,9 +2121,7 @@ impl HistogramPass {
         let pipeline = std::sync::Arc::new(std::sync::OnceLock::new());
         {
             let (device, bind_layout, pipeline) = (device.clone(), bind_layout.clone(), pipeline.clone());
-            std::thread::Builder::new()
-                .name("histogram-pipeline".into())
-                .spawn(move || {
+            storylight_threads::spawn_named("histogram-pipeline", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
                     let t = std::time::Instant::now();
                     let _ = pipeline.set(histogram_pipeline(&device, &bind_layout));
                     report_stage(&InitStage { name: "histogram pipeline compile (own thread)".into(), ms: t.elapsed().as_secs_f64() * 1000.0 });
@@ -2615,6 +2611,17 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 },
                 count: None,
             },
+            // The hi tier of the masks' rasters (#861).
+            wgpu::BindGroupLayoutEntry {
+                binding: 11,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // Lightroom's measured slider effects (`lr_tone`), read with textureLoad.
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
@@ -2749,9 +2756,16 @@ pub struct Viewport {
     /// The masks, packed ([`masks::pack`]); a uniform of its own, binding 6 of the display and
     /// histogram groups.
     masks_buf: wgpu::Buffer,
+    /// The Remove tool's guides packed (`spot_guides::pack`), empty for none: written into the mask buffer's tail for the live draw only (#913).
+    spot_guides: Vec<f32>,
     /// The masks' rasters: [`masks::MAX_RASTERS`] layers of [`masks::RASTER_SIZE`] square, one byte each.
     rasters_tex: wgpu::Texture,
     rasters_view: wgpu::TextureView,
+    /// The hi tier of the rasters (#861): [`masks::HI_LAYERS`] layers of [`masks::HI_RASTER_SIZE`] square, a raster at its own size in the corner.
+    rasters_hi_tex: wgpu::Texture,
+    rasters_hi_view: wgpu::TextureView,
+    /// Which raster layers are in the hi tier: slot, and the raster's own width and height (what `masks::pack_tiered` writes).
+    raster_hi: masks::HiSlots,
     /// How dark each place goes while the shown mask is a small selection ([`masks::fade_field`]), written by [`Viewport::mask_coverage`];
     /// `mask_fade_for` is the mask (counting from 1) it was measured for, 0 = none, so a field never fades another mask's photo.
     fade_tex: wgpu::Texture,
@@ -3077,10 +3091,11 @@ impl Viewport {
                     });
                     queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
                     let (rasters_tex, rasters_view) = rasters_texture(&device);
+                    let (rasters_hi_tex, rasters_hi_view) = hi_rasters_texture(&device);
                     let (fade_tex, fade_view) = fade_texture(&device);
                     let (smooth_tex, smooth_view) = smooth_plane(&device).ok_or_else(|| anyhow!("the GPU refused Smooth's plane"))?;
                     let lr_view = lr_table_view(&device, &queue);
-                    Ok((sampler, params_buf, masks_buf, rasters_tex, rasters_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view))
+                    Ok((sampler, params_buf, masks_buf, rasters_tex, rasters_view, rasters_hi_tex, rasters_hi_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view))
                 });
                 Ok((bind_layout, pipeline, resources?, display_stage, buffers_stage))
             })();
@@ -3088,7 +3103,7 @@ impl Viewport {
             (main_part, passes)
         });
         let (bind_layout, pipeline, resources, display_stage, buffers_stage) = main_part?;
-        let (sampler, params_buf, masks_buf, rasters_tex, rasters_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view) = resources;
+        let (sampler, params_buf, masks_buf, rasters_tex, rasters_view, rasters_hi_tex, rasters_hi_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view) = resources;
         // the stages in the order of the report (each was already reported as it ended)
         clock.add(display_stage);
         clock.add(buffers_stage);
@@ -3151,8 +3166,12 @@ impl Viewport {
             mask_overlay: 0,
             mask_overlay_style: 0,
             masks_buf,
+            spot_guides: Vec::new(),
             rasters_tex,
             rasters_view,
+            rasters_hi_tex,
+            rasters_hi_view,
+            raster_hi: [None; masks::MAX_RASTERS],
             fade_tex,
             fade_view,
             smooth_tex,
@@ -3366,6 +3385,13 @@ impl Viewport {
     /// on an Err). Whether an entirely black result is believable is the caller's call ([`ExportImage::ensure_drawn`]): a lens-cap
     /// frame is black.
     pub fn export_rgb8(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
+        let held = std::mem::take(&mut self.spot_guides); // an export draws with `render`: the Remove tool's guides are for the live window only (#913)
+        let out = self.export_rgb8_held(tile, margin, progress);
+        self.spot_guides = held;
+        out
+    }
+
+    fn export_rgb8_held(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
         self.gpu_ok()?;
         let device = self.device.clone();
         let img = guarded(&device, || self.export_rgb8_unchecked(tile, margin, progress)).map_err(|e| anyhow!("the GPU failed while exporting: {e}"))??;
@@ -3459,6 +3485,13 @@ impl Viewport {
     /// (full-view, #636). For an offscreen 8-bit viewport; refused when the window is larger than
     /// the GPU's texture side.
     pub fn export_window_rgb8(&mut self, win: [f32; 4]) -> Result<ExportImage> {
+        let held = std::mem::take(&mut self.spot_guides); // never in the 100% window either (#913)
+        let out = self.export_window_rgb8_held(win);
+        self.spot_guides = held;
+        out
+    }
+
+    fn export_window_rgb8_held(&mut self, win: [f32; 4]) -> Result<ExportImage> {
         let (fw, fh) = self.export_frame_size().ok_or_else(|| anyhow!("no image is loaded"))?;
         let (exact_w, exact_h) = self.export_frame_exact().ok_or_else(|| anyhow!("no image is loaded"))?;
         anyhow::ensure!(self.offscreen.is_some(), "an export needs an offscreen viewport");
@@ -3487,6 +3520,12 @@ impl Viewport {
         }];
         let t_render = Instant::now();
         self.render()?;
+        // a deep-denoised photo: that draw built a new 100 % window that waits for the denoised texels (#1039): settle it and draw again over it,
+        // as the tiles of `export_rgb8` do
+        if self.deep.is_some() && !self.deep_settled() {
+            self.settle_deep()?;
+            self.render()?;
+        }
         let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
         let t_read = Instant::now();
         let pixels = self.read_offscreen()?;
@@ -3508,6 +3547,13 @@ impl Viewport {
     ///
     /// Checked like [`Viewport::export_rgb8`] (#858): a GPU error during it or a lost device is an Err.
     pub fn export_fit_rgb8(&mut self, long_edge: u32) -> Result<ExportImage> {
+        let held = std::mem::take(&mut self.spot_guides); // nor in a thumbnail or a fit render (#913)
+        let out = self.export_fit_rgb8_held(long_edge);
+        self.spot_guides = held;
+        out
+    }
+
+    fn export_fit_rgb8_held(&mut self, long_edge: u32) -> Result<ExportImage> {
         self.gpu_ok()?;
         let device = self.device.clone();
         let img = guarded(&device, || self.export_fit_rgb8_inner(long_edge)).map_err(|e| anyhow!("the GPU failed while drawing the fit picture: {e}"))??;
@@ -3564,6 +3610,29 @@ impl Viewport {
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
         let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
         Ok(ExportImage { w, h, rgb, times })
+    }
+
+    /// The Remove tool's guides (#913): draw these spots' outlines over the live picture (`selected` as the chosen one); an empty list takes them away. View state
+    /// like [`Viewport::show_mask`], and never in an export: the guides are written into the mask buffer only for a live draw and cleared again after it.
+    pub fn set_spot_guides(&mut self, guides: &[spot_guides::Guide], selected: Option<usize>) {
+        self.spot_guides = if guides.is_empty() { Vec::new() } else { spot_guides::pack(guides, selected) };
+    }
+
+    /// Whether any guide is to be drawn (a render is wanted when this changes).
+    pub fn has_spot_guides(&self) -> bool {
+        !self.spot_guides.is_empty()
+    }
+
+    fn write_spot_guides(&self, previewing: bool) {
+        if !self.spot_guides.is_empty() && !previewing {
+            self.queue.write_buffer(&self.masks_buf, (masks::SPOT_GUIDES_AT * 4) as u64, bytemuck::cast_slice(&self.spot_guides));
+        }
+    }
+
+    fn clear_spot_guides(&self) {
+        if !self.spot_guides.is_empty() {
+            self.queue.write_buffer(&self.masks_buf, (masks::SPOT_GUIDES_AT * 4) as u64, bytemuck::cast_slice(&[0.0f32; 4]));
+        }
     }
 
     /// Show mask `which` (counting from 1, 0 = none). A different mask starts with no fade until its own coverage is measured, so one
@@ -3717,6 +3786,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base) },
                 wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.rasters_hi_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.fade_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
@@ -4194,7 +4264,7 @@ impl Viewport {
         let (look_data, _) = pack_look(&prof);
         let uniform = demosaic_uniform(&raw, w, h, &prof);
         let bayer_2x2 = is_bayer_2x2(&raw.camera.cfa);
-        let white = rawread::channel_whites(&raw);
+        let white = rawread::clip_points(&raw); // the clip counts of Develop's decode use the real top, as the raw check does (#1000)
         let crop = raw
             .crop_area
             .or(raw.active_area)
@@ -4480,6 +4550,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.rasters_hi_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
@@ -4595,6 +4666,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.rasters_hi_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
@@ -4907,6 +4979,7 @@ impl Viewport {
         for ([px, py, pw, ph], (sx, sy), u) in &draws {
             let (px, py, pw, ph, sx, sy) = (*px, *py, *pw, *ph, *sx, *sy);
             self.write_params(orient, sx, sy, previewing, img_aspect, u);
+            self.write_spot_guides(previewing);
             self.update_smooth();
 
             let mut encoder = self
@@ -4946,6 +5019,7 @@ impl Viewport {
             submit_ms += submit_start.elapsed().as_secs_f32() * 1000.0;
             cleared = true;
         }
+        self.clear_spot_guides(); // queue-ordered after the draws above: nothing else (an export, a thumbnail, the 100% window) ever sees them
         let present_start = Instant::now();
         if let Some(frame) = frame {
             frame.present();
@@ -5379,6 +5453,30 @@ impl Viewport {
             return;
         }
         self.raster_tags[layer] = tag.to_string();
+        // #861: a raster over 1024 on its long side (a precise-edges matte, stored 2048) is kept at its own size in the hi tier, when there is a
+        // slot for it: no resample, bilinear in the shader as on the CPU. Over the tier's layers, or over its size, it is resampled to a 1024 layer.
+        let hi_slot = if w.max(h) > masks::RASTER_SIZE && w.max(h) <= masks::HI_RASTER_SIZE {
+            let taken: Vec<u32> = self.raster_hi.iter().enumerate().filter(|(l, _)| *l != layer).filter_map(|(_, s)| s.map(|(slot, _, _)| slot)).collect();
+            (0..masks::HI_LAYERS as u32).find(|slot| !taken.contains(slot))
+        } else {
+            None
+        };
+        if let Some(slot) = hi_slot {
+            self.raster_hi[layer] = Some((slot, w, h));
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.rasters_hi_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: slot },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &alpha[..(w as usize) * (h as usize)],
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            return;
+        }
+        self.raster_hi[layer] = None;
         let n = masks::RASTER_SIZE;
         let mut out = vec![0u8; (n * n) as usize];
         for ty in 0..n {
@@ -5398,6 +5496,11 @@ impl Viewport {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n), rows_per_image: Some(n) },
             wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
         );
+    }
+
+    /// The hi slot layer `layer`'s raster is kept in (#861), `None` when it is in the 1024 array (or nothing is there).
+    pub fn mask_raster_slot(&self, layer: usize) -> Option<u32> {
+        self.raster_hi.get(layer).copied().flatten().map(|(slot, _, _)| slot)
     }
 
     /// What layer `layer` of the masks' rasters holds, by the tag it was set with ("" when nothing).
@@ -5437,6 +5540,7 @@ impl Viewport {
             base,
             masks: &self.masks_buf,
             rasters: &self.rasters_view,
+            rasters_hi: &self.rasters_hi_view,
             lr: &self.lr_view,
             width: img.width,
             height: img.height,
@@ -5495,8 +5599,8 @@ impl Viewport {
             p.blacks, p.curve_highlights, p.curve_lights, p.curve_darks,
             // curve_vig
             p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
-            // vig_misc: y and z are unused padding, kept so every later float
-            // stays at its position
+            // vig_misc: y is the histogram's sample stride (histogram.wgsl; `histogram_submit` writes it on every read, 0 here: no
+            // draw reads it), z is unused padding, kept so every later float stays at its position
             p.vignette_roundness, 0.0, 0.0, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
@@ -5541,7 +5645,7 @@ impl Viewport {
         };
         data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * (self.mask_overlay_style | if self.mask_overlay != 0 && self.mask_fade_for == self.mask_overlay { masks::OVERLAY_FADE } else { 0 })) as f32 }, exif, exif_aspect]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
-        self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack(&self.masks)));
+        self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack_tiered(&self.masks, &self.raster_hi)));
     }
 
     /// Compute a 256-bucket RGB+luma histogram of the current image under the
@@ -5552,6 +5656,43 @@ impl Viewport {
     /// render-hot-path frame during a drag). Fails while the histogram shader is
     /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
+        if let Submitted::Answer(empty) = self.histogram_submit(1)? {
+            return Ok(empty);
+        }
+        let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
+        read_histogram(&self.device, &hp.staging_buf, 1)
+    }
+
+    /// The same read without the wait (#1024): the pass is recorded and submitted here, and the wait for the GPU and the copy out happen on
+    /// the one histogram worker thread, which then calls `done` (on that thread; or at once, on this one, when there is nothing to read
+    /// and the answer is the empty histogram). The render thread never sleeps on the GPU for it. The caller keeps ONE read out at a time:
+    /// the staging buffer is shared, and a second submit while it is mapped would be a validation error.
+    ///
+    /// `sampled` (#1024 cut 2) counts one texel in every [`HISTOGRAM_SAMPLE_STRIDE`] x [`HISTOGRAM_SAMPLE_STRIDE`] block, a point sample of the
+    /// full-size image, about 1/16 of the GPU work; the counts are scaled by the block's area, so a sampled and an exact histogram have the
+    /// same total and scale. It is for the frames of a drag; a histogram at rest, the MCP tools and Auto read the exact one.
+    pub fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(Result<HistogramData>) + Send>) -> Result<()> {
+        let scale = match self.histogram_submit(if sampled { HISTOGRAM_SAMPLE_STRIDE } else { 1 })? {
+            Submitted::Answer(empty) => {
+                done(Ok(empty));
+                return Ok(());
+            }
+            Submitted::Read { scale } => scale,
+        };
+        let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
+        let job = HistogramJob { device: self.device.clone(), staging: hp.staging_buf.clone(), scale, done };
+        histogram_worker().send(job).map_err(|_| anyhow!("the histogram worker is gone"))
+    }
+
+    /// The first half of a histogram read: the params, the compute pass, the copy to the staging buffer, the submit. `Answer` is the result
+    /// when there is nothing to read (no pass or no photo: zeros); `Read` means a read is on its way to the staging buffer, its counts to be
+    /// multiplied by `scale`. The stride is written on EVERY read (1 for an exact one), never left to a later write. An image under 16 blocks
+    /// wide or high is read exactly whatever was asked: it costs nothing, and a sample of it could land on no texel.
+    fn histogram_submit(&mut self, stride: u32) -> Result<Submitted> {
+        let stride = match &self.image {
+            Some(img) if img.width.min(img.height) >= 16 * stride => stride,
+            _ => 1,
+        };
         // The params and Smooth's field first (the field is built with the viewport's own `&mut`): the histogram reads both as they are uploaded here.
         let prepared = self.image.as_ref().map(|img| {
             let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
@@ -5561,13 +5702,15 @@ impl Viewport {
         });
         if let Some((orient, aspect)) = prepared {
             self.write_params(orient, 1.0, 1.0, false, aspect, &PaneUniform::WHOLE);
+            // the sample stride, in vig_misc.y (byte 84): the next frame's write_params puts the 0 back, queue-ordered after this pass
+            self.queue.write_buffer(&self.params_buf, 84, bytemuck::bytes_of(&(stride as f32)));
             self.update_smooth();
         }
         let Some(hp) = &self.histogram else {
-            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let Some(img) = &self.image else {
-            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let Some(pipeline) = hp.pipeline.get() else {
             return Err(anyhow!("the histogram shader is still compiling"));
@@ -5585,7 +5728,7 @@ impl Viewport {
         self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
-            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let mut encoder = self
             .device
@@ -5597,7 +5740,7 @@ impl Viewport {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+            pass.dispatch_workgroups(w.div_ceil(16 * stride), h.div_ceil(16 * stride), 1);
         }
         encoder.copy_buffer_to_buffer(
             &hp.buckets_buf,
@@ -5607,22 +5750,58 @@ impl Viewport {
             (1024 * std::mem::size_of::<u32>()) as u64,
         );
         self.queue.submit([encoder.finish()]);
-
-        let slice = hp.staging_buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.device
-            .poll(wgpu::PollType::Wait)
-            .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
-        let buckets: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
-        hp.staging_buf.unmap();
-
-        let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
-        out.r.copy_from_slice(&buckets[0..256]);
-        out.g.copy_from_slice(&buckets[256..512]);
-        out.b.copy_from_slice(&buckets[512..768]);
-        out.luma.copy_from_slice(&buckets[768..1024]);
-        Ok(out)
+        Ok(Submitted::Read { scale: stride * stride })
     }
+}
+
+/// What the first half of a histogram read left: the answer, or a read on its way.
+enum Submitted {
+    Answer(HistogramData),
+    Read { scale: u32 },
+}
+
+/// A sampled histogram read counts one texel in every this many, each way (#1024): 16 times less GPU work.
+pub const HISTOGRAM_SAMPLE_STRIDE: u32 = 4;
+
+/// One histogram read waiting on the GPU (#1024): the device, the staging buffer the pass was copied to, and who to tell.
+struct HistogramJob {
+    device: wgpu::Device,
+    staging: wgpu::Buffer,
+    /// What the counts are multiplied by: the area of a sampled block (1 for an exact read).
+    scale: u32,
+    done: Box<dyn FnOnce(Result<HistogramData>) + Send>,
+}
+
+/// The one long-lived thread that waits for histogram readbacks, so the render thread never does and no thread is made per read.
+fn histogram_worker() -> &'static std::sync::mpsc::Sender<HistogramJob> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<HistogramJob>> = std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<HistogramJob>();
+        storylight_threads::spawn_named("histogram-read", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
+            for job in rx {
+                let HistogramJob { device, staging, scale, done } = job;
+                let answer = read_histogram(&device, &staging, scale);
+                // a caller's closure that panics must not end the one thread every later read needs
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || done(answer)));
+            }
+        });
+        tx
+    })
+}
+
+/// Wait for the GPU, then copy the 1024 buckets out of the staging buffer and unmap it.
+fn read_histogram(device: &wgpu::Device, staging: &wgpu::Buffer, scale: u32) -> Result<HistogramData> {
+    let slice = staging.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::Wait).map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+    let buckets: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&slice.get_mapped_range()).iter().map(|n| n * scale).collect();
+    staging.unmap();
+    let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
+    out.r.copy_from_slice(&buckets[0..256]);
+    out.g.copy_from_slice(&buckets[256..512]);
+    out.b.copy_from_slice(&buckets[512..768]);
+    out.luma.copy_from_slice(&buckets[768..1024]);
+    Ok(out)
 }
 
 /// EXIF orientation (1..8) read from the raw's metadata. The RawImage's own
@@ -5659,7 +5838,9 @@ fn demosaic_uniform(
     u.wb = [wr * gain, gain, wb_ * gain, 0.0];
     // A float raw's samples reach the GPU as half floats (`DecodedRaw::bayer`).
     let float = matches!(raw.data, rawler::RawImageData::Float(_)) as u32 as f32;
-    u.black_range = [black, 1.0 / range, float, 0.0];
+    // an R5's data is linear above its stated white (#1000): the clip test of highlight reconstruction starts at its real top instead
+    let top = if float > 0.5 { 0.0 } else { rawread::top_in_units(&raw.camera.make, &raw.camera.model, white, black) };
+    u.black_range = [black, 1.0 / range, float, top];
     u.cfa_dims = [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h];
     u
 }
@@ -5900,10 +6081,17 @@ fn smoothstep01(e0: f32, e1: f32, x: f32) -> f32 {
 ///
 /// Mirrored exactly in `demosaic.wgsl`; the GPU/CPU parity tests enforce it.
 pub(crate) fn reconstruct_highlights(cam: [f32; 3], raw: [f32; 3]) -> [f32; 3] {
+    reconstruct_highlights_at(cam, raw, 1.0)
+}
+
+/// [`reconstruct_highlights`] with the clip point `top` in the same units as `raw` (1.0 = the stated white). A body whose data is linear above its stated white
+/// (the R5, #1000) passes its real top, so a channel between the stated white and the top keeps its own value. A `top` not above 1.0 is 1.0.
+pub(crate) fn reconstruct_highlights_at(cam: [f32; 3], raw: [f32; 3], top: f32) -> [f32; 3] {
+    let top = if top > 1.0 { top } else { 1.0 };
     let peak = cam[0].max(cam[1]).max(cam[2]);
     let mut out = cam;
     for c in 0..3 {
-        let w = smoothstep01(0.95, 1.0, raw[c]);
+        let w = smoothstep01(0.95 * top, top, raw[c]);
         out[c] = cam[c] * (1.0 - w) + peak * w;
     }
     out
@@ -5942,6 +6130,7 @@ pub fn demosaic_half_with(
     let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
     let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
     let range = (white - black).max(1.0);
+    let top = rawread::top_in_units(&raw.camera.make, &raw.camera.model, white, black); // #1000: the R5's real top, 0.0 for any other body
 
     // White balance from camera as-shot multipliers, normalized to green.
     let wb = raw.wb_coeffs;
@@ -5986,7 +6175,7 @@ pub fn demosaic_half_with(
             let cam = if matches!(raw.data, RawImageData::Float(_)) {
                 [r * wr, gval * wg, b * wb_]
             } else {
-                reconstruct_highlights([r * wr, gval * wg, b * wb_], [r, gval, b])
+                reconstruct_highlights_at([r * wr, gval * wg, b * wb_], [r, gval, b], top)
             };
             let srgb = profile.apply(cam);
             out[i] = srgb[0];
@@ -6004,6 +6193,7 @@ mod tests {
 
     mod lens_correction;
     mod float_raw;
+    mod look_fingerprint;
     mod non_raw_open;
     mod raw_reads;
     mod slider_strips;
@@ -6439,6 +6629,7 @@ mod tests {
         );
         let no_base = no_base_view(device, queue);
         let no_rasters = rasters_texture(device);
+        let no_rasters_hi = hi_rasters_texture(device);
         let no_lr = lr_table_view(device, queue);
         let no_fade = fade_texture(device).1;
         let no_masks = device.create_buffer(&wgpu::BufferDescriptor {
@@ -6498,6 +6689,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&no_base) },
                 wgpu::BindGroupEntry { binding: 6, resource: no_masks.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&no_rasters.1) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&no_rasters_hi.1) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&no_lr) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&no_fade) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&no_base) },
@@ -8421,6 +8613,51 @@ mod tests {
         assert_eq!((edge.w, edge.h), (fw - (0.9 * fw as f32).floor() as u32, fh - (0.9 * fh as f32).floor() as u32));
     }
 
+    /// A deep source that hands any window, and the working image of `w` x `h`, a flat red (camera RGB 1, 0, 0).
+    struct RedAnywhere(u32, u32);
+    impl crate::deep::DeepSource for RedAnywhere {
+        fn window(&self, rect: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            let n = rect[2] as usize * rect[3] as usize;
+            Some(std::sync::Arc::new((0..n).flat_map(|_| [0x3c00u16, 0, 0, 0x3c00]).collect()))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            let n = self.0 as usize * self.1 as usize;
+            Some((self.0, self.1, std::sync::Arc::new((0..n).flat_map(|_| [0x3c00u16, 0, 0, 0x3c00]).collect())))
+        }
+    }
+
+    /// #1039: the 100% window of a photo with a deep-denoised frame shows the frame's texels, not the demosaic: the draw that builds the window
+    /// waits for the texels, so the window settles them and draws again (as the tiles of a full export do). Without a source the same window
+    /// is the demosaic, so the red is the source's.
+    #[test]
+    fn the_export_window_shows_the_deep_texels() {
+        let Ok(mut vp) = Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        let mean = |img: &ExportImage| -> [f64; 3] {
+            let n = (img.w * img.h) as f64;
+            let mut m = [0.0f64; 3];
+            for p in img.rgb.chunks_exact(3) {
+                for c in 0..3 {
+                    m[c] += p[c] as f64 / n;
+                }
+            }
+            m
+        };
+        let plain = mean(&vp.export_window_rgb8([0.25, 0.25, 0.25, 0.25]).expect("window"));
+        assert!(!(plain[0] > 200.0 && plain[1] < 40.0 && plain[2] < 40.0), "the control is not red: {plain:?}");
+        let (bw, bh) = vp.export_frame_size().map(|(w, h)| (w / 2, h / 2)).expect("a frame"); // the working image is the 2 x 2 mean of the frame
+        vp.set_deep_source(Some(std::sync::Arc::new(RedAnywhere(bw, bh))));
+        vp.settle_deep().expect("the working image takes the source's base");
+        let deep = mean(&vp.export_window_rgb8([0.25, 0.25, 0.25, 0.25]).expect("window with the source"));
+        assert!(deep[0] > 200.0 && deep[1] < 40.0 && deep[2] < 40.0, "the window shows the source's red, not the demosaic: {deep:?}");
+        // a second window, elsewhere: the same
+        let again = mean(&vp.export_window_rgb8([0.5, 0.5, 0.25, 0.25]).expect("another window"));
+        assert!(again[0] > 200.0 && again[1] < 40.0 && again[2] < 40.0, "{again:?}");
+    }
+
     /// #650: an 8-bit grey picture `w` x `h` (`grey(x, y)` a byte) developed with these Highlights
     /// and Shadows, exported whole; None with no GPU adapter. `edge_aware` false weighs each pixel
     /// by itself (the plane is not made), as before the plane existed.
@@ -8550,6 +8787,147 @@ mod tests {
         vp.load_decoded_image(&d).expect("load");
         setup(&mut vp);
         Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    /// #938: a flat colour picture developed after `setup`.
+    fn develop_flat(w: u32, h: u32, rgb: [u8; 3], setup: impl FnOnce(&mut Viewport)) -> Option<ExportImage> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect();
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        setup(&mut vp);
+        Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    fn turn_mask(amount: f32, hue: f32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo: 0.0, lo_feather: 0.0, hi: 1.0, hi_feather: 0.0 } }],
+            points: Vec::new(),
+            local: masks::Local { hue, ..Default::default() },
+        }
+    }
+
+    fn srgb_to_lin(b: u8) -> f32 {
+        let v = b as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    }
+
+    /// OKLCH of a linear colour: (L, chroma, hue degrees).
+    fn lch(c: [f32; 3]) -> (f32, f32, f32) {
+        let l = masks::oklab_from_linear(c);
+        (l[0], (l[1] * l[1] + l[2] * l[2]).sqrt(), l[2].atan2(l[1]).to_degrees().rem_euclid(360.0))
+    }
+
+    /// #938: +180 on a red patch is the complement at the same OKLCH lightness and chroma; 0 is no rotation; the angle adds.
+    #[test]
+    fn rotating_the_hue_in_oklch_keeps_lightness_and_chroma() {
+        let red = [1.0f32, 0.0, 0.0];
+        let (l0, c0, h0) = lch(red);
+        let (l1, c1, h1) = lch(masks::rotate_hue(red, 180.0));
+        assert!((l1 - l0).abs() < 1e-3 && (c1 - c0).abs() < 1e-3, "lightness {l0} -> {l1}, chroma {c0} -> {c1}");
+        assert!(((h1 - h0).rem_euclid(360.0) - 180.0).abs() < 0.05, "hue {h0} -> {h1}: the complement");
+        assert_eq!(masks::rotate_hue([0.3, 0.5, 0.2], 0.0), [0.3, 0.5, 0.2], "0 degrees is exactly no change");
+        let c = [0.4f32, 0.2, 0.1];
+        let twice = masks::rotate_hue(masks::rotate_hue(c, 40.0), 50.0);
+        let once = masks::rotate_hue(c, 90.0);
+        assert!((0..3).all(|i| (twice[i] - once[i]).abs() < 1e-4), "{twice:?} vs {once:?}");
+        let grey = masks::rotate_hue([0.2, 0.2, 0.2], 120.0);
+        assert!((0..3).all(|i| (grey[i] - 0.2).abs() < 1e-4), "a grey has no hue to turn: {grey:?}");
+    }
+
+    /// #938: the hue goes in the tail vec4 of its mask's block, second slot, and nothing else moves.
+    #[test]
+    fn a_masks_hue_packs_into_the_tail_vec4_and_moves_nothing_else() {
+        let a = masks::pack(&[turn_mask(1.0, 0.0)]);
+        let b = masks::pack(&[turn_mask(1.0, 120.0)]);
+        let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+        assert_eq!(diff, vec![masks::BLOCK_TAIL + 1], "only the tail's second float changes");
+        assert_eq!(b[masks::BLOCK_TAIL + 1], 120.0);
+        assert_eq!(a.len(), b.len(), "the buffer does not grow");
+    }
+
+    /// #938: through the real shader a mask's Hue turns the colour like the CPU rotation, half the angle at half strength, and 0 changes nothing.
+    #[test]
+    fn a_masks_hue_turns_the_picture_like_the_cpu_rotation_at_every_alpha() {
+        let rgb = [180u8, 90, 90];
+        let Some(base) = develop_flat(32, 32, rgb, |_| {}) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let at = |img: &ExportImage| [img.rgb[0], img.rgb[1], img.rgb[2]];
+        let lin = |p: [u8; 3]| [srgb_to_lin(p[0]), srgb_to_lin(p[1]), srgb_to_lin(p[2])];
+        let enc = |c: [f32; 3]| c.map(|v| (base_tone::srgb_encode(v.max(0.0).min(1.0)) * 255.0).round() as i32);
+        let none = develop_flat(32, 32, rgb, |vp| vp.masks = vec![turn_mask(1.0, 0.0)]).unwrap();
+        assert_eq!(none.rgb, base.rgb, "a mask with hue 0 changes nothing");
+        for (amount, hue, turned) in [(1.0f32, 180.0f32, 180.0f32), (0.5, 180.0, 90.0), (1.0, -60.0, -60.0)] {
+            let got = develop_flat(32, 32, rgb, |vp| vp.masks = vec![turn_mask(amount, hue)]).unwrap();
+            let want = enc(masks::rotate_hue(lin(at(&base)), turned));
+            let g = at(&got);
+            assert!((0..3).any(|i| (g[i] as i32 - at(&base)[i] as i32).abs() > 10), "the hue turn must change the picture: {g:?} vs {:?}", at(&base));
+            assert!((0..3).all(|i| (g[i] as i32 - want[i]).abs() <= 2), "amount {amount} hue {hue}: got {g:?}, want {want:?} (a {turned} degree turn)");
+        }
+    }
+
+    /// #938, measure only (env STORYLIGHT_HUE_COST = a file to write the numbers to): the GPU's wall per frame of a 1920x1080 view of a 4096x2731 picture with one full mask, Hue 45 against 0
+    /// (the other sliders as they are), 20 frames each, p50 and p95. A no-op without the variable.
+    #[test]
+    fn what_a_masks_hue_costs_a_frame() {
+        let Some(out) = std::env::var_os("STORYLIGHT_HUE_COST") else { return };
+        let Ok(mut vp) = Viewport::new_offscreen(1920, 1080, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let (w, h) = (4096u32, 2731u32);
+        let px: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i % 241) as u8, 90, 255]).collect();
+        vp.load_decoded_image(&DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 }).expect("load");
+        let mut rows = Vec::new();
+        for round in 0..2 {
+            for hue in [0.0f32, 45.0] {
+                let mut m = turn_mask(1.0, hue);
+                m.local.exposure = 0.05; // the mask is live either way
+                vp.masks = vec![m];
+                let mut ms = Vec::new();
+                for i in 0..(8 + 20) {
+                    vp.params.exposure_ev = (i % 5) as f32 * 0.01; // a different frame each time
+                    let t = Instant::now();
+                    vp.render().expect("render");
+                    vp.device.poll(wgpu::PollType::Wait).expect("poll");
+                    if i >= 8 {
+                        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+                ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                rows.push(format!("round {round} hue {hue:>4}: p50 {:.2} ms  p95 {:.2} ms", ms[ms.len() / 2], ms[(ms.len() as f64 * 0.95) as usize - 1]));
+            }
+        }
+        std::fs::write(out, format!("{} adapter\n{}\n", if vp.is_software { "software" } else { "hardware" }, rows.join("\n"))).unwrap();
+    }
+
+    /// #938: the pin. These renders (colours, a mask with sliders but no Hue) were taken BEFORE the shader learned to turn hue, and a mask whose hue is 0
+    /// must keep drawing exactly these bytes, so every existing edit is byte-identical.
+    #[test]
+    fn a_mask_with_hue_zero_draws_the_same_bytes_as_before_hue_existed() {
+        let mut hash = 0xcbf29ce484222325u64;
+        for rgb in [[180u8, 90, 90], [40, 160, 220], [250, 240, 60], [20, 20, 25]] {
+            let Some(img) = develop_flat(32, 32, rgb, |vp| {
+                let mut m = turn_mask(0.8, 0.0);
+                m.local.saturation = 0.3;
+                m.local.exposure = 0.2;
+                m.local.temp = 0.1;
+                vp.masks = vec![m];
+            }) else {
+                crate::tests::no_gpu("GPU adapter");
+                return;
+            };
+            for b in img.rgb {
+                hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
+            }
+        }
+        eprintln!("HUE0 PIN {hash:#x}");
+        // the pin was printed by the code as it was before the shader learned to turn hue
+        assert_eq!(hash, 0x785df0419c3c5b25, "a hue-0 mask no longer draws the bytes it drew before Hue existed");
     }
 
     fn lum_mask(lo: f32, lof: f32, hi: f32, hif: f32, exposure: f32) -> masks::Mask {
@@ -9281,6 +9659,137 @@ mod tests {
         assert!(worst <= 3, "raster mask differs from the CPU mirror by {worst} levels");
     }
 
+    /// A mask lighting its raster's layer `layer` by one stop (so the picture shows the raster).
+    fn light_by_raster(layer: u32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Raster { layer } }],
+            points: Vec::new(),
+            local: masks::Local { exposure: 1.0, ..Default::default() },
+        }
+    }
+
+    /// #861: a sky raster 2048 wide whose twig is two texels wide (a dark line in the sky, columns 1023 and 1024), shown at the picture's own
+    /// 2048 px: how much of the lit sky's brightness the twig keeps out (1 = the twig stays as dark as the picture with no mask).
+    fn twig_contrast(vp_setup: impl FnOnce(&mut Viewport)) -> Option<f64> {
+        let (w, h) = (2048u32, 1024u32);
+        let plain = develop_with(w, h, |_, _| 100, |_| {})?;
+        let lit = develop_with(w, h, |_, _| 100, vp_setup)?;
+        let at = |img: &ExportImage, x: u32| -> f64 { (200..800).map(|y| img.rgb[((y * w + x) * 3) as usize] as f64).sum::<f64>() / 600.0 };
+        let (base, sky) = (at(&plain, 100), at(&lit, 300));
+        let twig = (at(&lit, 1023) + at(&lit, 1024)) / 2.0;
+        assert!(sky - base > 20.0, "the sky is lit: {sky} against {base}");
+        Some((sky - twig) / (sky - base))
+    }
+
+    /// #861 (Tech Lead 3949: 2048 for precise edges): a raster with a two-texel twig keeps it (>= 80% of the contrast) when it is stored 2048
+    /// wide, where the same twig stored at 1024 (the app's bilinear cut of it) is half lost.
+    #[test]
+    fn a_two_texel_twig_in_a_2048_raster_keeps_its_contrast_and_at_1024_it_does_not() {
+        let twig2048: Vec<u8> = (0..1024u32).flat_map(|_| (0..2048u32).map(|x| if x == 1023 || x == 1024 { 0 } else { 255 })).collect();
+        // the app's cut to a long side of 1024: a 2 x 2 average (the bilinear cut of an exact halving)
+        let twig1024: Vec<u8> = (0..512u32)
+            .flat_map(|_| {
+                let row = &twig2048;
+                (0..1024usize).map(move |x| ((row[2 * x] as u32 + row[2 * x + 1] as u32 + 1) / 2) as u8)
+            })
+            .collect();
+        let hi = twig_contrast(|vp| {
+            vp.set_mask_raster(0, "twig", 2048, 1024, &twig2048);
+            vp.masks = vec![light_by_raster(0)];
+        });
+        let Some(hi) = hi else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let lo = twig_contrast(|vp| {
+            vp.set_mask_raster(0, "twig", 1024, 512, &twig1024);
+            vp.masks = vec![light_by_raster(0)];
+        })
+        .expect("render");
+        eprintln!("twig contrast: stored 2048 {hi:.3}, stored 1024 {lo:.3}");
+        assert!(lo < 0.6, "the 1024 raster loses the twig: {lo}");
+        assert!(hi >= 0.8, "the 2048 raster keeps the twig: {hi}");
+    }
+
+    /// #861: a raster over 1024 takes the lowest free hi slot; a third finds none and stays in the 1024 array; a layer given a small raster
+    /// again gives its slot back, and the next big one takes it.
+    #[test]
+    fn hi_slots_are_taken_in_order_given_back_and_a_third_hi_raster_has_none() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let big = vec![255u8; 2048 * 1366];
+        let small = vec![255u8; 1024 * 683];
+        vp.set_mask_raster(0, "p0", 2048, 1366, &big);
+        vp.set_mask_raster(1, "p1", 2048, 1366, &big);
+        vp.set_mask_raster(2, "p2", 2048, 1366, &big);
+        vp.set_mask_raster(3, "old", 1024, 683, &small);
+        assert_eq!([0, 1, 2, 3].map(|l| vp.mask_raster_slot(l)), [Some(0), Some(1), None, None], "two hi slots, then the 1024 array");
+        vp.set_mask_raster(0, "p0-small", 1024, 683, &small);
+        assert_eq!(vp.mask_raster_slot(0), None, "a small raster on the layer gives its slot back");
+        vp.set_mask_raster(2, "p2", 2048, 1366, &big);
+        assert_eq!(vp.mask_raster_slot(2), Some(0), "and the next big one takes it");
+        vp.set_mask_raster(1, "p1-again", 2048, 1366, &big);
+        assert_eq!(vp.mask_raster_slot(1), Some(1), "a layer set again keeps its own slot");
+        assert_eq!(vp.mask_raster_tag(2), "p2");
+    }
+
+    /// #861 (measure, ignored): what `set_mask_raster` costs the calling thread (the render thread, from `sync_mask_rasters`): a 2048 raster
+    /// in the hi tier (a copy at its own size) against a 1024 raster in the 1024 tier (the CPU resample to the square, as it always was).
+    #[test]
+    #[ignore]
+    fn set_mask_raster_cost_hi_against_low() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let med = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        for (w, h, what) in [(1024u32, 683u32, "low 1024 x 683 (today)"), (2048, 1366, "hi 2048 x 1366"), (2048, 2048, "hi 2048 x 2048")] {
+            let alpha: Vec<u8> = (0..w * h).map(|i| (i * 7 % 251) as u8).collect();
+            let mut ms = Vec::new();
+            for k in 0..15 {
+                let t = std::time::Instant::now();
+                vp.set_mask_raster(k % 2, &format!("t{k}"), w, h, &alpha);
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            let max = ms.iter().cloned().fold(0.0, f64::max);
+            eprintln!("set_mask_raster {what}: median {:.2} ms, max {max:.2} ms", med(&mut ms));
+        }
+    }
+
+    /// #861: a raster 2048 on its long side goes to the hi tier; two of them hold two different rasters at once (A lights the left half, B the
+    /// right half), a third beyond the tier's layers (C, the top half) is still drawn (resampled to a 1024 layer, as every raster was before),
+    /// and a 1024 raster beside them (D, nothing lit) is not disturbed.
+    #[test]
+    fn two_hi_rasters_a_third_hi_that_falls_back_and_a_low_one_are_each_drawn_by_their_own_alpha() {
+        let half = |left: bool, rw: u32, rh: u32| -> Vec<u8> { (0..rh).flat_map(|_| (0..rw).map(move |x| if (x < rw / 2) == left { 255 } else { 0 })).collect() };
+        let top = |rw: u32, rh: u32| -> Vec<u8> { (0..rh).flat_map(|y| (0..rw).map(move |_| if y < rh / 2 { 255 } else { 0 })).collect() };
+        let (w, h) = (64u32, 32u32);
+        let Some(img) = develop_with(w, h, |_, _| 100, |vp| {
+            vp.set_mask_raster(0, "A", 2048, 1024, &half(true, 2048, 1024));
+            vp.set_mask_raster(1, "B", 2048, 1024, &half(false, 2048, 1024));
+            vp.set_mask_raster(2, "C", 2048, 1024, &top(2048, 1024)); // the third hi: no slot, drawn from a 1024 layer
+            vp.set_mask_raster(3, "D", 1024, 512, &vec![0u8; 1024 * 512]);
+            vp.masks = (0..4).map(light_by_raster).collect();
+        }) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let at = |x: u32, y: u32| img.rgb[((y * w + x) * 3) as usize] as i32;
+        // (x, y): left/right quarter points, upper/lower: A or B lights one stop everywhere in its half, C adds one stop in the top half
+        let (lt, lb, rt, rb) = (at(16, 6), at(16, 26), at(48, 6), at(48, 26));
+        eprintln!("left top {lt}, left bottom {lb}, right top {rt}, right bottom {rb}");
+        assert!((lt - rt).abs() <= 2 && (lb - rb).abs() <= 2, "A and B light their halves alike: {lt} {rt} / {lb} {rb}");
+        assert_eq!(lb, lit_byte(100, 1.0, 1.0), "one stop where only A or B says so");
+        assert_eq!(lt, lit_byte(100, 1.0, 2.0), "two stops where C says so as well");
+    }
+
     /// #749 slice 3: Auto Texture is a raster mask carrying a Texture local of the slider's top (+500), the raster being amount / 500. That is only the
     /// amount the plan says if a mask of alpha `a` with a local Texture of +500 renders the same as the global slider at 500 `a`, so the picture is textured
     /// (a flat one would pass for nothing) and the two are compared pixel by pixel. If this ever fails, fix the raster's mapping, not the shader.
@@ -9594,6 +10103,67 @@ mod tests {
         r.base_look = true; // a camera-matrix raw: it gets the default look (`gets_base_look`)
         r.bayer = (0..full * full).map(|i| (100.0 + (peak as f32 - 100.0) * ((i % full) as f32 / full as f32)) as u16).collect();
         r
+    }
+
+    /// A raw that is a dark field with one small bright disc (a lamp) in the middle, its edge soft over about 1.5 photosites as a lens makes it,
+    /// every photosite of the disc at the sensor's white. The white balance multipliers are a daylight camera's, so the disc clips in all three
+    /// channels and the rim is where the three colours' photosites are sampled at different places.
+    fn lamp_raw(side: u32, radius: f32) -> DecodedRaw {
+        let mut r = synthetic_raw_wh(side, side);
+        r.uniform.wb = [2.1, 1.0, 1.4, 1.0];
+        let c = side as f32 / 2.0 - 0.5;
+        r.bayer = (0..side * side)
+            .map(|i| {
+                let (x, y) = ((i % side) as f32, (i / side) as f32);
+                let d = ((x - c).powi(2) + (y - c).powi(2)).sqrt();
+                (200.0 + 3800.0 * ((radius - d) / 1.5 + 0.5).clamp(0.0, 1.0)) as u16
+            })
+            .collect();
+        r
+    }
+
+    /// The share of the pixels in the ring around the lamp's edge (`radius - 3` to `radius + 4`) that are green or cyan: green over red by 20 levels
+    /// or more, the colour MHC leaves round a small bright light (#1001). The lamp is white and the field grey, so no pixel there should be.
+    fn green_cyan_rim_share(img: &ExportImage, radius: f32) -> f32 {
+        let c = img.w as f32 / 2.0 - 0.5;
+        let (mut ring, mut bad) = (0usize, 0usize);
+        for y in 0..img.h {
+            for x in 0..img.w {
+                let d = (((x as f32 - c).powi(2)) + ((y as f32 - c).powi(2))).sqrt();
+                if d < radius - 3.0 || d > radius + 4.0 {
+                    continue;
+                }
+                let i = ((y * img.w + x) * 3) as usize;
+                ring += 1;
+                if img.rgb[i + 1] as i32 - img.rgb[i] as i32 >= 20 {
+                    bad += 1;
+                }
+            }
+        }
+        bad as f32 / ring.max(1) as f32
+    }
+
+    /// #1001: through the full-size draw a small white lamp has (almost) no green or cyan rim with RCD, and has more with Malvar-He-Cutler.
+    /// This is what every full-size band gets once the middle band takes the RCD setting (the app's `full_draw_demosaic`), and what the
+    /// flagged fit-size exports get from E (#1020).
+    #[test]
+    fn a_small_white_lamp_has_no_green_or_cyan_rim_through_the_full_size_draw_with_rcd() {
+        let Ok(mut vp) = Viewport::new_offscreen(128, 128, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let radius = 9.0;
+        vp.load_decoded(&lamp_raw(128, radius)).expect("load");
+        let mut shares = Vec::new();
+        for method in [DemosaicMethod::Mhc, DemosaicMethod::Rcd] {
+            vp.params = PipelineParams::default();
+            vp.demosaic_method = method;
+            let img = vp.export_rgb8(64, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("full-size draw");
+            shares.push(green_cyan_rim_share(&img, radius));
+        }
+        eprintln!("green/cyan rim share: MHC {:.4}, RCD {:.4}", shares[0], shares[1]);
+        assert!(shares[1] < 0.01, "RCD leaves {:.2}% of the lamp's rim green or cyan", shares[1] * 100.0);
+        assert!(shares[0] > shares[1], "and Malvar-He-Cutler leaves more ({:.2}%), so the test sees the rim at all", shares[0] * 100.0);
     }
 
     /// The mean display luma (levels of 255) of the columns `from..to` (fractions of the width) of an export.
@@ -10181,6 +10751,61 @@ mod tests {
         }
         assert!(SAID.load(std::sync::atomic::Ordering::SeqCst) >= 1, "the hook was called once the shader had compiled");
         assert!(pass.pipeline.get().is_some(), "...and the pipeline is there by then, so a read is no longer refused");
+    }
+
+    /// #913: the Remove tool's guides are drawn over the live picture (a circle's ring, the chosen spot yellow with a dot at its centre), change nothing
+    /// away from the spots, and go with an empty list.
+    #[test]
+    fn the_spot_guides_are_drawn_over_the_photo_and_go_when_the_list_is_empty() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        drawn(&mut vp);
+        let plain = vp.read_offscreen().expect("the photo alone");
+        let at = |buf: &[u8], x: usize, y: usize| {
+            let i = (y * 256 + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2]]
+        };
+        let ring = |buf: &[u8], cx: usize, cy: usize| (cx - 2..=cx + 2).any(|x| (cy - 2..=cy + 2).any(|y| at(buf, x, y).iter().all(|c| *c > 245)));
+        let yellow = |buf: &[u8], cx: usize, cy: usize| (cx - 2..=cx + 2).any(|x| (cy - 2..=cy + 2).any(|y| { let p = at(buf, x, y); p[0] > 240 && p[1] > 190 && p[2] < 110 }));
+        // a circle at the middle, radius 0.1 of the long edge: 25.6 px on a 256 px picture; a second one, not chosen, at the upper left; chosen: the first
+        let spots = [spot_guides::Guide::Circle { cx: 0.5, cy: 0.5, r: 0.1 }, spot_guides::Guide::Circle { cx: 0.2, cy: 0.2, r: 0.05 }];
+        vp.set_spot_guides(&spots, Some(0));
+        drawn(&mut vp);
+        let with = vp.read_offscreen().expect("the photo with guides");
+        assert!(yellow(&with, 128, 128), "the chosen spot has its dot at the centre");
+        assert!(yellow(&with, 128 + 26, 128) || yellow(&with, 128, 128 - 26), "and its ring is the chosen colour");
+        assert!(ring(&with, 51 + 13, 51), "the other spot has a white ring (radius 12.8 px at 51, 51)");
+        assert!(!ring(&with, 230, 230) && at(&with, 240, 20) == at(&plain, 240, 20), "and nothing is drawn away from the spots");
+        vp.set_spot_guides(&[], None);
+        drawn(&mut vp);
+        assert_eq!(vp.read_offscreen().unwrap(), plain, "an empty list draws nothing");
+    }
+
+    /// #913: the guides never reach an export, whatever was drawn before it: the same viewport exports the same bytes with the guides set and drawn
+    /// as without.
+    #[test]
+    fn the_spot_guides_never_reach_an_export() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        busy_params(&mut vp);
+        drawn(&mut vp);
+        let plain = vp.export_rgb8(256, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+        let fit_plain = vp.export_fit_rgb8(128).expect("fit");
+        drawn(&mut vp);
+        let again = vp.export_rgb8(256, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export again");
+        let diff = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+        assert_eq!(diff(&again.rgb, &plain.rgb), 0, "control: a second draw with no guides changes nothing");
+        vp.set_spot_guides(&[spot_guides::Guide::Circle { cx: 0.5, cy: 0.5, r: 0.2 }, spot_guides::Guide::Brush { points: vec![[0.1, 0.1], [0.9, 0.9]], size: 0.05 }], Some(1));
+        drawn(&mut vp);
+        let with = vp.export_rgb8(256, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export with guides set");
+        assert_eq!(with.rgb, plain.rgb, "an export with the guides on is byte-identical to one with them off");
+        assert_eq!(vp.export_fit_rgb8(128).expect("fit").rgb, fit_plain.rgb, "and so is the fit render (a thumbnail)");
     }
 
     /// #624: the zoom percentage is drawn over the photo, in the pane's bottom-right corner, and only there: the pixels outside its rectangle
@@ -10881,6 +11506,85 @@ mod tests {
     /// The GPU pass must match the CPU demosaic math for every CFA layout:
     /// black subtraction, range normalization, clamping at both ends, green
     /// averaging, and WB gains.
+    #[test]
+    fn an_r5_channel_between_the_stated_white_and_the_real_top_keeps_its_own_value() {
+        // R is above the stated white (1.0) but under the real top 1.074; G sits exactly at the stated white (real light, not clipped); B is low
+        let raw = [1.05f32, 1.0, 0.6];
+        let cam = [raw[0] * 2.0, raw[1], raw[2] * 1.5];
+        let old = reconstruct_highlights(cam, raw);
+        assert!(old[0] == cam[0] && old[1] > cam[1], "the old rule lifts a channel at the stated white to the peak: {old:?}");
+        let new = reconstruct_highlights_at(cam, raw, 1.074);
+        assert_eq!(new[1], cam[1], "the real top leaves it alone: {new:?}");
+        // below the lift zone (0.95 * top) nothing is lifted at all
+        let low = reconstruct_highlights_at([0.9, 0.5, 0.4], [0.9, 0.5, 0.4], 1.074);
+        assert_eq!(low, [0.9, 0.5, 0.4]);
+        // a ramp in one channel from 0.9 to the top: strictly increasing output until the lift zone, then lifts only in the last 5%
+        let mut last = -1.0f32;
+        for i in 0..=100 {
+            let r = 0.9 + (1.074 - 0.9) * i as f32 / 100.0;
+            let out = reconstruct_highlights_at([r * 2.0, 0.8, 0.7], [r, 0.8, 0.7], 1.074);
+            assert!(out[0] >= last, "the ramp never falls: {r} -> {}", out[0]);
+            last = out[0];
+            if r < 0.95 * 1.074 {
+                assert_eq!(out[1], 0.8, "below 0.95 of the top nothing is lifted: r {r}");
+            }
+        }
+        // top = 1.0 is bit-identical to the old rule
+        for raw in [[1.0f32, 1.0, 1.0], [0.97, 0.9, 1.1], [0.2, 0.3, 0.4]] {
+            let cam = [raw[0] * 2.0, raw[1], raw[2] * 1.4];
+            assert_eq!(reconstruct_highlights_at(cam, raw, 1.0), reconstruct_highlights(cam, raw));
+        }
+    }
+
+    /// The GPU pass must match the CPU math also with a real top (black_range.w) above 1.0.
+    #[test]
+    fn gpu_demosaic_matches_cpu_math_with_a_real_top() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let (full_w, full_h) = (8u32, 6u32);
+        let (w, h) = (full_w / 2, full_h / 2);
+        let data: Vec<u16> = (0..full_w * full_h).map(|i| (i * 137 % 5000) as u16).collect();
+        let (black, range, top) = (100.0f32, 3900.0f32, 1.15f32);
+        let (wr, wg, wb_) = (2.1f32, 1.0f32, 1.4f32);
+        let cfa = rawler::CFA::new("RGGB");
+        let (r_off, b_off) = cfa_quad_offsets(&cfa);
+        let uniform = DemosaicUniform {
+            wb: [wr, wg, wb_, 0.0],
+            black_range: [black, 1.0 / range, 0.0, top],
+            cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), w, h],
+            cam_to_srgb: color::ColorProfile::passthrough().to_uniform_rows(),
+            ..<DemosaicUniform as bytemuck::Zeroable>::zeroed()
+        };
+        let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
+        let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+        let px = |dx: u32, dy: u32, x: u32, y: u32| data[((y * 2 + dy) * full_w + x * 2 + dx) as usize];
+        let mut lifted_between = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let r = norm(px(r_off.0, r_off.1, x, y));
+                let b = norm(px(b_off.0, b_off.1, x, y));
+                let mut gsum = 0.0;
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    if (dx, dy) != (r_off.0, r_off.1) && (dx, dy) != (b_off.0, b_off.1) {
+                        gsum += norm(px(dx, dy, x, y));
+                    }
+                }
+                let g = gsum * 0.5;
+                if [r, g, b].iter().any(|v| *v > 1.0 && *v < 0.95 * top) {
+                    lifted_between += 1;
+                }
+                let expect = reconstruct_highlights_at([r * wr, g * wg, b * wb_], [r, g, b], top);
+                let i = ((y * w + x) * 4) as usize;
+                for c in 0..3 {
+                    assert!((gpu[i + c] - expect[c]).abs() <= 0.002, "pixel ({x},{y}) ch{c}: gpu {} vs cpu {}", gpu[i + c], expect[c]);
+                }
+            }
+        }
+        assert!(lifted_between > 0, "the data has samples between the stated white and the real top, or the test proves nothing");
+    }
+
     #[test]
     fn gpu_demosaic_matches_cpu_math() {
         let Some((device, queue)) = gpu_device() else {

@@ -222,6 +222,32 @@ fn per_photo_tools() -> &'static Vec<(String, bool)> {
 /// #906: a per-photo tool called with no `collection_id` and no filenames acts on the photo open in the app. `None`: not such a call. `Some(Err)`: it
 /// is, and nothing is open (or the collection is locked). `Some(Ok((message, note)))`: the call with the ids filled in, and the sentence that
 /// names the photo it used, for the front of the reply.
+/// The photos a tool call names, as paths: its `collection_id` with `filename` or `filenames`, or `path` / `paths` as given. (A call with none of
+/// them given has been filled with the photo in front before it gets here, #906.)
+fn named_paths(ctx: &McpCtx, args: Option<&Value>) -> Vec<String> {
+    let Some(a) = args else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    if let Some(p) = a.get("path").and_then(Value::as_str) {
+        out.push(p.to_string());
+    }
+    if let Some(ps) = a.get("paths").and_then(Value::as_array) {
+        out.extend(ps.iter().filter_map(|p| p.as_str().map(String::from)));
+    }
+    if let Some(dir) = a.get("collection_id").and_then(Value::as_str).and_then(|c| collection_dir(&ctx.catalog, c).ok()) {
+        let files = a.get("filenames").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).chain(a.get("filename").and_then(Value::as_str));
+        out.extend(files.filter_map(|f| frame_file(&dir, f)).map(|p| p.to_string_lossy().into_owned()));
+    }
+    out
+}
+
+/// The step this call is on the covered photo's card, if it is one (#1029 S4).
+fn covered_step(ctx: &McpCtx, tool: &str, args: Option<&Value>) -> Option<crate::processing::StepGuard> {
+    if !crate::processing::is_up() {
+        return None;
+    }
+    crate::processing::step_begin(tool, &named_paths(ctx, args))
+}
+
 fn fill_current_photo(msg: &Value, ctx: &McpCtx) -> Option<Result<(Value, String), String>> {
     let params = msg.get("params")?;
     let name = params.get("name")?.as_str()?;
@@ -787,15 +813,18 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
         return Ok(text_reply(said));
     }
     let mut out = String::from(
-        "collection_id | name | frames | dates | stacks | tags | path | access\n",
+        "collection_id | name | frames | dates | stacks | tags | path | access | status\n",
     );
+    let statuses = cat.collection_statuses().map_err(|e| e.to_string())?;
+    let status_ids = cat.collection_status_map().map_err(|e| e.to_string())?;
+    let status_of = |path: &str| status_ids.get(&pathkey::canon(path)).and_then(|id| statuses.iter().find(|s| s.id == *id)).map(|s| s.name.clone()).unwrap_or_else(|| "-".to_string());
     let unopened = kept.iter().filter(|k| k.5.as_ref().is_some_and(|s| s.photos == 0)).count();
     let page: Vec<_> = kept.iter().skip(offset).take(limit).collect();
     for (uuid, path, name, p, shut, summary) in &page {
         let access = crate::privacy::access_words(p, state, now);
         // A Locked collection that is not unlocked in Storylight is its name and nothing else: no counts, dates, tags or folder (#707 item 8c)
         let Some(s) = summary.as_ref().filter(|_| !shut) else {
-            out.push_str(&format!("{uuid} | {name} | - | - | - | - | - | {access}\n"));
+            out.push_str(&format!("{uuid} | {name} | - | - | - | - | - | {access} | -\n"));
             continue;
         };
         let (stacks, singles) = cat.stack_counts(uuid).map_err(|e| e.to_string())?;
@@ -813,7 +842,7 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
                 (n, i) if i >= n => "yes".to_string(),
                 (n, i) => format!("{i}/{n}"),
             },
-            format!("{} | {access}", pathkey::display(path))
+            format!("{} | {access} | {}", pathkey::display(path), status_of(path))
         ));
     }
     out.push_str(
@@ -825,6 +854,10 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
          (a 1 is usually a flag carried in from a sidecar). dates = EXIF capture range. tags = \
          whether the index pass has read every frame (frame_list and photo_search need it).\n",
     );
+    out.push_str(&format!(
+        "status = the collection's status, one of the user's own ('-' means none): {}. collection_status_set changes it.\n",
+        if statuses.is_empty() { "the user has defined none".to_string() } else { statuses.iter().map(|s| format!("{} ({})", s.name, s.color)).collect::<Vec<_>>().join(", ") }
+    ));
     if unopened > 0 {
         out.push_str(&format!("{unopened} collection(s) have not been opened yet.\n"));
     }
@@ -2555,8 +2588,8 @@ fn default_render_dir(collection_name: &str) -> std::path::PathBuf {
         .take(60)
         .collect();
     let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
-    let base = std::env::var_os("USERPROFILE")
-        .map(|p| std::path::PathBuf::from(p).join("Pictures").join("Storylight renders"))
+    let base = storylight_ingest::localdata::profile_dir()
+        .map(|p| p.join("Pictures").join("Storylight renders"))
         .unwrap_or_else(|| std::env::temp_dir().join("storylight-mcp-exports"));
     base.join(if name.is_empty() { "render" } else { &name })
 }
@@ -3197,6 +3230,25 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(if n == 0 { "Nothing changed: it already has that name.".to_string() } else { format!("Renamed the collection to {name}. ONE undoable step in the library history (history_undo, no scope).") }))
         }
+        "collection.status.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let status = match args.and_then(|a| a.get("status")) {
+                None => return Err("status is required: a status's name from collection_list, or null for none.".into()),
+                Some(Value::Null) => Value::Null,
+                Some(Value::String(s)) => json!(s),
+                Some(_) => return Err("status is a status's name, or null.".into()),
+            };
+            let reply = bus_request(crate::commands::collection_status::TOPIC, json!({ "path": dir, "status": status, "actor": Actor::Assistant }))?;
+            let said = match &status {
+                Value::String(s) if !s.trim().is_empty() => format!("Set {} to {}", pathkey::display(&dir), s.trim()),
+                _ => format!("Cleared the status of {}", pathkey::display(&dir)),
+            };
+            Ok(text_reply(if reply.get("changed").and_then(Value::as_bool).unwrap_or(false) {
+                format!("{said}. ONE undoable step in the library history (history_undo, no scope).")
+            } else {
+                "Nothing changed: it already has that status.".to_string()
+            }))
+        }
         "collection.remove" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             bus_request(crate::commands::collection::REMOVE, json!({ "path": dir, "actor": Actor::Assistant }))?;
@@ -3442,11 +3494,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         "develop.mask.add" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = text("filename").ok_or("filename is required: the photo to make the mask of (see frame_list).")?;
-            let group = text("group").ok_or("group is required: sky, plants, person, water, building, ground or subject.")?;
+            let group = text("group").ok_or("group is required: sky, plants, person, water, building, ground or subject, or a face part: lips, teeth, eyes, irises or face_skin.")?;
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             let reply = bus_request(
                 crate::commands::mask::ADD,
-                json!({ "path": source.to_string_lossy(), "group": group, "name": text("name"), "actor": Actor::Assistant }),
+                json!({ "path": source.to_string_lossy(), "group": group, "name": text("name"), "face": args.and_then(|a| a.get("face")).cloned(), "actor": Actor::Assistant }),
             )?;
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(format!(
@@ -3699,7 +3751,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
                     let path = file.to_string_lossy().into_owned();
                     let masks = crate::commands::mask::masks_of(&ctx.catalog, &path)?;
-                    let flat = crate::commands::mask::flatten(&ctx.catalog, &path, &masks, mask_id, None)?;
+                    // the same row the Develop screen's Flatten sends (#1048 3c): the draw off the command lane, the raster's write one lane step
+                    let flat = match bus_request(crate::commands::mask::FLATTEN, json!({ "path": path, "masks": masks, "id": mask_id }))? {
+                        Value::Array(a) => a,
+                        other => return Err(format!("Not flattened: unexpected answer {other}")),
+                    };
                     let mut m = serde_json::Map::new();
                     m.insert("masks".into(), Value::Array(flat));
                     Some(m)
@@ -3938,6 +3994,9 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     return ok(json!({ "content": [{ "type": "text", "text": msg }], "isError": true }));
                 }
             }
+            // #1029 S4: a call on the photo the cover is up on is a step on its card: announced before the call runs and ticked when it returns (the
+            // guard fails it if the call leaves any other way). Nothing is read unless a cover is up; no lock is held, and no wait is added to the call.
+            let step = name.and_then(|n| covered_step(ctx, n, args));
             let result = match name {
                 Some("screen_get") => {
                     let mut said = current_screen(&ctx.screen);
@@ -3948,6 +4007,15 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     }
                     Ok(text_reply(said))
                 }
+                // #939: the "processing" cover over one photo while the agent works on it (the photo in front when no ids are given, #906)
+                Some("processing_start") => match (text("collection_id"), text("filename")) {
+                    (Some(cid), Some(file)) => collection_dir(&ctx.catalog, cid).and_then(|dir| {
+                        let path = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
+                        Ok(text_reply(crate::processing::tool_start(ctx.catalog.settings().processing_cover, &path.to_string_lossy(), text("label"))))
+                    }),
+                    _ => Err("collection_id and filename are required (see collection_list and frame_list); leave both out to cover the photo open in the app.".into()),
+                },
+                Some("processing_end") => Ok(text_reply(crate::processing::tool_end(ctx.catalog.settings().processing_cover))),
                 Some("collection_list") => collection_list(
                     &ctx.catalog,
                     &ctx.privacy,
@@ -4244,6 +4312,9 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }
             };
+            if let Some(g) = step {
+                g.finish(result.as_ref().is_ok_and(|v| v.get("isError") != Some(&json!(true))));
+            }
             match result {
                 Ok(v) => ok(v),
                 // A tool-level failure is tool output, not a protocol error:
@@ -4307,9 +4378,7 @@ pub fn serve_pipe(ctx: McpCtx) {
         // when the client disconnects closes this instance.
         let file = unsafe { std::fs::File::from_raw_handle(handle.0 as _) };
         let conn_ctx = ctx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("mcp-conn".into())
-            .spawn(move || serve_conn(file, &conn_ctx));
+        let spawned = crate::spawn::spawn_named("mcp-conn", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || serve_conn(file, &conn_ctx));
         if let Err(e) = spawned {
             crate::applog::warn("sys", &format!("MCP connection thread failed: {e}"));
         }
@@ -4429,9 +4498,15 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                     task
                 });
                 let (writer, running, ctx, idle_call) = (writer.clone(), running.clone(), ctx.clone(), idle.clone());
-                let outstanding = crate::mcp_calls::begin(conn);
+                // what the call is about, for place 4 (#986 A3-0): in memory, for as long as the call is outstanding
+                let subject = crate::mcp_calls::subject_of(msg.pointer("/params/arguments").unwrap_or(&Value::Null), &|id| collection_dir(&ctx.catalog, id).ok());
+                let named = subject != crate::mcp_calls::Subject::none();
+                let outstanding = crate::mcp_calls::begin_with(conn, subject);
+                if named {
+                    crate::work::assistant_calls_changed(); // its photos are place 4 now (#986 A3-1; a no-op with the switch off)
+                }
                 idle.call_started();
-                let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
+                let spawned = crate::spawn::spawn_named("mcp-call", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                     let reply = respond_cancellable(&msg, &ctx, &flag, task.as_ref().map(|t| t.id()));
                     running.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
                     if let Some(task) = task {
@@ -4450,6 +4525,9 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                     }
                     idle_call.call_ended();
                     drop(outstanding);
+                    if named {
+                        crate::work::assistant_calls_changed();
+                    }
                 });
                 if let Err(e) = spawned {
                     idle.call_ended();
@@ -5119,9 +5197,9 @@ mod tests {
         let (t, e) = call(&ctx, "collection_list", json!({}));
         assert!(!e);
         let secret_row = t.lines().find(|l| l.contains("| Secret |")).unwrap();
-        assert!(secret_row.ends_with("| - | - | - | - | - | locked"), "{secret_row}");
+        assert!(secret_row.ends_with("| - | - | - | - | - | locked | -"), "{secret_row}"); // access, then the status column (#922): none shown for a shut collection
         assert!(!secret_row.contains("a.png") && !secret_row.contains("Secret/"), "no count, date or folder: {secret_row}");
-        assert!(t.lines().find(|l| l.contains("| Open |")).unwrap().ends_with("| sensitive"), "{t}");
+        assert!(t.lines().find(|l| l.contains("| Open |")).unwrap().ends_with("| sensitive | -"), "{t}");
 
         // every tool that names it is refused with the one sentence, by id, by path and by stack id
         for (tool, args) in [
@@ -6129,6 +6207,137 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #939: the "processing" cover. The agent's two tools raise and lower it over one photo (the photo in front when no ids are given), the
+    /// person's close is told to the agent's next call, the setting off makes both a no-op that says so, and each change is one
+    /// `processing.changed` fact for the page.
+    #[test]
+    fn the_processing_cover_tools_raise_lower_and_tell_the_agent_when_the_person_closed_it() {
+        let _l = crate::processing::test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-processing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        for n in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(60, 40, |x, _| image::Rgb([(x % 250) as u8, 90, 90])).save(coll.join(n)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let facts = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let facts_in = facts.clone();
+        let _watch = storylight_bus::bus().subscribe(storylight_bus::Filter::exact(crate::processing::TOPIC), move |m| facts_in.lock().unwrap().push(m.payload.clone()));
+        // The bus delivers on its own thread (and other tests share it): wait for the next fact, not for an idle bus.
+        let seen = std::cell::Cell::new(0usize);
+        let settle = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while facts.lock().unwrap().len() <= seen.get() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            seen.set(facts.lock().unwrap().len());
+        };
+        let a = pathkey::canon_keep_case(&coll.join("a.png").to_string_lossy());
+        let b = pathkey::canon_keep_case(&coll.join("b.png").to_string_lossy());
+
+        // raised on a named photo, with the agent's label
+        let (t, e) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "a.png", "label": "Cleaning the sky"}));
+        assert!(!e && t.contains("cover is up"), "{t}");
+        settle();
+        {
+            let f = facts.lock().unwrap();
+            assert_eq!(f.len(), 1, "one fact: {f:?}");
+            assert_eq!((pathkey::canon(f[0]["path"].as_str().unwrap()), f[0]["label"].as_str()), (pathkey::canon(&a), Some("Cleaning the sky")));
+        }
+        assert!(crate::processing::is_up());
+        // lowered
+        let (t, e) = call(&ctx, "processing_end", json!({}));
+        assert!(!e && t.contains("cover is down"), "{t}");
+        settle();
+        assert!(facts.lock().unwrap().last().unwrap()["path"].is_null() && !crate::processing::is_up());
+
+        // no ids: the photo in front (#906)
+        *ctx.screen.lock().unwrap() = Some(json!({"screen": "develop", "detail": null, "mode": null, "place": {"collection": null, "stack": null, "photo": b, "selection": [], "selected": 0}}).to_string());
+        let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"processing_start","arguments":{}}});
+        let r = respond(&msg, &ctx).unwrap();
+        let t: String = r["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+        assert!(r["result"]["isError"] != json!(true) && t.contains("b.png") && t.contains("cover is up"), "the note names the photo it used, then the reply: {t}");
+        settle();
+        assert_eq!(pathkey::canon(facts.lock().unwrap().last().unwrap()["path"].as_str().unwrap()), pathkey::canon(&b));
+
+        // #1029 S4: the agent's calls on the covered photo are steps on its card, announced before the call and ticked when it returns
+        {
+            let steps = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+            let steps_in = steps.clone();
+            let _w = storylight_bus::bus().subscribe(storylight_bus::Filter::exact(crate::processing::STEP_TOPIC), move |m| steps_in.lock().unwrap().push(m.payload.clone()));
+            let wait_for = |n: usize| {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while steps.lock().unwrap().len() < n && std::time::Instant::now() < end {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            };
+            call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+            // the photo in front (b) is the covered one: a call with no ids acts on it and counts
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"frame_metrics_get","arguments":{}}});
+            respond(&msg, &ctx).unwrap();
+            // a call on the other photo is not a step
+            call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["a.png"]}));
+            // a call naming it with its ids is
+            call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["a.png", "b.png"]}));
+            wait_for(4);
+            let f = steps.lock().unwrap().clone();
+            let seq: Vec<(&str, &str)> = f.iter().map(|x| (x["tool"].as_str().unwrap(), x["state"].as_str().unwrap())).collect();
+            assert_eq!(seq, [("frame_metrics_get", "running"), ("frame_metrics_get", "done"), ("frame_metrics_get", "running"), ("frame_metrics_get", "done")], "two steps, each running then done, none for the other photo: {f:?}");
+            assert_eq!(f[0]["id"], f[1]["id"]);
+            assert_ne!(f[1]["id"], f[2]["id"]);
+            assert_eq!(pathkey::canon(f[0]["path"].as_str().unwrap()), pathkey::canon(&b));
+            // a call that fails ticks as failed
+            let n = f.len();
+            let (_, e) = call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["b.png", "missing.png"]}));
+            wait_for(n + 2);
+            let f = steps.lock().unwrap().clone();
+            let last = f.last().unwrap();
+            assert!(e && last["state"] == "failed" || !e && last["state"] == "done", "a failing call is failed, never done: error={e} {last:?}");
+            // the cover's own tools are never steps
+            call(&ctx, "processing_end", json!({}));
+            call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert_eq!(steps.lock().unwrap().len(), f.len(), "processing_start / processing_end add no step");
+            call(&ctx, "processing_end", json!({}));
+            let (_, _) = call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["b.png"]}));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert_eq!(steps.lock().unwrap().len(), f.len(), "no cover up: no step");
+            call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+        }
+
+        // a file that is not in the collection is refused, and nothing is raised for it
+        let (t, e) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "../x.png"}));
+        assert!(e && t.contains("Not found"), "{t}");
+
+        // the person closes it: the agent's next call is told, and raises nothing; the call after is an ordinary start
+        assert!(crate::processing::close(std::time::Instant::now()).is_some());
+        let (t, e) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+        assert!(!e && t.contains("closed by the user"), "{t}");
+        assert!(!crate::processing::is_up(), "and it was not raised again");
+        let (t, _) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+        assert!(t.contains("cover is up"), "{t}");
+
+        // the setting off: both tools say so and show nothing
+        let mut off = cat.settings();
+        off.processing_cover = false;
+        cat.save_settings(&off).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300)); // the last start's fact is still on its way
+        let n = facts.lock().unwrap().len();
+        let (t, e) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "a.png"}));
+        assert!(!e && t.contains("turned off in Settings"), "{t}");
+        let (t, e) = call(&ctx, "processing_end", json!({}));
+        assert!(!e && t.contains("turned off in Settings"), "{t}");
+        storylight_bus::bus().wait_idle(std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(facts.lock().unwrap().len(), n, "no fact while it is off");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #906: screen_get names where the user is (the collection with its id, the stack, the photo in front, the selection), a per-photo tool given
     /// no ids acts on the photo in front and says which, with nothing open it refuses in one sentence, and its ids are not required by its schema.
     #[test]
@@ -6264,7 +6473,12 @@ mod tests {
             other => panic!("tags: {other:?}"),
         };
         // "sky" is the region model's (#789): the test picture is mostly one smooth tone, which it calls sky (it measures when the model is there).
-        assert_eq!(shown, ["underexposed", "person", "people", "flat", "sky"], "problems, people, look; no EXIF stored, so no camera chips");
+        // Under a test the user's own models folder is not searched (#1053 part 2), so the region model is found only where the repo's own `models` folder is (a worktree has none).
+        let mut want = vec!["underexposed", "person", "people", "flat"];
+        if storylight_library::subjects::models_dir_for("efficientvit_seg_b1_ade20k_512x768.onnx").is_ok() {
+            want.push("sky");
+        }
+        assert_eq!(shown, want, "problems, people, look; no EXIF stored, so no camera chips");
 
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
         let edits = cat.tag_edits_under(&coll.to_string_lossy()).unwrap();
@@ -6785,6 +6999,17 @@ mod tests {
             assert!(t.contains("size is not known"), "the only way a flatten of places fails here: {t}");
         } else {
             assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 1, "flattened through develop_set: {t}");
+            // #1048 3c: the agent's flatten is the same row the page sends, so it stores the same raster the page's Flatten would (the id is the content's)
+            assert_eq!(masks_of("c.jpg")[0]["components"][0]["raster"], flat[0]["components"][0]["raster"], "the same raster as the row gives the page");
+            // ...and the history entry is the page's kind: ONE develop step whose changed keys are the masks alone, holding that raster
+            let top = cat.history_list(&crate::commands::develop::scope(&p), 1).unwrap();
+            match top.first().map(|h| &h.op) {
+                Some(storylight_catalog::Op::SetDevelop { keys, .. }) => {
+                    assert_eq!(keys.keys().collect::<Vec<_>>(), ["masks"], "a flatten changes the masks and nothing else: {keys:?}");
+                    assert_eq!(keys["masks"][0]["components"][0]["raster"], flat[0]["components"][0]["raster"]);
+                }
+                other => panic!("the newest develop step is a SetDevelop of the masks, got {other:?}"),
+            }
         }
         let colour = json!({"id": "c1", "name": "Skin", "components": [{"op": "add", "kind": "hue", "hue": 10.0, "width": 20.0, "min_sat": 10.0}]});
         let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [colour]}}));

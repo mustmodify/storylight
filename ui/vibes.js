@@ -49,6 +49,8 @@ const AUTO_WORDS = {
   running: (n) => `Auto fix on ${n} photos (see Tasks)`,
   done: (n) => `Auto fix set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
   nothing: "Nothing chosen in Auto",
+  working: "Auto is working on this photo",
+  failed: (why) => `Auto did not finish: ${why}`,
   strength: "Strength",
   strengthTitle: "How much of what Auto fix proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto fix strength in Develop.",
 };
@@ -132,6 +134,11 @@ async function autoRun(paths, pooled = false, source = "button", strength = auto
     showKeyHint(AUTO_WORDS.nothing);
     return false;
   }
+  // a photo that Auto is already working on is not asked again (#1009): a stack that is one set of values waits as a whole
+  if (pooled ? paths.some(autoBusyHas) : false) return false;
+  paths = paths.filter((p) => !autoBusyHas(p));
+  if (!paths.length) return false;
+  autoBusyAdd(paths);
   // every photo it will change shows the "marked for change" dot until its edit lands (#747): each unmarks as its develop.changed
   // fact arrives (marks.js), and all of them on any ending, so none stays marked after an error, a cancel or an unchanged photo
   markForChange(paths, AUTO_WORDS.name);
@@ -142,15 +149,18 @@ async function autoRun(paths, pooled = false, source = "button", strength = auto
     req.texture = !!autoParts.texture; // Auto Texture is on by default in the backend (2883): an unticked box has to say so
     const r = await Bus.request("develop.auto.run", req);
     if (r && r.task) {
-      autoTasks.set(r.task, paths); // a task: the dots go on its task/done or task/error
+      autoTasks.set(r.task, paths); // a task: the dots go, and the button's busy state, on its task/done or task/error
       showKeyHint(AUTO_WORDS.running(r.photos || paths.length));
       return true;
     }
     unmarkForChange(paths);
+    autoBusyDrop(paths);
     showKeyHint(AUTO_WORDS.done(paths.length));
     return true;
   } catch (err) {
     unmarkForChange(paths);
+    autoBusyDrop(paths);
+    autoFailedSet(paths, String((err && err.message) || err));
     showKeyHint(String((err && err.message) || err));
     return false;
   }
@@ -163,10 +173,49 @@ if (window.Bus) {
   window.Bus.on("task/", (payload, msg) => {
     if (!payload || !autoTasks.has(payload.id)) return;
     if (msg.topic !== "task/done" && msg.topic !== "task/error") return;
-    unmarkForChange(autoTasks.get(payload.id));
+    const paths = autoTasks.get(payload.id);
+    unmarkForChange(paths);
     autoTasks.delete(payload.id);
+    autoBusyDrop(paths);
+    if (msg.topic === "task/error" && payload.detail !== "cancelled") autoFailedSet(paths, String(payload.detail || "unknown reason"));
   });
 }
+
+/// The photos Auto fix is working on (the request is out, or its task runs) and the photos whose last Auto did not finish, with why (#1009). Develop's Auto
+/// button shows both for the photo it has open, in place (paintAutoBar): a busy button takes no second press, a failed one says so in its tip until the next press.
+/// The two maps are private to this closure (bookkeeping of what is in flight, not page state); the functions are its whole surface.
+const { autoBusyHas, autoFailedWhy, autoBusyAdd, autoBusyDrop, autoFailedSet } = (() => {
+  const busy = new Map(); // path key -> runs in flight
+  const failed = new Map(); // path key -> why the last one did not finish
+  const repaint = () => {
+    if (typeof paintAutoBar === "function") paintAutoBar();
+  };
+  return {
+    autoBusyHas: (path) => !!path && busy.has(pathKey(path)),
+    autoFailedWhy: (path) => (path && failed.get(pathKey(path))) || null,
+    autoBusyAdd(paths) {
+      for (const p of paths) {
+        const k = pathKey(p);
+        busy.set(k, (busy.get(k) || 0) + 1);
+        failed.delete(k);
+      }
+      repaint();
+    },
+    autoBusyDrop(paths) {
+      for (const p of paths || []) {
+        const k = pathKey(p);
+        const n = (busy.get(k) || 0) - 1;
+        if (n > 0) busy.set(k, n);
+        else busy.delete(k);
+      }
+      repaint();
+    },
+    autoFailedSet(paths, why) {
+      for (const p of paths || []) failed.set(pathKey(p), why);
+      repaint();
+    },
+  };
+})();
 
 /// Apply the vibe `name` to `paths`: one request, one step in the history.
 async function applyVibe(name, paths) {
@@ -250,7 +299,7 @@ function openVibeCard(mode = "both") {
       `<label title="${esc(VIBE_WORDS.pooledTitle)}"><input type="checkbox" id="vibe-pooled"${vibePooled ? " checked" : ""}> ${esc(VIBE_WORDS.pooled)}</label></div><div class="vibe-list" id="vibe-list"></div>`) +
     (mode === "apply" ? "" : `<p>${esc(VIBE_WORDS.saveHelp)}</p>` +
     `<input type="text" id="vibe-name" maxlength="60" placeholder="${esc(VIBE_WORDS.namePlaceholder)}" autocomplete="off">` +
-    SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("")) +
+    SETTINGS_GROUPS.filter((g) => g.id !== "remove").map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("")) +
     `<div class="copy-actions">${mode === "apply" ? "" : `<button type="button" class="btn" id="vibe-save">${esc(VIBE_WORDS.save)}</button>`}<button type="button" class="link" id="vibe-close">${esc(VIBE_WORDS.close)}</button></div>`;
   document.body.appendChild(card);
   cardOverlay(card, "vibe-card", closeVibeCard);

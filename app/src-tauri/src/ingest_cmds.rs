@@ -14,12 +14,12 @@ use tauri::Emitter;
 use crate::CatalogState;
 
 /// Scope tag for event-level names / merges / splits in the catalog.
-const SCOPE: &str = "event";
+pub(crate) const SCOPE: &str = "event";
 
 /// Held while a merge / split / forget reads and rewrites the event
 /// edits. Those commands are async (they rescan the card, too slow for the
 /// main thread), so two quick ones could otherwise interleave and lose one.
-static EVENT_EDITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static EVENT_EDITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -49,7 +49,7 @@ pub async fn ingest_scan(
 }
 
 /// The blocking scan behind `ingest_scan` (a card's folder read), run on the blocking pool (#260).
-fn ingest_scan_now(cat: &storylight_catalog::Catalog, root: &str, volume_id: &str) -> Result<Vec<ing::Group>, String> {
+pub(crate) fn ingest_scan_now(cat: &storylight_catalog::Catalog, root: &str, volume_id: &str) -> Result<Vec<ing::Group>, String> {
     let settings = cat.settings();
     let groups = ing::scan(root, volume_id, settings.gap_secs).map_err(err)?;
     let splits = cat.splits(SCOPE).map_err(err)?;
@@ -192,93 +192,7 @@ pub(crate) fn set_event_name(cat: &storylight_catalog::Catalog, key: &str, name:
     Ok(())
 }
 
-#[tauri::command]
-pub async fn ingest_merge(
-    cat: tauri::State<'_, CatalogState>,
-    root: String,
-    volume_id: String,
-    keys: Vec<String>,
-) -> Result<Vec<ing::Group>, String> {
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || {
-        let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut merges = cat.merges(SCOPE).map_err(err)?;
-        ing::record_merge(&mut merges, &keys);
-        cat.set_merges(SCOPE, &merges).map_err(err)?;
-        ingest_scan_now(&cat, &root, &volume_id)
-    })
-    .await
-}
-
-/// Split an event before `filename`, so one shoot that the hour rule welded
-/// together can be pulled apart without lowering the threshold everywhere.
-#[tauri::command]
-pub async fn ingest_split(
-    cat: tauri::State<'_, CatalogState>,
-    root: String,
-    volume_id: String,
-    key: String,
-    filename: String,
-) -> Result<Vec<ing::Group>, String> {
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || {
-        let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut merges = cat.merges(SCOPE).map_err(err)?;
-        let mut splits = cat.splits(SCOPE).map_err(err)?;
-        ing::record_split(&mut merges, &mut splits, &key, &filename);
-        cat.set_merges(SCOPE, &merges).map_err(err)?;
-        cat.set_splits(SCOPE, &splits).map_err(err)?;
-        ingest_scan_now(&cat, &root, &volume_id)
-    })
-    .await
-}
-
-/// Undo manual merges/splits for one event.
-#[tauri::command]
-pub async fn ingest_forget_edits(
-    cat: tauri::State<'_, CatalogState>,
-    root: String,
-    volume_id: String,
-    key: String,
-) -> Result<Vec<ing::Group>, String> {
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || {
-        let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut merges = cat.merges(SCOPE).map_err(err)?;
-        let mut splits = cat.splits(SCOPE).map_err(err)?;
-        ing::forget_edits(&mut merges, &mut splits, &key);
-        cat.set_merges(SCOPE, &merges).map_err(err)?;
-        cat.set_splits(SCOPE, &splits).map_err(err)?;
-        ingest_scan_now(&cat, &root, &volume_id)
-    })
-    .await
-}
-
-/// Point an import record at a folder that has moved. The delete-from-card
-/// guard refuses while the recorded destination is missing, so without this a
-/// moved collection is stuck.
-#[tauri::command(async)]
-pub fn ingest_relink(
-    cat: tauri::State<'_, CatalogState>,
-    key: String,
-    new_path: String,
-) -> Result<(), String> {
-    let p = PathBuf::from(&new_path);
-    if !p.is_dir() {
-        return Err(format!("Not a folder: {new_path}"));
-    }
-    // A folder on this event's own card is not a place photos are kept: pointing
-    // the record there would make the card's files look like their own copies.
-    // (Any other drive is fine, even one that holds an old DCIM folder.)
-    if let Some(card) = ing::card_dcim_for_volume(key.split('|').next().unwrap_or_default()) {
-        if ing::on_card_volume(&p, &[card]) {
-            return Err(format!("{new_path} is on the card this event came from; choose a folder on your library drive."));
-        }
-    }
-    // The import record, the collection and every row keyed by its paths move together or not at all (#276).
-    cat.0.relink_import(&key, &new_path).map_err(err)?;
-    Ok(())
-}
+// Merge, split, reset an event's merges and splits, and relink an import record are the rows in commands/event_edits.rs (#1048 4d).
 
 /// The files on the card at `root` that an import leaves behind (#295): shown above the events and in the
 /// Delete from card question.
@@ -814,7 +728,10 @@ fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: boo
         writes_disk: false,
     };
     let name = label.to_string();
+    // These photos are waiting for their Auto from now to the end of the task, however it ends (#995); announced now, so an open photo says so.
+    let waiting = crate::auto_pending::Pending::begin(&paths);
     crate::tasks::spawn_job_task(spec, move |task| {
+        let _waiting = waiting;
         let cancel = storylight_pipeline::CancelFlag::default();
         crate::tasks::register_cancel(task, cancel.clone());
         crate::tasks::progress(task, 0);
@@ -1265,19 +1182,22 @@ mod priority_tests {
 
         let (caller, before) = (std::thread::current().id(), priority());
         let mut seen = Vec::new();
-        let report = verify_job_copies(&out.copied_files, |_, _| seen.push((std::thread::current().id(), priority())));
+        let report = verify_job_copies(&out.copied_files, |_, _| {
+            seen.push((std::thread::current().id(), priority(), storylight_library::in_background_mode()))
+        });
         assert_eq!((report.checked, report.bad.len(), seen.len()), (3, 0, 3), "{report:?}");
-        for (id, inside) in seen {
+        for (id, inside, in_background) in seen {
             assert_ne!(id, caller, "its own thread, not the caller's");
             #[cfg(windows)]
             {
-                use windows::Win32::System::Threading::{THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+                use windows::Win32::System::Threading::THREAD_PRIORITY_NORMAL;
                 assert_eq!(before, THREAD_PRIORITY_NORMAL.0, "a test thread starts at normal priority");
-                // Background mode reports a priority below the lowest ordinary one, and also
-                // lowers the thread's I/O priority (#469 MSG-48).
-                assert!(inside <= THREAD_PRIORITY_LOWEST.0, "the hashing runs at the lowest priority or below: {inside}");
+                // In background mode (the lowest CPU priority, and it also lowers the thread's I/O priority, #469 MSG-48). The
+                // OS's own reading of the thread's memory priority says so, at any process class (the CPU reading is relative
+                // to the class: an Idle-class test run reads 0 for it, #1007).
+                assert!(in_background, "the hashing thread is in background mode (its memory priority is lowered)");
             }
-            let _ = inside;
+            let _ = (inside, in_background);
         }
         assert_eq!(priority(), before, "the caller's own priority is not lowered");
         std::fs::remove_dir_all(d).ok();

@@ -117,7 +117,7 @@ pub fn make(path: &str, group: &str) -> Result<AiRaster, String> {
                 let (w, h, alpha) = refine_sky_to_raster(&picture, &map);
                 let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
                 let source = format!(
-                    "model={model} group=sky key sigma={} radius={radius} guided radius={} eps={} work={} raster={RASTER_LONG} fog cue v3",
+                    "model={model} group=sky key sigma={} radius={radius} guided radius={} eps={} work={} raster={RASTER_LONG} fog cue v3 glow v1",
                     storylight_vision::refine::SKY_KEY_SIGMA,
                     gd.radius,
                     gd.eps,
@@ -351,6 +351,11 @@ pub fn picture_at(path: &str, long: u32) -> Result<RgbImage, String> {
 /// the photo's own size is still a line.
 pub const PRECISE_WORK_LONG: u32 = 4096;
 
+/// The long side a PRECISE-edges raster is stored at (#861, Tech Lead 3949): twice the usual [`RASTER_LONG`]. Measured on the frames of
+/// E:\random: at 1024 the matte loses about half of a two-texel twig, at 2048 about a fifth of that, at 4096 nothing (research/861). The pipeline keeps
+/// such a raster at its own size in its hi tier. Old precise rasters, stored at 1024, are read as they are.
+pub const PRECISE_RASTER_LONG: u32 = 2048;
+
 /// The SKY mask with PRECISE EDGES (#860): the colour key, the hybrid trimap it makes, and the closed-form matting solve of what is
 /// left in doubt, at [`PRECISE_WORK_LONG`], cut to the usual stored raster. Seconds to tens of seconds (Church _T1A1363: 15 s at 4096), so
 /// it runs in a task; `progress` is told how many of its 4 stages are done (decoded, labelled, keyed, solved).
@@ -369,9 +374,9 @@ pub fn make_precise(path: &str, progress: &mut dyn FnMut(usize)) -> Result<AiRas
     progress(3);
     let (alpha, _) = storylight_vision::matting::solve(&picture, &trimap, Some(&key), &storylight_vision::matting::Options::default());
     progress(4);
-    let (w, h, bytes) = cut(&picture, &alpha);
+    let (w, h, bytes) = cut_to(&picture, &alpha, PRECISE_RASTER_LONG);
     let source = format!(
-        "model={model} group=sky precise matting key sigma={} trimap=closeness>0.85&p>={} work={PRECISE_WORK_LONG} raster={RASTER_LONG} fog cue v2",
+        "model={model} group=sky precise matting key sigma={} trimap=closeness>0.85&p>={} work={PRECISE_WORK_LONG} raster={PRECISE_RASTER_LONG} fog cue v2 glow v1",
         storylight_vision::refine::SKY_KEY_SIGMA,
         storylight_vision::matting::SKY_P_MIN
     );
@@ -406,6 +411,57 @@ fn fog_weight(mt: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The glow round a tree (#1046, JW 344): sky the model gave away beside a dark shape against a bright sky, taken back. A pixel the model gave little sky to but the fog
+/// cue did NOT cut (the blocky halo the model leaves round a tree) is sky when it joins confident sky (the map is 0.8 or more) by steps that stay smooth (0.03) and near
+/// the colour it started from (0.12). Only ever raises the sky map; it never enters a pixel the fog cue cut, so fog stays out, and the tree itself is too dark and too
+/// far from the sky's colour to be reached. Works at 384 px wide; returns the maps as they were when nothing was raised, else the raised sky map and the fog map at the working size.
+pub fn open_horizon(picture: &RgbImage, sky: &Map, fog: &Map) -> (Map, Map) {
+    use storylight_vision::refine::resize_bilinear;
+    const W: usize = 384;
+    let h = ((W as f32 * picture.height() as f32 / picture.width().max(1) as f32).round() as usize).max(1);
+    let small = imageops::resize(picture, W as u32, h as u32, imageops::FilterType::Triangle);
+    let p = resize_bilinear(sky, W, h);
+    let f = resize_bilinear(fog, W, h);
+    let rgb = |i: usize| {
+        let c = small.get_pixel((i % W) as u32, (i / W) as u32);
+        [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]
+    };
+    let dist = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    let sure = |i: usize| p.v[i] >= 0.8;
+    let mut raised = vec![false; W * h];
+    let mut seen: Vec<bool> = (0..W * h).map(sure).collect();
+    let mut queue: std::collections::VecDeque<(usize, [f32; 3])> = (0..W * h).filter(|&i| seen[i]).map(|i| (i, rgb(i))).collect();
+    while let Some((i, seed)) = queue.pop_front() {
+        let (x, y) = (i % W, i / W);
+        for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+            if nx >= W || ny >= h {
+                continue;
+            }
+            let j = ny * W + nx;
+            if seen[j] || f.v[j] > 0.3 {
+                continue;
+            }
+            let c = rgb(j);
+            if dist(c, rgb(i)) <= 0.03 && dist(c, seed) <= 0.12 {
+                seen[j] = true;
+                raised[j] = true;
+                queue.push_back((j, seed));
+            }
+        }
+    }
+    if !raised.iter().any(|&b| b) {
+        return (sky.clone(), fog.clone());
+    }
+    let (mut p2, mut f2) = (p, f);
+    for i in 0..W * h {
+        if raised[i] {
+            p2.v[i] = p2.v[i].max(0.95);
+            f2.v[i] = 0.0;
+        }
+    }
+    (p2, f2)
+}
+
 /// The SKY map of `picture` with fog taken out, and the fog map itself: `p' = p * (1 - fog_weight(mountain))`, the one place the cue is
 /// applied, so Clear sky, Whole sky and Precise edges all inherit it. Both maps at the model's output size.
 fn label_sky(dir: &Path, picture: &RgbImage) -> Result<(Map, Map), String> {
@@ -421,7 +477,7 @@ fn label_sky(dir: &Path, picture: &RgbImage) -> Result<(Map, Map), String> {
         *f = fog_weight(*f);
         *p *= 1.0 - *f;
     }
-    Ok((sky, fog))
+    Ok(open_horizon(picture, &sky, &fog))
 }
 
 /// One run of the ADE20K region model over `picture` (its landscape or portrait session, opened once and kept): the class scores.
@@ -522,7 +578,12 @@ pub fn refine_full_to_raster(picture: &RgbImage, map: &Map) -> (u32, u32, Vec<u8
 }
 
 fn cut(picture: &RgbImage, refined: &Map) -> (u32, u32, Vec<u8>) {
-    let (w, h) = work_size(picture.width(), picture.height(), RASTER_LONG);
+    cut_to(picture, refined, RASTER_LONG)
+}
+
+/// [`cut`] to a long side of `long`.
+fn cut_to(picture: &RgbImage, refined: &Map, long: u32) -> (u32, u32, Vec<u8>) {
+    let (w, h) = work_size(picture.width(), picture.height(), long);
     let small = storylight_vision::refine::resize_bilinear(refined, w as usize, h as usize);
     let alpha = small.v.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
     (w, h, alpha)
@@ -652,7 +713,7 @@ pub fn refine_whole_sky_to_raster(picture: &RgbImage, map: &Map, fog: &Map, prec
     let p = storylight_vision::refine::resize_bilinear(map, picture.width() as usize, picture.height() as usize);
     let f = storylight_vision::refine::resize_bilinear(fog, picture.width() as usize, picture.height() as usize);
     let alpha = whole_sky_alpha(picture, &p, &f, precise);
-    cut(picture, &alpha)
+    cut_to(picture, &alpha, if precise { PRECISE_RASTER_LONG } else { RASTER_LONG })
 }
 
 /// One of the Sky mask's four selections (#862, #860): `whole` the whole sky or the clear sky (clouds weaker), `precise` with the
@@ -679,10 +740,11 @@ pub fn make_sky(path: &str, whole: bool, precise: bool, progress: &mut dyn FnMut
     let (w, h, alpha) = refine_whole_sky_to_raster(&picture, &map, &fog, precise);
     progress(3);
     let source = format!(
-        "model={model} group=sky whole sky{} band={} key sigma={} work={long} raster={RASTER_LONG} fog cue v2",
+        "model={model} group=sky whole sky{} band={} key sigma={} work={long} raster={} fog cue v2 glow v1",
         if precise { " precise matting" } else { " guided" },
         whole_sky_band(picture.width().max(picture.height())),
-        storylight_vision::refine::SKY_KEY_SIGMA
+        storylight_vision::refine::SKY_KEY_SIGMA,
+        if precise { PRECISE_RASTER_LONG } else { RASTER_LONG }
     );
     Ok(AiRaster { w, h, alpha, source })
 }
@@ -989,6 +1051,24 @@ mod tests {
         assert!(at(&whole, twig_in_band.0, twig_in_band.1) < 0.5 && at(&clear, twig_in_band.0, twig_in_band.1) < 0.5, "the twig is keyed out near the boundary in both: {} / {}", at(&whole, twig_in_band.0, twig_in_band.1), at(&clear, twig_in_band.0, twig_in_band.1));
     }
 
+    /// #861: a precise-edges raster is stored 2048 on its long side (the usual ones 1024), whatever the picture's shape, and never upscaled.
+    #[test]
+    fn a_precise_raster_is_cut_to_2048_on_its_long_side_and_the_usual_to_1024() {
+        let map = |w: usize, h: usize| Map { w, h, v: vec![0.5; w * h] };
+        for (pw, ph) in [(4096u32, 2732u32), (2732, 4096), (3000, 3000)] {
+            let picture = RgbImage::from_pixel(pw, ph, image::Rgb([10, 20, 30]));
+            let m = map(pw as usize, ph as usize);
+            let (w, h, a) = cut_to(&picture, &m, PRECISE_RASTER_LONG);
+            assert_eq!(w.max(h), 2048, "{pw}x{ph}");
+            assert_eq!(a.len(), (w * h) as usize);
+            let (w1, h1, _) = cut(&picture, &m);
+            assert_eq!(w1.max(h1), 1024, "{pw}x{ph}");
+            assert_eq!((w * ph).abs_diff(h * pw) <= pw.max(ph), true, "the shape is the picture's: {w}x{h} of {pw}x{ph}");
+        }
+        let small = RgbImage::from_pixel(800, 500, image::Rgb([1, 2, 3]));
+        assert_eq!(cut_to(&small, &map(800, 500), PRECISE_RASTER_LONG).0, 800, "a small picture is not upscaled");
+    }
+
     /// #862 + #860: Whole sky with Precise edges: the band along the boundary is solved by the matting, the interior stays solid. (A twig the
     /// model calls sky inside the interior is held as sky here, so it is NOT taken out: the matting decides only the band.)
     #[test]
@@ -1079,6 +1159,12 @@ mod tests {
                     eprintln!("{file}: fog box ({} px the old model calls sky) still selected: Clear {:.1}% (was {:.1}%), Whole {:.1}% (was {:.1}%)", boxed.len(), 100.0 * kept(&clear), 100.0 * kept(&clear_old), 100.0 * kept(&whole), 100.0 * kept(&whole_old));
                     assert!(kept(&clear) <= 0.05 && kept(&whole) <= 0.05, "{file}: the fog is still sky");
                 }
+            }
+            // GLOW (JW 344, #1046): the halo the model leaves round the fir against the bright sky comes back: the sunset frame holds more sky than the model alone gave (35.6% before the glow, 35.9% with it)
+            if stem == "2944" {
+                let share = clear.v.iter().filter(|&&v| v > 0.5).count() as f32 / clear.v.len() as f32;
+                eprintln!("{file}: sunset: Clear sky share {:.2}%", 100.0 * share);
+                assert!(share >= 0.357, "{file}: the glow round the fir is lost: Clear sky {:.2}%", 100.0 * share);
             }
             if file.contains("7752") {
                 assert!(avg(&whole, &twigs) <= 0.2 || twigs.is_empty(), "{file}: the lit twigs stay out of Whole sky: {}", avg(&whole, &twigs));
@@ -1179,5 +1265,94 @@ mod tests {
         let (w, h, alpha) = refine_to_raster(&picture, &map);
         assert_eq!((w, h), (RASTER_LONG, 512));
         assert_eq!(alpha.len(), (w * h) as usize);
+    }
+}
+
+/// #1046 (JW 344): the halo the model leaves round a tree against bright sky is sky; the tree, the land and everything the fog cue cut are not.
+#[cfg(test)]
+mod horizon_tests {
+    use super::*;
+
+    const WHITE: [u8; 3] = [255, 255, 255];
+    const PALE: [u8; 3] = [225, 225, 228];
+    // the sky going down to the pale band by steps of a few percent, as a real horizon does
+    const EASE1: [u8; 3] = [248, 248, 250];
+    const EASE2: [u8; 3] = [236, 236, 238];
+    const DARK_FOG: [u8; 3] = [115, 118, 122];
+    const RIDGE: [u8; 3] = [100, 125, 150];
+    const LAND: [u8; 3] = [30, 40, 26];
+
+    /// A 384 x 256 frame with its model maps at 96 x 64: `rows` is (first pixel row, colour, sky probability, fog weight) from the top; the fir (dark, no fog, no sky) stands in
+    /// the sky on the left with a halo of white round it that the model gave only 0.1.
+    fn scene(rows: &[(usize, [u8; 3], f32, f32)]) -> (RgbImage, Map, Map) {
+        let at = |y: usize| rows.iter().rev().find(|r| y >= r.0).copied().unwrap();
+        let fir = |x: usize, y: usize| (40..64).contains(&x) && (56..100).contains(&y);
+        let halo = |x: usize, y: usize| (32..72).contains(&x) && (40..100).contains(&y);
+        let picture = RgbImage::from_fn(384, 256, |x, y| image::Rgb(if fir(x as usize, y as usize) { LAND } else { at(y as usize).1 }));
+        let (mut sky, mut fog) = (Map { w: 96, h: 64, v: vec![0.0; 96 * 64] }, Map { w: 96, h: 64, v: vec![0.0; 96 * 64] });
+        for cy in 0..64 {
+            for cx in 0..96 {
+                let (x, y) = (cx * 4 + 2, cy * 4 + 2);
+                let r = at(y);
+                let (mut s, mut f) = (r.2, r.3);
+                if fir(x, y) {
+                    (s, f) = (0.0, 0.0);
+                } else if halo(x, y) && r.2 >= 0.8 {
+                    (s, f) = (0.1, 0.0); // the model's blocky blob
+                }
+                sky.v[cy * 96 + cx] = s;
+                fog.v[cy * 96 + cx] = f;
+            }
+        }
+        (picture, sky, fog)
+    }
+
+    fn at(m: &Map, x: usize, y: usize) -> f32 {
+        m.v[y * m.w + x]
+    }
+
+    /// The haze band under open sky is NOT raised here (JW's question): what the fog cue cut stays cut, the ridges and the land too.
+    #[test]
+    fn what_the_fog_cue_cut_stays_cut_even_under_open_sky() {
+        let (picture, sky, fog) = scene(&[(0, WHITE, 1.0, 0.0), (100, EASE1, 0.0, 1.0), (103, EASE2, 0.0, 1.0), (106, PALE, 0.0, 1.0), (118, RIDGE, 0.0, 1.0), (160, LAND, 0.0, 0.0)]);
+        let (p, f) = open_horizon(&picture, &sky, &fog);
+        assert_eq!((p.w, p.h), (384, 256));
+        assert!(at(&p, 200, 108) < 0.1, "the band stays cut: {}", at(&p, 200, 108));
+        assert!(at(&f, 200, 108) > 0.9, "and stays fog");
+        assert!(at(&p, 200, 140) < 0.1 && at(&p, 200, 200) < 0.1, "ridges and land too");
+    }
+
+    /// The glow: the halo the model left round the fir comes back, the fir does not.
+    #[test]
+    fn the_halo_round_a_tree_comes_back_and_the_tree_does_not() {
+        let (picture, sky, fog) = scene(&[(0, WHITE, 1.0, 0.0), (100, LAND, 0.0, 0.0)]);
+        let (p, _) = open_horizon(&picture, &sky, &fog);
+        assert!(at(&p, 36, 70) >= 0.9, "the halo is sky: {}", at(&p, 36, 70));
+        assert!(at(&p, 52, 80) < 0.1, "the fir is not: {}", at(&p, 52, 80));
+        assert!(at(&p, 200, 200) < 0.1, "nor is the land");
+    }
+
+    /// JW 145: fog in front of land stays cut: fog darker than the sky above it, or a bright fog with land above it in its column.
+    #[test]
+    fn fog_in_front_of_land_stays_cut() {
+        // a dark fog bank right under the sky
+        let (picture, sky, fog) = scene(&[(0, WHITE, 1.0, 0.0), (100, DARK_FOG, 0.0, 1.0), (180, LAND, 0.0, 0.0)]);
+        let (p, _) = open_horizon(&picture, &sky, &fog);
+        assert!(at(&p, 200, 120) < 0.1, "a darker fog bank is not sky: {}", at(&p, 200, 120));
+        // a pale fog with a ridge of land between it and the sky: the column is closed at the land
+        let (picture, sky, fog) = scene(&[(0, WHITE, 1.0, 0.0), (100, LAND, 0.0, 0.0), (130, EASE2, 0.0, 1.0), (133, PALE, 0.0, 1.0), (180, LAND, 0.0, 0.0)]);
+        let (p, _) = open_horizon(&picture, &sky, &fog);
+        assert!(at(&p, 200, 150) < 0.1, "a pale fog under a ridge is not sky: {}", at(&p, 200, 150));
+    }
+
+    /// With nothing to raise the maps come back as they were (a frame of open sky is not touched, not even resampled).
+    #[test]
+    fn a_frame_with_nothing_to_raise_comes_back_unchanged() {
+        let picture = RgbImage::from_pixel(384, 256, image::Rgb(WHITE));
+        let sky = Map { w: 96, h: 64, v: vec![1.0; 96 * 64] };
+        let fog = Map { w: 96, h: 64, v: vec![0.0; 96 * 64] };
+        let (p, f) = open_horizon(&picture, &sky, &fog);
+        assert_eq!((p.w, p.h, f.w, f.h), (96, 64, 96, 64));
+        assert_eq!(p.v, sky.v);
     }
 }

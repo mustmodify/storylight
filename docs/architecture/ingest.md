@@ -4,6 +4,9 @@ Up: @ARCHITECTURE.md · Source: @crates/ingest/src/lib.rs, commands
 @app/src-tauri/src/ingest_cmds.rs, UI @ui/main.js · Intent: @docs/SPEC.md §5
 
 The `ingest` crate owns getting photos off a card and into the library.
+It is also the workspace's base crate: most of its modules (thumbnails and their cache, the app-wide
+`Settings`, `pathkey`, `localdata`, the content key, the rendered and denoise caches, `rawwhite`, passwords) are
+shared by other crates and are not about import (@ARCHITECTURE.md, the crate table). This note covers the import.
 (Persistent state moved to the `catalog` crate — @docs/architecture/data.md.)
 
 ## Card safety

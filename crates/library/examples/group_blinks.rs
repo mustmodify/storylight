@@ -366,25 +366,12 @@ fn main() -> anyhow::Result<()> {
     let mut folders: Vec<String> = vec![];
     let mut out: Option<PathBuf> = None;
     let mut survey_only = false;
-    let mut analyse = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--survey" => survey_only = true,
-            // The app's own analysis pass (people and faces, eyes, sharpness, tone)
-            // on each folder, which stores its records in the analysis cache as the
-            // app does; needs STORYLIGHT_MODELS (the repo's models folder).
-            "--analyse" => analyse = true,
             "--stacks" => out = Some(args.next().expect("an output folder").into()),
             _ => folders.push(a),
         }
-    }
-    if analyse {
-        for dir in &folders {
-            let t = std::time::Instant::now();
-            let n = storylight_library::analyse_folder(dir);
-            println!("{dir}: {n} frames looked at in {:.0} s", t.elapsed().as_secs_f64());
-        }
-        return Ok(());
     }
     if survey_only {
         survey(&folders);

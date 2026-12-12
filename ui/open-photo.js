@@ -109,7 +109,7 @@ async function loadDevelopPhoto(path) {
       if (path !== currentDevelopPath) return;
       // Bounded like the wait: a read that never answers must not hold the open.
       const fresh = await Promise.race([
-        invoke("develop_peek", { path }).catch(() => undefined),
+        Bus.request("develop.edit.get", { path }).then((r) => r.edit).catch(() => undefined),
         new Promise((r) => setTimeout(() => r(undefined), WRITE_SETTLE_MS)),
       ]);
       if (path !== currentDevelopPath) return;
@@ -127,7 +127,7 @@ async function loadDevelopPhoto(path) {
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms` +
       (res.notice ? `\n${res.notice}` : "");
-    refreshHistogram();
+    refreshHistogram("open");
     prefetchNeighbors(); // their stored edits, so stepping finds the sliders ready (#251)
   } catch (e) {
     // Overtaken by a newer open: that one owns the screen and the stats line,
@@ -427,7 +427,7 @@ tabs.library.onclick = async () => {
   showView("library"); // leaving Develop here is the way every other route out takes, so its edit (stored as it is made) stays
   if (stackOpen()) closeLoupeByUser();
   // the list, as Back from a collection shows it: the same set, and a list already on screen is left as it is
-  if (openCollection || !$("add-collection")) await renderLibraryRoot();
+  if (openCollection || !$("library-root-head")) await renderLibraryRoot();
 };
 
 // What the Library tab was before #947: from Develop or the HDR screen back to the drawer (and preview-view) that was open (#850). History's
@@ -447,12 +447,14 @@ function goBack() {
   goOut();
 }
 
-/// What is on top of the screen takes the Back first: a card, a menu, one mask's settings, the full view (one zoom level), the frame menu.
+/// What is on top of the screen takes the Back first: a card, a menu, one mask's settings, the full view (one zoom level), a zoomed Develop (one zoom
+/// level), the frame menu.
 /// true when it closed something.
 function closeOnTop() {
   if (closeTopOverlay()) return true; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
   if (typeof maskDrillBack === "function" && maskDrillBack()) return true; // one mask's settings go back to the list of masks (#853)
   if (fullViewIsOpen()) { fullViewBack(); return true; } // zoomed out one level first (#605)
+  if (onScreen("develop") && typeof zoomOutOne === "function" && zoomOutOne()) return true; // a zoomed Develop steps out one level before any Back leaves it, whatever place is behind it (#1027)
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return true; }
   return false;
 }
@@ -467,8 +469,6 @@ function goOut() {
   if (onScreen("hdr")) { hdrClose(); return; }
   if (onScreen("export")) { exportBack(); return; } // Back from the Export screen is the collection it came from (#954)
   if (onScreen("library") && stackOpen()) { closeLoupeByUser(); return; }
-  // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).
-  if (onScreen("develop") && zoomOutOne()) return;
   if (onScreen("develop") && developContext) { backToGrouping(); return; }
   if (onScreen("library") && openCollection) { renderLibraryRoot(); return; }
   // Analysis is a side trip from Develop; Settings, Import and Dev go back to the screen the user came from (#850)
@@ -618,8 +618,9 @@ document.addEventListener(
         select: (k) => selectedGroupings.add(k),
         deselect: (k) => selectedGroupings.delete(k),
         onChange: () => {
+          const looks = stackKeysSelectedNow(); // #1042
           nowGrid().querySelectorAll(".grouping").forEach((el) => {
-            el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
+            el.classList.toggle("selected", looks.has(el.dataset.key));
           });
           syncMulti();
           updateGroupingMergeBar();

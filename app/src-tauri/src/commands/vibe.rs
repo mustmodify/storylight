@@ -176,10 +176,13 @@ impl Vibe {
     }
 
     fn from_json(v: &Value) -> Option<Vibe> {
+        // Trained denoise is a per-photo choice a vibe never carries (#933 S7b): a stored vibe that has it (written by hand or by an old build) loses it here
+        let mut settings = v.get("settings")?.as_object()?.clone();
+        settings.remove(TRAINED);
         Some(Vibe {
             name: v.get("name")?.as_str()?.to_string(),
-            groups: v.get("groups")?.as_array()?.iter().filter_map(|g| g.as_str().map(str::to_string)).collect(),
-            settings: v.get("settings")?.as_object()?.clone(),
+            groups: v.get("groups")?.as_array()?.iter().filter_map(|g| g.as_str().map(str::to_string)).filter(|g| !g.eq_ignore_ascii_case(TRAINED)).collect(),
+            settings,
             targets: v.pointer("/looks/developed").filter(|t| t.is_object()).cloned(),
             neutral: v.pointer("/looks/neutral").filter(|t| t.is_object()).cloned(),
             built_in: None,
@@ -228,6 +231,17 @@ fn clean_name(payload: &Value) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+/// The paste group and the setting of Trained denoise (#933): a vibe never saves or applies it.
+const TRAINED: &str = "trained_denoise";
+
+/// A save that names the Trained denoise group is refused: whether a photo is cleaned is that photo's own choice.
+fn refuse_trained(groups: &[String]) -> Result<(), String> {
+    if groups.iter().any(|g| g.eq_ignore_ascii_case(TRAINED)) {
+        return Err("Not saved: Trained denoise is chosen photo by photo and is not part of a vibe.".into());
+    }
+    Ok(())
+}
+
 fn groups_of(payload: &Value) -> Vec<String> {
     payload.get("groups").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
@@ -247,6 +261,7 @@ pub fn save(c: &Ctx) -> Result<Run, String> {
         return Err(format!("\"{name}\" is the name of a built-in vibe: choose another."));
     }
     let groups = groups_of(p);
+    refuse_trained(&groups)?;
     let keys = develop::group_keys(&groups)?; // refuses an unknown group by name
     let given = p.get("settings").and_then(Value::as_object);
     let from = p.get("from").and_then(Value::as_str).filter(|s| !s.is_empty());
@@ -638,6 +653,7 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
             let cancel = CancelFlag::default();
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
+            let snapshot = develop::snapshot_of(cat, &list); // what the photos hold now: a photo the user changes meanwhile is left alone (#977)
             let solves = solve_all(cat, &vibe, &looks, &list, strength, pooled, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
@@ -646,9 +662,15 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
             if solves.per.is_empty() {
                 return Ok(format!("Nothing applied: {} left all {n} photos unchanged ({line})", vibe.name));
             }
-            let payload = apply_payload(&vibe, &list, solves.per, strength, actor.as_ref(), seq.as_ref());
-            storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
-            Ok(format!("Applied {} to {n} photos: {line}", vibe.name))
+            let mut payload = apply_payload(&vibe, &list, solves.per, strength, actor.as_ref(), seq.as_ref());
+            payload["read"] = snapshot;
+            let reply = storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+            let skipped = develop::skipped_of(&reply);
+            for path in &skipped {
+                crate::applog::warn("vibe-977", &format!("{path}: changed while the vibe was applied, left as it is"));
+            }
+            let said = format!("Applied {} to {} photos: {line}", vibe.name, n.saturating_sub(skipped.len()));
+            Ok(if skipped.is_empty() { said } else { format!("{said}.{}", develop::left_alone(skipped.len())) })
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "matched_look": true, "strength": strength * 100.0 })));
     }
@@ -1121,6 +1143,21 @@ mod tests {
 
     /// On two photos in different light a colour built-in is solved to its tone and colour change (every photo, whatever its light), and the mixer and
     /// grading values are the same for both: the solve leaves them alone.
+    /// #933 S7b: Trained denoise is never part of a vibe: saving with its group is refused, a stored vibe that has it loses it on reading, and no
+    /// built-in has it.
+    #[test]
+    fn a_vibe_never_carries_trained_denoise() {
+        assert!(refuse_trained(&["light".to_string(), "Trained_Denoise".to_string()]).unwrap_err().contains("Trained denoise"));
+        assert!(refuse_trained(&["light".to_string()]).is_ok() && refuse_trained(&[]).is_ok());
+        let stored = json!({ "name": "X", "groups": ["light", "trained_denoise"], "settings": { "exposure": 0.5, "trained_denoise": true } });
+        let v = Vibe::from_json(&stored).unwrap();
+        assert!(!v.settings.contains_key("trained_denoise") && v.settings.contains_key("exposure"), "{:?}", v.settings);
+        assert_eq!(v.groups, vec!["light".to_string()]);
+        for b in builtins() {
+            assert!(!b.settings.contains_key("trained_denoise"), "{} carries it", b.name);
+        }
+    }
+
     #[test]
     fn a_colour_built_in_gives_two_photos_in_different_light_the_same_mixer_and_grading() {
         let _own = crate::export::engine_test_lock();

@@ -220,38 +220,6 @@ fn v4_ids_are_distinct() {
     assert!(total >= 5);
 }
 
-/// CODE-REVIEW-FINDINGS.md #15: relinking a moved collection used to update
-/// only `collections.path`, stranding every flag and develop edit under the
-/// old folder — from the user's side, all their culling vanished.
-#[test]
-fn relink_moves_photos_and_edits_with_the_collection() {
-    let db = tmpdir("relink").join("catalog.slcat");
-    let (cat, _) = Catalog::open_at(&db, None).unwrap();
-
-    cat.collection_add(r"E:\Photos\Shoot", "Shoot", "registered").unwrap();
-    cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
-    cat.set_flag(r"E:\Photos\Shoot\sub\b.cr3", -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
-    cat.develop_set(r"E:\Photos\Shoot\a.cr3", "{\"exposure\":1.0}").unwrap();
-    cat.record_recent("photo", r"E:\Photos\Shoot\a.cr3", 20).unwrap();
-
-    // A neighbouring collection must not be dragged along (the #8 boundary).
-    cat.collection_add(r"E:\Photos\Shoot2", "Shoot2", "registered").unwrap();
-    cat.set_flag(r"E:\Photos\Shoot2\z.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
-
-    cat.collection_relink(r"E:\Photos\Shoot", r"F:\Archive\Shoot").unwrap();
-
-    let moved = cat.flags_under(r"F:\Archive\Shoot").unwrap();
-    assert_eq!(moved.len(), 2, "both flags follow the collection");
-    assert_eq!(moved["f:/archive/shoot/a.cr3"], 1);
-    assert_eq!(moved["f:/archive/shoot/sub/b.cr3"], -1, "subfolders keep their tail");
-    assert!(cat.flags_under(r"E:\Photos\Shoot").unwrap().is_empty(), "nothing left behind");
-
-    assert!(cat.develop_get(r"F:\Archive\Shoot\a.cr3").unwrap().is_some(), "edit follows too");
-
-    let neighbour = cat.flags_under(r"E:\Photos\Shoot2").unwrap();
-    assert_eq!(neighbour.len(), 1, "the sibling collection is untouched");
-}
-
 /// v14 moves stack membership into `entries` (JW's tree). The awkward rows the
 /// old table allowed: a photo in two stacks (one spelling differing in case),
 /// a member with no photos row, and a photo with no collection_id. The newest

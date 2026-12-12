@@ -138,7 +138,7 @@ function paletteWelcomeRows() {
 // ------------------------------------------------------------------ reading the line
 
 function paletteParse(text) {
-  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath"); // "copy path" is one word (#916)
+  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath").replace(/^(remove|forget)\s+collection\b/i, "removecollection").replace(/^clear\s+spots?\b/i, "clearspots").replace(/^remove\s+spots?\b/i, "removespots"); // "copy path" is one word (#916), and so are "remove collection" and "clear spots" (#1049)
   const m = /^(\S*)(\s+)?([\s\S]*)$/.exec(t);
   return { cmdTok: m[1], spaced: !!m[2], rest: m[3] || "" };
 }
@@ -157,9 +157,8 @@ const paletteStem = (name) => String(name).replace(/\.[^.]*$/, "");
 /// every frame of a selected stack, exactly as P/X/U do on the grid (applyGridFlag).
 function paletteSelectedPaths() {
   const sel = paletteSelection();
-  const byKey = new Map(groupings.map((g) => [g.key, g]));
   const paths = [...sel.frames];
-  for (const k of sel.stacks) for (const f of (byKey.get(k) || { frames: [] }).frames) paths.push(f.path);
+  if (sel.stacks.length) paths.push(...selectedPhotoPaths()); // the picked photos shown now (#1042)
   return [...new Set(paths)];
 }
 
@@ -391,7 +390,8 @@ function paletteEnsureTags() {
   const key = `${paths.length}|${paths[0] || ""}|${paths[paths.length - 1] || ""}`;
   if (palette.tags.key === key || !paths.length) return;
   palette.tags = { key, map: new Map() };
-  invoke("frames_tags", { paths })
+  Bus.request("photo.tags.list", { paths })
+    .then((r) => r.tags)
     .then((m) => {
       if (palette.tags.key !== key) return;
       palette.tags.map = new Map(Object.entries(m || {}).map(([p, t]) => [pathKey(p), t]));
@@ -462,6 +462,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       p,
       rows: [{ kind: "note", label: "go back one level, as Esc and the mouse's side button do" }],
       plan: extra ? need("back takes nothing after it") : { run: () => goBack(), what: "back", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.view === "removeSpotsTool") {
+    // /remove spots (#1049, #913): the Remove tool on the open photo: a view word, it sends no row
+    const ok = onScreen("develop") && !!currentDevelopPath;
+    return {
+      p,
+      rows: [{ kind: "note", label: ok ? "open the Remove tool on this photo" : "open a photo in Develop first" }],
+      plan: ok ? { run: () => openRemoveTool(), what: "Remove spots", word } : need("open a photo in Develop first"),
       entry,
       stage: "target",
       marks: [],
@@ -607,6 +619,38 @@ function paletteStageB(entry, rest, p, spaced = false) {
     };
   }
 
+  if (entry.command === "develop.remove.run") {
+    // /clear spots (#1049): takes every spot off the open photo, the row the agent runs with an empty list (one undo step). With none (as far as the
+    // page has read the photo's edit) the word says so and sends nothing.
+    const extra = rest.trim();
+    const open = typeof currentDevelopPath === "string" ? currentDevelopPath : "";
+    const known = open ? peekCache.get(peekKey(open)) : null;
+    const none = !!known && known.edit != null && Array.isArray(known.edit.removals) && known.edit.removals.length === 0;
+    const err = extra ? "clear spots takes nothing after it" : !open ? "open a photo in Develop first" : none ? "This photo has no spots removed" : "";
+    return {
+      p,
+      rows: [{ kind: "note", label: err || "take every spot off the open photo (one undo step)" }],
+      plan: err ? need(err) : { run: () => clearOpenSpots(), what: "Clear spots", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.command === "collection.remove") {
+    // /remove collection (#1049): the open collection leaves Storylight's list. It asks first, as the agent's tool does; its photos stay on disk and
+    // Ctrl+Z brings it back (one step in the library history).
+    const extra = rest.trim();
+    const name = openCollection ? openCollection.name : "";
+    return {
+      p,
+      rows: [{ kind: "note", label: openCollection ? `remove "${name}" from Storylight: asks first, its photos stay on disk` : "open a collection first" }],
+      plan: extra ? need("remove collection takes nothing after it") : !openCollection ? need("open a collection first") : { run: () => removeOpenCollection(), what: `Remove collection ${name}: asks first`, word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+
   // ---- registry words ----------------------------------------------------
   if (entry.takes === "none") {
     const extra = rest.trim();
@@ -625,9 +669,34 @@ function paletteStageB(entry, rest, p, spaced = false) {
   // /smooth backdrop <photo | .> [strength] is the same word as /backdrop <photo | .> [strength] (#908)
   if (entry.command === "develop.backdrop.smooth.run" && p && String(p.cmdTok || "").toLowerCase() === "smooth") rest = rest.replace(/^\s*backdrop\b\s*/i, "");
   const { targetTok, value } = paletteSplit(rest);
+  if ((!targetTok || targetTok === ".") && entry.command === "develop.look.run") {
+    // /match with no photo named (or ".", which names nothing): the pick step, the collection's photos to choose from (#1049)
+    const pool = groupings.flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path }))).slice(0, 8);
+    return { p, rows: [{ kind: "note", label: "Pick the photo to match" }, ...palettePhotoRows(pool)], plan: need("Pick the photo to match"), entry, stage: "target", marks: [] };
+  }
   if (!targetTok) {
     const hint = entry.command === "photo.score.set" ? `${word} what? ${word} 1.24 scores the selection 0 to 4.3, ${word} auto clears it` : entry.takes === "stack" ? `${word} what? "." names the open or selected stack` : `${word} what? Name a photo, or "." for the selection`;
     return { p, rows: [{ kind: "note", label: hint }, ...(entry.takes === "stack" ? [] : [paletteSelectionRow()])], plan: need(hint), entry, stage: "target", marks: [] };
+  }
+
+  if (entry.command === "develop.look.run") {
+    // /match <photo> [0-100] (#1049): the open photo takes the look of <photo> (the same row the agent runs: the Light and Colour sliders, one undo
+    // step), at the strength given (all of it when none). In Develop the palette's photos are the open one only, so the photo to look like is
+    // named from the whole open collection. It must be named: there is no "." to match.
+    const pool = groupings.flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path })));
+    const one = paletteOnePhoto(targetTok, pool);
+    const open = typeof currentDevelopPath === "string" ? currentDevelopPath : "";
+    let plan;
+    if (one.error) plan = need(one.error);
+    else if (!open) plan = need("open a photo in Develop first");
+    else if (pathKey(open) === pathKey(one.frame.path)) plan = need("that is the open photo: name another one");
+    else {
+      const given = String(value || "").trim();
+      const strength = given === "" ? null : Number(given);
+      if (given !== "" && !(Number.isFinite(strength) && strength >= 0 && strength <= 100)) plan = need(`${word} takes a photo, then optionally how much, 0 to 100`);
+      else plan = { topic: "develop.look.run", payload: { from: one.frame.path, paths: [open], ...(strength === null ? {} : { strength }), actor: "user" }, what: `Match the look of ${one.frame.filename}`, word };
+    }
+    return { p, rows: palettePhotoRows(paletteMatchPhotos(targetTok, pool)), plan, entry, stage: "target", marks: one.frame ? [one.frame.path] : [] };
   }
 
   const frames = paletteTargets();

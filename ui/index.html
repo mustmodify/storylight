@@ -324,6 +324,7 @@
     .basket-after { border: 0; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
     .basket-after legend { color: var(--dim); font-size: 12px; padding: 0; margin-bottom: 2px; }
     .basket-note { color: var(--faint); font-size: 11.5px; margin: 2px 0 10px 24px; }
+    #basket-rename-preview { min-height: 1lh; } /* #973: the line is there, empty, so the text arriving moves nothing */
     .basket-rename-text { width: 100%; box-sizing: border-box; margin: 4px 0 2px; }
     .basket-note.bad { color: var(--bad, #e57373); }
     .basket-field { display: block; color: var(--dim); font-size: 12px; margin-bottom: 4px; }
@@ -464,12 +465,13 @@
     .order-row { display: flex; align-items: center; gap: 8px; padding: 1px 0; }
     .order-pos { flex: 0 0 22px; color: var(--faint); font-variant-numeric: tabular-nums; text-align: right; }
     .order-name { flex: 0 0 150px; color: var(--text); }
-    .order-btn {
-      cursor: pointer; padding: 1px 8px; font: inherit; line-height: 1.3;
-      color: var(--dim); background: var(--raised); border: 1px solid var(--line); border-radius: 4px;
-    }
-    .order-btn:hover:not(:disabled) { color: var(--text); border-color: var(--dim); }
-    .order-btn:disabled { opacity: .3; cursor: default; }
+    /* The grip of a reorderable list (#1063, ui/reorder-list.js). The drop line and the lifted row are inset shadows and a background: no element moves, nothing fades. */
+    .drag-handle { cursor: grab; touch-action: none; flex: none; padding: 0 4px; font: inherit; line-height: 1.3; color: var(--dim); background: none; border: 1px solid transparent; border-radius: 4px; user-select: none; }
+    .drag-handle:hover, .drag-handle:focus-visible { color: var(--text); border-color: var(--dim); }
+    .drag-handle:active { cursor: grabbing; }
+    .reorder-lifted { background: var(--raised); box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+    .reorder-drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+    .reorder-drop-end { box-shadow: inset 0 -2px 0 var(--accent); }
     /* A button that stays pressed — a mode, not an action (auto-advance, #83). */
     .btn.toggle.on { background: var(--accent); border-color: var(--accent); color: #16130d; font-weight: 600; }
     .btn:disabled { opacity: .4; cursor: default; }
@@ -529,6 +531,13 @@
     .auto-split .auto-go { border-top-right-radius: 0; border-bottom-right-radius: 0; flex: 1; justify-content: center; }
     .auto-split .hmenu { display: flex; position: static; } /* the card sits under the whole bar, not under the arrow */
     .auto-split .auto-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 6px 9px; }
+    /* working or failed (#1009): the wand's slot changes, the button keeps its size, so nothing moves (#973) */
+    .auto-go .auto-icon { position: relative; display: inline-flex; }
+    .auto-go[aria-busy="true"] .auto-icon svg, .auto-go[data-failed="true"] .auto-icon svg { visibility: hidden; }
+    .auto-go[aria-busy="true"] .auto-icon::after { content: ""; position: absolute; inset: 2px; border: 2px solid var(--faint); border-top-color: var(--accent); border-radius: 50%; animation: auto-spin 0.9s linear infinite; }
+    .auto-go[data-failed="true"] .auto-icon::after { content: "!"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--bad); font-weight: 700; }
+    @keyframes auto-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .auto-go[aria-busy="true"] .auto-icon::after { animation: none; } }
     .auto-split .hbtn:disabled { opacity: .45; cursor: default; }
     .auto-split .hbtn:disabled:hover { border-color: var(--line); }
     .dev-autobar .hcard { left: 0; right: 0; min-width: 0; }
@@ -628,11 +637,13 @@
     .dev-reset:hover { color: var(--text); }
     .dev-section-body { padding: 2px 0 12px; display: flex; flex-direction: column; gap: 11px; }
     .dev-note { color: var(--faint); font-size: 11.5px; line-height: 1.4; }
+    #trained-line { min-height: 1lh; } /* #973 */
     .dev-auto { margin: 0 0 10px; }
     .dev-auto[hidden], .dev-auto-shown[hidden] { display: none; }
     .dev-auto label { display: flex; justify-content: space-between; font-size: 12px; }
     .dev-auto input[type=range] { width: 100%; }
     .dev-auto-note, .dev-auto-shown { color: var(--faint); font-size: 11.5px; line-height: 1.4; min-height: 0; }
+    .dev-auto-note { min-height: 1lh; } /* #973: "edited [show auto]" comes and goes in its own line */
     /* Crop & rotate: the controls that aren't sliders. */
     .geo-row { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; }
     .geo-btn { flex: 1; cursor: pointer; padding: 5px 0; font-size: 13px; line-height: 1.2;
@@ -669,6 +680,7 @@
       grid-auto-flow: dense;
     }
     .home-tile { cursor: pointer; width: 176px; }
+    .home-tile.home-blank { visibility: hidden; pointer-events: none; } /* #1041: a place whose tile went with nothing left to put in it keeps its box */
     .home-tile .art {
       width: 176px; height: 176px; border-radius: 10px; background: #131315;
       border: 1px solid var(--line); overflow: hidden; position: relative;
@@ -1085,6 +1097,43 @@
     /* Full-view (#605): the whole window, a sheet over the drawer tier (STYLE.md: 200). */
     .fullview { position: fixed; inset: 0; z-index: calc(var(--z-drawer) + 5); background: #050408; display: flex; align-items: center; justify-content: center; }
     .fullview[hidden] { display: none; }
+    /* #995: one quiet line over the bottom edge of Develop and full-view while the open photo's Auto color is still coming. Fixed, so showing it moves nothing. */
+    .auto-pending-line { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: calc(var(--z-drawer) + 6); pointer-events: none; padding: 2px 10px; border-radius: 10px; font-size: 11px; color: var(--muted, #9a96a8); background: rgba(5, 4, 8, 0.55); }
+    .auto-pending-line[hidden] { display: none; }
+    /* The "processing" cover (#939): over the photo's box, above the full-view sheet; it takes no clicks except its x, so the app stays usable under it. */
+    .processing-cover { position: fixed; z-index: calc(var(--z-drawer) + 7); display: flex; align-items: center; justify-content: center; overflow: hidden; background: #101012; pointer-events: none; }
+    .processing-cover[hidden] { display: none; }
+    .processing-cover .pc-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+    .processing-cover .pc-img[hidden] { display: none; }
+    /* the card inside the cover (#1029 S4): centred on the photo, its top a little below the middle, growing downward, as on the splash */
+    .processing-cover { align-items: flex-start; }
+    .processing-cover .wait-card.cover-card { position: absolute; left: 50%; top: 56%; right: auto; bottom: auto; transform: translateX(-50%); transition: none; pointer-events: none; width: min(320px, 80%); }
+    .processing-cover .pc-close { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 14px; font-size: 18px; line-height: 28px; color: #f3f1f7; background: rgba(5, 4, 8, 0.62); cursor: pointer; pointer-events: auto; }
+    .processing-cover .pc-close:hover { background: rgba(5, 4, 8, 0.85); }
+    /* #970: the waiting card, a corner overlay: fixed, so it moves nothing; it slides in on transform and opacity only. Clear of the key hint (centre) and the Auto-pending line (centre). */
+    .wait-card { position: fixed; right: 16px; bottom: 16px; width: 280px; z-index: calc(var(--z-popover) + 1); background: var(--panel, #1c1c22); color: var(--text, #e8e8e8); border: 1px solid var(--line, #3a3a44); border-radius: 8px; padding: 10px 12px; box-shadow: 0 8px 24px #0009; font-size: 12px; opacity: 0; transform: translateY(10px); transition: opacity .25s, transform .25s; pointer-events: none; }
+    .wait-card.on { opacity: 1; transform: none; pointer-events: auto; }
+    .wait-card[hidden] { display: none; }
+    /* The same card beside a tile's dot (#1032): drawn where the dot is (left/top set by the renderer), not slid in from the corner. */
+    .wait-card.photo-card { right: auto; bottom: auto; transition: none; transform: none; pointer-events: none; width: 260px; }
+    .wait-card .wc-row.running .wc-icon { color: #e0a43a; }
+    /* The dot's hover target: about 20 px over the 9 px dot, transparent. */
+    .frame-grid figure.standin > .standin-hit, .stack.standin > .standin-hit { position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; z-index: 61; background: transparent; }
+    /* #1029: the card's rows are a grid of icon / label (wraps in its own column) / time; the warning has no icon and starts at the card's left edge, in the top section */
+    .wait-card .wc-row { display: grid; grid-template-columns: 14px 1fr auto; gap: 8px; align-items: baseline; margin: 3px 0; }
+    .wait-card .wc-icon { color: var(--muted, #9aa); text-align: center; }
+    .wait-card .wc-row.done .wc-icon { color: var(--accent, #b98cff); }
+    .wait-card .wc-row.failed, .wait-card .wc-row.slow { color: #f0b060; }
+    .wait-card .wc-time { color: var(--muted, #9aa); font-variant-numeric: tabular-nums; }
+    .wait-card .wc-warning { margin: 0 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line, #3a3a44); color: #f0b060; }
+    .wait-card .wc-warning[hidden] { display: none; }
+    .wait-card .wc-warn { margin: 2px 0; }
+    .wait-card .wc-ok { margin-left: 8px; }
+    .wait-card .wc-acts { display: inline-flex; gap: 6px; margin-left: 8px; }
+    .wait-card .wc-title[hidden] { display: none; }
+    .wait-card .wc-health { margin-top: 6px; color: var(--muted, #9aa); min-height: 1lh; }
+    .wait-card .wc-actions { display: flex; gap: 6px; margin-top: 8px; }
+    @media (prefers-reduced-motion: reduce) { .wait-card { transition: opacity .25s; transform: none; } }
     /* The flag glow (#614): around the picture itself, not the window. A drop-shadow follows the
        drawn pixels, so the letterbox is left alone and the photo's own pixels are untouched.
        Both full-view and preview-view, when the setting is on (flagGlowPaint). */
@@ -1142,6 +1191,11 @@
        full-view only. */
     .preview-view { position: fixed; z-index: calc(var(--z-drawer) - 10); background: #3a3a3e; }
     .preview-view[hidden] { display: none; }
+    /* #932: the frame column's right edge, a 6 px grab zone over the border with the photo pane */
+    #fc-handle { position: fixed; z-index: calc(var(--z-drawer) + 5); cursor: col-resize; touch-action: none; }
+    #fc-handle[hidden] { display: none; }
+    #fc-handle::after { content: ""; position: absolute; left: 2px; top: 0; bottom: 0; width: 2px; background: var(--accent, #5ec8c8); opacity: 0; transition: opacity .12s; }
+    #fc-handle:hover::after, #fc-handle.dragging::after { opacity: .35; }
     .preview-view .pv-photo { position: absolute; overflow: hidden; }
     /* #881: the full-view magnifier in the photo's top-right corner (#867's icon button, a 24 px outline glass, teal on hover); the head button's » replaces its ✕ while preview-view is open */
     .preview-view .pv-magnify { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 3; }
@@ -1380,8 +1434,10 @@
     .loupe-head .hmenu .hbtn { padding: 3px 9px; font-size: 12px; }
     .loupe-head .hmenu .hcard { left: auto; right: 0; }
     .filtered-out { display: none !important; }
-    #library-body.all-filtered::after { content: "Nothing matches this filter."; display: block;
-      padding: 40px 0; text-align: center; color: var(--dim); }
+    #library-body.all-filtered:not(.no-flags)::after { content: none; }
+    #library-body.all-filtered.no-flags::after { display: block; padding: 40px 0; text-align: center; color: var(--dim); }
+    .filter-empty { padding: 40px 0; text-align: center; color: var(--dim); }
+    .filter-empty-btn { margin-top: 12px; }
     #library-body.all-filtered.no-flags::after { content: "No flags chosen: showing everything in " var(--empty-secs, "7") " s. Tick Picked, Unflagged or Rejected in Filter to choose."; }
     /* Condensed collection header, shown once the real one scrolls away.
        Fixed rather than sticky: a sticky bar stays in flow, so revealing it
@@ -1452,6 +1508,11 @@
 
     /* ---- background tasks button + panel ---- */
     #tasks-btn.busy { color: var(--accent); border-color: var(--accent); }
+    #tasks-btn .tasks-label { display: inline-block; min-width: 8ch; } /* #973: "Tasks" and "12 tasks" take the same room, so the header does not shift */
+    #import-status { display: inline-block; min-width: 20ch; font-variant-numeric: tabular-nums; } /* #973: "importing 0 of 40" and "importing 12 of 40" take the same room */
+    #sync-library { min-width: 24ch; } /* #973: "Synchronize" and "Cancel · folder 11 of 40" take the same room */
+    #describe-words-note { flex: 1 1 100%; min-height: 1lh; } /* #973: the note has its own line, so its words arriving move nothing */
+    #export-names { min-height: 2lh; } /* #973: the line may say that some names are taken, which takes a second line */
     #tasks-btn .spin {
       display: inline-block; width: 10px; height: 10px; margin-right: 6px;
       border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%;
@@ -1462,22 +1523,44 @@
     /* Settings tab (#674) */
     .settings-screen { display: flex; flex-direction: column; min-height: 0; width: 100%; }
     .settings-head { padding: 12px 24px 8px; border-bottom: 1px solid var(--line); }
-    .settings-title { font-size: 17px; font-weight: 600; }
+    /* #1061: ONE variable scales the Settings text (JW 12-14: "increase font sizes by 30%ish"), and nothing in Settings is faded: the grey and the faint colour are the text colour here. */
+    .settings-screen { --settings-scale: 1.3; --dim: var(--text); --faint: var(--text); --sub-indent: 26px; font-size: calc(13px * var(--settings-scale)); }
+    .settings-title { font-size: calc(17px * var(--settings-scale)); font-weight: 600; }
     .settings-body { display: flex; flex: 1; min-height: 0; }
-    .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px; width: 190px; flex: none; border-right: 1px solid var(--line); }
+    .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px; width: 230px; flex: none; border-right: 1px solid var(--line); }
     .settings-nav button { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: var(--dim); padding: 8px 10px; border-radius: 6px; cursor: pointer; font: inherit; text-align: left; }
     .settings-nav button:hover { background: var(--raised); color: var(--text); }
     .settings-nav button.active { background: var(--raised); color: var(--accent); }
     .settings-panes { flex: 1; overflow-y: auto; padding: 18px 28px 40px; }
-    .settings-pane { max-width: 640px; }
-    .settings-pane h2 { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+    .settings-pane { max-width: calc(640px * var(--settings-scale)); }
+    .settings-pane h2 { font-size: calc(17px * var(--settings-scale)); font-weight: 600; margin-bottom: 4px; }
+    .settings-screen .dest, .settings-screen .keymap-add { font-size: calc(12px * var(--settings-scale)); }
+    .settings-screen .keymap-x, .settings-screen .removed-list .rm-row, .settings-screen .removed-list h4, .settings-screen .removed-list .rm-when, .settings-screen .removed-list .rm-gone { font-size: calc(13px * var(--settings-scale)); }
+    .settings-pane .adv-head { font-size: calc(13px * var(--settings-scale)); }
+    /* A group with no checkbox gets a small heading (#1061); what belongs to it sits under it, indented like a sub-setting. */
+    .settings-pane .group-head { font-size: 1em; font-weight: 600; margin: 16px 0 6px; color: var(--text); }
+    .settings-pane .checkline > input[type=checkbox] { flex: none; width: 18px; height: 18px; margin: 3px 0 0; }
+    /* A sub-setting: its left edge is on the label text of the checkbox it belongs to (checkbox 18 px + gap 8 px = --sub-indent). data-under names the parent. */
+    .sub-line { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+    /* A short input sits on one line with its words: "Show it after [ 5 ] seconds". */
+    .inline-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0; }
+    .inline-setting[hidden] { display: none; }
+    .settings-pane .inline-setting > label { margin: 0; display: inline-block; }
+    .settings-pane .inline-setting input[type=number] { width: 4.5em; flex: none; }
+    .settings-pane .inline-setting > small, .settings-pane .inline-setting > .dest { flex: 1 1 100%; margin: 0; }
+    .settings-pane .inline-setting > select { flex: none; }
+    .settings-pane .sub-setting { margin-left: var(--sub-indent); }
+    .token-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
+    .token-row .btn { padding: 2px 8px; font-family: Consolas, monospace; }
     .settings-pane p.hint { color: var(--dim); margin-bottom: 16px; }
-    .field-error { color: #e07a6b; margin-top: 6px; }
+    .field-error { color: #e07a6b; margin-top: 6px; min-height: 1lh; }
+    .field-error[hidden] { display: block; visibility: hidden; } /* #973: an error line that is not showing still holds its line */
     .border-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0; }
-    .border-setting > label { width: 130px; margin: 0; }
-    .border-setting input[type=number] { width: 64px; }
+    .settings-pane .border-setting > label { width: 11em; margin: 0; }
+    .settings-pane .border-setting input[type=number] { width: 4.5em; flex: none; }
     .border-setting .unit { color: var(--dim); }
-    .border-setting small { flex: 1 1 100%; color: var(--dim); margin-left: 138px; }
+    .border-setting small { flex: 1 1 100%; color: var(--dim); margin-left: 11.5em; }
+    .settings-pane .inline-setting.border-setting > small { margin-left: 0; }
     .tasks-panel {
       position: fixed; top: 48px; right: 12px; z-index: calc(var(--z-popover) + 10); width: 360px;
       max-width: calc(100vw - 24px); max-height: min(70vh, calc(100vh - 60px)); overflow-y: auto;
@@ -1700,7 +1783,14 @@
     .hdr-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; margin: 6px 0; }
     /* Every select, and the list it opens, has a solid menu surface (#964, JW 2026-11-21: "dropdown menus should not have a transparent background"):
        an unstyled option was transparent over the popup. Rules with a class below keep their own solid fill. */
-    select { background-color: var(--raised); color: var(--text); color-scheme: dark; }
+    /* #1065: the page is dark, so the browser draws its own controls dark (an input, a textarea, a select, a date or colour box, the scroll bars): the one
+       root setting, and ONE base rule that every text box, number box, search box, textarea and select inherits. :where() keeps it at no weight, so a
+       panel's own rule (a width, a padding, a different fill) still wins; checkboxes, radios, ranges and the file and colour pickers keep what they have. */
+    :root { color-scheme: dark; }
+    :where(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]):not([type=hidden]), textarea, select) {
+      background-color: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px; font: inherit;
+    }
+    :where(select) { background-color: var(--raised); }
     select option, select optgroup { background-color: var(--raised); color: var(--text); }
     .hdr-cond select { font: inherit; max-width: 10em; }
     .hdr-crop { margin: 6px 0; }
@@ -1712,7 +1802,7 @@
     /* The Masks tab (#853): the list of masks, the 3-across tiles that make one, and one mask's settings behind a Back bar */
     .mask-section-head { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 10px 0 6px; }
     /* the Export screen (#954): the tiles are the masks' tiles, used as radio buttons */
-    .export-screen { max-width: 760px; margin: 0 auto; padding: 14px 18px 40px; }
+    .export-screen { width: min(760px, 100%); margin: 0 auto; padding: 14px 18px 40px; }
     .export-head { display: flex; align-items: center; gap: 10px; }
     .export-title { margin: 0; font-size: 18px; }
     .export-h { margin: 18px 0 8px; font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
@@ -1728,7 +1818,8 @@
     .export-where { display: flex; gap: 8px; }
     .export-dir { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
     .export-line { margin: 8px 0 0; font-size: 12px; color: var(--dim); }
-    .export-warn { margin: 8px 0 0; font-size: 12px; color: #e0a040; }
+    .export-warn { margin: 8px 0 0; font-size: 12px; color: #e0a040; min-height: 1lh; }
+    .export-warn[hidden] { display: block; visibility: hidden; } /* #973 */
     .export-go { display: flex; gap: 8px; margin-top: 18px; }
     .export-now { max-width: 320px; max-height: 240px; border-radius: 6px; display: block; }
     .export-nowname { font-size: 12px; color: var(--dim); margin: 4px 0 10px; }
@@ -1774,6 +1865,19 @@
     .mask-drill .mask-card-ctl { gap: 0; }
     .mask-drill .mask-line { flex-wrap: wrap; gap: 6px 12px; }
     .mask-drill select { max-width: 100%; }
+    .rm-panel { display: flex; flex-direction: column; gap: 10px; }
+    .rm-help, .rm-none, .rm-model { margin: 0; font-size: 12px; line-height: 1.4; color: var(--muted, #999); }
+    .rm-size { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    .rm-size input { flex: 1; }
+    .rm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .rm-row { display: flex; gap: 4px; align-items: center; }
+    .rm-pick { flex: 1; text-align: left; padding: 5px 8px; border: 1px solid var(--line, #444); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+    .rm-row.on .rm-pick { border-color: var(--accent); color: var(--accent); }
+    .rm-del { width: 26px; height: 26px; border: 1px solid var(--line, #444); border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; }
+    .rm-del:hover, .rm-pick:hover { border-color: var(--accent); }
+    .rm-foot { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted, #999); }
+    .rm-foot button { padding: 4px 10px; border: 1px solid var(--line, #444); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+    .rm-foot button:disabled { opacity: .45; cursor: default; }
     .mask-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .mask-tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px 8px; border: 1px solid var(--line, #444); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
     .mask-tile:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -1781,6 +1885,7 @@
     .mask-tile-word { text-align: center; line-height: 1.2; }
     .mask-tile-note { font-size: 10px; color: var(--dim); min-height: 0; }
     .mask-tile-note:empty { display: none; }
+    .mask-tile[data-mask-ai] .mask-tile-note { display: block; min-height: 2lh; } /* #973: the AI tiles hold room for their note ("not in this build" takes two lines in a tile) */
     .mask-view { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 2px 0 6px; font-size: 12px; }
     .mask-view .mv { background: transparent; border: 1px solid var(--line, #444); color: var(--text); border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; }
     .mask-view .mv.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
@@ -1792,7 +1897,9 @@
     .mask-radio { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 2px 0; font-size: 12px; }
     .mask-radio-note { flex: 1 1 100%; padding-left: 22px; font-size: 11px; color: var(--dim); }
     .mask-precise { flex-wrap: wrap; align-items: baseline; }
-    .mask-precise-note { flex: 1 1 100%; font-size: 11px; color: var(--dim); }
+    .mask-precise-note { flex: 1 1 100%; font-size: 11px; color: var(--dim); display: grid; }
+    .mask-precise-note > span { grid-area: 1 / 1; } /* #973: both texts take their room, one shows: the options do not change height when the note changes */
+    .mask-precise-note > .off { visibility: hidden; }
     .mask-nomatch { margin: 2px 0 6px; padding: 5px 8px; border-radius: 6px; background: rgba(255, 255, 255, .06); color: var(--text); font-size: 12px; }
     .mask-row-note { flex: none; font-size: 10px; color: var(--dim); }
     /* the open mask: one frame, closed on all four sides, the same width all round, inside the panel's own box (JW 210) */
@@ -1902,7 +2009,6 @@
     .hdr-ev { font-variant-numeric: tabular-nums; }
     .hdr-name { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
     .hdr-base-tag { font-style: normal; font-size: 10px; background: var(--accent); color: #111; border-radius: 3px; padding: 0 5px; }
-    .bracket-badge.merge-open { margin-left: 2px; }
     .dng-badge { cursor: default; }
     /* On a stack tile (the cover is a DNG): the bottom-left corner, clear of the
        count (top right) and the flags (top left). */
@@ -1986,6 +2092,33 @@
     [data-label="green"] { --label-color: var(--label-green); }
     [data-label="blue"] { --label-color: var(--label-blue); }
     [data-label="purple"] { --label-color: var(--label-purple); }
+    /* Collection statuses (#922): a colour dot on a Library tile, the dropdown in a collection's header, the Settings rows. The palette is fixed, so
+       the colours stay distinct and readable on the dark UI; orange, blue and green are the starting three. */
+    :root { --status-orange: #ee8a3c; --status-blue: #4f8fe0; --status-green: #5fb36a; --status-red: #e0554f; --status-yellow: #e4c14a; --status-purple: #a566d6; --status-teal: #3fb8b0; --status-grey: #9a9ca3; }
+    .coll-status-dot { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; vertical-align: baseline; margin-right: 6px; background: var(--status-color, transparent); }
+    .coll-status-dot[data-status-color=""] { display: none; }
+    .coll-status-btn .coll-status-dot[data-status-color=""], .coll-status-menu .coll-status-dot[data-status-color=""], .coll-status-row .coll-status-dot[data-status-color=""] { display: inline-block; background: none; box-shadow: inset 0 0 0 1px var(--faint); }
+    .coll-status-dot[data-status-color="orange"] { --status-color: var(--status-orange); }
+    .coll-status-dot[data-status-color="blue"] { --status-color: var(--status-blue); }
+    .coll-status-dot[data-status-color="green"] { --status-color: var(--status-green); }
+    .coll-status-dot[data-status-color="red"] { --status-color: var(--status-red); }
+    .coll-status-dot[data-status-color="yellow"] { --status-color: var(--status-yellow); }
+    .coll-status-dot[data-status-color="purple"] { --status-color: var(--status-purple); }
+    .coll-status-dot[data-status-color="teal"] { --status-color: var(--status-teal); }
+    .coll-status-dot[data-status-color="grey"] { --status-color: var(--status-grey); }
+    .coll-title-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .coll-title-row h2 { min-width: 0; }
+    .coll-status-btn { display: inline-flex; align-items: center; gap: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+    .coll-status-btn:hover { background: var(--raised); }
+    .coll-status-btn .coll-status-caret { margin-left: 8px; color: var(--dim); font-size: 11px; }
+    .coll-status-menu button { display: flex; align-items: center; }
+    .coll-status-menu button[aria-checked="true"]::after { content: "✓"; margin-left: auto; padding-left: 14px; color: var(--accent); }
+    .coll-status-list { display: grid; gap: 6px; max-width: 760px; margin: 6px 0; }
+    .coll-status-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .coll-status-row .coll-status-dot { margin-right: 0; }
+    .coll-status-row .coll-status-input { flex: 1; min-width: 160px; }
+    .coll-status-count, .coll-status-ask { color: var(--dim); }
+    .coll-card h3 .coll-status-dot, .lg-head h3 .coll-status-dot { width: 9px; height: 9px; margin-right: 7px; position: relative; top: -1px; }
     .label-names { display: grid; gap: 6px; max-width: 420px; }
     .label-name-row { display: flex; align-items: center; gap: 8px; }
     .label-swatch { flex: none; width: 14px; height: 14px; border-radius: 3px; background: var(--label-color); }
@@ -2114,19 +2247,6 @@
        banner lives in #banners, so two can show at once without fighting over
        the one grid cell. In flow, not position:fixed, so no z-index tier. */
     #banners { grid-row: 2; min-width: 0; }
-    /* .red-notice: background work is on hold because the disk is nearly full,
-       or a waiting chore's resource has been red for 15 minutes
-       (tasks::red_notice, via health://tick). */
-    .lr-warning, .red-notice {
-      display: flex; gap: 10px; align-items: baseline;
-      padding: 8px 14px; line-height: 1.45;
-      background: #3a2f1c; color: #e8d9b8; border-bottom: 1px solid #5c4a28;
-    }
-    /* `display: flex` above outranks the UA stylesheet's [hidden] rule, so
-       without this the banner is visible until the first check answers. */
-    .lr-warning[hidden], .red-notice[hidden] { display: none; }
-    .lr-warning b { color: #f2e2bd; }
-    .lr-warning .icon-btn, .red-notice .icon-btn { margin-left: auto; align-self: center; color: #c9b888; }
     .checkline { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 14px; }
     .checkline small { display: block; color: var(--dim); }
     .checkline[hidden] { display: none; }
@@ -2239,37 +2359,14 @@
       border-radius: 6px; padding: 7px 24px;
     }
     .sl-ok:hover { background: rgba(255,255,255,.24); }
-    /* The startup notice card (#966): below the wordmark, out of the flow (so a notice appearing moves nothing), solid (#964: the
-       field must not show through), fading in and out over 300 ms. A notice is a row with a mark: amber for a warning. */
-    .sl-notices { position: absolute; left: 50%; bottom: 11vh; transform: translateX(-50%); width: min(520px, 88vw); box-sizing: border-box;
-      background: #1b1827; border: 1px solid #3a3550; border-radius: 10px; padding: 6px 4px; text-align: left; pointer-events: auto;
-      opacity: 0; visibility: hidden; transition: opacity .3s ease, visibility 0s linear .3s; }
-    .sl-notices.on { opacity: 1; visibility: visible; transition: opacity .3s ease, visibility 0s; }
-    .sl-notice { position: relative; font: 400 13.5px/1.5 "DM Sans", system-ui, sans-serif; color: rgba(255,255,255,.92); padding: 6px 14px 6px 32px; }
-    .sl-notice + .sl-notice { border-top: 1px solid #2f2b42; }
-    .sl-notice::before { content: ""; position: absolute; left: 13px; top: 13px; width: 8px; height: 8px; border-radius: 50%; background: #8fa0c8; }
-    .sl-notice.warn::before { background: #f2b24a; box-shadow: 0 0 8px #f2b24a; }
-    .sl-notice-ok { float: right; margin: -1px 0 0 14px; font: 600 12px "DM Sans", system-ui, sans-serif; color: #fff; background: #3a3556; border: 1px solid #5a5380; border-radius: 6px; padding: 2px 12px; cursor: pointer; }
-    .sl-notice-ok:hover { background: #4a4470; }
-    /* an unacknowledged notice outliving the splash: a small card over the app */
-    .sl-notices.sl-over-home { position: fixed; z-index: 8000; bottom: 24px; }
-    @media (prefers-reduced-motion: reduce) { .sl-notices, .sl-notices.on { transition: none; } }
-    /* The checklist (#967): past 5 s it fades in under the status line, one line per load step: a mark for its state (hollow: waiting; the
-       pulsing dot: running; a tick: done; amber: failed) and its time. Out of the flow like the notice card, so it moves nothing. */
-    .sl-steps { position: absolute; left: 50%; top: calc(50% + 124px); transform: translateX(-50%); min-width: 320px; display: flex; flex-direction: column; gap: 8px;
-      font: 400 13px/1.3 "DM Sans", system-ui, sans-serif; color: rgba(255,255,255,.74); text-align: left; pointer-events: auto;
-      opacity: 0; visibility: hidden; transition: opacity .5s ease, visibility 0s linear .5s; }
-    .sl-steps.on { opacity: 1; visibility: visible; transition: opacity .5s ease; }
-    .sl-step { display: flex; align-items: center; gap: 10px; }
-    .sl-step-mark { flex: none; box-sizing: border-box; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.4); text-align: center; font-size: 12px; line-height: 10px; }
-    .sl-step[data-state="running"] { color: #fff; }
-    .sl-step[data-state="running"] .sl-step-mark { border-color: var(--sl-accent, #b98cff); background: var(--sl-accent, #b98cff); box-shadow: 0 0 10px var(--sl-accent, #b98cff); animation: sl-pulse 1.6s ease-in-out infinite; }
-    .sl-step[data-state="done"] .sl-step-mark { border-color: transparent; color: var(--sl-accent, #b98cff); }
-    .sl-step[data-state="failed"] { color: #f2b24a; }
-    .sl-step[data-state="failed"] .sl-step-mark { border-color: transparent; color: #f2b24a; font-weight: 700; }
-    .sl-step-label { flex: 1; }
-    .sl-step-ms { padding-left: 18px; color: rgba(255,255,255,.5); font-variant-numeric: tabular-nums; }
-    @media (prefers-reduced-motion: reduce) { .sl-steps, .sl-steps.on { transition: none; } .sl-step[data-state="running"] .sl-step-mark { animation: none; } }
+    /* #1029 S2: on the splash the status card (ui/status-card.js) is centred under the wordmark, top-anchored, solid (#964), so a warning joins at its BOTTOM
+       (the free side) and nothing above it moves. The checklist's rows fade in at 5 s with the card; a warning shows at once. Corner rules are with .wait-card. */
+    .wait-card.in-splash { left: 50%; right: auto; bottom: auto; top: calc(50% + 124px); width: min(520px, 88vw); box-sizing: border-box; background: #1b1827; border-color: #3a3550; color: rgba(255,255,255,.92);
+      font-size: 13.5px; display: flex; flex-direction: column; z-index: calc(var(--z-splash) + 1); transform: translate(-50%, 10px); }
+    .wait-card.in-splash.on { transform: translateX(-50%); }
+    .wait-card.in-splash .wc-title { order: 1; } .wait-card.in-splash .wc-rows { order: 2; } .wait-card.in-splash .wc-warning { order: 3; margin: 8px 0 0; padding: 6px 0 0; border-bottom: 0; border-top: 1px solid #2f2b42; }
+    .wait-card.in-splash .wc-health, .wait-card.in-splash .wc-actions { display: none; }
+    @media (prefers-reduced-motion: reduce) { .wait-card.in-splash { transform: translateX(-50%); } }
     /* The temporary Startup menu (#966, #967): replays the splash over the running app, one situation each. Removed once JW says the notices are right. */
     #startup-menu { position: fixed; top: 44px; z-index: var(--z-menu); background: var(--raised); border: 1px solid var(--border, #444); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; min-width: 190px; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
     #startup-menu button { text-align: left; background: none; border: 0; color: var(--text); font: inherit; padding: 6px 10px; border-radius: 5px; cursor: pointer; }
@@ -2292,11 +2389,11 @@
       <div class="sl-mark">story<span>light</span></div>
       <div class="sl-sub">Elevating Photography</div>
       <div class="sl-status" id="sl-status">Preparing your library</div>
-      <div class="sl-steps" id="sl-steps"></div>
-      <div class="sl-notices" id="sl-notices"></div>
     </div>
   </div>
   <!-- the splash starts here, before the parser reaches the rest of the page and its scripts (JW 2026-11-21) -->
+  <script src="./status.js"></script>
+  <script src="./status-card.js"></script>
   <script src="./loading.js"></script>
   <script src="./shutdown.js"></script>
   <header>
@@ -2329,26 +2426,7 @@
     <div id="palette-status" class="palette-status" role="status"></div>
     <div id="palette-list" class="palette-list"></div>
   </div>
-  <div id="lr-warning" class="lr-warning" hidden>
-    <span><b>Lightroom seems to also be running.</b> If that's true, PLEASE don't edit files in both Lightroom
-      and Storylight. It's not clear what would happen, and we don't feel like handling that in the code
-      &mdash; we'd rather write features.</span>
-    <button class="icon-btn" id="lr-warning-close" title="Dismiss until it next regains focus">&times;</button>
-  </div>
-  <div id="red-notice" class="red-notice" role="status" hidden>
-    <span id="red-notice-text">FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.</span>
-    <button class="icon-btn" id="red-notice-close" title="Dismiss (it comes back if the problem returns after clearing for 10 minutes)">&times;</button>
-  </div>
-  <!-- A damaged catalog was set aside and rebuilt (#87): said on every screen, Welcome and Library included, until it is dismissed. -->
-  <div id="catalog-notice" class="red-notice" role="status" hidden>
-    <span id="catalog-notice-text"></span>
-    <button class="icon-btn" id="catalog-notice-show" title="Show the damaged copy in the file manager (it is never deleted)">Show the damaged copy</button>
-    <button class="icon-btn" id="catalog-notice-close" title="Dismiss (it does not come back)">Dismiss</button>
-  </div>
-  <div id="sidecar-notice" class="red-notice" role="status" hidden>
-    <span id="sidecar-notice-text"></span>
-    <button class="icon-btn" id="sidecar-notice-close" title="Dismiss (it comes back if more sidecars fail)">&times;</button>
-  </div>
+  <!-- The notices that lived here (Lightroom is running, low on resources, a damaged catalog, unwritable sidecars) are warnings in the status card now (#1029 S3, ui/main.js setNotice). -->
   </div>
 
   <!-- ---------------- home ---------------- -->
@@ -2544,14 +2622,21 @@
               <p class="field-error" data-error="library_root" hidden></p>
             </div>
             <div class="field">
-              <label for="tmpl">Subfolder pattern &mdash; tokens: {name} {yyyy} {mm} {dd} {date}</label>
+              <label for="tmpl">Subfolder pattern</label>
               <input type="text" id="tmpl" />
+              <div class="token-row" id="import-tokens"><span class="dest">Insert:</span>
+                <button type="button" class="btn" data-token="{name}">{name}</button>
+                <button type="button" class="btn" data-token="{yyyy}">{yyyy}</button>
+                <button type="button" class="btn" data-token="{mm}">{mm}</button>
+                <button type="button" class="btn" data-token="{dd}">{dd}</button>
+                <button type="button" class="btn" data-token="{date}">{date}</button>
+              </div>
               <div class="dest" id="tmpl-preview" style="margin-top:6px"></div>
               <p class="field-error" data-error="folder_template" hidden></p>
             </div>
             <div class="field">
-              <label for="gap">Start a new event after a gap of</label>
-              <div class="row">
+              <div class="inline-setting" style="margin:0">
+                <label for="gap-preset">Start a new event after a gap of</label>
                 <select id="gap-preset">
                   <option value="1800">30 minutes</option>
                   <option value="3600">1 hour</option>
@@ -2560,8 +2645,11 @@
                   <option value="86400">a day</option>
                   <option value="">Custom&hellip;</option>
                 </select>
-                <input type="number" id="gap" min="30" max="172800" style="max-width:120px" />
-                <span style="align-self:center;color:var(--dim)">seconds</span>
+              </div>
+              <input type="hidden" id="gap" />
+              <div class="inline-setting sub-setting" id="gap-custom" data-under="gap-preset" hidden>
+                <input type="number" id="gap-minutes" min="0.5" max="2880" step="any" aria-label="Minutes" />
+                <span class="unit">minutes</span>
               </div>
               <div class="dest" style="margin-top:6px">An <b>event</b> is a whole shoot &mdash; the thing you name and import once.
                 Splitting a shoot into scenes for culling happens later, in the library.</div>
@@ -2569,7 +2657,7 @@
             </div>
             <div class="checkline">
               <input type="checkbox" id="verify" />
-              <label for="verify" style="margin:0">After import, re-read and verify every file before deleting?
+              <label for="verify" style="margin:0">Read every file back after import and check it
                 <small>While copying, Storylight already checks every byte that comes off the card, and each copy's size and header. This option also reads each file back from your library drive after the import and checks it again, so you know the copy on disk is exactly what the card held before you delete the originals. Without it, Storylight will not offer to delete the originals of files it has just copied. It runs in the background at low CPU priority, so it does not hold up the import, and turning it off saves a full re-read of every file. The check during import already stops a copy that was cut short, a copy with a bad header and a full disk, and warns you when a file on the card is itself empty or cut short (it is copied as it is). Only the re-read catches a single flipped bit inside the picture data, which modern drives and cables make very rare.</small>
               </label>
             </div>
@@ -2594,6 +2682,11 @@
                   reject shows on the picture itself. It is never shown in Develop.</small>
               </label>
             </div>
+            <h3 id="coll-status-heading">Collection statuses</h3>
+            <p class="hint">A collection can have one status, chosen from the dropdown beside its name; the Library shows it as a colour on the collection's tile, and its Filter can show collections by status. A new import starts with the first status; collections you already have start with none. Removing a status in use asks what those collections become.</p>
+            <div id="coll-status-list" class="coll-status-list"></div>
+            <p class="field-error" id="coll-status-error" role="alert" hidden></p>
+            <div class="ov-actions"><button type="button" class="btn" id="coll-status-add">+ Add a status</button></div>
             <h3 id="privacy-heading">Privacy</h3>
             <p class="hint">Which privacy features a collection's Utilities card offers. Switching one off does not clear what is already set.</p>
             <div class="checkline">
@@ -2614,7 +2707,7 @@
                 <small id="locked-warning" class="privacy-warning">Locking only restricts access within Storylight. It doesn't stop anyone opening the files on disk.</small>
               </label>
             </div>
-            <div class="border-setting"><label for="unlock-minutes">Unlock for</label>
+            <div class="border-setting inline-setting sub-setting" id="unlock-row" data-under="allow-locked"><label for="unlock-minutes">Unlock for</label>
               <input type="number" id="unlock-minutes" min="1" max="240" step="1" /> <span class="unit">minutes</span>
               <small>How long a Locked collection stays open after its password is entered. Quitting Storylight locks everything again. 1-240.</small></div>
             <p class="field-error" data-error="unlock_minutes" hidden></p>
@@ -2644,21 +2737,21 @@
               </label>
             </div>
             <div class="field" id="photo-borders">
-              <label>Photo borders</label>
+              <h3 class="group-head" id="photo-borders-head" style="margin-top:0">Photo borders</h3>
               <div class="dest" style="margin:0 0 6px">The border drawn round a photo in the stack drawer, the frame column and Winnow. The palette sets the same values: <code>/border active 3</code>.</div>
-              <div class="border-setting"><label for="border-flagged">Flagged photo</label>
+              <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="border-flagged">Flagged photo</label>
                 <input type="number" id="border-flagged" min="1" max="4" step="1" /> <span class="unit">px</span>
                 <small>The border of a picked or rejected photo that is neither selected nor active. 1-4.</small></div>
               <p class="field-error" data-error="border_flagged" hidden></p>
-              <div class="border-setting"><label for="border-selected">Selected photo</label>
+              <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="border-selected">Selected photo</label>
                 <input type="number" id="border-selected" min="1" max="4" step="1" /> <span class="unit">px</span>
                 <small>The border of every photo you have selected. 1-4.</small></div>
               <p class="field-error" data-error="border_selected" hidden></p>
-              <div class="border-setting"><label for="border-active">Active photo</label>
+              <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="border-active">Active photo</label>
                 <input type="number" id="border-active" min="1" max="4" step="1" /> <span class="unit">px</span>
                 <small>The border of the photo the cursor is on. 1-4.</small></div>
               <p class="field-error" data-error="border_active" hidden></p>
-              <div class="border-setting"><label for="select-wash">Selection wash</label>
+              <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="select-wash">Selection wash</label>
                 <input type="number" id="select-wash" min="0" max="60" step="1" /> <span class="unit">%</span>
                 <small>The gold tint over a selected photo. 0 turns it off. 0-60.</small></div>
               <p class="field-error" data-error="select_wash" hidden></p>
@@ -2672,7 +2765,7 @@
             <div class="field">
               <label>Culling shortcuts</label>
               <div class="keymap" data-keymap-editor="culling"></div>
-              <div class="dest" style="margin-top:6px">These settings also available under keyboard</div>
+              <div class="dest" style="margin-top:6px">The same shortcuts are under Keyboard.</div>
             </div>
           </section>
 
@@ -2686,6 +2779,12 @@
               </label>
             </div>
             <div class="checkline">
+              <input type="checkbox" id="render-above-normal" />
+              <label for="render-above-normal" style="margin:0">Keep Develop smooth when the computer is busy
+                <small>Draws the photo in Develop ahead of other work, both Storylight's own background tasks and other programs. Turn it off to give it the same priority as everything else.</small>
+              </label>
+            </div>
+            <div class="checkline">
               <input type="checkbox" id="store-auto-training" />
               <label for="store-auto-training" style="margin:0">Store data to train Auto
                 <small>Each time Auto runs, Storylight keeps what Auto measured and proposed for the photo. It stays on this computer; nothing is sent anywhere.
@@ -2693,7 +2792,7 @@
                   Turning this off stops new records; what is already stored stays until you delete it.</small>
               </label>
             </div>
-            <div class="row" style="margin:0 0 12px 24px">
+            <div class="sub-setting sub-line" data-under="store-auto-training">
               <span class="dest" id="auto-runs-count" style="flex:1;align-self:center"></span>
               <button type="button" class="btn" id="auto-runs-delete" disabled>Delete stored runs</button>
             </div>
@@ -2711,21 +2810,27 @@
           <section class="settings-pane" data-section="quality" hidden>
             <h2>Image quality</h2>
             <p class="hint">How the picture is made from the sensor's data, where it matters most.</p>
-            <div class="field">
-              <label>Demosaic</label>
-              <div class="dest">How the camera's single-colour sensor dots become full-colour pixels. RCD gives cleaner fine detail and less false colour at edges than the standard method. It is a little slower, and Storylight sharpens it slightly to match. Thumbnails, fit views and exports smaller than full size never change.</div>
-            </div>
-            <div class="checkline">
+            <h3 class="group-head" id="demosaic-head">Demosaic</h3>
+            <div class="dest" style="margin-bottom:10px">How the camera's single-colour sensor dots become full-colour pixels. RCD gives cleaner fine detail and less false colour at edges than the standard method. It is a little slower, and Storylight sharpens it slightly to match. Thumbnails, fit views and exports smaller than full size never change.</div>
+            <div class="checkline sub-setting" data-under="demosaic-head">
               <input type="checkbox" id="rcd-preview-view" />
               <label for="rcd-preview-view" style="margin:0">Use RCD at 100% zoom and above in preview-view and full-view</label>
             </div>
-            <div class="checkline">
+            <div class="checkline sub-setting" data-under="demosaic-head">
               <input type="checkbox" id="rcd-develop" />
               <label for="rcd-develop" style="margin:0">Use RCD at 100% zoom and above in Develop</label>
             </div>
-            <div class="checkline">
+            <div class="checkline sub-setting" data-under="demosaic-head">
               <input type="checkbox" id="rcd-export" />
               <label for="rcd-export" style="margin:0">Use RCD in full-size exports, and exports larger than full size</label>
+            </div>
+            <h3 class="group-head" id="trained-head">Trained denoise</h3>
+            <div class="field">
+              <div class="dest">The cleaned pictures are kept so a photo you turned Trained denoise on for shows cleaned at once. The oldest-used go first once they pass 10 GB. Clear sends them to the Recycle Bin; an export makes a cleaned picture again when it needs one.</div>
+              <div class="row" style="margin-top:6px">
+                <span class="dest" id="trained-cache-size" style="flex:1;align-self:center"></span>
+                <button type="button" class="btn" id="trained-cache-clear" disabled>Clear</button>
+              </div>
             </div>
           </section>
 
@@ -2752,8 +2857,8 @@
             </div>
             <h3 class="adv-head">Command palette</h3>
             <div class="field">
-              <label for="palette-edge">Where the palette sits</label>
-              <select id="palette-edge" style="max-width:160px"><option value="top">Top</option><option value="bottom">Bottom</option></select>
+              <div class="inline-setting" style="margin:0"><label for="palette-edge">Where the palette sits</label>
+                <select id="palette-edge" style="max-width:160px"><option value="top">Top</option><option value="bottom">Bottom</option></select></div>
               <div class="dest" style="margin-top:6px">Press <kbd>/</kbd> in the Library or Develop. At the bottom, the matches grow upward from the line. Applies at once.</div>
             </div>
           </section>
@@ -2782,7 +2887,7 @@
                 database opens with its distortion, vignetting and colour fringing corrected.</p>
               <p class="field-error" data-error="lensfun_folder" hidden></p>
             </div>
-            <div class="checkline">
+            <div class="checkline sub-setting" data-under="lensfun-folder">
               <input type="checkbox" id="lens-correction-default" />
               <label for="lens-correction-default" style="margin:0">Apply lens corrections to new photos
                 <small>A raw whose lens is in the database opens corrected, as Lightroom shows it. A photo you have
@@ -2807,6 +2912,23 @@
             <h2>Advanced</h2>
             <div class="field">
               <div class="checkline">
+                <input type="checkbox" id="processing-cover" />
+                <label for="processing-cover" id="processing-cover-label" style="margin:0"></label>
+              </div>
+            </div>
+            <div class="field">
+              <div class="checkline">
+                <input type="checkbox" id="wait-card-on" />
+                <label for="wait-card-on" style="margin:0">Show a "Waiting Reason" Card
+                  <small>A small card in the corner that says what the screen is waiting for, once something has waited a while.</small>
+                </label>
+              </div>
+              <div class="inline-setting sub-setting" data-under="wait-card-on"><label for="wait-card-secs">Show it after</label>
+                <input type="number" id="wait-card-secs" min="1" max="60" step="1" /> <span class="unit">seconds</span></div>
+              <p class="field-error" data-error="wait_card_secs" hidden></p>
+            </div>
+            <div class="field">
+              <div class="checkline">
                 <input type="checkbox" id="dev-mode" />
                 <label for="dev-mode" style="margin:0">Developer mode
                   <small>For building Storylight itself. Shows the <code>&lt;dev&gt;</code> tab: the repo's todo list,
@@ -2816,14 +2938,20 @@
                     saved into the dev store, where that program reads them.</small>
                 </label>
               </div>
-              <div class="dest" id="dev-server-note" hidden style="margin:4px 0 8px 0"></div>
-              <label for="dev-repo">Repo folder</label>
-              <input type="text" id="dev-repo" />
-              <label for="dev-wt-root" style="margin-top:6px">Worktree folder (claims must name a worktree inside it)</label>
-              <input type="text" id="dev-wt-root" />
-              <label for="dev-max-builds" style="margin-top:6px">Builds at once (the build lease)</label>
-              <input type="number" id="dev-max-builds" min="1" max="3" style="max-width:120px" />
-              <div class="dest" id="dev-paths" style="margin-top:6px"></div>
+              <div class="dest sub-setting" id="dev-server-note" data-under="dev-mode" hidden style="margin-top:4px;margin-bottom:8px"></div>
+              <div class="sub-setting" data-under="dev-mode" id="dev-repo-row">
+                <label for="dev-repo">Repo folder</label>
+                <input type="text" id="dev-repo" />
+              </div>
+              <div class="sub-setting" data-under="dev-mode" id="dev-wt-row" style="margin-top:6px">
+                <label for="dev-wt-root">Worktree folder (claims must name a worktree inside it)</label>
+                <input type="text" id="dev-wt-root" />
+              </div>
+              <div class="inline-setting sub-setting" data-under="dev-mode" id="dev-builds-row">
+                <input type="number" id="dev-max-builds" min="1" max="3" />
+                <label for="dev-max-builds">Concurrent builds</label>
+              </div>
+              <div class="dest sub-setting" id="dev-paths" data-under="dev-mode" style="margin-top:6px"></div>
             </div>
           </section>
 
@@ -2838,6 +2966,8 @@
   <script src="./sort.js"></script>
   <script src="./zoompct.js"></script>
   <script src="./header-menus.js"></script>
+  <script src="./frames.js"></script>
+  <script src="./dialogs.js"></script>
   <script src="./bus.js"></script>
   <script src="./evlog.js"></script>
   <!-- the store and the navigation come first: main.js and the rest ask them (onScreen, SL) from timers and IPC replies that can arrive between two scripts -->
@@ -2867,6 +2997,8 @@
   <script src="./import_dups.js"></script>
   <script src="./cards.js"></script>
   <script src="./labels.js"></script>
+  <script src="./reorder-list.js"></script>
+  <script src="./collection-status.js"></script>
   <script src="./scores.js"></script>
   <script src="./shortlist.js"></script>
   <script src="./winnow.js"></script>
@@ -2874,7 +3006,11 @@
   <script src="./fullview.js"></script>
   <script src="./previewview.js"></script>
   <script src="./renderfill.js"></script>
+  <script src="./photo-pending.js"></script>
   <script src="./marks.js"></script>
+  <script src="./auto-pending.js"></script>
+  <script src="./processing.js"></script>
+  <script src="./waitcard.js"></script>
   <script src="./hdr.js"></script>
   <script src="./export.js"></script>
   <script src="./gantt.js"></script>
@@ -2885,6 +3021,7 @@
   <script src="./toolrow.js"></script>
   <script src="./libgrid.js"></script>
   <script src="./masks.js"></script>
+  <script src="./remove.js"></script>
   <script src="./vibes.js"></script>
   <script src="./analysis.js"></script>
   <script src="./devboard.js"></script>

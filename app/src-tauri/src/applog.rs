@@ -79,9 +79,7 @@ fn spawn_writer(write_line: impl FnMut(&str) -> (Duration, Duration) + Send + 's
 fn spawn_writer_with(mut write_line: impl FnMut(&str) -> (Duration, Duration) + Send + 'static, mut write_json: impl FnMut(&str) + Send + 'static) -> Writer {
     let (tx, rx) = sync_channel::<Msg>(QUEUE_LINES);
     let writer = Writer { tx, dropped: AtomicU64::new(0) };
-    std::thread::Builder::new()
-        .name("storylight-log".into())
-        .spawn(move || {
+    crate::spawn::spawn_named("storylight-log", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
             while let Ok(msg) = rx.recv() {
                 match msg {
                     Msg::Line(line) => {
@@ -400,12 +398,13 @@ pub fn init() {
     install_panic_hook();
 
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
-    sys(&format!(
-        "──── storylight {} starting · {} logical cores · log {}",
-        env!("CARGO_PKG_VERSION"),
-        cores,
-        log_path().display()
-    ));
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "?".into());
+    sys(&starting_line(env!("CARGO_PKG_VERSION"), env!("SL_BUILD_HASH"), &exe, cores, &log_path().display().to_string()));
+}
+
+/// The boot header: which build ran (the same value as every events line's "build") and from which exe, so a log alone says what produced it (#997).
+fn starting_line(version: &str, build: &str, exe: &str, cores: usize, log: &str) -> String {
+    format!("──── storylight {version} ({build}) starting · {exe} · {cores} logical cores · log {log}")
 }
 
 /// Delete daily files older than the retention window: `today` and the days before it, in
@@ -541,6 +540,13 @@ pub fn base(path: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    /// #997: the boot line names the build sha and the exe, in the old shape otherwise.
+    #[test]
+    fn the_boot_line_names_the_build_and_the_exe() {
+        let line = super::starting_line("0.1.0", "31c851dee", "C:\\Users\\jw\\storylight.exe", 12, "C:\\logs\\storylight-2026-12-12.log");
+        assert_eq!(line, "──── storylight 0.1.0 (31c851dee) starting · C:\\Users\\jw\\storylight.exe · 12 logical cores · log C:\\logs\\storylight-2026-12-12.log");
+    }
+
     use super::*;
 
     fn day(s: &str) -> NaiveDate {

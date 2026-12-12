@@ -604,6 +604,113 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   2026-08-23 rule ("no chores at red") in two ways: places 1 and 2 run at red (JW 235; how, decided from measurement
   per JW 211), and FREE and LIGHT kinds in places 3 to 7 run at red, LIGHT paced (JW's point 7). HEAVY kinds in places
   3 to 7 still wait at red.
+  **The determination, from the real-red run** (Tech Lead 2026-11-22, from #1002: E:\research\1002\notes.md, board
+  3788). Load: 10 normal-priority burner threads, the machine 98-100% busy, red on the processor score; the harness
+  refused the red label to any step whose own baseline was not red. #980's 12-12 run had no red (31% busy) and is read
+  for green only. What red showed:
+  - **FREE stays FREE at red, but starves at the lowest priority.** Thumbnail, preview, exif, sharpness and fingerprint
+    cost the frame next to nothing at red (probe p99 within about 0 to +14 ms of the red baseline). At the work pool's
+    lowest thread priority they crawl: thumbnails 6-15 a second (204 idle), the first 48 in 3-13 s; previews and
+    sharpness about 1 a second. The same thumbnails at normal priority: 112 a second, the first 48 in 0.4 s, +16 ms on
+    the probe's p99 while they run (LIGHT, briefly). The starving is the priority, not the work.
+  - **HEAVY stays HEAVY.** Develop's decode and the render fill: +13 to +16 ms on the probe at red, about what they cost
+    at green (#980: +22 ms); 5 and 19 s an item at red (1.2 and 3.2 s idle).
+  - **Our own load is a large part of red.** Alone on an idle machine, develop-decode reads 87% busy (own 39%), the fill
+    89% (own 37%), sharpness and preview 33% own: red by themselves. Less their own share the machine reads about 50%.
+  - **Edited tiles don't wait on the fill** (fill.rs, #699): an edit in Develop repaints its tile at once from Develop's
+    own viewport, and `rendered://` (full view, 100% windows) has no red gate. A stale tile at red is left only for an
+    edit that did not pass through Develop's viewport.
+  The rules, at red:
+  - **A work-pool job's thread priority follows its place, with two real values: level with the other load (normal)
+    or under it (lowest).** Windows runs threads by strict priority, so against normal-priority load that fills the
+    machine, below normal gets the leftovers just as lowest does (FPA 3796; measured: sharpness at below normal at red
+    1.45 a second and 48 in 33 s, against 1.2 a second and 40 s at lowest; previews 1.1 against 1.0;
+    E:\research\1002\prio-below-normal\2026-11-22-1057). Below normal differs from lowest only against our own lowest
+    work, so the table does not use it.
+    - **Place 1: normal.** The photo in front, or one JW is waiting on: one job at a time, bounded.
+    - **Place 2: normal, at most 2 at a time; the others wait at lowest** (decided 2026-11-22 from the count test
+      below; JW told). The history follows. Before this, every sl-work job ran at
+      the lowest priority, so the open collection's own sharpness and previews crawl at red: 33-44 s for a screenful
+      of 48, against 4.4-4.9 s idle. Exif is fine either way (0.23 s for 48 at red). None of these draws a tile: sharpness
+      feeds the stacks' order and covers, and the preview makes opening a photo instant. So the test is against each
+      kind's own idle time, not JW 235's two seconds, which is about thumbnails and is met already (`thumb://` decodes
+      at normal: 48 in 0.4 s at red). **The test** (one harness window at red, 10 burners, 48 items, 3 runs; through
+      the Code Reviewer): sharpness and previews at normal. Normal is taken if a screenful finishes within twice its
+      idle time (about 10 s), at a frame-probe cost no worse than the thumbnail path's +16 ms on p99. Otherwise place 2
+      stays at lowest and the open collection's analysis waits for the band like the rest.
+      **Result (Dev-2 3810, 8 runs each, paired against each run's own red baseline): normal missed.** All workers at
+      normal finished a screenful in time (sharpness 7.4 s, previews 9.2 s) but cost the probe a median +26 ms on p99,
+      7 runs of 8 over the line. Lowest took 31-45 s. So place 2 stays at lowest for now.
+      **Next test: how many at normal** (FPA 3811). The cost to the frame comes from how many normal threads share the
+      cores with it, so a few workers at normal should cost a fraction of +26 ms and still beat 30-45 s by far. One
+      harness window at red (10 burners, 48 items, 8 runs per count, paired as before): sharpness and previews with 1,
+      2 and 5 workers at normal, the rest at lowest. Place 2 takes the largest count whose median probe cost is no more
+      than +16 ms, if its screenful also finishes within 15 s (half of lowest's 30 s); the table's line then reads
+      "normal, at most N at a time" and the others wait at lowest. If no count passes, place 2 stays at lowest.
+      The frame-probe measurement below (#1006) does not decide this by itself: it would show what raising our render
+      thread could buy, which is a separate change with its own plan and JW's word.
+      **Result (Dev-2 3832; E:\research\1002\workers-1, -2, -5):**
+      | at normal | probe p99 cost (sharpness / previews) | screenful at red (sharpness / previews) |
+      |---|---|---|
+      | 1 | +5.4 / +14.2 ms | 22.6 / 28.6 s |
+      | 2 | +7.6 / +4.3 ms | 15.1 / 20.0 s |
+      | 5 (all) | +19.4 / +26.0 ms | 7.3 / 9.2 s |
+      Lowest took 31-46 s. No count met both lines. **Taken anyway: 2 at normal.** The frame-cost line is the real
+      constraint, and 2 meets it with room. The 15 s line was the Tech Lead's own round number, and 2 still halves
+      lowest's wait. A window for 3 and 4 (about 35 min of load, only while JW is away) may raise the count; it is not
+      urgent. The table line is one counter: a third place-2 job runs at lowest.
+    - **Places 3 to 7: lowest**, as today (background mode where a chore has it).
+    The priority is set per job when a worker takes it, and goes back to lowest when the job ends (a test pins it).
+    One table, one line per place; behind STORYLIGHT_RANKED_WORK, so the flip is one change. Until the test, the
+    table differs from today only in place 1.
+  - **FREE and LIGHT kinds in places 3 to 7 run** at their lower priority: slowly at red, which is the point (another
+    program asked for the machine).
+  - **HEAVY in place 1 runs, one at a time; HEAVY in place 2 waits for yellow or better**, as today. Held at red, the
+    fill would take about 19 s a tile and cost the frame what it costs anywhere.
+  - **Unclassified kinds keep today's gate**: stack scoring (still noisy: +47 ms on a baseline that moved) and Trained
+    denoise (not measured; it takes its permit per strip).
+  - **No cap on the place-2 wait.** The edited-tile case it guarded is narrow (above). If JW sees an edit missing from
+    a tile at red, the cap is the fix: urgent items only, one at a time.
+  - **Drawing, not band: not settled.** The harness always draws, so it can measure cost per frame but not whether JW
+    is looking. The band gate stays; the idea is kept for when a measurement can tell.
+  - **A lock is held at normal** (FPA 3796 point 4). A lowest-priority job that holds the catalog writer
+    (`WriterGuard`) or a `tasks` permit stops running at red, and JW's own command or a place-1 job waits behind it;
+    Windows lifts a starved thread only after seconds, and the catalog's busy timeout is 5 s. Whoever holds the writer
+    or a permit runs at normal while holding it: raised on acquire, put back on drop, in one place each. A log line for
+    a write that waited over 100 ms (waited_ms, the band) comes first, so the before and after are on record. Today's
+    logs have no such line.
+  - **The frame over the load, not the work under it: measure first** (FPA 3796 point 3). At red the 10 burners cost
+    the frame probe 31-46 ms on p99; our place-2 work adds up to 16. The harness runs the probe thread at above normal
+    against the burners; if its red p99 falls near the idle 3 ms, raising our render thread is worth a plan. A plan must
+    say which frames JW sees come from where: the page's frames are drawn by WebView2's own processes, which our thread
+    priorities do not reach, and only Develop's viewport is drawn by our render thread. Any change to the window or
+    render thread's priority goes to the Code Reviewer as a plan and to JW before it is built.
+    **Measured (#1006, Dev-1; E:\research\1002\2026-11-22-frameprio, map E:\research\1006\frame-thread-map.md):** at
+    red, a frame thread at above normal holds its idle p99 (CPU probe 2.5-4 ms against 33-75 at normal; the GPU
+    reference frame about 7 ms against 37-84). What follows, in order:
+    1. **Plan: the render thread at above normal** (Develop's viewport, the one frame thread that is ours). The plan
+       lists every job the render thread runs and how long each holds it; anything long (whole-frame renders,
+       exports, Trained denoise) moves off it or is shown to be short, because a busy thread above normal takes the
+       machine from everything at normal, JW's other programs included. It keeps "Low while splash". It measures the
+       real viewport's present wait at red, and the render thread's CPU share during a slider drag. To the Code
+       Reviewer, then JW; nothing built before his yes.
+    2. **The window (main) thread: not now.** Not before 1 is seen working in JW's app.
+    3. **The page (WebView2), most of what JW sees: measure first, no plan yet.** A test page with a frame probe
+       (requestAnimationFrame gaps) in a harness-hosted WebView2, never the app's exe, at red: first at normal, to
+       see whether the page suffers at all, then with its processes' class raised. A plan follows only if the first
+       shows a cost and the second removes it. Changing Microsoft's processes' class goes to JW as its own question.
+    This does not change place 2's test: the Library is drawn by the page, so its cost is still counted.
+  - **Our builds** (FPA 3796 point 5): running cargo below normal would make this morning's kind of red ours to
+    avoid, not his. It changes the build script, so it is JW's call (the Code Reviewer's question 254).
+  **The gates and our own load: decided (JW 291, store 230: "291a let's try it, but try to get visibility into it so
+  we can understand how much of the processor use is us and how much is the rest of the system if that's feasible").**
+  The holds on Storylight's background work read the processor band from the machine's load less Storylight's own
+  share (one function; memory, storage and graphics memory unchanged), so the fill no longer holds itself and cycles.
+  The pill keeps showing the whole machine. Its dropdown and the wait line show both shares, and the log records each
+  time the two bands disagree (#1008). Storylight's own share alone was 37-39% in #1002; the rest of that run's
+  87-89% was our builds beside it, so the case is a machine already about half busy.
+  Other limits: processor load only (red from memory, a full disk or the graphics card not measured); one load shape (a
+  build is burstier); a hot cache on one drive (E:); small samples (2-3 runs).
 - **Decoration is not work.** The splash's field is not in the line. (Home's aurora is gone: #990, JW 12-11.)
 - **Step 0's verdict per kind (§10)** still holds and maps onto the places: exif and sharpness for what is open are
   place 2; stats for elsewhere is place 6; the sweeps are place 7.

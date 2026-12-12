@@ -1,5 +1,5 @@
 // The HDR merge screen, shell only (docs/design/hdr-merge.md section 4, hdr-merge-plan.md
-// WP4 step 4a). "Merge HDR..." beside a bracket's badge in the open stack opens it: the
+// WP4 step 4a). A mergeable bracket's one HDR badge in the open stack opens it (#1033): the
 // bracket's mergeable raws in a column on the left (named by their EV offset from the Base),
 // the picture beside them, and the sidebar on the right with three tabs. Nothing is
 // computed here: the previews are the thumbnails the library already has, and the one
@@ -17,8 +17,9 @@
 
 // The words JW sees, in one place.
 const HDR_WORDS = {
-  open: "Merge HDR…",
-  openTitle: "Merge this bracket into one HDR picture",
+  // the one badge on a bracket's tile (#1033, JW 333: "just one, which goes to the HDR screen"): its words, and its title for a bracket that can be merged
+  badge: (raws, extra) => `HDR ${raws}${extra ? `+${extra}` : ""}`,
+  badgeOpenTitle: (raws, extra) => `HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to open it in the HDR screen.`,
   back: "← Back to the stack",
   backTitle: "Back to the stack (Esc)",
   tabs: [

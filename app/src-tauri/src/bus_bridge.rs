@@ -108,7 +108,7 @@ impl Outbox {
 /// `stacking/partial` is a whole snapshot of the stacks so far and a `stacking/progress` a whole count, so the newest says all the
 /// older ones said. If either ever becomes a delta, it must come off this list. `stacking/phase`, `done`, `failed` and `alive` are
 /// never dropped or merged.
-const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress"];
+const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress", "stacking/merged"];
 
 /// What a replaceable fact is replaced by: the same key. The topic alone, or for the per-folder ones the topic and the folder.
 fn replace_key(m: &Message) -> Option<String> {
@@ -267,7 +267,7 @@ pub fn count_line(taken: &Taken, dropped: u64, slow: u64, queue_max: usize) -> O
 /// The ticker: once per `every`, takes the counts and writes the line when something moved. `stats` reads the bus's cumulative (dropped, slow callbacks)
 /// and the deepest queue of the interval; the line carries the change since the last one.
 pub fn spawn_counter_ticker(counter: Arc<BusCounter>, every: Duration, stats: impl Fn() -> (u64, u64, usize) + Send + 'static, write: impl Fn(&str) + Send + 'static) {
-    let spawned = std::thread::Builder::new().name("storylight-bus-counts".into()).spawn(move || {
+    let spawned = crate::spawn::spawn_named("storylight-bus-counts", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
         let (mut last_dropped, mut last_slow) = (0u64, 0u64);
         loop {
             std::thread::sleep(every);
@@ -327,9 +327,7 @@ impl ChoreBucket {
 /// The bridge thread: sends everything waiting to `send` as one batch, at most once per [`BRIDGE_MIN_GAP`]. `send` may block
 /// as long as the window is busy; only this thread waits, and what arrives meanwhile goes in the next batch.
 pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 'static) {
-    std::thread::Builder::new()
-        .name("storylight-bridge".into())
-        .spawn(move || {
+    crate::spawn::spawn_named("storylight-bridge", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
             let mut last: Option<Instant> = None;
             let mut bucket = ChoreBucket::default();
             loop {

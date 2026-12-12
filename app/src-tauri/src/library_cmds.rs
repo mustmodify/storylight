@@ -900,14 +900,6 @@ pub(crate) async fn scan_job(
 ) -> Result<Vec<lib::Grouping>, String> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
-    // However this ends, the scan of this collection is over: the paused camera-info passes may take their turn (#692).
-    struct ScanDone(String);
-    impl Drop for ScanDone {
-        fn drop(&mut self) {
-            crate::exif_queue::scan_done(&self.0);
-        }
-    }
-    let _scan_done = ScanDone(path.clone());
     // On a drive that is not there there is nothing to read: the stored stacks, no scan events, no writes (#870)
     if crate::reach::is_offline(&cat, &path) {
         return open_stacks(&cat, &path);
@@ -1006,7 +998,7 @@ pub(crate) async fn scan_job(
         let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
         let tick_cat = cat_for_ticker;
         let tick_paused = paused.clone();
-        std::thread::spawn(move || {
+        let _ = crate::spawn::spawn_named("stacking-ticker", crate::spawn::Kind::Place(crate::spawn::Place::ThisCollection), crate::spawn::Prio::Normal, move || {
             let started = std::time::Instant::now();
             let mut last_partial = std::time::Instant::now();
             let mut last_frames = 0usize;
@@ -1124,6 +1116,22 @@ pub(crate) async fn scan_job(
     let clusters: Vec<Vec<String>> =
         groupings.iter().map(|g| g.frames.iter().map(|f| f.filename.clone()).collect()).collect();
     let decorated = apply_stored(groupings, &path, &final_deco);
+    // Subject continuity (#1031): neighbouring stacks that hold the same subject join, before anything is saved or announced, so the page never sees the split
+    // version and then the joined one. Only stacks the clustering alone made take part.
+    let (decorated, subject_merge) = {
+        let (names, merges, splits) = (&final_deco.names, &final_deco.merges, &final_deco.splits);
+        let mergeable = |g: &lib::Grouping| {
+            !g.is_stack
+                && g.name.is_none()
+                && !names.contains_key(&g.key)
+                && !merges.iter().any(|set| set.contains(&g.key))
+                && !splits.iter().any(|(k, f)| *k == g.key || *f == g.anchor_file)
+        };
+        lib::subject_merge::merge(&path, decorated, &buf.signatures(), mergeable, lib::subject_merge::stored_boxes)
+    };
+    if subject_merge.joined > 0 || !subject_merge.to_measure.is_empty() {
+        crate::applog::proc(&format!("subject merge: {name}: {} stacks joined, {} frames without subject boxes", subject_merge.joined, subject_merge.to_measure.len()));
+    }
 
     // Per-frame cost distinguishes a cold first pass (real raw decodes, tens of
     // ms/frame) from a warm re-open off the fingerprint cache (sub-ms). The perf
@@ -1163,6 +1171,17 @@ pub(crate) async fn scan_job(
             return Err(err(e));
         }
     };
+    // Frames whose subject boxes are not stored are measured at the lowest priority, and the merge is worked out again when the last one is in (#1031).
+    if !subject_merge.to_measure.is_empty() {
+        let (cat_m, path_m) = (cat.clone(), path.clone());
+        let files: Vec<PathBuf> = subject_merge.to_measure.iter().map(PathBuf::from).collect();
+        crate::work::start_subject_merge(&path, &files, Box::new(move || {
+            late_subject_merge(&cat_m, &path_m);
+            subject_merge_mark(&cat_m, &path_m);
+        }));
+    } else {
+        subject_merge_mark(&cat, &path); // every box was stored: the scan did what the later pass would
+    }
     // Announced after the piles are saved, with the saved count: a listener that re-reads on scan/done sees them (#308).
     crate::bus_bridge::publish(
         "scan/done",
@@ -1181,6 +1200,130 @@ pub(crate) async fn scan_job(
         crate::applog::Event::new("stacks.confirmed").ms(t0.elapsed().as_secs_f64() * 1000.0).n(final_result.len() as u64).extra(serde_json::json!({ "frames": total })),
     );
     Ok(final_result)
+}
+
+/// The later pass of the subject merge (#1031): the boxes the scan lacked are stored now, so work the merge out again over the STORED stacks and join what joins. Only
+/// draft, unnamed stacks the user has not touched take part (a kept, named, manual, split or user-merged one never does), and the write re-checks every stack inside its
+/// transaction ([`storylight_catalog::Catalog::merge_draft_stacks`]): anything that changed since the merge was worked out drops that merge. Announces the new stacks as
+/// a whole snapshot, `stacking/merged`, when it joined any. Blocking, on a worker. Returns how many merges it made and the frames whose boxes are still not stored.
+pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) -> (usize, Vec<String>) {
+    let (Ok(groupings), Ok(deco)) = (read_stacks(cat, path), fetch_decoration(cat, path)) else { return (0, Vec::new()) };
+    let (names, merges, splits) = (&deco.names, &deco.merges, &deco.splits);
+    let mergeable = |g: &lib::Grouping| {
+        g.uuid.is_some()
+            && !g.is_stack
+            && g.name.is_none()
+            && !names.contains_key(&g.key)
+            && !merges.iter().any(|set| set.contains(&g.key))
+            && !splits.iter().any(|(k, f)| *k == g.key || *f == g.anchor_file)
+    };
+    let paths: Vec<String> = groupings.iter().flat_map(|g| g.frames.iter().map(|f| f.path.clone())).collect();
+    let sigs = lib::signatures_of(&paths);
+    let found = lib::subject_merge::find(&groupings, &sigs, mergeable, lib::subject_merge::stored_boxes);
+    if found.joins.is_empty() {
+        return (0, found.to_measure);
+    }
+    let plan: Vec<storylight_catalog::DraftMerge> = found
+        .joins
+        .iter()
+        .map(|j| {
+            let mut frames: Vec<&lib::Frame> = j.iter().flat_map(|&k| groupings[k].frames.iter()).collect();
+            frames.sort_by(|a, b| (a.epoch, &a.filename).cmp(&(b.epoch, &b.filename)));
+            storylight_catalog::DraftMerge {
+                stacks: j.iter().map(|&k| (groupings[k].uuid.clone().unwrap_or_default(), groupings[k].frames.iter().map(|f| f.filename.clone()).collect())).collect(),
+                files: frames.iter().map(|f| f.filename.clone()).collect(),
+            }
+        })
+        .collect();
+    let t = std::time::Instant::now();
+    let made = match cat.merge_draft_stacks(&plan) {
+        Ok(n) => n,
+        Err(e) => {
+            applog::warn("proc", &format!("subject merge write failed: {e}"));
+            return (0, found.to_measure);
+        }
+    };
+    applog::proc(&format!("subject merge (later): {}: {} of {} joins written in {:.1} ms", applog::base(path), made, plan.len(), t.elapsed().as_secs_f64() * 1000.0));
+    if made > 0 {
+        if let Ok(now) = read_stacks(cat, path) {
+            crate::bus_bridge::publish("stacking/merged", serde_json::json!({ "path": path, "merged": made, "groupings": now }));
+        }
+    }
+    (made, found.to_measure)
+}
+
+/// The meta key that says the later pass has been run on `path` with the current rule ([`lib::subject_merge::RULE_VERSION`]).
+fn merge_mark_key(path: &str) -> String {
+    format!("subject_merge:{}", pathkey_of(path))
+}
+
+/// Whether the later pass is still due for `path`: it has not been run on it with this version of the rule.
+pub(crate) fn subject_merge_due(cat: &storylight_catalog::Catalog, path: &str) -> bool {
+    cat.meta_get(&merge_mark_key(path)).ok().flatten().as_deref() != Some(lib::subject_merge::RULE_VERSION.to_string().as_str())
+}
+
+fn subject_merge_mark(cat: &storylight_catalog::Catalog, path: &str) {
+    if let Err(e) = cat.meta_set(&merge_mark_key(path), &lib::subject_merge::RULE_VERSION.to_string()) {
+        applog::warn("proc", &format!("subject merge mark not stored: {e}"));
+    }
+}
+
+/// Collections whose later pass is running now, so a second open does not start a second.
+static MERGE_ON_OPEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A collection that is already grouped is looked at ONCE per version of the rule (#1031, Tech Lead 4164): when it is opened and its mark is not the current version,
+/// the later pass runs over its stored stacks (frames still lacking boxes are measured at the bottom order first), and the mark is stored when it has run. The same
+/// limits as after a scan: a join is one short write that re-checks the stacks, the page holds the result while a stack is open. Returns at once; the work is on a thread.
+pub(crate) fn subject_merge_on_open(cat: Arc<storylight_catalog::Catalog>, path: String) {
+    // Nothing here touches the disk: this runs inside the open's `completed` check, and on a sleeping network share a folder check waits for the system's timeout. The
+    // offline check is the thread's first step.
+    if !subject_merge_due(&cat, &path) {
+        return;
+    }
+    let key = pathkey_of(&path);
+    {
+        let mut running = MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        if running.contains(&key) {
+            return;
+        }
+        running.push(key.clone());
+    }
+    let release = {
+        let key = key.clone();
+        move || MERGE_ON_OPEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != key)
+    };
+    let started = crate::spawn::spawn_named("subject-merge-open", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, {
+        let (cat, path, release) = (cat.clone(), path.clone(), release.clone());
+        move || {
+            let offline = crate::reach::is_offline(&cat, &path);
+            open_pass(cat, path, offline, release);
+        }
+    });
+    if started.is_err() {
+        release();
+    }
+}
+
+/// The later pass of one open, on its thread. A collection that is offline is let go without a mark (its next open, with the drive there, does it). Otherwise the pass
+/// runs over the stored stacks, frames lacking boxes are measured first, and the mark is stored when it has run.
+fn open_pass(cat: Arc<storylight_catalog::Catalog>, path: String, offline: bool, release: impl Fn() + Send + Clone + 'static) {
+    if offline {
+        release();
+        return;
+    }
+    let (_, to_measure) = late_subject_merge(&cat, &path);
+    if to_measure.is_empty() {
+        subject_merge_mark(&cat, &path);
+        release();
+        return;
+    }
+    let files: Vec<PathBuf> = to_measure.iter().map(PathBuf::from).collect();
+    let (cat2, path2) = (cat.clone(), path.clone());
+    crate::work::start_subject_merge(&path, &files, Box::new(move || {
+        late_subject_merge(&cat2, &path2);
+        subject_merge_mark(&cat2, &path2);
+        release();
+    }));
 }
 
 /// The stored stacks, when grouping is complete for `path`: every media file in
@@ -1422,20 +1565,7 @@ pub fn describe_words_get() -> DescribeWords {
     DescribeWords { available: lib::describe_words::words_available(), words: lib::describe_words::load_words(), defaults: lib::describe_words::default_words() }
 }
 
-/// Keep the person's tag-word list (checked first: the error says what is wrong). Tags are derived from it, so the tags lines of the catalog are
-/// written again in the background.
-#[tauri::command(async)]
-pub fn describe_words_set(cat: tauri::State<'_, CatalogState>, words: Vec<lib::describe_words::TagWord>) -> Result<Vec<lib::describe_words::TagWord>, String> {
-    if !lib::describe_words::words_available() {
-        return Err("the image-text model's text side is not installed".into());
-    }
-    let before = lib::describe_words::load_words();
-    let saved = lib::describe_words::save_words(&words)?;
-    if saved != before {
-        crate::tag_index::refresh_all_later(cat.0.clone());
-    }
-    Ok(saved)
-}
+// Keeping the person's tag-word list is the row `describe.words.set` (commands/saves.rs).
 
 /// A search-by-words hit: the photo as a search names it (with its collection's privacy marks) and how well it fits the phrase.
 #[derive(serde::Serialize, Clone, Debug)]
@@ -1654,6 +1784,19 @@ pub struct HomeData {
     pub versions: std::collections::BTreeMap<String, i64>,
     /// How the tiles drawn from split by how recently their collections were shot (#919).
     pub mix: HomeMix,
+    /// A few more of each kind, drawn after the plan's own lists from the same mix, for the page to put in the place of a tile that goes (#1041):
+    /// a collection that is archived, made sensitive, locked, removed or emptied during the run leaves Welcome at once, and ITS slot takes the next
+    /// of its kind from here, so no other tile changes and nothing is asked of the catalog.
+    pub reserve: HomeReserve,
+}
+
+/// What stands ready to take the place of a tile that goes (#1041). Never a hidden (Archived, Sensitive, Locked) collection or a photo of one; not a
+/// tile of the plan.
+#[derive(serde::Serialize, Default)]
+pub struct HomeReserve {
+    pub collections: Vec<CollCard>,
+    pub stacks: Vec<StackCard>,
+    pub photos: Vec<PhotoCard>,
 }
 
 /// The mix of what Welcome was given to draw (#919), for Claude's `screen_get` and the tests: how many tiles came from a RECENT collection (one of
@@ -1714,6 +1857,8 @@ fn spread_indices(n: usize, k: usize) -> Vec<usize> {
 const HOME_COLLECTIONS: usize = 10;
 const HOME_STACKS: usize = 10;
 const HOME_PHOTOS: usize = 48;
+/// How many more of each kind are drawn after the plan, for the places of tiles that go (#1041).
+const HOME_RESERVE: usize = 3;
 
 /// What Welcome shows: a mix of collections shot recently, less recently and long ago (#919), by the date of each collection's newest photo,
 /// not by what was opened last. Read-only; missing files/folders are skipped so the home screen never shows dead tiles. `seed` is the visit's:
@@ -1723,6 +1868,44 @@ pub async fn home_data(cat: tauri::State<'_, CatalogState>, seed: Option<u64>) -
     let cat = CatalogState(cat.0.clone());
     let seed = seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
     crate::tasks::blocking(move || Ok(home_data_now(&cat, seed))).await
+}
+
+/// Which of what Welcome's plan draws is gone (#1012): a collection that is no longer in the catalog or no longer a folder, or that Welcome must now leave
+/// out (Archived, Sensitive or Locked: #707, it leaves at once, not at the next launch), and a photo whose file is not there or that lies in such a
+/// collection. Read-only and stat only: no photo is opened. The page asks with the plan's own paths, so it is bounded by what Welcome draws.
+#[tauri::command]
+pub async fn home_gone(cat: tauri::State<'_, CatalogState>, collections: Vec<String>, photos: Vec<String>) -> Result<Vec<String>, String> {
+    let cat = CatalogState(cat.0.clone());
+    crate::tasks::blocking(move || {
+        let known: std::collections::HashSet<String> = cat.0.collections().unwrap_or_default().iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+        let hidden = crate::privacy::hidden_from_home(&cat.0.collection_privacy_all().unwrap_or_default());
+        Ok(home_gone_of(&known, &hidden, &|p| std::path::Path::new(p).exists(), &|p| std::path::Path::new(p).is_dir(), &collections, &photos))
+    })
+    .await
+}
+
+/// [`home_gone`] with what it reads passed in, for the tests: `known` (canonical collection paths), `hidden` (canonical paths Welcome leaves out),
+/// and the two stats.
+fn home_gone_of(
+    known: &std::collections::HashSet<String>,
+    hidden: &std::collections::HashSet<String>,
+    file_exists: &dyn Fn(&str) -> bool,
+    is_dir: &dyn Fn(&str) -> bool,
+    collections: &[String],
+    photos: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in collections {
+        if !known.contains(&ing::pathkey::canon(c)) || !is_dir(c) || crate::privacy::is_hidden(c, hidden) {
+            out.push(c.clone());
+        }
+    }
+    for p in photos {
+        if !file_exists(p) || crate::privacy::is_hidden(p, hidden) {
+            out.push(p.clone());
+        }
+    }
+    out
 }
 
 /// One collection's photos for the filler tiles, best first (#919): the photos recently viewed in it (only a RECENT collection's), its picks, the
@@ -1819,7 +2002,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     let mut recent_collections: Vec<CollCard> = Vec::new();
     let mut tiled: std::collections::HashSet<usize> = std::collections::HashSet::new(); // a collection has one tile of its own
     mixer.new_list();
-    for k in 0..HOME_COLLECTIONS {
+    for k in 0..HOME_COLLECTIONS + HOME_RESERVE {
         let Some((i, tier)) = mixer.pick(home_mix::slot_tier(k), |i| !tiled.contains(&i) && listing(i, &mut listings) > 0) else { break };
         tiled.insert(i);
         let p = &dirs[i];
@@ -1854,6 +2037,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         recent_collections.push(card);
     }
 
+    let reserve_collections = recent_collections.split_off(recent_collections.len().min(HOME_COLLECTIONS));
     // Kept stacks (the user's own, not the scan's draft suggestions: those are always the newest and would crowd them out, #300) of the
     // collections Welcome draws from, a stack of more than one photo. Each collection gives its stacks in this visit's random order.
     let all_stacks = cat.0.kept_stacks_all().unwrap_or_default();
@@ -1864,7 +2048,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     let mut stack_left: std::collections::HashMap<usize, Vec<(&ing::GroupingStack, Vec<String>)>> = std::collections::HashMap::new();
     let mut random_stacks: Vec<StackCard> = Vec::new();
     mixer.new_list();
-    for k in 0..HOME_STACKS {
+    for k in 0..HOME_STACKS + HOME_RESERVE {
         let wanted = home_mix::slot_tier(k);
         let picked = mixer.pick(wanted, |i| {
             let left = stack_left.entry(i).or_insert_with(|| {
@@ -1905,13 +2089,15 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample, tier: tier.name() });
     }
 
+    let reserve_stacks = random_stacks.split_off(random_stacks.len().min(HOME_STACKS));
+
     // The filler photos (the grid fills with them after the collections and the stacks): from each chosen collection its best, never a reject.
     // The photos viewed recently still come, but only from a RECENT collection and under the same cap (#919).
     let viewed: Vec<String> = cat.0.recents("photo", 60).unwrap_or_default();
     let mut left: std::collections::HashMap<usize, std::collections::VecDeque<String>> = std::collections::HashMap::new();
     let mut recent_photos: Vec<PhotoCard> = Vec::new();
     mixer.new_list();
-    for k in 0..HOME_PHOTOS {
+    for k in 0..HOME_PHOTOS + HOME_RESERVE {
         let wanted = home_mix::slot_tier(k);
         let picked = mixer.pick(wanted, |i| {
             if !left.contains_key(&i) {
@@ -1935,6 +2121,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         });
     }
 
+    let reserve_photos = recent_photos.split_off(recent_photos.len().min(HOME_PHOTOS));
     let count = |t: &str| recent_collections.iter().map(|c| c.tier).chain(random_stacks.iter().map(|s| s.tier)).chain(recent_photos.iter().map(|p| p.tier)).filter(|x| *x == t).count();
     let mix = HomeMix {
         recent: count("recent"),
@@ -1945,7 +2132,8 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     };
     let has_any = !known.is_empty();
     let unfinished_imports = crate::resume::unfinished_imports(&cat.0).len();
-    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix }
+    let reserve = HomeReserve { collections: reserve_collections, stacks: reserve_stacks, photos: reserve_photos };
+    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix, reserve }
 }
 
 /// Image count per collection for the whole catalog, counted **on disk** — the
@@ -2126,10 +2314,7 @@ pub fn offer_raw_clip(path: &str, decoded: &std::sync::Arc<storylight_pipeline::
     static TX: std::sync::OnceLock<Option<SyncSender<Offer>>> = std::sync::OnceLock::new();
     let tx = TX.get_or_init(|| {
         let (tx, rx) = sync_channel::<Offer>(1);
-        std::thread::Builder::new()
-            .name("sl-raw-clip".into())
-            .spawn(move || {
-                storylight_pipeline::lower_current_thread_priority();
+        crate::spawn::spawn_named("sl-raw-clip", crate::spawn::Kind::Place(crate::spawn::Place::ThisCollection), crate::spawn::Prio::Lower, move || {
                 for (path, d) in rx {
                     if lib::rawcheck::has_own_raw_count(&path) {
                         continue;
@@ -2164,38 +2349,44 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     if crate::reach::is_offline(&cat.0, &path) {
         return Ok(0);
     }
-    // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
-    // Its own pass already running (a quick second open): that one reads the folder, no second (#994).
-    let Some(stop) = crate::exif_queue::opened_once(&path) else { return Ok(0) };
-    let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;
-    crate::exif_queue::finished(&path, &stop, r.as_ref().map(|(_, complete)| *complete).unwrap_or(true));
-    r.map(|(n, _)| n)
+    // Each photo's camera data is a job on the work queue, placed like any other work (#1004). This collection is the one on screen: the
+    // others wait their turn behind it (#692). Its own pass already running (a quick second open): that one reads the folder, no second (#994).
+    crate::exif_queue::run_one(&path, || exif_ranked(cat.0.clone(), path.clone())).await
 }
 
-/// One EXIF pass over `path` that stops between files when `stop` is set: how many frames it read, and whether it read
-/// them all. What it read is stored either way; the next pass skips those files.
-pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<(usize, bool), String> {
+/// #1004: the camera-data pass as one job per photo on the work queue: the photos on screen are read first, the rest of
+/// the collection behind them, another collection after both, and no pass-start throttle: each job passes the queue's gates (its lane, the
+/// per-job trickle). What the pass does at its end: the multi-exposure markers, the capture times put back,
+/// the search tags. Returns how many photos it read.
+pub(crate) async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) -> Result<usize, String> {
     let label = crate::applog::base(&path).to_string();
-    crate::applog::proc(&format!("exif pass START: {label}"));
     let t0 = std::time::Instant::now();
-    let dir = path.clone();
-    let (n, complete) = crate::tasks::run_job_task_noting(
-        crate::tasks::Spec {
-            kind: "exif",
-            label: format!("Reading camera info {label}"),
-            resource: crate::tasks::Resource::IndexCpu,
-            class: crate::tasks::Class::Chore,
-            total: 0,
-            writes_disk: true,
-        },
-        move |task| {
-            // Decide by the stored dimensions (v12), not exif: images indexed before
-            // v12 have exif but no width, so this re-reads them once to backfill.
-            crate::tasks::set_subject(task, &dir); // for the health pause's "on screen" (#976)
-            let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
-            // Count and progress only: this pass shares the index pool with
-            // grouping, so it takes no per-frame throttle (see `lib::FrameHooks`).
-            let (read, complete) = lib::read_exif_under_stoppable(&dir, &skip, &|n| crate::tasks::set_total(task, n), &|n| crate::tasks::progress(task, n), &|| stop.load(std::sync::atomic::Ordering::Relaxed));
+    let spec = crate::tasks::Spec {
+        kind: "exif",
+        label: format!("Reading camera info {label}"),
+        resource: crate::tasks::Resource::IndexCpu,
+        class: crate::tasks::Class::Chore,
+        total: 0,
+        writes_disk: true,
+    };
+    let active = crate::tasks::Active::start(&spec);
+    let task = active.id();
+    crate::tasks::set_subject(task, &path); // for the health pause's "on screen" (#976)
+    let (cat2, dir) = (catalog.clone(), path.clone());
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        let skip = cat2.paths_with_dims(&dir).unwrap_or_default();
+        lib::exif_todo(&dir, &skip)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    crate::tasks::set_total(task, files.len());
+    crate::applog::proc(&format!("exif pass START: {label} ({} photos, queued per photo)", files.len()));
+    let (store_cat, end_cat, dir) = (catalog.clone(), catalog, path.clone());
+    let rx = crate::work::start_exif(
+        &path,
+        &files,
+        task,
+        Box::new(move |read| {
             // Photos the camera blended from several exposures: their picture keys take a marker (#716).
             storylight_ingest::multiexp::mark(read.iter().filter(|(_, f)| f.multi_exposure).map(|(p, _)| p));
             let rows: Vec<storylight_catalog::ExifRow> = read
@@ -2209,41 +2400,25 @@ pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, pat
                     path: p,
                 })
                 .collect();
-            let n = rows.len();
-            if !rows.is_empty() {
-                if let Err(e) = catalog.set_exif_rows(&rows) {
-                    crate::applog::warn("proc", &format!("persist exif failed: {e}"));
-                }
+            if let Err(e) = store_cat.set_exif_rows(&rows) {
+                crate::applog::warn("proc", &format!("persist exif failed: {e}"));
             }
-            // #165(a): put back EXIF capture times the grouping scan overwrote
-            // with its mtime guess before load_image stopped doing that. Runs
-            // even when nothing was new, because the damaged rows are exactly
-            // the ones this pass skips (they already have a width). Catalog
-            // only, no file reads.
-            match catalog.restore_exif_capture_times(&dir) {
+        }),
+        Box::new(move || {
+            // #165(a): put back capture times the grouping scan overwrote with its mtime guess; catalog only, no file reads.
+            match end_cat.restore_exif_capture_times(&dir) {
                 Ok(0) => {}
                 Ok(k) => crate::applog::proc(&format!("restored {k} EXIF capture times under {dir}")),
                 Err(e) => crate::applog::warn("proc", &format!("restore capture times failed: {e}")),
             }
             // the camera facts are tags too: put them in the search index's tags line (#697)
-            crate::tag_index::refresh_under(&catalog, &dir);
-            Ok((n, complete))
-        },
-        |(n, complete)| if *complete { "done".to_string() } else { format!("paused after {n} files: waiting for the collection on screen") },
-    )
-    .await?;
-    crate::applog::proc(&format!(
-        "exif pass {}: {label} — {n} new in {:.0} ms",
-        if complete { "DONE" } else { "PAUSED" },
-        t0.elapsed().as_secs_f64() * 1000.0
-    ));
-    Ok((n, complete))
-}
-
-/// `library_exif_idle`: no collection is on screen any more (the Library was left); the paused passes may run.
-#[tauri::command(async)]
-pub fn library_exif_idle() {
-    crate::exif_queue::idle();
+            crate::tag_index::refresh_under(&end_cat, &dir);
+        }),
+    );
+    let n = rx.await.unwrap_or(0);
+    active.finish("done");
+    crate::applog::proc(&format!("exif pass DONE: {label} — {n} new in {:.0} ms (per photo)", t0.elapsed().as_secs_f64() * 1000.0));
+    Ok(n)
 }
 
 /// Image-stats pass (#120 develop-state tags): store each frame's tone
@@ -2589,56 +2764,9 @@ pub fn library_verify_failures(
     }
 }
 
-/// Dismiss a photo's failed-copy badge. The file is as it was; only the note goes.
-#[tauri::command(async)]
-pub fn library_verify_dismiss(cat: tauri::State<'_, CatalogState>, path: String) -> Result<(), String> {
-    cat.0.clear_verify_failed(&path).map_err(err)
-}
+// Dismissing a photo's failed-copy badge is the row `library.verify.dismiss` (commands/saves.rs).
 
-/// Send one undecodable file to the Recycle Bin.
-///
-/// Deliberately NOT a hard delete: this app's whole posture is that it never
-/// destroys an original it cannot replace, and "the decoder can't read it"
-/// is not the same as "the file is worthless" — a future rawler may read it
-/// fine. The Recycle Bin keeps that decision reversible.
-#[tauri::command(async)]
-pub fn library_recycle_file(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
-    if !p.is_file() {
-        return Err(format!("Not a file: {path}"));
-    }
-    recycle_with_sidecar(p, recycle).map_err(|e| format!("Could not recycle {path}: {e}"))?;
-    // The file is gone: out of its stack and its collection, with its decode note
-    // (if it ever comes back it is re-probed). The recycle is done, so a catalog
-    // error here is logged, not returned (#314).
-    if let Err(e) = cat.0.photo_forget(&path) {
-        applog::warn("proc", &format!("recycled {path} but could not drop it from the catalog: {e}"));
-    }
-    applog::ui_line("info", &format!("recycled undecodable file: {path}"));
-    crate::bus_bridge::publish("file/recycled", serde_json::json!({ "path": path }));
-    Ok(())
-}
-
-/// `recycler` applied to `path` (the shell's, in the app; a stand-in in the test), and to the sidecar
-/// `path` owns when it has one (#330). The raw of a RAW+JPEG pair owns the shared `IMG_0001.xmp`; left
-/// behind, it makes the JPEG its owner and the next seed gives the JPEG the raw's flag and edits. Whether
-/// `path` owns the sidecar is decided before it goes (a JPEG's answer changes once its raw is gone). The
-/// file is already in the bin when the sidecar's turn comes, so a sidecar that cannot be recycled is
-/// logged, not an error.
-fn recycle_with_sidecar(path: &std::path::Path, recycler: impl Fn(&std::path::Path) -> Result<(), String>) -> Result<(), String> {
-    let sidecar = storylight_catalog::xmp::sidecar_path(path);
-    let owned = sidecar.is_file() && storylight_catalog::xmp::owns_sidecar(path);
-    recycler(path)?;
-    if owned {
-        if let Err(e) = recycler(&sidecar) {
-            applog::warn("proc", &format!("recycled {} but not its sidecar {}: {e}", path.display(), sidecar.display()));
-        }
-    }
-    Ok(())
-}
+// An undecodable file is deleted as any photo is: the row photo.delete.run (commands/photo_delete.rs, #1048 4b), held 30 minutes with an undo.
 
 /// Recycle Bin via the shell's file-operation API. `SHFileOperationW` wants a
 /// double-NUL-terminated list, and `FOF_ALLOWUNDO` is what makes it a recycle
@@ -2741,45 +2869,6 @@ mod media_file_tests {
 mod recycle_tests {
     use super::*;
 
-    /// #330: the raw of a RAW+JPEG pair owns the shared `IMG_0001.xmp`. Recycling it must take the sidecar
-    /// along: left behind, the JPEG becomes its owner and the next seed gives it the raw's flag and edits.
-    /// The recycler here is `remove_file`, the shell's stand-in.
-    #[test]
-    fn recycling_a_file_takes_the_sidecar_it_owns_and_only_that() {
-        let d = std::env::temp_dir().join(format!("sl-recycle-pair-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let touch = |n: &str| {
-            let p = d.join(n);
-            std::fs::write(&p, b"x").unwrap();
-            p
-        };
-        let gone = |p: &std::path::Path| std::fs::remove_file(p).map_err(|e| e.to_string());
-
-        // The raw of a pair: the raw and its sidecar go, the JPEG stays.
-        let (raw, jpg, xmp) = (touch("IMG_0001.CR3"), touch("IMG_0001.JPG"), touch("IMG_0001.xmp"));
-        recycle_with_sidecar(&raw, gone).unwrap();
-        assert!(!raw.exists() && !xmp.exists() && jpg.exists(), "raw gone {}, sidecar gone {}, jpeg kept {}", !raw.exists(), !xmp.exists(), jpg.exists());
-
-        // A JPEG with no raw owns its sidecar: it goes too.
-        let (lone, lone_xmp) = (touch("IMG_0002.JPG"), touch("IMG_0002.xmp"));
-        recycle_with_sidecar(&lone, gone).unwrap();
-        assert!(!lone.exists() && !lone_xmp.exists());
-
-        // A JPEG beside a raw does not own it: the sidecar stays with the raw.
-        let (raw3, jpg3, xmp3) = (touch("IMG_0003.CR3"), touch("IMG_0003.JPG"), touch("IMG_0003.xmp"));
-        recycle_with_sidecar(&jpg3, gone).unwrap();
-        assert!(!jpg3.exists() && raw3.exists() && xmp3.exists());
-
-        // A file with no sidecar, and a recycler that fails (nothing else is touched).
-        let bare = touch("IMG_0004.CR3");
-        recycle_with_sidecar(&bare, gone).unwrap();
-        let (kept, kept_xmp) = (touch("IMG_0005.CR3"), touch("IMG_0005.xmp"));
-        assert!(recycle_with_sidecar(&kept, |_| Err("no bin".into())).is_err());
-        assert!(kept.exists() && kept_xmp.exists());
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
     /// #253, #254: a bin-less drive and an over-long path are refused, never deleted; the catalog's
     /// slashes become the shell's backslashes.
     #[test]
@@ -2846,6 +2935,36 @@ mod stacking_marker_tests {
         let path = dir.to_string_lossy().into_owned();
         cat.collection_add(&path, "shoot", "registered").unwrap();
         (TempRoot(root, cache), cat, dir, path)
+    }
+
+    /// #1031 sha 3: the later pass on open runs on a collection's first open and not on its second, and again when the rule's version moves on.
+    #[test]
+    fn the_subject_merge_is_due_on_the_first_open_and_not_the_second() {
+        let (_root, cat, _dir, path) = setup("merge-on-open");
+        assert!(subject_merge_due(&cat, &path), "never run: due");
+        subject_merge_mark(&cat, &path);
+        assert!(!subject_merge_due(&cat, &path), "run once: not due on the second open");
+        cat.meta_set(&merge_mark_key(&path), "0").unwrap();
+        assert!(subject_merge_due(&cat, &path), "a mark of another version: due again");
+        // the open starts it once: a second open while it runs starts no second
+        let cat = Arc::new(cat);
+        MERGE_ON_OPEN.lock().unwrap().push(pathkey_of(&path));
+        subject_merge_on_open(cat.clone(), path.clone());
+        assert!(subject_merge_due(&cat, &path), "an open while it runs starts nothing");
+        MERGE_ON_OPEN.lock().unwrap().clear();
+        // the thread's pass lets an offline collection go without a mark (its next open does it)
+        cat.meta_set(&merge_mark_key(&path), "0").unwrap();
+        open_pass(cat.clone(), path.clone(), true, || {});
+        assert!(subject_merge_due(&cat, &path), "an offline collection is let go without a mark");
+        // a due open returns at once: no disk check before the spawn (a sleeping network share would stall the open's reply); its own thread then runs the pass
+        let t = std::time::Instant::now();
+        subject_merge_on_open(cat.clone(), path.clone());
+        assert!(t.elapsed() < std::time::Duration::from_millis(100), "a due open returns at once: {:?}", t.elapsed());
+        let key = pathkey_of(&path);
+        assert!((0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !MERGE_ON_OPEN.lock().unwrap().contains(&key)
+        }), "the pass ended and let go of the collection");
     }
 
     /// The app's own scan path on a real bracketed shoot: HDR WP2's "the app was not
@@ -4359,6 +4478,50 @@ mod home_mix_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #1041: the reserve holds up to 3 of each kind after the plan's own, none of them in the plan, none from an Archived, Sensitive or Locked collection, and
+    /// the plan itself is what it was without a reserve (the first 10, 10 and 48 are unchanged).
+    #[test]
+    fn the_reserve_is_three_more_of_each_kind_never_hidden_and_never_in_the_plan() {
+        let (cat, root, dirs) = world("reserve", 30, 12);
+        cat.0.set_collection_privacy(&dirs[0], false, true).unwrap(); // Sensitive
+        cat.0.set_collection_privacy(&dirs[1], true, false).unwrap(); // Archived
+        let hidden = [ing::pathkey::canon(&dirs[0]), ing::pathkey::canon(&dirs[1])];
+        for seed in 0..5 {
+            let d = home_data_now(&cat, seed);
+            assert_eq!(d.recent_collections.len(), HOME_COLLECTIONS, "seed {seed}: the plan keeps its 10");
+            assert_eq!(d.reserve.collections.len(), HOME_RESERVE, "seed {seed}: three collections in reserve");
+            assert_eq!(d.reserve.photos.len(), HOME_RESERVE, "seed {seed}: three photos in reserve");
+            assert!(d.random_stacks.len() <= HOME_STACKS && d.reserve.stacks.len() <= HOME_RESERVE);
+            let plan: std::collections::HashSet<String> = d.recent_collections.iter().map(|c| ing::pathkey::canon(&c.path)).collect();
+            assert!(d.reserve.collections.iter().all(|c| !plan.contains(&ing::pathkey::canon(&c.path))), "seed {seed}: a reserve collection is already a tile");
+            let plan_photos: std::collections::HashSet<String> = d.recent_photos.iter().map(|p| ing::pathkey::canon(&p.path)).collect();
+            assert!(d.reserve.photos.iter().all(|p| !plan_photos.contains(&ing::pathkey::canon(&p.path))), "seed {seed}: a reserve photo is already a tile");
+            for c in &d.reserve.collections {
+                assert!(!hidden.contains(&ing::pathkey::canon(&c.path)), "seed {seed}: a hidden collection is in the reserve");
+            }
+            for p in &d.reserve.photos {
+                assert!(!hidden.contains(&ing::pathkey::canon(&p.collection)) && !hidden.iter().any(|h| ing::pathkey::canon(&p.path).starts_with(h.as_str())), "seed {seed}: a photo of a hidden collection is in the reserve");
+            }
+            for s in &d.reserve.stacks {
+                assert!(!hidden.contains(&ing::pathkey::canon(&s.collection)), "seed {seed}: a stack of a hidden collection is in the reserve");
+            }
+            // each reserve photo and strip is covered by a version, as every drawn photo is
+            for p in &d.reserve.photos {
+                assert!(d.versions.contains_key(&ing::pathkey::canon(&p.path)), "a reserve photo has its version");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_small_catalog_has_no_reserve_and_loses_nothing() {
+        let (cat, root, _) = world("noreserve", 3, 12);
+        let d = home_data_now(&cat, 3);
+        assert_eq!((d.reserve.collections.len(), d.reserve.stacks.len(), d.reserve.photos.len()), (0, 0, 0), "everything is already drawn: nothing is left over");
+        assert_eq!((d.recent_collections.len(), d.random_stacks.len(), d.recent_photos.len()), (3, 3, 36));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_collections_picks_come_before_its_other_photos() {
         let (cat, root, dirs) = world("picks", 1, 10);
@@ -4368,5 +4531,32 @@ mod home_mix_tests {
             assert!(d.recent_photos[0].path.ends_with("p07.jpg"), "seed {seed}: {:?}", d.recent_photos.first().map(|p| &p.path));
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod home_gone_tests {
+    use super::home_gone_of;
+    use std::collections::HashSet;
+
+    fn set(v: &[&str]) -> HashSet<String> {
+        v.iter().map(|s| storylight_ingest::pathkey::canon(s)).collect()
+    }
+
+    /// #1012: what Welcome's plan draws is named gone when its collection is out of the catalog or not a folder, when its photo's file is missing, and
+    /// when its collection has become Archived, Sensitive or Locked (so it leaves at once); everything else is left alone.
+    #[test]
+    fn welcome_names_what_is_gone_and_a_hidden_collection_leaves_at_once() {
+        let known = set(&["E:/h/a", "E:/h/b", "E:/h/secret", "E:/h/nodir"]);
+        let hidden = set(&["E:/h/secret"]);
+        let exists = |p: &str| !p.ends_with("missing.cr3");
+        let is_dir = |p: &str| !p.ends_with("nodir");
+        let colls: Vec<String> = ["E:/h/a", "E:/h/b", "E:/h/removed", "E:/h/secret", "E:/h/nodir"].map(String::from).into();
+        let photos: Vec<String> = ["E:/h/a/1.cr3", "E:/h/a/missing.cr3", "E:/h/secret/2.cr3"].map(String::from).into();
+        let gone = home_gone_of(&known, &hidden, &exists, &is_dir, &colls, &photos);
+        assert_eq!(gone, ["E:/h/removed", "E:/h/secret", "E:/h/nodir", "E:/h/a/missing.cr3", "E:/h/secret/2.cr3"], "the removed one, the hidden one and its photo, the folder that is no folder, the missing file");
+        assert!(home_gone_of(&known, &hidden, &exists, &is_dir, &colls[..2], &photos[..1]).is_empty(), "nothing gone: nothing named");
+        let spelled = home_gone_of(&known, &hidden, &exists, &is_dir, &["e:\\H\\SECRET".to_string()], &[]);
+        assert_eq!(spelled.len(), 1, "a collection is the same collection spelled another way");
     }
 }

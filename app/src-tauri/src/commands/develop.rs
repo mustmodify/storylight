@@ -3,7 +3,7 @@
 //!
 //! JW (2026-08-23): one history per image for Develop, kept across restarts
 //! (this absorbs TODO #81). The UI still saves live during a drag with the
-//! debounced `develop.edit.set` request on the `ui_writes` lane (not a history step);
+//! debounced `develop.edit.set` request, served on this command's own lane, in the order sent (not a history step; #1048);
 //! at the end of each gesture it sends this request
 //! with the state before and after. The receiver writes the "after" edit and
 //! records **only the settings that gesture changed**. Undo puts back just
@@ -179,6 +179,9 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
     ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"]),
     ("masks", "Masks", &["masks"]),
+    // The spots Remove has filled (#913): off unless ticked, like the masks. Positions are fractions of the upright picture, so they carry across crops and sizes; the fill is
+    // made again on each target. A target of another shape is given none (see `set`'s `spots_from`).
+    ("remove", "Remove spots", &["removals"]),
     // Trained denoise (#933): off unless ticked, like the crop: it costs minutes of the graphics card and disk, so it is never a surprise.
     ("trained_denoise", "Trained denoise", &["trained_denoise"]),
 ];
@@ -287,6 +290,28 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
 /// Several photos, one change. `vibe` (a name, set by `develop.vibe.run`) only labels the history entry.
 /// `per_photo` (`{ path: { key: value } }`, set by a vibe that matches a look, #685) puts values on single photos
 /// over the shared `settings`; with it, `settings` may be empty.
+pub fn snapshot_of(cat: &Catalog, list: &[String]) -> Value {
+    let mut m = Map::new();
+    for p in list {
+        m.insert(p.clone(), cat.develop_get(p).ok().flatten().map_or(Value::Null, |(j, _)| Value::String(j)));
+    }
+    Value::Object(m)
+}
+
+/// The photos a `develop.set` reply says it skipped because the user changed them while a task ran (#977).
+pub fn skipped_of(reply: &Value) -> Vec<String> {
+    reply.get("skipped").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// The sentence a finish line ends with when some photos were left alone (the Tech Lead's words); empty for none.
+pub fn left_alone(skipped: usize) -> String {
+    match skipped {
+        0 => String::new(),
+        1 => " Left 1 alone because you changed it while it ran.".into(),
+        n => format!(" Left {n} alone because you changed them while it ran."),
+    }
+}
+
 pub fn many(payload: &Value) -> Result<Run, String> {
     let auto_flag = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
     // Auto put on an import's photos (#794 S4): the import's name labels the one history step.
@@ -366,7 +391,22 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     } else {
         Vec::new()
     };
+    // #977: what an Auto task read when it started (`read`: path -> the edit it stored then, or null). A photo whose stored edit has changed since, in
+    // anything but its masks, is the user's now: it is skipped whole, and counted. Masks merge by id into the list as stored.
+    let read: Option<std::collections::HashMap<String, Value>> = payload
+        .get("read")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().map(|(p, v)| (pathkey::canon(p), v.clone())).collect());
+    // the id of the one mask the run owns (Auto Texture's, the backdrop's): only it goes into the list as stored; every other mask is the user's
+    let own_mask = payload.get("mask_id").and_then(Value::as_str).map(str::to_string);
+    let skipped: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let skipped_in = skipped.clone();
     let from_reply = from.clone();
+    // #913: spots go only to a photo of the shape of the one they were made on (dust is on the sensor, and a spot on a turned photo would sit in the wrong place). The
+    // source is `from`, or `spots_from` for a paste the page carries the values of. Without a source (spots given outright) they go as given.
+    let spots_from: Option<String> = from.clone().or_else(|| payload.get("spots_from").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string));
+    let spots_skipped: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let spots_skipped_in = spots_skipped.clone();
     let vibe = payload.get("vibe").and_then(Value::as_str).map(str::to_string);
     let auto = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
     Ok(Run::Ops(Change {
@@ -383,6 +423,12 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                     settings.keys().filter_map(|k| shown.get(k).map(|v| (k.clone(), v.clone()))).collect()
                 }
             };
+            // the shape of the spots' source: true landscape (or square), false portrait; `None` when none is stored
+            let carries_spots = settings.contains_key("removals") || per.values().any(|m| m.contains_key("removals"));
+            let source_shape: Option<Option<bool>> = match (&spots_from, carries_spots) {
+                (Some(src), true) => Some(tx.photo_dims(src)?.map(|(w, h)| w >= h)),
+                _ => None,
+            };
             let mut ops = Vec::new();
             let mut seen = std::collections::HashSet::new();
             for path in &paths {
@@ -396,6 +442,11 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 let row = tx.develop_params(path)?;
                 let first = row.is_none();
                 let stored = row.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
+                let task_read = read.as_ref().and_then(|r| r.get(&key));
+                if task_read.is_some_and(|was| changed_since(was, &stored)) {
+                    skipped_in.lock().unwrap_or_else(|e| e.into_inner()).push(path.clone());
+                    continue;
+                }
                 let is_raw = storylight_ingest::is_raw_path(std::path::Path::new(path));
                 let mut keys = Map::new();
                 let own = per.get(&key);
@@ -409,6 +460,29 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                     };
                     // Through DevelopEdit, so the stored number has the f32 rounding every other edit has.
                     keys.insert(k.clone(), normalize(&json!({ k: given })).get(k).cloned().unwrap_or(Value::Null));
+                }
+                // spots only onto a photo of the same shape as their source; a photo or a source with no size stored is skipped too, and listed
+                if let Some(source) = source_shape {
+                    if keys.contains_key("removals") {
+                        let same = match (source, tx.photo_dims(path)?.map(|(w, h)| w >= h)) {
+                            (Some(a), Some(b)) => a == b,
+                            _ => false,
+                        };
+                        if !same {
+                            keys.remove("removals");
+                            spots_skipped_in.lock().unwrap_or_else(|e| e.into_inner()).push(path.clone());
+                        }
+                    }
+                }
+                // the run's mask list was made from the photo as it stood at the start: what is stored now is the base, and only Auto Texture's own
+                // mask goes into it (replacing its old one, or added)
+                if let (Some(_), Some(id)) = (task_read, own_mask.as_deref()) {
+                    let ours = keys.get("masks").and_then(Value::as_array).and_then(|l| l.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(id))).cloned();
+                    let now: Vec<Value> = stored.get("masks").and_then(Value::as_array).cloned().unwrap_or_default();
+                    match ours.map(|m| merge_own_mask(&now, m, id)) {
+                        Some(Some(list)) => keys.insert("masks".into(), Value::Array(list)),
+                        _ => keys.remove("masks"), // none of the run's own, or the photo is full: its list stays as it is
+                    };
                 }
                 // A photo's first edit takes the lens-correction setting as its own choice (#688); its undo removes it.
                 if first && !keys.contains_key("lens_correction") && keys.iter().any(|(k, v)| stored.get(k).unwrap_or(&Value::Null) != v) {
@@ -435,8 +509,45 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 label_paste(&group_labels, d.facts.len(), actor)
             }
         }),
-        reply: Box::new(move |_, d| Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply }))),
+        reply: Box::new(move |_, d| {
+            let skipped = skipped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let skipped_spots = spots_skipped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply, "skipped": skipped, "skipped_spots": skipped_spots }))
+        }),
     }))
+}
+
+/// `now` (the photo's masks as stored) with the run's own mask `ours` in place of the one with its id, or added at the end; `None` when the photo
+/// is full and has none of ours to replace. (#977)
+fn merge_own_mask(now: &[Value], ours: Value, id: &str) -> Option<Vec<Value>> {
+    let mut out = now.to_vec();
+    match out.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(id)) {
+        Some(i) => out[i] = ours,
+        None if out.len() >= storylight_pipeline::masks::MAX_MASKS => return None,
+        None => out.push(ours),
+    }
+    Some(out)
+}
+
+/// Is the edit stored now different from the one a task read (`was`: its params text, or null for none), in anything but its masks? (#977)
+fn changed_since(was: &Value, stored: &Value) -> bool {
+    // through DevelopEdit, as every stored edit is: a photo with no edit and one saved with every setting at its default are the same edit
+    let parse = |v: &Value| -> Map<String, Value> {
+        let m = match v {
+            Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        let mut n = normalize(&m);
+        n.remove("masks");
+        n
+    };
+    let (mut before, mut now) = (parse(was), parse(stored));
+    // a photo's first edit takes the lens-correction setting as its own choice (#688): that alone is not the user changing the picture
+    if was.is_null() {
+        before.remove("lens_correction");
+        now.remove("lens_correction");
+    }
+    before != now
 }
 
 /// "Auto on import: Trip, 8 photos".
@@ -615,10 +726,10 @@ pub fn set(
         }
     }
     let after = &after;
-    cat.transaction(|tx| {
+    super::record_change(cat, TOPIC, msg_id, &scope(path), actor, |tx| {
         tx.develop_write(path, &serde_json::to_string(after)?)?;
         if keys.is_empty() {
-            return Ok(());
+            return Ok(((), None));
         }
         // A setting the "before" edit does not have is put back by removing it (null).
         let pick = |m: &Map<String, Value>| -> Map<String, Value> {
@@ -627,13 +738,7 @@ pub fn set(
         let canon = pathkey::canon(path);
         let forward = Op::SetDevelop { path: canon.clone(), keys: pick(after) };
         let inverse = Op::SetDevelop { path: canon, keys: pick(before) };
-        history::record(
-            tx,
-            &history::Entry { scope: &scope(path), msg_id, topic: TOPIC, actor, label: label(&keys) },
-            &forward,
-            &inverse,
-        )?;
-        Ok(())
+        Ok(((), Some(super::Recorded { forward, inverse, label: label(&keys) })))
     })?;
     if lens_added {
         keys.retain(|k| k != "lens_correction");
@@ -696,8 +801,8 @@ mod tests {
     fn every_develop_setting_is_in_exactly_one_group_and_geometry_is_off_by_default() {
         let all: Vec<String> = normalize(&Value::Null).keys().cloned().collect();
         for key in &all {
-            if key == "auto" || key == "removals" {
-                continue; // Auto's proposal (#71) is no setting, and a photo's spots (#913) are its own pixels': a copy, a paste and a vibe leave them out
+            if key == "auto" {
+                continue; // Auto's proposal (#71) is no setting
             }
             let n = GROUPS.iter().filter(|(_, _, keys)| keys.contains(&key.as_str())).count();
             assert_eq!(n, 1, "{key} is in {n} groups");
@@ -708,11 +813,52 @@ mod tests {
             }
         }
         let default: Vec<&str> = DEFAULT_GROUPS.to_vec();
-        assert!(!default.contains(&"geometry") && !default.contains(&"masks") && default.len() == GROUPS.len() - 3 && !default.contains(&"trained_denoise"), "{default:?}");
+        assert!(!default.contains(&"geometry") && !default.contains(&"masks") && default.len() == GROUPS.len() - 4 && !default.contains(&"trained_denoise") && !default.contains(&"remove"), "{default:?}");
         assert_eq!(group_keys(&[]).unwrap().len(), default.iter().map(|g| GROUPS.iter().find(|(n, ..)| n == g).unwrap().2.len()).sum::<usize>(), "no groups named means the default ones");
         assert!(!group_keys(&[]).unwrap().contains(&"crop_left"), "a paste with no groups named never carries the crop");
         assert!(group_keys(&["geometry".to_string()]).unwrap().contains(&"crop_left"));
         assert!(group_keys(&["wibble".to_string()]).unwrap_err().contains("wibble"), "an unknown group is named");
+    }
+
+    /// #913 3c: spots are pasted only onto a photo of the shape of the one they were made on. A target (or a source) with no size stored is skipped too and listed in
+    /// `skipped_spots`; every other setting of the paste still lands on every photo, in ONE history step. Both routes: the page's values with `spots_from`, and `from`.
+    #[test]
+    fn spots_are_pasted_only_onto_a_photo_of_the_same_shape_and_the_others_are_listed() {
+        use crate::commands::{execute, find};
+        let d = std::env::temp_dir().join(format!("sl-paste-spots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
+        let photo = |name: &str, dims: Option<(u32, u32)>| -> String {
+            std::fs::write(d.join(name), b"raw").unwrap();
+            let p = d.join(name).to_string_lossy().replace('\\', "/");
+            cat.transaction(|tx| tx.set_exif(&p, None, None, None, dims.map(|x| x.0), dims.map(|x| x.1))).unwrap();
+            p
+        };
+        let (src, same, other, unknown) = (photo("src.cr3", Some((4000, 6000))), photo("same.cr3", Some((3000, 4500))), photo("other.cr3", Some((6000, 4000))), photo("unknown.cr3", None));
+        let spot = json!({ "kind": "circle", "cx": 0.3, "cy": 0.4, "r": 0.02, "feather": 20 });
+        let send = |payload: Value| execute(find("develop.set").unwrap(), &cat, storylight_bus::bus(), &storylight_bus::Message::backend("develop.set", payload));
+        send(json!({ "paths": [src], "settings": { "removals": [spot] } })).unwrap();
+        let spots = |p: &str| super::super::remove::spots_of(&cat, p).unwrap().len();
+        assert_eq!(spots(&src), 1, "spots given outright go as given (no source named)");
+        let history = || cat.history_list("library", 50).unwrap().len();
+        let before = history();
+        // the page's route: the values with the photo they were copied from
+        let r = send(json!({ "paths": [same, other, unknown], "settings": { "removals": [spot], "exposure": 0.5 }, "spots_from": src })).unwrap();
+        let listed = |r: &Value| -> Vec<String> { r["skipped_spots"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect() };
+        assert_eq!(listed(&r), vec![other.clone(), unknown.clone()], "the other way round, and one with no size stored, are skipped and listed");
+        assert_eq!((spots(&same), spots(&other), spots(&unknown)), (1, 0, 0));
+        for p in [&same, &other, &unknown] {
+            assert_eq!(as_shown(&cat.develop_get(p).unwrap().unwrap().0, true).0["exposure"], json!(0.5), "every other setting still lands on {p}");
+        }
+        assert_eq!(history(), before + 1, "one paste, one step");
+        // Claude's route: from and the group
+        let r = send(json!({ "paths": [other, same], "from": src, "groups": ["remove"] })).unwrap();
+        assert_eq!(listed(&r), vec![other.clone()]);
+        // a source with no size stored: nothing is carried
+        let r = send(json!({ "paths": [same], "from": unknown, "groups": ["remove"] })).unwrap();
+        assert_eq!(listed(&r), vec![same.clone()], "no size for the source: skipped, not carried");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// #147: masks are an ordinary setting: Claude sets them with develop_set, a bad one is named, and Masks is
@@ -819,6 +965,105 @@ mod tests {
         assert!(no_after.is_err(), "and a missing after");
         assert_eq!(cat.develop_get("c:/shoot/a.cr3").unwrap().unwrap().0, stored, "the stored edit is untouched by the refused ones");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The two lanes of the real wiring (the command lane and the ui-writes lane) on one catalog, with a photo in it.
+    fn both_lanes(name: &str) -> (&'static storylight_bus::Bus, std::sync::Arc<Catalog>, Vec<storylight_bus::Receiver>) {
+        let d = std::env::temp_dir().join(format!("sl-develop-lanes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let mut lanes = crate::commands::init_on(bus, cat.clone());
+        lanes.extend(crate::ui_writes::init_on(bus, cat.clone()));
+        (bus, cat, lanes)
+    }
+
+    /// Hold the catalog's one writer for `ms` from a thread, as a slow row does (JW's log: `collection.privacy.set` held it 1238 ms), and return once it has it.
+    fn hold_writer(cat: &std::sync::Arc<Catalog>, ms: u64) -> std::thread::JoinHandle<()> {
+        let held = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let h = {
+            let (cat, held) = (cat.clone(), held.clone());
+            std::thread::spawn(move || {
+                cat.transaction(|_| {
+                    held.wait();
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    Ok(())
+                })
+                .unwrap();
+            })
+        };
+        held.wait();
+        h
+    }
+
+    fn exposure_stored(cat: &Catalog) -> f64 {
+        let j = cat.develop_get("c:/shoot/a.cr3").unwrap().unwrap().0;
+        serde_json::from_str::<Value>(&j).unwrap()["exposure"].as_f64().unwrap()
+    }
+
+    /// #1048 step 1 (FPA's hypothesis, measured): the gesture's end (`develop.set`, before 0.0 after 0.5) waits behind a slow row; the next drag's save
+    /// (`develop.edit.set`, 0.9) is sent after it. Sent in that order, they are stored in that order: the newest edit is the stored one. (On two lanes
+    /// the save went through at once and the older gesture then replaced it: stored 0.5.)
+    #[test]
+    fn a_busy_command_lane_cannot_put_an_older_edit_over_a_newer_save() {
+        let (bus, cat, _lanes) = both_lanes("order");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
+        let writer = hold_writer(&cat, 400);
+        // a flag press is the row the lane is stuck on (it needs the writer), the gesture is queued behind it, the save comes after
+        bus.request(Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"}))).unwrap();
+                bus.request(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "before": {"exposure": 0.0}, "after": {"exposure": 0.5}}))).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        bus.request(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.9}}))).unwrap();
+        writer.join().unwrap();
+        assert_eq!(bus.wait_idle(std::time::Duration::from_secs(10)), 0);
+        let stored = exposure_stored(&cat);
+        assert!((stored - 0.9).abs() < 1e-6, "the older gesture's 0.5 replaced the newer save's 0.9: stored {stored}");
+        // the history keeps only the gesture's step, its keys before to after (#1048 (d)); the save is no step
+        let steps = cat.history_list("image:c:/shoot/a.cr3", 10).unwrap();
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert_eq!(steps[0].op, Op::SetDevelop { path: "c:/shoot/a.cr3".into(), keys: json!({"exposure": 0.5}).as_object().unwrap().clone() });
+        assert_eq!(steps[0].inverse, Op::SetDevelop { path: "c:/shoot/a.cr3".into(), keys: json!({"exposure": 0.0}).as_object().unwrap().clone() });
+    }
+
+    /// #1048 (b): a save still queued behind a slow row when the app quits is written before it goes: the exit waits for the lanes (`wait_idle`,
+    /// EXIT_LANE_WAIT 5 s), and this save is one of the things it waits for. Also measures what a busy lane adds to a save (printed).
+    #[test]
+    fn a_save_queued_behind_a_slow_row_is_written_before_the_app_exits() {
+        let (bus, cat, _lanes) = both_lanes("exit");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
+        // idle lane: the save's own round trip
+        let t = std::time::Instant::now();
+        bus.call(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.2}})), std::time::Duration::from_secs(10)).unwrap();
+        let idle_ms = t.elapsed().as_millis();
+        // busy lane: a slow row ahead, then the save, then the app quits
+        let writer = hold_writer(&cat, 600);
+        bus.request(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.7}}))).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(bus.wait_idle(std::time::Duration::from_secs(5)), 0, "the exit's wait ended with the save still queued");
+        let busy_ms = t.elapsed().as_millis();
+        writer.join().unwrap();
+        assert!((exposure_stored(&cat) - 0.7).abs() < 1e-6, "the queued save was not written");
+        eprintln!("#1048 save delay: idle lane {idle_ms} ms; behind a 600 ms slow row, written {busy_ms} ms after it was sent");
+    }
+
+    /// #1050: a free-space read that hangs (a network drive that went away) holds up the Export screen's line, never JW's Develop saves: the room check is
+    /// not a command-lane row, so a save sent while it hangs is stored at once.
+    #[test]
+    fn a_held_up_export_room_does_not_delay_a_develop_save() {
+        let (bus, cat, _lanes) = both_lanes("room");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
+        let hung = std::thread::spawn(|| {
+            crate::export_room::read_with_cap(std::path::Path::new("E:/gone"), |_| { std::thread::sleep(std::time::Duration::from_millis(1500)); None }, crate::export_room::READ_CAP)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100)); // the read is under way
+        let t = std::time::Instant::now();
+        bus.call(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.4}})), std::time::Duration::from_secs(10)).unwrap();
+        let ms = t.elapsed().as_millis();
+        assert!(ms < 500, "the save took {ms} ms while a free-space read hung");
+        assert!((exposure_stored(&cat) - 0.4).abs() < 1e-6, "the save was stored");
+        assert!(hung.join().unwrap().is_none());
     }
 
     /// A stored row with grain_amount / grain_size keys (no setting has them)

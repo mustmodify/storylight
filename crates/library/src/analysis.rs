@@ -892,17 +892,21 @@ pub(crate) mod tests {
     fn the_claimed_body_of_a_chore_runs_at_the_lowest_priority_and_an_actions_keeps_its_own() {
         use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
         let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
-        let (in_chore, in_chore_bg) = crate::chore_pool().install(|| crate::off_pool_for_claim(|| (now(), crate::in_background_mode())));
-        assert!(in_chore <= THREAD_PRIORITY_LOWEST.0, "a chore's claimed body is at the lowest priority or below: {in_chore}");
+        // "At the lowest priority": the CPU reading is relative to the process's class, and background mode (which a chore's thread is in)
+        // reads 0 in an Idle-class process (a test run at low priority, #1007); so a thread is low when it is in background mode, which
+        // the OS says by its memory priority at every class, or reads the lowest CPU level.
+        let low = || (now() <= THREAD_PRIORITY_LOWEST.0) || crate::in_background_mode();
+        let (in_chore, in_chore_bg) = crate::chore_pool().install(|| crate::off_pool_for_claim(|| (low(), crate::in_background_mode())));
+        assert!(in_chore, "a chore's claimed body is at the lowest priority or below");
         assert!(in_chore_bg, "...and its disk reads are in background mode");
         // Its rayon work, the decoder's join, runs in the decode pool: also lowest.
         let join_side = crate::chore_pool().install(|| {
             crate::off_pool_for_claim(|| {
-                let (a, b) = rayon::join(now, now);
-                a.min(b)
+                let (a, b) = rayon::join(low, low);
+                a && b
             })
         });
-        assert!(join_side <= THREAD_PRIORITY_LOWEST.0, "the decoder's rayon work is at the lowest priority too: {join_side}");
+        assert!(join_side, "the decoder's rayon work is at the lowest priority too");
         let (in_action, in_action_bg) = crate::off_pool_for_claim(|| (now(), crate::in_background_mode()));
         assert_eq!(in_action, THREAD_PRIORITY_NORMAL.0, "an action (not on a pool) keeps its priority");
         assert!(!in_action_bg, "...and its normal I/O");
@@ -1014,13 +1018,12 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 2, "stored after the first ask");
     }
 
-    /// The standard background chore (`analyse_folder`) measures blown area in
+    /// The standard background chore (the stats job's `Want`: sharpness, stats, blown area, subjects) measures blown area in
     /// the decode it already makes, and costs no second one.
     #[test]
     fn the_standard_chore_measures_blown_area_in_its_one_decode() {
         let p = frame("chore-blown");
-        let dir = p.parent().unwrap().to_string_lossy().into_owned();
-        assert_eq!(crate::analyse_folder(&dir), 1);
+        measure(&p, Want { sharp: true, stats: true, blown: true, subjects: true });
         assert_eq!(decodes_of(&p), 1);
         let m = measure(&p, Want { blown: true, ..ALL });
         assert!(m.blown.is_some(), "the chore stored it");

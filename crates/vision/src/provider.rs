@@ -140,10 +140,11 @@ impl ort::environment::ThreadManager for HookedThreads {
 
     fn create(&self, work: impl FnOnce() + Send + 'static) -> ort::Result<Self::Thread> {
         let hook = self.0;
-        Ok(std::thread::spawn(move || {
+        storylight_threads::spawn_named("ort-thread", storylight_threads::Kind::Worker, storylight_threads::Prio::Normal, move || {
             hook();
             work();
-        }))
+        })
+        .map_err(|e| ort::Error::new(e.to_string()))
     }
 
     fn join(thread: Self::Thread) -> ort::Result<()> {

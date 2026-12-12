@@ -17,8 +17,98 @@ use std::path::PathBuf;
 
 use crate::{pathkey, write_atomic};
 
-/// What a picture was drawn by. Bump it when the pipeline changes a photo's look.
-pub const RENDER_VERSION: u32 = 1;
+/// What a picture was drawn by. Bump it when the pipeline changes a photo's look: the look fingerprint test (`crates/pipeline/src/tests/look_fingerprint.rs`
+/// for the raw path and `app/src-tauri/src/rendered.rs` for the whole cache path) fails with "the look changed: raise RENDER_VERSION and update the table"
+/// when a synthetic frame's picture differs from [`LOOK_TABLE`], so a look change cannot land without the bump (#1038).
+/// 2: raised on 12-13 (it had stood at 1 since 09-20 through 44 shader commits and #1000 step 2's R5 highlights).
+pub const RENDER_VERSION: u32 = 2;
+
+/// The look fingerprint (#1038): for each synthetic frame and edit of the tests named at [`RENDER_VERSION`], a hash of the picture it draws (8-bit,
+/// as [`look_hash`] makes it). A picture that changes with no change to this table is a look change that did not raise [`RENDER_VERSION`]. Update the
+/// table, and raise the version, in the same commit as the change that moves a pixel; a change that moves none (a refactor, a comment) leaves it alone.
+/// The `table:` rows hash the DATA of the camera-keyed tables the render path reads (what they answer), not their source text.
+pub const LOOK_TABLE: &[(&str, &str)] = &[
+    ("raw/chart/defaults/fit", "0cc9b652f960b2cb"),
+    ("raw/chart/exposure+1/fit", "ca67fb63f732dd2b"),
+    ("raw/chart/hsl/fit", "eff0dc65c1f0dcec"),
+    ("raw/chart/tone/fit", "92ee23379f02388d"),
+    ("raw/chart/crop25-mhc/fit", "38007ea59278434a"),
+    ("raw/chart/crop25-rcd/fit", "67b0886fb01a14eb"),
+    ("raw/chart/defaults/full-mhc", "d205f23dbc86236b"),
+    ("raw/chart/defaults/full-rcd", "d8a147bd61080787"),
+    ("raw/ramp/defaults/fit", "c6e8ffc33028121f"),
+    ("raw/ramp/exposure+1/fit", "051a893ba0e9cc69"),
+    ("raw/ramp/hsl/fit", "935c739bc257257d"),
+    ("raw/ramp/tone/fit", "39b91a48282caf3e"),
+    ("raw/ramp/crop25-mhc/fit", "9ccd384f4bcda1ec"),
+    ("raw/ramp/crop25-rcd/fit", "c6031e890e72e88f"),
+    ("raw/ramp/defaults/full-mhc", "1b871af41bfb22b2"),
+    ("raw/ramp/defaults/full-rcd", "53c795f0f1ceca07"),
+    ("raw/r5-14888-highlights/defaults/fit", "f875b8a71f4261aa"),
+    ("raw/r5-14888-highlights/exposure+1/fit", "9bfda82c5d93ecd6"),
+    ("raw/r5-14888-highlights/hsl/fit", "7c11726b8b7a4ef5"),
+    ("raw/r5-14888-highlights/tone/fit", "b0e0fece56cdc546"),
+    ("raw/r5-14888-highlights/crop25-mhc/fit", "5049e96621557ea4"),
+    ("raw/r5-14888-highlights/crop25-rcd/fit", "a7e4f32dd445107e"),
+    ("raw/r5-14888-highlights/defaults/full-mhc", "8b86310ff229453e"),
+    ("raw/r5-14888-highlights/defaults/full-rcd", "a91865f097ad247c"),
+    ("raw/r5-14008-highlights/defaults/fit", "71f25348c9b5eb1f"),
+    ("raw/r5-14008-highlights/exposure+1/fit", "9b994c4696220678"),
+    ("raw/r5-14008-highlights/hsl/fit", "4ee1d9839940b138"),
+    ("raw/r5-14008-highlights/tone/fit", "156f4cea8bc3d1c4"),
+    ("raw/r5-14008-highlights/crop25-mhc/fit", "8db2574fb89dbe9d"),
+    ("raw/r5-14008-highlights/crop25-rcd/fit", "4403b75d798aa29f"),
+    ("raw/r5-14008-highlights/defaults/full-mhc", "2cbd3b701a5e7911"),
+    ("raw/r5-14008-highlights/defaults/full-rcd", "1fd384f0a6c753f2"),
+    ("raw/other-14888-highlights/defaults/fit", "b9148a0b71444c40"),
+    ("raw/other-14888-highlights/exposure+1/fit", "15068047f46a18aa"),
+    ("raw/other-14888-highlights/hsl/fit", "1251369e920bd373"),
+    ("raw/other-14888-highlights/tone/fit", "fe0d5aa28f215583"),
+    ("raw/other-14888-highlights/crop25-mhc/fit", "5049e96621557ea4"),
+    ("raw/other-14888-highlights/crop25-rcd/fit", "a7e4f32dd445107e"),
+    ("raw/other-14888-highlights/defaults/full-mhc", "703af5f6336996a1"),
+    ("raw/other-14888-highlights/defaults/full-rcd", "b1916bd096f2e723"),
+    ("table:rawwhite", "a9119e6319d1c2f8"),
+    ("app/ramp/defaults", "7169b4f45b47306d"),
+    ("app/ramp/exposure+1", "b7acb9927b92c2b4"),
+    ("app/ramp/hsl", "b5f6fed2476775c9"),
+    ("app/ramp/mask", "5eb84b7c47c3a789"),
+    ("app/ramp/crop", "9855767861b34c5d"),
+    ("app/chart/defaults", "f7ddeabaee964b36"),
+    ("app/chart/exposure+1", "b663b2fdeefb71b5"),
+    ("app/chart/hsl", "ef1125ba11c4a94d"),
+    ("app/chart/mask", "c78ac4c9e6faa9a9"),
+    ("app/chart/crop", "5ad98625964994eb"),
+];
+
+/// The hash of a drawn picture: its size and 8-bit pixels, the first 16 hex digits of a blake3.
+pub fn look_hash(w: u32, h: u32, rgb: &[u8]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&w.to_le_bytes());
+    hasher.update(&h.to_le_bytes());
+    hasher.update(rgb);
+    hasher.finalize().to_hex().to_string()[..16].to_string()
+}
+
+/// The look fingerprint's verdict on `rows` (`(name, hash)` as a test drew them): None when each is the table's, else the message that fails the test,
+/// with every differing row and the rows to paste. `what` names the test.
+pub fn look_mismatch(rows: &[(String, String)], what: &str) -> Option<String> {
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter(|(n, h)| look_expected(n) != Some(h.as_str()))
+        .map(|(n, h)| format!("{n}: table has {:?}, drawn {h}", look_expected(n)))
+        .collect();
+    if wrong.is_empty() {
+        return None;
+    }
+    let table: String = rows.iter().map(|(n, h)| format!("    (\"{n}\", \"{h}\"),\n")).collect();
+    Some(format!("the look changed: raise RENDER_VERSION and update the table ({what}). Differing rows:\n  {}\nThe rows for LOOK_TABLE (replace this test's):\n{table}", wrong.join("\n  ")))
+}
+
+/// The expected hash of the row `name` in [`LOOK_TABLE`].
+pub fn look_expected(name: &str) -> Option<&'static str> {
+    LOOK_TABLE.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
+}
 
 /// How large the folder may grow before a sweep trims it: a 2560 px picture of a 45 MP R5 frame is
 /// about 1.6 MB at the quality it is kept at (measured, #645: 1,576 KB), so 1,000 photos are ~1.6 GB
@@ -35,6 +125,11 @@ pub fn rendered_dir() -> PathBuf {
 /// The key of the picture of `path` with the stored edit `edit` (the Develop JSON as saved; empty
 /// for a photo with none) at `long_edge` pixels. None when the file cannot be read.
 pub fn rendered_key(path: &str, edit: &str, long_edge: u32) -> Option<String> {
+    rendered_key_at(RENDER_VERSION, path, edit, long_edge)
+}
+
+/// [`rendered_key`] as a build of `version` would make it (the test of what a bump does).
+pub(crate) fn rendered_key_at(version: u32, path: &str, edit: &str, long_edge: u32) -> Option<String> {
     let md = fs::metadata(path).ok()?;
     let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     let mut h = blake3::Hasher::new();
@@ -44,7 +139,7 @@ pub fn rendered_key(path: &str, edit: &str, long_edge: u32) -> Option<String> {
     h.update(&(edit.len() as u64).to_le_bytes());
     h.update(edit.as_bytes());
     h.update(&long_edge.to_le_bytes());
-    h.update(&RENDER_VERSION.to_le_bytes());
+    h.update(&version.to_le_bytes());
     if let Some(m) = crate::multiexp::marker(path) {
         h.update(&m);
     }
@@ -118,6 +213,29 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// #1038: a build with another `RENDER_VERSION` misses every picture an older one kept, and the same version finds its own.
+    #[test]
+    fn a_changed_render_version_misses_the_cache() {
+        let d = scratch("version");
+        let file = d.join("a.jpg");
+        fs::write(&file, b"pixels").unwrap();
+        let p = file.to_string_lossy().into_owned();
+        let (old, now) = (rendered_key_at(RENDER_VERSION - 1, &p, "{}", 2560).unwrap(), rendered_key(&p, "{}", 2560).unwrap());
+        assert_ne!(old, now, "raising the version is a new key for every photo");
+        assert_eq!(now, rendered_key_at(RENDER_VERSION, &p, "{}", 2560).unwrap(), "the same version finds its own");
+    }
+
+    /// #1038: the look table has each row once, and the version is the one the table was made under or later (it was 1 until 12-13).
+    #[test]
+    fn the_look_table_has_each_row_once() {
+        let mut names: Vec<&str> = LOOK_TABLE.iter().map(|(n, _)| *n).collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n, "a row twice");
+        assert!(n > 0 && RENDER_VERSION >= 2);
     }
 
     #[test]

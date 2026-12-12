@@ -32,8 +32,10 @@ pub const MAX_POLYGON_POINTS: usize = 256;
 pub const POLY_POOL_POINTS: usize = 2048;
 /// Floats in the polygon pool, after the mask blocks.
 pub const POOL_FLOATS: usize = POLY_POOL_POINTS * 2;
-/// Floats in the whole mask buffer: the blocks, then the polygon points' pool.
-pub const BUFFER_FLOATS: usize = MAX_MASKS * BLOCK_FLOATS + POOL_FLOATS;
+/// Where the Remove tool's guides start in the mask buffer (floats), after the polygon pool (#913, `spot_guides`).
+pub const SPOT_GUIDES_AT: usize = MAX_MASKS * BLOCK_FLOATS + POOL_FLOATS;
+/// Floats in the whole mask buffer: the blocks, the polygon points' pool, then the spot guides' region (all zero here: [`pack`] never draws a guide).
+pub const BUFFER_FLOATS: usize = SPOT_GUIDES_AT + crate::spot_guides::FLOATS;
 
 /// How a component joins what the mask has so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +91,16 @@ pub const NO_MASK: u32 = u32::MAX;
 pub const MAX_RASTERS: usize = 8;
 /// A raster layer's side in texels: every raster is resampled to this square over the picture.
 pub const RASTER_SIZE: u32 = 1024;
+/// The hi tier (#861): a raster whose long side is over [`RASTER_SIZE`] (a precise-edges matte, stored 2048 on its long side) is kept at its
+/// own size in a second texture array, [`HI_LAYERS`] deep, [`HI_RASTER_SIZE`] square, instead of being resampled to a 1024 square. The packed
+/// layer of a hi raster is `HI_BASE + slot`; the raster's own width and height ride beside it in the component.
+pub const HI_RASTER_SIZE: u32 = 2048;
+/// How many hi rasters a picture can have at once. A further one is drawn from a 1024 layer, as every raster was before.
+pub const HI_LAYERS: usize = 2;
+/// The packed layer of hi slot 0: the 1024 layers are 0..MAX_RASTERS, the hi slots follow.
+pub const HI_BASE: u32 = MAX_RASTERS as u32;
+/// Where a layer's raster is, when it is in the hi tier: its slot and its own width and height.
+pub type HiSlots = [Option<(u32, u32, u32)>; MAX_RASTERS];
 
 /// A raster's value (0..1) at `pos` in the picture's own space, bilinear between texel centres, held at
 /// the edges: what the shader reads from a raster layer, and how a raster is resampled onto one.
@@ -165,6 +177,9 @@ pub struct Local {
     /// Smooth (#907), 0..1: how much of the mask's broad, low-frequency luminance (creases, ridges) is flattened. Not a per-pixel add like the rest: the
     /// smooth.rs field is built from every mask's alpha times this.
     pub smooth: f32,
+    /// Hue (#938), degrees -180..180: the selected pixels' hue turned by this much in OKLCH (lightness and chroma kept), times the mask's alpha, so a half-strength
+    /// mask turns half the angle. 0 is no rotation and no cost.
+    pub hue: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -552,6 +567,42 @@ pub fn range_value(linear_luma: f32, exposure_ev: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
+/// A linear sRGB colour as OKLab (the shader's `oklab_from_linear`, line for line).
+pub fn oklab_from_linear(c: [f32; 3]) -> [f32; 3] {
+    let l = (0.4122214708 * c[0] + 0.5363325363 * c[1] + 0.0514459929 * c[2]).max(0.0).powf(1.0 / 3.0);
+    let m = (0.2119034982 * c[0] + 0.6806995451 * c[1] + 0.1073969566 * c[2]).max(0.0).powf(1.0 / 3.0);
+    let s = (0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2]).max(0.0).powf(1.0 / 3.0);
+    [
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ]
+}
+
+/// OKLab as linear sRGB, not clamped (the shader's `linear_from_oklab`).
+pub fn linear_from_oklab(lab: [f32; 3]) -> [f32; 3] {
+    let l = lab[0] + 0.3963377774 * lab[1] + 0.2158037573 * lab[2];
+    let m = lab[0] - 0.1055613458 * lab[1] - 0.0638541728 * lab[2];
+    let s = lab[0] - 0.0894841775 * lab[1] - 1.2914855480 * lab[2];
+    let (l3, m3, s3) = (l * l * l, m * m * m, s * s * s);
+    [
+        4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+        -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+        -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3,
+    ]
+}
+
+/// A linear colour with its OKLCH hue turned by `degrees`, lightness and chroma kept; unclamped (the shader clamps at 0). The shader's `hue_rotate`.
+/// 0 degrees returns the colour untouched, bit for bit.
+pub fn rotate_hue(c: [f32; 3], degrees: f32) -> [f32; 3] {
+    if degrees == 0.0 {
+        return c;
+    }
+    let lab = oklab_from_linear(c);
+    let (s, k) = degrees.to_radians().sin_cos();
+    linear_from_oklab([lab[0], lab[1] * k - lab[2] * s, lab[1] * s + lab[2] * k])
+}
+
 /// The shader's uniform: [`MAX_MASKS`] blocks of [`BLOCK_VEC4S`] vec4s, the masks beyond
 /// [`MAX_MASKS`] (and the components beyond [`MAX_COMPONENTS`]) left out.
 ///
@@ -560,8 +611,14 @@ pub fn range_value(linear_luma: f32, exposure_ev: f32) -> f32 {
 /// component `(op, invert, kind, extra)` and four numbers: kind 0 luminance `(lo, lo_feather, hi,
 /// hi_feather)`; 1 hue `(centre, width, feather, min_sat)`; 2 linear `(x0, y0, x1, y1)`; 3 radial
 /// `(cx, cy, rx, ry)` with its feather in `extra`; 4 raster, its layer in `extra`; 5 another mask, its block in `extra`
-/// (255: none). The blocks are in [`eval_order`], so a reference's block is always an earlier one.
+/// (255: none); the tail vec4 is `(smooth, hue, 0, 0)`. The blocks are in [`eval_order`], so a reference's block is always an earlier one.
 pub fn pack(masks: &[Mask]) -> Vec<f32> {
+    pack_tiered(masks, &[None; MAX_RASTERS])
+}
+
+/// [`pack`] with the hi tier (#861): a raster component whose layer is in `hi` packs `HI_BASE + slot` and the raster's own size
+/// (`(w, h)` in the component's last two numbers); every other component packs exactly as [`pack`] always did.
+pub fn pack_tiered(masks: &[Mask], hi: &HiSlots) -> Vec<f32> {
     let mut out = vec![0.0f32; BUFFER_FLOATS];
     let order = eval_order(masks);
     let pos = positions(&order);
@@ -590,6 +647,7 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
         b[8..12].copy_from_slice(&[l.whites, l.blacks, l.temp, l.tint]);
         b[12..16].copy_from_slice(&[l.saturation, l.vibrance, l.texture, l.clarity]);
         b[BLOCK_TAIL] = l.smooth;
+        b[BLOCK_TAIL + 1] = l.hue;
         for (k, c) in comps.iter().enumerate() {
             let at = 16 + k * 8;
             let op = match c.op {
@@ -629,9 +687,18 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
                     b[at + 4..at + 8].copy_from_slice(&[next_point as f32, n as f32, 0.0, 0.0]);
                     next_point += n;
                 }
-                Kind::Raster { layer } => {
-                    b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 4.0, layer as f32]);
-                }
+                Kind::Raster { layer } => match hi.get(layer as usize).copied().flatten() {
+                    Some((slot, w, h)) => {
+                        debug_assert!((slot as usize) < HI_LAYERS, "a hi slot is under {HI_LAYERS}: {slot}");
+                        b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 4.0, (HI_BASE + slot) as f32]);
+                        b[at + 6..at + 8].copy_from_slice(&[w as f32, h as f32]);
+                    }
+                    None => {
+                        // a layer on no raster is u32::MAX (it selects nothing); a real one is under MAX_RASTERS, so it can never read as a hi slot
+                        debug_assert!(layer == u32::MAX || (layer as usize) < MAX_RASTERS, "a raster layer is under {MAX_RASTERS} (hi slots are packed from {HI_BASE}): {layer}");
+                        b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 4.0, layer as f32])
+                    }
+                },
                 Kind::Mask { target } => {
                     // the target's block when it is packed before this one; 255 (reads nothing) otherwise
                     let t = target as usize;
@@ -1206,5 +1273,36 @@ mod tests {
         }
         assert!(worst < 1.0, "the grid is the mask's alpha to under 1/255: {worst}");
         assert!(selection_grid(&[mask(vec![lum(0.0, 0.0, 1.0, 0.0)])], 0, &[], 1.5, 8, 8).is_none(), "a brightness rule reads the photo");
+    }
+}
+
+#[cfg(test)]
+mod hi_tier_tests {
+    use super::*;
+
+    fn raster_mask(layer: u32) -> Mask {
+        Mask { invert: false, amount: 1.0, components: vec![Component { op: Op::Add, invert: false, kind: Kind::Raster { layer } }], points: Vec::new(), local: Local::default() }
+    }
+
+    /// #861: with no hi raster, `pack_tiered` is `pack` byte for byte (the 1024 layers' packing is unchanged).
+    #[test]
+    fn packing_with_no_hi_raster_is_the_packing_there_always_was() {
+        let ms = [raster_mask(0), raster_mask(5), raster_mask(u32::MAX)];
+        assert_eq!(pack(&ms), pack_tiered(&ms, &[None; MAX_RASTERS]));
+        assert_eq!(pack(&ms)[16 + 3], 0.0, "layer 0 is packed as 0");
+    }
+
+    /// #861: a hi raster packs the hi layer (HI_BASE + slot) and its own size beside it; the others stay as they were.
+    #[test]
+    fn a_hi_raster_packs_its_slot_and_its_own_size() {
+        let ms = [raster_mask(0), raster_mask(1)];
+        let mut hi = [None; MAX_RASTERS];
+        hi[1] = Some((1u32, 2048u32, 1366u32));
+        let p = pack_tiered(&ms, &hi);
+        let comp = |blk: usize| &p[blk * BLOCK_FLOATS + 16..blk * BLOCK_FLOATS + 24];
+        assert_eq!(comp(0)[3], 0.0, "a 1024 layer keeps its number");
+        assert_eq!(comp(0)[6..8], [0.0, 0.0], "and has no size");
+        assert_eq!((comp(1)[2], comp(1)[3]), (4.0, (HI_BASE + 1) as f32), "a hi raster is kind 4 on layer HI_BASE + slot");
+        assert_eq!(comp(1)[6..8], [2048.0, 1366.0], "with its own size");
     }
 }

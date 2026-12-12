@@ -16,7 +16,7 @@
 //! order, and renders once per batch. Within a batch only the last slider
 //! edit, rectangle and pane list are applied (latest wins), so a drag that
 //! outpaces the GPU costs one render, not one per tick. A histogram waits
-//! until the queue is empty, so it never holds up a frame.
+//! until the queue is empty, and its read is started here but waited for on a worker thread (#1024), so it never holds up a frame.
 //!
 //! Nothing ends the thread but Quit. A panic while handling a batch is caught
 //! and logged: everyone waiting on that batch gets an error, not silence, and
@@ -54,9 +54,73 @@ static MAX_TEXTURE_SIDE: AtomicU32 = AtomicU32::new(16384);
 /// the viewport reads it before each frame, so a change rebuilds an open 100% window at once.
 static DEVELOP_RCD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Note the demosaic settings in force: at startup and whenever Settings is saved.
+/// Settings > Develop > "Draw Develop's photo above normal priority" (`render_above_normal`, #1028): the render thread reads it before each
+/// batch of messages, so a change takes hold at once.
+static RENDER_ABOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Note the settings in force that the viewport reads: at startup and whenever Settings is saved.
 pub fn note_settings(s: &storylight_ingest::Settings) {
     DEVELOP_RCD.store(s.rcd_develop, Relaxed);
+    RENDER_ABOVE.store(s.render_above_normal, Relaxed);
+}
+
+/// The OS priority the render thread draws at (#1028).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderLevel {
+    Normal,
+    Above,
+}
+
+/// What the render thread's priority should be for the next batch, and why when it is not raised. Raised above normal, so Develop's
+/// picture stays smooth while the machine is busy, EXCEPT: when the setting is off; while the splash is up (the splash's animation is drawn
+/// first); and for a batch that holds a load, the one long kind (CPU p99 45 ms, against 4 ms for every other kind, #1006): a load at
+/// above normal would crowd the page and the other normal-priority work for tens of milliseconds. Decided per batch BEFORE it is applied,
+/// so a panic inside the batch cannot leave the thread at the wrong level.
+pub fn render_level(setting_on: bool, splash_up: bool, load_in_batch: bool) -> (RenderLevel, &'static str) {
+    if !setting_on {
+        (RenderLevel::Normal, "setting off")
+    } else if splash_up {
+        (RenderLevel::Normal, "splash")
+    } else if load_in_batch {
+        (RenderLevel::Normal, "load")
+    } else {
+        (RenderLevel::Above, "frames")
+    }
+}
+
+/// The render thread's own record of the level it has set, so the OS is asked only when the level changes (a syscall of microseconds,
+/// on this thread alone) and the log says so only then: never per frame, and not for the drop around each load and the return from it,
+/// which are as routine as the loads.
+struct RenderPrio {
+    level: RenderLevel,
+    /// Why it is at `level`.
+    why: &'static str,
+}
+
+impl RenderPrio {
+    /// The thread starts at normal.
+    fn new() -> Self {
+        RenderPrio { level: RenderLevel::Normal, why: "start" }
+    }
+
+    fn set(&mut self, want: (RenderLevel, &'static str)) {
+        let (level, why) = want;
+        if level == self.level {
+            self.why = why;
+            return;
+        }
+        match level {
+            RenderLevel::Above => storylight_threads::raise_current_thread_priority(),
+            RenderLevel::Normal => storylight_threads::restore_current_thread_priority(),
+        }
+        let routine = why == "load" || self.why == "load";
+        self.level = level;
+        self.why = why;
+        if !routine {
+            let actual = if storylight_threads::current_thread_is_above_normal() { "above normal" } else { "normal" };
+            applog::sys(&format!("render.priority {actual} ({why})"));
+        }
+    }
 }
 
 /// See [`MAX_TEXTURE_SIDE`].
@@ -75,7 +139,7 @@ pub const REPLY_GIVE_UP: Duration = Duration::from_secs(60);
 /// the app; a recording fake in the tests, which have no GPU or window.
 pub trait Target {
     type Stats: Send + 'static;
-    type Hist: Send + 'static;
+    type Hist: Send + Clone + 'static;
     /// What an open decoded the photo to, off this thread.
     type Decoded: Send + 'static;
     fn resize(&mut self, w: u32, h: u32);
@@ -91,6 +155,8 @@ pub trait Target {
     fn crop_tool(&mut self, active: bool, guide: Option<u32>);
     /// Draw mask `which` (counting from 1; 0 = none) red over the photo: view state (#147).
     fn mask_overlay(&mut self, which: u32);
+    /// Draw the Remove tool's spots' outlines over the photo (`selected` the chosen one); empty = none. View state, live draws only (#913).
+    fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>);
     /// How the overlay is drawn: the heat-map and desaturate bits (`storylight_pipeline::masks::OVERLAY_*`), 0 = plain red (#855).
     fn mask_overlay_style(&mut self, style: u32);
     /// What the shown mask selects: (strongest alpha, share of the frame over half), 0..1 (#855).
@@ -101,7 +167,14 @@ pub trait Target {
     /// view state, not part of the edit.
     fn open_reset(&mut self);
     fn panes(&mut self, panes: Vec<Pane>);
-    fn histogram(&mut self) -> anyhow::Result<Self::Hist>;
+    /// Start a read of the histogram of the picture as it is now (#1024) and return without waiting for the GPU: `done` is called,
+    /// from any thread, with the numbers (or the reason there are none). The thread keeps one read out at a time. `sampled` reads a
+    /// point sample of the picture (about 1/16 of the work, for the frames of a drag); otherwise every texel (#1024 cut 2).
+    fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(anyhow::Result<Self::Hist>) + Send>) -> anyhow::Result<()>;
+    /// How long a started read may take before the thread gives up on it and answers its waiters with an error.
+    fn histogram_give_up(&self) -> Duration {
+        HIST_GIVE_UP
+    }
     /// The photo as it is now, drawn to fit at `long_edge` pixels on its longest side and read back (#699): the
     /// picture Develop is showing, at tile size, from the image already on the GPU.
     fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels>;
@@ -165,6 +238,9 @@ impl Target for Viewport {
     fn mask_overlay(&mut self, which: u32) {
         self.show_mask(which);
     }
+    fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>) {
+        self.set_spot_guides(&guides, selected);
+    }
     fn mask_overlay_style(&mut self, style: u32) {
         self.mask_overlay_style = style;
     }
@@ -178,13 +254,14 @@ impl Target for Viewport {
     fn open_reset(&mut self) {
         self.params.crop_overlay = false;
         self.mask_overlay = 0;
+        self.set_spot_guides(&[], None); // the guides belong to the photo they were placed on
         self.panes.clear();
     }
     fn panes(&mut self, panes: Vec<Pane>) {
         self.panes = panes;
     }
-    fn histogram(&mut self) -> anyhow::Result<HistogramData> {
-        Viewport::histogram(self)
+    fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(anyhow::Result<HistogramData>) + Send>) -> anyhow::Result<()> {
+        Viewport::histogram_start(self, sampled, done)
     }
     fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels> {
         let img = self.export_fit_rgb8(long_edge)?;
@@ -272,6 +349,8 @@ pub enum Msg<T: Target> {
     Lens { lens: Option<LensProfile> },
     /// The mask to draw red over the photo, counting from 1 (0 = none).
     MaskOverlay(u32),
+    /// The Remove tool's outlines (#913): the spots and the chosen one; empty list = none. View state like MaskOverlay, never sent to an export.
+    SpotGuides(Vec<storylight_pipeline::spot_guides::Guide>, Option<usize>),
     /// How the overlay is drawn (#855): heat-map and desaturate bits; 0 = plain red.
     MaskOverlayStyle(u32),
     /// What the shown mask selects, measured after every message before this one (#855).
@@ -279,7 +358,9 @@ pub enum Msg<T: Target> {
     /// The thumbnails of these masks (counting from 1), drawn after every message before this one (#865).
     MaskThumbs { which: Vec<u32>, reply: Reply<Vec<MaskThumb>> },
     Panes(Vec<Pane>),
-    Histogram(Reply<T::Hist>),
+    /// A histogram of the picture on screen; `sampled` is what the asker will take (a drag's frames), not what it gets: the read is
+    /// sampled only when every ask waiting for it took a sampled one.
+    Histogram { reply: Reply<T::Hist>, sampled: bool },
     /// A tile-size picture of the photo on screen as it is after every edit sent before this (#699).
     Tile { long_edge: u32, reply: Reply<TilePixels> },
     /// Remove (#913): the finished fills of the photo's spots, written into the working image where this message falls in the batch;
@@ -394,9 +475,7 @@ where
     R: FnMut() + Send + 'static,
 {
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("render".into())
-        .spawn(move || run(rx, make, place, reset))
+    crate::spawn::spawn_named("render", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || run(rx, make, place, reset))
         .expect("spawn the render thread");
     Render { tx }
 }
@@ -465,6 +544,11 @@ const REPLACED_RECENTLY: Duration = Duration::from_secs(30);
 /// How often an idle thread checks for a lost device (a driver reset while
 /// nothing was being drawn) and retries a failed make.
 const IDLE_CHECK: Duration = Duration::from_secs(2);
+/// How often a thread with a histogram read out looks for its answer (the worker that waits on the GPU cannot wake it).
+const HIST_POLL: Duration = Duration::from_millis(2);
+/// A started histogram read that has not come back after this long is given up: its waiters get an error and the next ask starts a new
+/// read, so one lost callback can never leave "a read is out" set for good.
+const HIST_GIVE_UP: Duration = Duration::from_secs(2);
 
 /// The thing drawn into, and how to get a new one. Making it, and dropping a
 /// broken one, can panic too (a driver in trouble); both are caught here, so
@@ -481,6 +565,8 @@ struct Keeper<T, M, R> {
     /// There was trouble since the UI last had a target: tell it (`reset`)
     /// once a new one is made.
     tell: bool,
+    /// How many times the target has been thrown away: a histogram read started on an earlier one is not delivered.
+    replaced: u64,
 }
 
 impl<T, M, R> Keeper<T, M, R>
@@ -529,6 +615,7 @@ where
     /// once, unless the last replacement was recent, in which case after the
     /// back-off.
     fn replace(&mut self) {
+        self.replaced += 1;
         if let Some(old) = self.target.take() {
             // The old device and textures go before the new ones are made.
             drop_guarded(old);
@@ -577,8 +664,80 @@ struct Pending<T: Target> {
 }
 
 /// What the thread remembers between batches, besides the target.
+/// One histogram read that has been started and not yet answered (#1024).
+struct HistRead<T: Target> {
+    /// Who asked before it started: they, and only they, are answered from it.
+    waiters: Vec<Reply<T::Hist>>,
+    seq: u64,
+    /// The open, the count of drawn changes and the target it was started on: if any of them has moved on when it comes back, it is old.
+    gen: u64,
+    edits: u64,
+    epoch: u64,
+    started: Instant,
+    give_up: Duration,
+}
+
+/// The thread's histogram reads: asks waiting for the next one, and at most ONE read out (the staging buffer is shared).
+struct HistState<T: Target> {
+    /// The asks waiting for the next read, each with whether a sampled answer will do.
+    waiting: Vec<(Reply<T::Hist>, bool)>,
+    inflight: Option<HistRead<T>>,
+    seq: u64,
+    done_tx: Sender<(u64, Result<T::Hist, String>)>,
+    done_rx: Receiver<(u64, Result<T::Hist, String>)>,
+}
+
+impl<T: Target> HistState<T> {
+    fn new() -> Self {
+        let (done_tx, done_rx) = mpsc::channel();
+        HistState { waiting: Vec::new(), inflight: None, seq: 0, done_tx, done_rx }
+    }
+
+    /// Everyone waiting or out gets an error (their senders are dropped): the viewport they asked of is gone.
+    fn clear(&mut self) {
+        self.waiting.clear();
+        self.inflight = None;
+    }
+
+    /// Answer what has come back, and give up on a read that is lost: no waiter is left unanswered. `now_gen`, `edits` and `epoch` say
+    /// where the thread is now. A read is answered with its numbers unless it is OLD: the photo changed, the viewport was replaced,
+    /// or an edit was drawn since it started while a newer ask is waiting (that ask gets a fresher read); an old read is dropped
+    /// ([`SUPERSEDED`]), never delivered stale.
+    fn settle(&mut self, now_gen: u64, edits: u64, epoch: u64) {
+        while let Ok((seq, result)) = self.done_rx.try_recv() {
+            if self.inflight.as_ref().is_none_or(|r| r.seq != seq) {
+                continue; // from a read that was given up or replaced
+            }
+            let Some(read) = self.inflight.take() else { continue };
+            let old = read.gen != now_gen || read.epoch != epoch || (read.edits != edits && !self.waiting.is_empty());
+            if old {
+                for w in read.waiters {
+                    let _ = w.send(Err(SUPERSEDED.to_string()));
+                }
+                continue;
+            }
+            for w in read.waiters {
+                let _ = w.send(result.clone());
+            }
+        }
+        if let Some(read) = self.inflight.take_if(|r| r.epoch != epoch) {
+            for w in read.waiters {
+                let _ = w.send(Err(SUPERSEDED.to_string()));
+            }
+        }
+        if let Some(read) = self.inflight.take_if(|r| r.started.elapsed() > r.give_up) {
+            applog::warn("render", &format!("a histogram read did not come back in {:?}; giving it up", read.give_up));
+            for w in read.waiters {
+                let _ = w.send(Err("the histogram read took too long".to_string()));
+            }
+        }
+    }
+}
+
 struct State<T: Target> {
-    histograms: Vec<Reply<T::Hist>>,
+    hist: HistState<T>,
+    /// How many batches drew a change: a read started before the last one is one edit behind.
+    edits: u64,
     /// The newest open whose GPU half has loaded.
     loaded_gen: u64,
     /// When a blank frame (`Msg::Blank`) finished presenting on its own, until
@@ -606,14 +765,17 @@ where
         backoff: MAKE_BACKOFF_MIN,
         last_replace: None,
         tell: false,
+        replaced: 0,
     };
+    crate::frame_spans::calibrate_cycles(); // before the first message, so none pays for it (#1006)
     k.ensure();
-    let mut s: State<T> = State { histograms: Vec::new(), loaded_gen: 0, blank_shown: None, deep_announced: false };
+    let mut s: State<T> = State { hist: HistState::new(), edits: 0, loaded_gen: 0, blank_shown: None, deep_announced: false };
     let mut carry: Option<Msg<T>> = None;
+    let mut prio = RenderPrio::new(); // #1028
     loop {
         let first = match carry.take() {
             Some(m) => m,
-            None => match rx.recv_timeout(IDLE_CHECK) {
+            None => match rx.recv_timeout(if s.hist.inflight.is_some() { HIST_POLL } else { IDLE_CHECK }) {
                 Ok(m) => m,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     // Nothing to draw: still notice a driver reset, and retry
@@ -621,6 +783,7 @@ where
                     // someone to touch a slider.
                     k.check();
                     k.ensure();
+                    hist_turn(&mut k, &mut s, &rx, &mut carry);
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -636,11 +799,14 @@ where
             k.ensure();
         }
         let mut quit = false;
+        // #1028: the thread's priority for this batch, decided before it runs (a panic inside it cannot leave the level wrong).
+        prio.set(render_level(RENDER_ABOVE.load(Relaxed), crate::splash::is_up(), batch.iter().any(|m| matches!(m, Msg::Load { .. }))));
         let painting = storylight_flight::span("viewport.batch", "render"); // the flight recorder (#763)
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             apply_batch(batch, &mut k.target, &mut place, &mut k.size, &mut s, &mut quit)
         }));
         drop(painting);
+        crate::frame_spans::sample_render_cpu();
         if let Err(p) = outcome {
             applog::error(
                 "render",
@@ -649,49 +815,100 @@ where
             // The rest of that batch went with the unwind, and so do earlier
             // histogram requests (the new viewport is blank): each waiter
             // gets an error, as a dropped reply is one.
-            s.histograms.clear();
+            s.hist.clear();
             k.replace();
         }
         if quit {
             return;
         }
-        if s.histograms.is_empty() {
-            continue;
-        }
-        // A histogram never holds up a frame: anything queued meanwhile goes
-        // first, and the histogram is read off whatever that leaves on screen.
-        match rx.try_recv() {
-            Ok(m) => carry = Some(m),
-            Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match k.target.as_mut() {
-                    Some(t) => t.histogram().map_err(|e| e.to_string()),
-                    None => Err("viewport not ready".to_string()),
-                }));
-                let result: Result<T::Hist, String> = match outcome {
-                    Ok(r) => r,
-                    Err(p) => {
-                        applog::error(
-                            "render",
-                            &format!("render thread panicked reading the histogram ({}); replacing the viewport", panic_text(&*p)),
-                        );
-                        s.histograms.clear(); // dropping the senders fails the waits
-                        k.replace();
-                        continue;
-                    }
-                };
-                // HistogramData is not Clone: the first waiter gets it, any
-                // others (a burst the UI's throttle let through) are told to
-                // ask again, which the UI's next refresh does.
-                let mut waiters = std::mem::take(&mut s.histograms).into_iter();
-                if let Some(first) = waiters.next() {
-                    let _ = first.send(result);
+        hist_turn(&mut k, &mut s, &rx, &mut carry);
+    }
+}
+
+/// The thread's histogram work between messages: answer what the worker has brought back, and, when asks are waiting and nothing else
+/// is queued, start ONE read (a histogram never holds up a frame: anything queued meanwhile goes first, and the read is of whatever
+/// that leaves on screen). Starting costs the thread the pass's recording and submit, never the wait for the GPU.
+fn hist_turn<T, M, R>(k: &mut Keeper<T, M, R>, s: &mut State<T>, rx: &Receiver<Msg<T>>, carry: &mut Option<Msg<T>>)
+where
+    T: Target,
+    M: FnMut(u32, u32) -> anyhow::Result<T>,
+    R: FnMut(),
+{
+    s.hist.settle(s.loaded_gen, s.edits, k.replaced);
+    if s.hist.inflight.is_some() || s.hist.waiting.is_empty() {
+        return;
+    }
+    match rx.try_recv() {
+        Ok(m) => *carry = Some(m),
+        Err(_) => {
+            let _held = crate::frame_spans::MsgTimer::new(msg_kind_named("histogram"));
+            s.hist.seq += 1;
+            let seq = s.hist.seq;
+            let asks = std::mem::take(&mut s.hist.waiting);
+            // exact when anyone waiting needs it: a drag's sampled asks never keep the exact one at rest waiting for a later read
+            let sampled = asks.iter().all(|(_, sampled)| *sampled);
+            let waiters: Vec<Reply<T::Hist>> = asks.into_iter().map(|(reply, _)| reply).collect();
+            let done_tx = s.hist.done_tx.clone();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match k.target.as_mut() {
+                Some(t) => {
+                    let give_up = t.histogram_give_up();
+                    t.histogram_start(sampled, Box::new(move |r| {
+                        let _ = done_tx.send((seq, r.map_err(|e| e.to_string())));
+                    }))
+                    .map(|_| give_up)
+                    .map_err(|e| e.to_string())
                 }
-                for w in waiters {
-                    let _ = w.send(Err("superseded".into()));
+                None => Err("viewport not ready".to_string()),
+            }));
+            match outcome {
+                Ok(Ok(give_up)) => {
+                    s.hist.inflight = Some(HistRead { waiters, seq, gen: s.loaded_gen, edits: s.edits, epoch: k.replaced, started: Instant::now(), give_up });
+                    s.hist.settle(s.loaded_gen, s.edits, k.replaced); // an answer that was ready at once is delivered at once
+                }
+                Ok(Err(e)) => {
+                    for w in waiters {
+                        let _ = w.send(Err(e.clone()));
+                    }
+                }
+                Err(p) => {
+                    applog::error("render", &format!("render thread panicked starting the histogram ({}); replacing the viewport", panic_text(&*p)));
+                    s.hist.clear(); // dropping the senders fails the waits
+                    k.replace();
                 }
             }
         }
     }
+}
+
+/// The index of a message's kind in `frame_spans::MSG_KINDS` (#1006).
+fn msg_kind<T: Target>(m: &Msg<T>) -> usize {
+    msg_kind_named(match m {
+        Msg::Rect { .. } => "rect",
+        Msg::Blank => "blank",
+        Msg::Preview { .. } => "preview",
+        Msg::Redraw => "redraw",
+        Msg::Load { .. } => "load",
+        Msg::Params { .. } => "params",
+        Msg::CropTool { .. } => "crop_tool",
+        Msg::Lens { .. } => "lens",
+        Msg::MaskOverlay(_) => "mask_overlay",
+        Msg::SpotGuides(..) => "spot_guides",
+        Msg::MaskOverlayStyle(_) => "mask_overlay_style",
+        Msg::MaskCoverage(_) => "mask_coverage",
+        Msg::MaskThumbs { .. } => "mask_thumbs",
+        Msg::Panes(_) => "panes",
+        Msg::Histogram { .. } => "histogram",
+        Msg::Tile { .. } => "tile",
+        Msg::Fills { .. } => "fills",
+        Msg::Crop { .. } => "crop",
+        Msg::Frame(_) => "frame",
+        Msg::DeepSource { .. } => "deep_source",
+        Msg::Quit => "frame",
+    })
+}
+
+fn msg_kind_named(name: &str) -> usize {
+    crate::frame_spans::MSG_KINDS.iter().position(|k| *k == name).unwrap_or(0)
 }
 
 fn apply_batch<T, P>(
@@ -723,6 +940,8 @@ fn apply_batch<T, P>(
     let mut slider = String::new();
     let mut blanked = false;
     for (i, msg) in batch.into_iter().enumerate() {
+        // #1006: how long each kind of message holds this thread (a drop at the end of the turn, `continue` and the early return included)
+        let _held = crate::frame_spans::MsgTimer::new(msg_kind(&msg));
         match msg {
             Msg::Quit => {
                 *quit = true;
@@ -872,6 +1091,12 @@ fn apply_batch<T, P>(
                     p.dirty = true;
                 }
             }
+            Msg::SpotGuides(guides, selected) => {
+                if let Some(t) = target.as_mut() {
+                    t.spot_guides(guides, selected);
+                    p.dirty = true;
+                }
+            }
             Msg::MaskOverlayStyle(style) => {
                 if let Some(t) = target.as_mut() {
                     t.mask_overlay_style(style);
@@ -888,13 +1113,14 @@ fn apply_batch<T, P>(
                 }
             }
             Msg::MaskThumbs { which, reply } => mask_thumbs.push((which, reply)),
-            Msg::Histogram(reply) => s.histograms.push(reply),
+            Msg::Histogram { reply, sampled } => s.hist.waiting.push((reply, sampled)),
             Msg::Tile { long_edge, reply } => tiles.push((long_edge, reply)),
         }
     }
 
     // After the frame, so the tile shows every edit of this batch; it never makes a frame of its own.
     let answer_tiles = |target: &mut Option<T>, tiles: Vec<(u32, Reply<TilePixels>)>| {
+        let _held = (!tiles.is_empty()).then(|| crate::frame_spans::MsgTimer::new(msg_kind_named("tile")));
         for (long_edge, reply) in tiles {
             let _ = reply.send(match target.as_mut() {
                 Some(t) => t.tile(long_edge).map_err(|e| e.to_string()),
@@ -902,6 +1128,9 @@ fn apply_batch<T, P>(
             });
         }
     };
+    if p.dirty {
+        s.edits += 1; // a histogram read started before this is one edit behind
+    }
     let draw_start = Instant::now();
     let mut draw = crate::frame_spans::DrawSplit::default();
     let rendered: Result<(), String> = match (p.dirty, target.as_mut()) {
@@ -952,6 +1181,7 @@ fn apply_batch<T, P>(
     }
     answer_tiles(target, tiles);
     // after the frame too: the coverage is of the mask as every edit of this batch leaves it (#855)
+    let _held = (!coverages.is_empty()).then(|| crate::frame_spans::MsgTimer::new(msg_kind_named("mask_coverage")));
     for reply in coverages {
         let _ = reply.send(match target.as_mut() {
             Some(t) => t.mask_coverage().map_err(|e| e.to_string()),
@@ -959,12 +1189,15 @@ fn apply_batch<T, P>(
         });
     }
     // and the thumbnails of the rule masks likewise: each is the mask as every edit of this batch leaves it (#865)
+    drop(_held);
+    let _held = (!mask_thumbs.is_empty()).then(|| crate::frame_spans::MsgTimer::new(msg_kind_named("mask_thumbs")));
     for (which, reply) in mask_thumbs {
         let _ = reply.send(match target.as_mut() {
             Some(t) => t.mask_thumbs(&which).map_err(|e| e.to_string()),
             None => Err("viewport not ready".to_string()),
         });
     }
+    drop(_held);
     for (reply, stats, queue_ms, t0) in p.loads {
         // the event log (#818): a photo's picture drawn in Develop: how long it waited for the render thread and how long it took
         crate::page_events::event(crate::applog::Event::new("develop.photo.drawn").ms(t0.elapsed().as_secs_f64() * 1000.0).extra(serde_json::json!({
@@ -996,12 +1229,50 @@ mod tests {
         }
     }
 
+    /// #1028: what the OS says the render thread's priority is, read inside the fake target's calls: (what was called, above normal).
+    static SEEN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+    fn seen_take() -> Vec<(String, bool)> {
+        std::mem::take(&mut *SEEN.lock().unwrap())
+    }
+
+    fn seen_push(what: &str) {
+        SEEN.lock().unwrap().push((what.to_string(), storylight_threads::current_thread_is_above_normal()));
+    }
+
     struct Fake {
         log: Log,
         /// Each render sleeps this long, standing in for the GPU.
         render_ms: u64,
         /// Set by a test to stand in for a driver reset.
         lost: Arc<std::sync::atomic::AtomicBool>,
+        /// What a test does to the histogram reads (#1024).
+        hold: Arc<Hold>,
+    }
+
+    /// The histogram reads of a [`Fake`]: with `park` set a started read is not answered until the test completes it, the way the GPU
+    /// answers later; `starts` counts reads started, `open` and `most_open` how many were out at once.
+    #[derive(Default)]
+    struct Hold {
+        park: std::sync::atomic::AtomicBool,
+        parked: Mutex<Vec<Box<dyn FnOnce(anyhow::Result<u32>) + Send>>>,
+        starts: std::sync::atomic::AtomicUsize,
+        open: std::sync::atomic::AtomicUsize,
+        most_open: std::sync::atomic::AtomicUsize,
+        /// The number the next read answers with.
+        value: std::sync::atomic::AtomicU32,
+        give_up_ms: std::sync::atomic::AtomicU64,
+    }
+
+    impl Hold {
+        /// Answer the oldest parked read.
+        fn complete(&self) {
+            let done = self.parked.lock().unwrap().remove(0);
+            done(Ok(self.value.load(SeqCst)));
+        }
+        fn parked_now(&self) -> usize {
+            self.parked.lock().unwrap().len()
+        }
     }
 
     impl Target for Fake {
@@ -1027,6 +1298,7 @@ mod tests {
         }
         fn set_lens(&mut self, _: Option<LensProfile>) {}
         fn load(&mut self, _: &(), path: &str) -> anyhow::Result<u32> {
+            seen_push(&format!("load {path}"));
             if path == "panic" {
                 panic!("load panicked");
             }
@@ -1038,6 +1310,7 @@ mod tests {
             Ok(7)
         }
         fn apply(&mut self, edit: &DevelopEdit) {
+            seen_push("apply");
             self.log.push(format!("apply {}", edit.exposure));
         }
         fn crop_tool(&mut self, active: bool, _: Option<u32>) {
@@ -1045,6 +1318,9 @@ mod tests {
         }
         fn mask_overlay(&mut self, which: u32) {
             self.log.push(format!("mask_overlay {which}"));
+        }
+        fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>) {
+            self.log.push(format!("spot_guides {} {selected:?}", guides.len()));
         }
         fn mask_overlay_style(&mut self, style: u32) {
             self.log.push(format!("mask_overlay_style {style}"));
@@ -1082,9 +1358,29 @@ mod tests {
             self.log.push(format!("tile {long_edge}"));
             Ok(TilePixels { rgb: vec![0; 3], w: 1, h: 1 })
         }
-        fn histogram(&mut self) -> anyhow::Result<u32> {
-            self.log.push("histogram");
-            Ok(42)
+        fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(anyhow::Result<u32>) + Send>) -> anyhow::Result<()> {
+            self.log.push(if sampled { "histogram sampled" } else { "histogram" });
+            let h = self.hold.clone();
+            h.starts.fetch_add(1, SeqCst);
+            let open = h.open.fetch_add(1, SeqCst) + 1;
+            h.most_open.fetch_max(open, SeqCst);
+            let hh = h.clone();
+            let done: Box<dyn FnOnce(anyhow::Result<u32>) + Send> = Box::new(move |r| {
+                hh.open.fetch_sub(1, SeqCst);
+                done(r)
+            });
+            if h.park.load(SeqCst) {
+                h.parked.lock().unwrap().push(done);
+            } else {
+                done(Ok(h.value.load(SeqCst)));
+            }
+            Ok(())
+        }
+        fn histogram_give_up(&self) -> Duration {
+            match self.hold.give_up_ms.load(SeqCst) {
+                0 => HIST_GIVE_UP,
+                ms => Duration::from_millis(ms),
+            }
         }
         fn lost(&self) -> Option<String> {
             self.lost.load(SeqCst).then(|| "test reset".to_string())
@@ -1101,6 +1397,17 @@ mod tests {
     fn start_with(
         render_ms: u64,
         plan: &[&'static str],
+    ) -> ((Render<Fake>, Log), Arc<std::sync::atomic::AtomicBool>) {
+        let hold = Arc::new(Hold::default());
+        hold.value.store(42, SeqCst);
+        start_with_hold(render_ms, plan, hold)
+    }
+
+    /// As [`start_with`], with the histogram reads in the test's hands.
+    fn start_with_hold(
+        render_ms: u64,
+        plan: &[&'static str],
+        hold: Arc<Hold>,
     ) -> ((Render<Fake>, Log), Arc<std::sync::atomic::AtomicBool>) {
         let log = Log::default();
         let l = log.clone();
@@ -1122,13 +1429,13 @@ mod tests {
                         // Made, but already erroring (a failed configure).
                         l.push(format!("make broken {w}x{h}"));
                         lost2.store(true, SeqCst);
-                        return Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone() });
+                        return Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone() });
                     }
                     _ => {}
                 }
                 l.push(format!("make {w}x{h}"));
                 lost2.store(false, SeqCst);
-                Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone() })
+                Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone() })
             },
             |_, _, w, h| (w as u32, h as u32),
             {
@@ -1142,6 +1449,63 @@ mod tests {
     /// Held by every test that opens a photo: they share the global OPEN_GEN,
     /// and one bumping it would supersede another's open. The lock is the
     /// crate's, as main.rs's open tests bump it too.
+    /// #1028: raised above normal except with the setting off, while the splash is up, and for a batch that holds a load.
+    #[test]
+    fn the_render_level_is_above_normal_except_off_splash_and_load() {
+        use RenderLevel::{Above, Normal};
+        assert_eq!(render_level(true, false, false), (Above, "frames"));
+        assert_eq!(render_level(false, false, false), (Normal, "setting off"));
+        assert_eq!(render_level(true, true, false), (Normal, "splash"));
+        assert_eq!(render_level(true, false, true), (Normal, "load"));
+        assert_eq!(render_level(false, true, true).0, Normal, "off wins over everything");
+    }
+
+    /// #1028: the OS's own read-back: edits are drawn above normal, a load at normal, edits above normal again after it, and a panic inside
+    /// the load's batch does not leave the thread at the load's level or anywhere else wrong: the level is decided per batch before it runs.
+    #[test]
+    fn the_thread_is_raised_for_edits_lowered_for_a_load_and_raised_again_even_after_a_panic() {
+        let _g = gen_lock();
+        note_settings(&storylight_ingest::Settings::default());
+        let (r, _log) = start(0);
+        rect(&r, 10.0, 10.0);
+        let gen = OPEN_GEN.load(SeqCst);
+        seen_take();
+        assert!(wait(params(&r, 1.0)).is_ok());
+        let (tx, load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "a".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        let _ = load.blocking_recv();
+        assert!(wait(params(&r, 2.0)).is_ok());
+        let (tx, load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        let _ = load.blocking_recv();
+        after_backoff();
+        assert!(wait(params(&r, 3.0)).is_ok());
+        let seen = seen_take();
+        let got: Vec<(&str, bool)> = seen.iter().map(|(w, b)| (w.as_str(), *b)).collect();
+        // The first edit is drawn above normal. A batch that holds a load runs at normal, the load's own edit with it; the edit sent after it
+        // is above normal again. The batch whose load panicked ran at normal too, and everything after it (the replaced viewport's edits and
+        // the last one) is above normal: the level was decided before the batch, so the panic left nothing behind.
+        assert_eq!(got[..4], [("apply", true), ("load a", false), ("apply", false), ("apply", true)], "(call, above normal) as the OS reports it: {got:?}");
+        let panic_at = got.iter().position(|(w, _)| *w == "load panic").expect("the panicking load ran");
+        assert_eq!(got[panic_at], ("load panic", false), "{got:?}");
+        assert!(panic_at >= 4 && got[panic_at + 1..].iter().all(|(w, up)| *w == "apply" && *up) && got.len() > panic_at + 1, "after the panic every edit is above normal: {got:?}");
+    }
+
+    /// #1028: the setting turns it off at once, no restart, and on again.
+    #[test]
+    fn the_setting_takes_the_raise_away_at_once_and_gives_it_back() {
+        let _g = gen_lock();
+        let (r, _log) = start(0);
+        rect(&r, 10.0, 10.0);
+        seen_take();
+        note_settings(&storylight_ingest::Settings { render_above_normal: false, ..Default::default() });
+        assert!(wait(params(&r, 1.0)).is_ok());
+        note_settings(&storylight_ingest::Settings::default());
+        assert!(wait(params(&r, 2.0)).is_ok());
+        let got: Vec<bool> = seen_take().into_iter().map(|(_, b)| b).collect();
+        assert_eq!(got, vec![false, true], "off: drawn at normal; on again: above normal");
+    }
+
     fn gen_lock() -> std::sync::MutexGuard<'static, ()> {
         crate::open_gen_lock()
     }
@@ -1162,7 +1526,13 @@ mod tests {
 
     fn histogram(r: &Render<Fake>) -> oneshot::Receiver<Result<u32, String>> {
         let (tx, rx) = oneshot::channel();
-        r.send(Msg::Histogram(tx));
+        r.send(Msg::Histogram { reply: tx, sampled: false });
+        rx
+    }
+
+    fn histogram_sampled(r: &Render<Fake>) -> oneshot::Receiver<Result<u32, String>> {
+        let (tx, rx) = oneshot::channel();
+        r.send(Msg::Histogram { reply: tx, sampled: true });
         rx
     }
 
@@ -1562,6 +1932,203 @@ mod tests {
         let applied = l.iter().position(|s| s == "apply 3").unwrap();
         let hist = l.iter().position(|s| s == "histogram").unwrap();
         assert!(applied < hist, "{l:?}");
+    }
+
+    /// A render thread with a Fake whose histogram reads are parked until the test completes them (the GPU answering later).
+    fn start_parked(render_ms: u64) -> (Render<Fake>, Log, Arc<Hold>, Arc<std::sync::atomic::AtomicBool>) {
+        let hold = Arc::new(Hold::default());
+        hold.value.store(42, SeqCst);
+        hold.park.store(true, SeqCst);
+        let ((r, log), lost) = start_with_hold(render_ms, &[], hold.clone());
+        (r, log, hold, lost)
+    }
+
+    /// Wait up to `ms` for `ok` to hold.
+    fn until(ms: u64, ok: impl Fn() -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(ms) {
+            if ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ok()
+    }
+
+    /// The answer of `rx` if it comes within `ms`.
+    fn within<R>(mut rx: oneshot::Receiver<R>, ms: u64) -> Option<R> {
+        within_ref(&mut rx, ms)
+    }
+
+    fn within_ref<R>(rx: &mut oneshot::Receiver<R>, ms: u64) -> Option<R> {
+        let t = Instant::now();
+        loop {
+            match rx.try_recv() {
+                Ok(v) => return Some(v),
+                Err(oneshot::error::TryRecvError::Closed) => return None,
+                Err(oneshot::error::TryRecvError::Empty) => {}
+            }
+            if t.elapsed() >= Duration::from_millis(ms) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// #1024, THE pin: a histogram read that has been started and is waiting for the GPU does not hold the thread: a slider edit sent
+    /// meanwhile is applied, drawn and answered at once, and the read is answered when the GPU is done.
+    #[test]
+    fn a_params_message_is_served_while_a_histogram_read_is_pending() {
+        let _g = gen_lock();
+        let (r, log, hold, _lost) = start_parked(0);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 0.0)).is_ok());
+        let h = histogram(&r);
+        assert!(until(1000, || hold.parked_now() == 1), "the read was started");
+        log.take();
+        let p = params(&r, 2.0);
+        assert!(matches!(within(p, 200), Some(Ok(_))), "the edit was drawn while the read was out");
+        let l = log.take();
+        assert!(l.iter().any(|e| e == "apply 2") && l.iter().any(|e| e == "render"), "{l:?}");
+        assert_eq!(hold.parked_now(), 1, "the read is still out");
+        hold.complete();
+        assert_eq!(within(h, 1000), Some(Ok(42)), "answered when the GPU was done: no newer ask waits, so an edit behind does not drop it");
+    }
+
+    /// #1024: never two reads in flight. Asks that come while one is out wait for the next, which answers all of them, each once.
+    #[test]
+    fn asks_during_a_read_wait_for_the_next_one_and_never_two_are_out() {
+        let _g = gen_lock();
+        let (r, _log, hold, _lost) = start_parked(0);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 0.0)).is_ok());
+        let first = histogram(&r);
+        assert!(until(1000, || hold.parked_now() == 1));
+        let rest: Vec<_> = (0..4).map(|_| histogram(&r)).collect();
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!((hold.starts.load(SeqCst), hold.parked_now()), (1, 1), "no second read while one is out");
+        hold.complete();
+        assert_eq!(within(first, 1000), Some(Ok(42)), "the first ask was answered by the first read");
+        hold.value.store(7, SeqCst);
+        assert!(until(1000, || hold.starts.load(SeqCst) == 2 && hold.parked_now() == 1), "the four that waited are served by one more read");
+        hold.complete();
+        for h in rest {
+            assert_eq!(within(h, 1000), Some(Ok(7)), "each waiter is answered once, from the second read");
+        }
+        assert_eq!(hold.most_open.load(SeqCst), 1, "never two out at once");
+    }
+
+    /// #1024: the photo changing while a read is out: its numbers are of the previous photo, so they are dropped, never delivered.
+    #[test]
+    fn a_read_started_on_the_previous_photo_is_dropped_not_delivered() {
+        let _g = gen_lock();
+        let (r, _log, hold, _lost) = start_parked(0);
+        rect(&r, 10.0, 10.0);
+        let load = |name: &str| {
+            let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
+            let (tx, rx) = oneshot::channel();
+            r.send(Msg::Load { gen, path: name.into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+            assert!(wait(rx).is_ok());
+        };
+        load("a");
+        let h = histogram(&r);
+        assert!(until(1000, || hold.parked_now() == 1));
+        load("b");
+        hold.complete();
+        assert_eq!(within(h, 1000), Some(Err(SUPERSEDED.to_string())), "the numbers of photo a are not given to photo b's asker");
+        let again = histogram(&r);
+        assert!(until(1000, || hold.parked_now() == 1), "the next ask starts a fresh read");
+        hold.complete();
+        assert_eq!(within(again, 1000), Some(Ok(42)));
+    }
+
+    /// #1024 cut 2: a read is sampled only when every ask waiting for it took a sampled one: a drag's frames read the sample, and one exact
+    /// ask (the read at rest) among them makes it exact, so the thread never answers it from a sample.
+    #[test]
+    fn a_read_is_sampled_only_when_every_ask_waiting_for_it_took_a_sampled_one() {
+        let _g = gen_lock();
+        let (r, log, hold, _lost) = start_parked(0);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 0.0)).is_ok());
+        let first = histogram_sampled(&r);
+        assert!(until(1000, || hold.parked_now() == 1));
+        assert!(log.take().iter().any(|e| e == "histogram sampled"), "a lone sampled ask reads the sample");
+        // two sampled asks and an exact one wait for the next read
+        let (a, b, rest) = (histogram_sampled(&r), histogram_sampled(&r), histogram(&r));
+        std::thread::sleep(Duration::from_millis(30));
+        hold.complete();
+        assert_eq!(within(first, 1000), Some(Ok(42)));
+        assert!(until(1000, || hold.parked_now() == 1));
+        let l = log.take();
+        assert!(l.iter().any(|e| e == "histogram") && !l.iter().any(|e| e == "histogram sampled"), "one exact ask makes the read exact: {l:?}");
+        hold.complete();
+        for h in [a, b, rest] {
+            assert_eq!(within(h, 1000), Some(Ok(42)), "all three are answered by that one read");
+        }
+        // only sampled asks waiting: the next read is sampled again
+        let one = histogram_sampled(&r);
+        assert!(until(1000, || hold.parked_now() == 1));
+        assert!(log.take().iter().any(|e| e == "histogram sampled"));
+        hold.complete();
+        assert_eq!(within(one, 1000), Some(Ok(42)));
+    }
+
+    /// #1024: an edit drawn while a read is out, with a newer ask waiting: the old read is dropped and the newer ask gets a fresh one.
+    #[test]
+    fn an_old_read_is_dropped_when_a_newer_ask_is_waiting() {
+        let _g = gen_lock();
+        let (r, _log, hold, _lost) = start_parked(0);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 0.0)).is_ok());
+        let old = histogram(&r);
+        assert!(until(1000, || hold.parked_now() == 1));
+        assert!(wait(params(&r, 1.0)).is_ok());
+        let newer = histogram(&r);
+        std::thread::sleep(Duration::from_millis(30));
+        hold.complete();
+        assert_eq!(within(old, 1000), Some(Err(SUPERSEDED.to_string())));
+        assert!(until(1000, || hold.parked_now() == 1), "the newer ask is read after the edit");
+        hold.complete();
+        assert_eq!(within(newer, 1000), Some(Ok(42)));
+    }
+
+    /// #1024: a viewport replaced (a lost device) while a read is out leaves nothing "in flight": its waiter is answered, the late
+    /// callback of the dead viewport is ignored, and the next ask starts a fresh read.
+    #[test]
+    fn a_viewport_replaced_while_a_read_is_out_leaves_no_read_in_flight() {
+        let _g = gen_lock();
+        let (r, _log, hold, lost) = start_parked(0);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 0.0)).is_ok());
+        let h = histogram(&r);
+        assert!(until(1000, || hold.parked_now() == 1));
+        lost.store(true, SeqCst);
+        assert!(wait(params(&r, 1.0)).is_ok(), "the thread replaced the viewport and drew");
+        assert_eq!(within(h, 1000), Some(Err(SUPERSEDED.to_string())), "the waiter of the dead viewport was answered");
+        let mut again = histogram(&r);
+        assert!(until(1000, || hold.parked_now() == 2), "a fresh read was started (the dead one's callback is still parked)");
+        hold.complete(); // the dead viewport's callback: ignored
+        assert!(within_ref(&mut again, 60).is_none(), "the dead callback does not answer the new ask");
+        hold.complete();
+        assert_eq!(within(again, 1000), Some(Ok(42)));
+    }
+
+    /// #1024: a read whose callback never comes back is given up (its waiters get an error) and the next ask starts a new one: "one in
+    /// flight" can never stay set for good.
+    #[test]
+    fn a_read_that_never_comes_back_is_given_up_and_the_next_ask_starts_a_new_one() {
+        let _g = gen_lock();
+        let (r, _log, hold, _lost) = start_parked(0);
+        hold.give_up_ms.store(50, SeqCst);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 0.0)).is_ok());
+        let lost_one = histogram(&r);
+        assert!(matches!(within(lost_one, 2000), Some(Err(e)) if e.contains("too long")), "the waiter was told");
+        let next = histogram(&r);
+        assert!(until(1000, || hold.starts.load(SeqCst) == 2), "a new read was started");
+        hold.complete(); // the first read's callback, late: ignored
+        hold.complete();
+        assert_eq!(within(next, 1000), Some(Ok(42)));
     }
 
     /// A panic fails everyone waiting in its batch, replaces the target with

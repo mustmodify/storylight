@@ -64,6 +64,12 @@ pub enum Obtained {
     CantRun(String),
 }
 
+/// Whether the photo's denoised frame is in the cache now (a probe of the key, no read of the entry): what a kept window engine's key says, so a window
+/// drawn before the result existed is not reused after it does (#1039).
+pub fn is_ready(src: &str) -> bool {
+    deep_worker::key_for(Path::new(src)).map(|k| deep_worker::cache().has(&k)).unwrap_or(false)
+}
+
 /// The photo's denoised frame for an export, or `None` when it is not wanted (the edit does not say so, it is not a raw, `Use::Off`) or
 /// `IfReady` and not there. An Err only for a stop and for a denoise that cannot run under [`WHEN_IT_CANT_RUN`].
 pub fn prepare(src: &str, on: bool, how: Use, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Option<Arc<dyn DeepSource>>, Failure> {
@@ -320,6 +326,14 @@ mod tests {
         let first = time("on, inline run + export", r#"{"trained_denoise":true}"#, "on1");
         let second = time("on, from the cache", r#"{"trained_denoise":true}"#, "on2");
         assert_eq!(first.rgb, second.rgb, "the same result from the cache as from the inline run");
+        if let Some(dir) = std::env::var_os("STORYLIGHT_DEEP_PPM") {
+            // for a side-by-side: both pictures as binary PPM (a viewer or a script makes the sizes and crops; nothing here goes in git)
+            for (name, img) in [("off", &off), ("on", &first)] {
+                let mut bytes = format!("P6\n{} {}\n255\n", img.w, img.h).into_bytes();
+                bytes.extend_from_slice(&img.rgb);
+                std::fs::write(PathBuf::from(&dir).join(format!("{name}.ppm")), bytes).unwrap();
+            }
+        }
         let moved = off.rgb.iter().zip(&first.rgb).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() as f64 / off.rgb.len() as f64;
         eprintln!("mean code difference, off vs on: {moved:.3}");
         let mean = |img: &storylight_pipeline::ExportImage, c: usize| img.rgb.iter().skip(c).step_by(3).map(|v| *v as u64).sum::<u64>() as f64 / (img.rgb.len() / 3) as f64;

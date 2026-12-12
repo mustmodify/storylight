@@ -38,6 +38,9 @@ const exportScreen = {
   lists: { selected: [], shortlist: [], picks: [], unrejected: [] },
   clashes: 0,
   clashToken: 0,
+  room: null, // { need, avail, fits, line } for the chosen photos, folder and size (the backend's export_room); null until answered or when it has nothing to say (#1050)
+  roomToken: 0,
+  roomTimer: 0,
   run: null, // { task } while the export is made and after it: the polled status is `status`
   status: null,
   poll: 0,
@@ -116,7 +119,7 @@ function exportHtml(st, recent) {
   const options = recent.map((r) => `<option value="${esc(r)}"></option>`).join("");
   const n = paths.length;
   const names = !st.dir ? "" : st.clashes ? `${st.clashes} of these names are already in that folder: ${st.clashes === 1 ? "it is" : "they are"} saved as -2, -3 and so on, never over the file there.` : "Every name is free in that folder. A name already there is never overwritten.";
-  const can = n > 0 && !!st.dir.trim() && !bad;
+  const can = exportCanRun(st, n, bad);
   return `<div class="export-wrap">
     <h3 class="export-h">Which photos</h3>
     <div class="mask-tiles export-tiles export-sources" role="radiogroup" aria-label="Which photos">${EXPORT_SOURCES.map(tile).join("")}</div>
@@ -125,10 +128,11 @@ function exportHtml(st, recent) {
     <div class="export-where"><input type="text" id="export-dir" class="export-dir" list="export-recent" value="${esc(st.dir)}" placeholder="A folder outside your library" spellcheck="false" aria-label="Export folder"><datalist id="export-recent">${options}</datalist><button type="button" class="btn" id="export-choose">Choose…</button></div>
     <h3 class="export-h">Size</h3>
     <div class="mask-tiles export-tiles export-sizes" role="radiogroup" aria-label="Size">${EXPORT_SIZES.map(sizeTile).join("")}</div>
-    ${bad ? `<p class="export-warn" id="export-bad">The long edge is between ${EXPORT_CUSTOM_MIN} and ${EXPORT_CUSTOM_MAX} px.</p>` : ""}
+    <p class="export-warn" id="export-bad"${bad ? "" : " hidden"}>The long edge is between ${EXPORT_CUSTOM_MIN} and ${EXPORT_CUSTOM_MAX} px.</p>
     <p class="export-line" id="export-quality">${EXPORT_QUALITY_LINE}</p>
+    ${exportRoomHtml(st.room)}
     <p class="export-line" id="export-names">Each file keeps its original name with .jpg. ${esc(names)}</p>
-    ${st.error ? `<p class="export-warn" id="export-error">${esc(st.error)}</p>` : ""}
+    <p class="export-warn" id="export-error"${st.error ? "" : " hidden"}>${esc(st.error)}</p>
     <div class="export-go"><button type="button" class="btn primary" id="export-run"${can ? "" : " disabled"}>Export ${n} photo${n === 1 ? "" : "s"}</button></div>
   </div>`;
 }
@@ -173,6 +177,7 @@ function exportBack() {
   exportScreen.run = null;
   exportScreen.status = null;
   showLibrary(); // the collection that was open
+  if (typeof openCollection !== "undefined" && openCollection && onScreen("library")) setWindowTitle(openCollection.name); // not "Export photos" any more (#1043)
 }
 
 function exportWire(host) {
@@ -183,11 +188,13 @@ function exportWire(host) {
     st.error = "";
     renderExport();
     exportCheckNames();
+    exportCheckRoom();
   }));
   host.querySelectorAll("[data-export-size]").forEach((b) => (b.onclick = (e) => {
     if (e.target && e.target.id === "export-custom-px") return;
     st.size = b.dataset.exportSize;
     renderExport();
+    exportCheckRoom();
   }));
   const px = host.querySelector("#export-custom-px");
   if (px) {
@@ -197,7 +204,8 @@ function exportWire(host) {
       st.size = "custom";
       const { bad } = exportEdge("custom", px.value);
       if (!bad) try { localStorage.setItem(EXPORT_CUSTOM_KEY, String(Math.round(Number(px.value)))); } catch (_) {}
-      host.querySelector("#export-run").disabled = !(exportCurrentPaths().length && st.dir.trim() && !bad);
+      host.querySelector("#export-run").disabled = !exportCanRun(st, exportCurrentPaths().length, bad);
+      exportCheckRoom();
       const warn = host.querySelector("#export-bad");
       if (warn) warn.hidden = !bad;
       else if (bad) renderExport();
@@ -207,9 +215,10 @@ function exportWire(host) {
   if (dir) {
     dir.oninput = () => {
       st.dir = dir.value;
-      host.querySelector("#export-run").disabled = !(exportCurrentPaths().length && st.dir.trim() && !exportEdge(st.size, st.custom).bad);
+      host.querySelector("#export-run").disabled = !exportCanRun(st, exportCurrentPaths().length, exportEdge(st.size, st.custom).bad);
+      exportCheckRoom();
     };
-    dir.onchange = () => { st.dir = dir.value.trim(); exportCheckNames(); };
+    dir.onchange = () => { st.dir = dir.value.trim(); exportCheckNames(); exportCheckRoom(); };
   }
   const choose = host.querySelector("#export-choose");
   if (choose) choose.onclick = async () => {
@@ -218,6 +227,7 @@ function exportWire(host) {
     st.dir = picked;
     renderExport();
     exportCheckNames();
+    exportCheckRoom();
   };
   const go = host.querySelector("#export-run");
   if (go) go.onclick = exportStart;
@@ -234,7 +244,7 @@ async function exportCheckNames() {
   const st = exportScreen, token = ++st.clashToken;
   if (!st.dir.trim()) { st.clashes = 0; return; }
   try {
-    const n = await invoke("export_name_clashes", { dir: st.dir.trim(), paths: exportCurrentPaths() });
+    const n = (await Bus.request("photo.export.clashes.get", { dir: st.dir.trim(), paths: exportCurrentPaths() })).clashes;
     if (token !== st.clashToken || st.run) return;
     st.clashes = n;
     const line = $("export-names");
@@ -244,6 +254,47 @@ async function exportCheckNames() {
   }
 }
 
+/// Whether Export is enabled: photos, a folder, a size that is a number, and room (when the backend has said there is none, it stays off; no answer yet or an unreadable disk does not stop it).
+function exportCanRun(st, n, bad) {
+  return n > 0 && !!st.dir.trim() && !bad && !(st.room && st.room.fits === false);
+}
+
+/// The line under the folder: quiet when it fits ("About 1.4 GB · 62 GB free on E:"), a warning when it does not; nothing when the backend has none.
+function exportRoomHtml(room) {
+  if (!room || !room.line) return '<p class="export-line" id="export-room" hidden></p>';
+  return `<p class="${room.fits ? "export-line" : "export-warn"}" id="export-room">${esc(room.line)}</p>`;
+}
+
+/// Ask the backend how much this export writes and whether the folder's drive has room (#1050), again whenever the photos, the folder or the size change.
+/// The answer is drawn into the line and the Export button without redrawing the page; a late answer for an older choice is dropped. The old answer is
+/// cleared at once, so a line never describes a choice that is gone. The run asks again when it starts.
+function exportCheckRoom() {
+  const st = exportScreen, token = ++st.roomToken;
+  clearTimeout(st.roomTimer);
+  st.room = null;
+  const apply = () => {
+    const line = $("export-room");
+    if (line) line.outerHTML = exportRoomHtml(st.room);
+    const go = $("export-run");
+    if (go) go.disabled = !exportCanRun(st, exportCurrentPaths().length, exportEdge(st.size, st.custom).bad);
+  };
+  apply();
+  const paths = exportCurrentPaths();
+  if (!st.dir.trim() || !paths.length) return;
+  st.roomTimer = setTimeout(async () => {
+    const { edge, bad } = exportEdge(st.size, st.custom);
+    if (bad) return;
+    try {
+      const room = await invoke("export_room", { paths, outDir: st.dir.trim(), longEdge: edge });
+      if (token !== st.roomToken || st.run) return;
+      st.room = room || null;
+      apply();
+    } catch (e) {
+      slog(`export: room not checked: ${e}`, "warn");
+    }
+  }, 150);
+}
+
 async function exportStart() {
   const st = exportScreen;
   const { edge, bad } = exportEdge(st.size, st.custom);
@@ -251,7 +302,7 @@ async function exportStart() {
   if (bad || !paths.length || !st.dir.trim()) return;
   st.error = "";
   try {
-    const task = await invoke("photo_export_run", { paths, outDir: st.dir.trim(), longEdge: edge });
+    const task = (await Bus.request("photo.export.run", { paths, out_dir: st.dir.trim(), long_edge: edge })).task;
     st.run = { task };
     st.status = { task, total: paths.length, index: 0, current: "", written: [], problems: [], done: false, cancelled: false };
     slog(`export started: ${paths.length} photo(s) to ${st.dir}${edge ? ` at ${edge} px` : ""}`);
@@ -281,10 +332,11 @@ async function exportPoll() {
 }
 
 /// Open the screen for the open collection (the Utilities card's Export photos...).
-function openExportScreen() {
+/// `source` ("selected", from a menu's "Export N photos…", #1043) starts on that tile when it has photos; else the default tile.
+function openExportScreen(source) {
   const st = exportScreen;
   st.lists = exportListsNow();
-  st.source = exportDefaultSource(st.lists);
+  st.source = source && st.lists[source] && st.lists[source].length ? source : exportDefaultSource(st.lists);
   st.size = "original";
   try { st.custom = Number(localStorage.getItem(EXPORT_CUSTOM_KEY)) || 4096; } catch (_) { st.custom = 4096; }
   st.dir = (typeof settings !== "undefined" && settings && settings.export_folder) || "";
@@ -294,8 +346,10 @@ function openExportScreen() {
   st.clashes = 0;
   showView("export");
   setWindowTitle("Export photos");
+  st.room = null;
   renderExport();
   exportCheckNames();
+  exportCheckRoom();
 }
 
 // Esc leaves the screen like Back (a typing field keeps its Esc)

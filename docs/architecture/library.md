@@ -22,19 +22,19 @@ happen constantly. So `scan_collection` does:
 2. **Pass 1** grows runs, admitting a frame if it is within `max_distance`
    (12) of the run's **centroid** or within `NEIGHBOUR` (6) of the previous frame;
    capture-time gap is a hard boundary. Stacks are to be VERY similar (JW,
-   2026-09-12, #580): both reaches were 22 until then, a slowly drifting
-   sequence kept joining until the 12-picture cap cut it, and stacks came out as
-   runs of 12 with different compositions in them. The neighbour reach is small
-   so a drift cannot chain; a burst of near-duplicates still does. A run that
-   then holds more than `MAX_STACK` (8) pictures (a bracket counts as one) is cut
-   where the look changes most (`split_run`: the largest step between
-   neighbours, the one nearest the middle among equals), recursively, until
-   every part fits; a stack of true duplicates (all within `IDENTICAL`, 4, of its
-   centroid) stays whole. The cap used to be 12 and cut a run at the cap, so a
-   stack's edge fell wherever the count ran out.
+   2026-09-12, #580): both reaches were 22 until then, and a slowly drifting
+   sequence kept joining until the cap cut it. The neighbour way in also needs
+   the frame to be within `DRIFT_REACH` (2) times `max_distance` (24) of the
+   run's centroid, so a burst that jitters around one look stays whole but a
+   steady drift, each step small, breaks where the look has left the stack.
+   There is **no cap on how many pictures a stack holds** (JW, 2026-11-29, #1026:
+   the 8-picture cap of #580 "was a mistake"): only the look and the time gap end a
+   stack. A bracket counts as one picture and is never split.
 3. **Pass 2** unions runs whose centroids look alike and sit within a few gaps
    of each other in time — this is what lets a grouping hold **non-consecutive**
-   frames.
+   frames. A run joins a group only if the whole group's centroid (every picture
+   in it) is within `max_distance` of the run's, so a chain of runs each near the
+   next cannot become one stack.
 
 Tuned against the real concert (@crates/library/examples/grouping_sweep.rs, a
 sweep of the centroid reach with the old neighbour reach): threshold 12 → 229
@@ -42,7 +42,7 @@ groupings, 22 → 78 (the default until #580), 30 → 11. The UI exposes the
 centroid reach as a "Similarity: tight … very loose" slider that starts at the
 default (`stackingParams` in `ui/collection-scan.js`; a test checks it equals
 `StackingParams::default()`). `examples/stack_stats.rs` measures the stacks of
-real folders (size histogram, share at the cap, each picture's distance to its
+real folders (size histogram, stacks at or over the old cap of 8, each picture's distance to its
 stack's centroid and neighbour) and draws before/after contact sheets; at the
 old settings 49% of the stacks of Witchy Photo Shoot with Jo sat exactly at the
 cap, 21% of the oak-chorus concert's.
@@ -182,7 +182,7 @@ view says why.
 
 ## "New collection" moves files — safely
 
-`library_new_collection` (@app/src-tauri/src/library_cmds.rs) is the only
+`new_collection_request` (@app/src-tauri/src/library_cmds.rs) is the only
 file-*moving* operation, and it was rewritten after an adversarial review found 11
 data-loss bugs in the first version. The order guarantees the worst case is a
 harmless duplicate, never a loss:
@@ -210,18 +210,19 @@ network share has no Recycle Bin, and the shell would delete there for good, so
 
 ## Background execution
 
-This crate has two dedicated rayon pools, so nothing here contends with
-foreground raw decode on the global pool, and the chores cannot hold up a scan:
+This crate has one dedicated rayon pool for the app, so nothing here contends with
+foreground raw decode on the global pool:
 
 - `index_pool` (cores/2−1 threads, below-normal priority): the grouping
-  fingerprint scan, the EXIF pass and `load_captures`.
-- `chore_pool` (lowest priority, background mode): the analysis chores, the
-  sharpness pass, image stats and the post-import analysis, when the library
-  runs them itself (its own passes, the examples, the tests). In the app they run
-  as jobs on the work queue (@docs/async.md), whose workers are the same lowest-priority threads.
+  fingerprint scan (`scan_collection_into`, `signatures_of`) and the camera-data
+  read of a list of paths (`read_exif_paths`).
+- `chore_pool` is test-only now (`#[cfg(test)]`): the library's own whole-folder
+  passes that ran on it were deleted (#1047), and the tests keep it to pin the
+  claim machinery's thread priority. In the app, analysis, sharpness, image stats
+  and the post-import analysis run as jobs on the work queue (@docs/async.md),
+  whose workers are lowest-priority threads.
 
-**A new per-frame chore goes on `chore_pool` (or the work queue), never on
-`index_pool`.** Rayon workers finish their own queue before taking a new job, so a
+**A new per-frame chore goes on the work queue, never on `index_pool`.** Rayon workers finish their own queue before taking a new job, so a
 chore on the scan's pool kept a just-opened collection on "Grouping 0/N" until the
 chore was nearly done (the reason the pools were split, 2026-08-23). `scan_collection_into` streams each fingerprinted frame into a
 `ScanBuffer`, and `cluster_items` is a pure function over any snapshot of it —

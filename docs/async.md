@@ -140,7 +140,7 @@ its jobs continue but behind the open collection's, #224; the quality and stats 
 analysis `Background`). Each finished stack is published
 as `quality/ranked {collection, frames}` (a frame in no stack alone), then
 `{collection, done: true}`; the UI merges and repaints that stack's card
-(`ui/library.js` `qualityPartial`). Chores are kept back by **lane limits**,
+(`ui/stack-quality.js` `qualityPartial`). Chores are kept back by **lane limits**,
 never by a worker sleeping on a job it holds: a machine at red limits
 the queue to `Open` (`work.rs` `apply_band`, called
 by `health.rs` once per sample, every 1.5 s), so a job the user is waiting on always finds a free worker;
@@ -240,6 +240,18 @@ tasks. Capping threads would not have fixed that; isolation does.
   newest `stacking/partial` and `stacking/progress` of a folder in a batch for the
   window, which is safe only because a partial is a whole snapshot of the stacks so
   far, never a delta; `phase`, `done`, `failed` and `alive` are never dropped.
+  **Subject continuity (#1031).** After the clustering, neighbouring stacks that hold the
+  same subject join (`library::subject_merge`: at most 1 s apart, whole-frame distance
+  at most 29, both frames' subject boxes at least 5% of the frame, a shared class, boxes
+  over the same 6x5 cells). When every box is stored the merge is made in the scan,
+  before the stacks are saved and `done` goes out. Frames whose boxes are not stored are
+  measured at the lowest queue order (`BoundaryRun`, task "Joining stacks of"), and when
+  the last is in the merge is worked out again over the stored stacks and written by
+  `Catalog::merge_draft_stacks`, which re-checks inside its transaction that each stack
+  is still an unnamed draft with the same files (a hand edit drops that merge whole).
+  The result is announced as `stacking/merged {path, merged, groupings}`: a whole
+  snapshot, newest-only per folder in the bridge. The page holds it while a stack is
+  open or a drag is going and draws it when the grid is drawn again. No history step.
 - **Partial delivery** (`ScanBuffer` + `cluster_items`): fingerprinting streams
   completed frames into a shared buffer; every ~1.2s the command's ticker
   clusters the snapshot (pure distance math, cheap) and publishes
@@ -377,7 +389,7 @@ pause pipe was a stopgap for.
   reply; the latest supersedes. **Still direct Tauri commands, not requests:**
   `library_recycle_file`, `ingest_import` and `library_add_collection`; they
   announce afterwards. (The `develop_save` live save is the `develop.edit.set`
-  request now.) All milestone transitions: one message per user gesture (a
+  request now, served on the command lane in the order sent, #1048.) All milestone transitions: one message per user gesture (a
   whole rubber-band flag is one `photo.flag.set`), never per-frame; the ~12 fps
   progress firehose is `stacking/progress`, replaceable per folder in the bridge.
   Topics are `/`- or `.`-delimited and hierarchical; a subscriber takes a family
