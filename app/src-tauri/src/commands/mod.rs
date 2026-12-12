@@ -16,9 +16,12 @@
 //! reply of a command that applied and recorded its own change ([`Run::Done`]).
 
 pub mod auto;
+pub mod card_delete;
 pub mod auto_texture;
 pub mod backdrop;
 pub mod list;
+#[cfg(test)]
+mod parity;
 pub mod remove;
 pub mod caption;
 pub mod label;

@@ -18,6 +18,7 @@ fn set(scope: &str, merges: &[&[&str]], splits: &[(&str, &str)]) -> Op {
         scope: scope.into(),
         merges: merges.iter().map(|m| keys(m)).collect(),
         splits: splits.iter().map(|(k, f)| (k.to_string(), f.to_string())).collect(),
+        source: String::new(),
     }
 }
 
@@ -35,7 +36,7 @@ fn the_inverse_of_forgetting_restores_the_edits_exactly() {
 
     // forget what involves k8 and k2, as the row does
     let (kept_merges, kept_splits): (Vec<_>, Vec<_>) = (merges.iter().filter(|m| !m.contains(&"k8".to_string())).cloned().collect(), splits.iter().filter(|(k, _)| k != "k2").cloned().collect());
-    let forget = Op::SetEventEdits { scope: scope.into(), merges: kept_merges.clone(), splits: kept_splits.clone() };
+    let forget = Op::SetEventEdits { scope: scope.into(), merges: kept_merges.clone(), splits: kept_splits.clone(), source: String::new() };
     let undo = cat.transaction(|tx| forget.apply(tx, &by())).unwrap();
     assert_eq!((cat.merges(scope).unwrap(), cat.splits(scope).unwrap()), (kept_merges.clone(), kept_splits.clone()), "forgotten");
     assert_eq!(cat.merges("other").unwrap(), vec![keys(&["z1", "z2"])], "another scope is untouched");
