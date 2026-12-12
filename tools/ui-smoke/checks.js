@@ -113,6 +113,10 @@
   // --- the panel built at all ------------------------------------------
   // --- #685: a photo's saved look is a VIBE; "preset" is left only to the crop tool's aspect choices ----------------------------------
   // #828 1a: the built-in vibes lead the list, grouped, each with its line, and cannot be deleted
+  // #1068 (JW via Tech Lead 4378: "as long as it defaults to 100% I'm fine with trying it"): a fresh profile, with no stored value, runs Auto at 100%
+  section("Auto defaults to 100%", () => {
+    ok("a fresh profile (nothing stored) has Auto's one Strength at 100%", localStorage.getItem("autoFixStrength") === null && autoFixStrength === 100, String(autoFixStrength));
+  });
   section("built-in vibes in the card", () => {
     const saved = vibeList;
     try {
