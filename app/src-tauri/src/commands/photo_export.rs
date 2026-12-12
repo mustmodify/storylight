@@ -35,15 +35,39 @@ fn guard_of(path: &Path) -> Option<FileGuard> {
     Some(FileGuard { name: path.to_string_lossy().into_owned(), size: m.len(), mtime_ms })
 }
 
-/// `photo.export.run`: start the export; the task's id is the reply.
+/// The settings write of a person's export (#1048 4c), served on the command lane: the folder they chose becomes the export folder and the newest of the recent ones.
+pub const REMEMBER: &str = "photo.export.folder.remember";
+
+const LANE_TURN: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// `REMEMBER`: `{ dir }`.
+pub fn remember(cat: &Catalog, m: &storylight_bus::Message) -> Result<Value, String> {
+    let dir = m.payload.get("dir").and_then(Value::as_str).ok_or("dir is required")?;
+    let mut s = cat.settings();
+    s.remember_export_folder(dir);
+    cat.save_settings(&s).map_err(|e| format!("Could not remember the export folder: {e}"))?;
+    Ok(Value::Null)
+}
+
+/// `photo.export.run`: start the export; the task's id is the reply. Runs OFF the command lane: the folder and the room on the volume are disk reads
+/// (`start_export`), and a person's chosen folder is remembered by one lane step ([`REMEMBER`]) once it has passed the same checks.
 pub fn run(c: &Ctx) -> Result<Run, String> {
     let paths: Vec<String> = c.msg.payload.get("paths").and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
     if paths.is_empty() {
         return Err("paths is required: the photos to export".into());
     }
     let out_dir = c.msg.payload.get("out_dir").and_then(Value::as_str);
+    let long_edge = c.msg.payload.get("long_edge").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
+    let actor = super::actor_of(&c.msg.payload);
+    // The Export screen names the folder: it must pass the same checks (refused: a library folder, a relative one) before anything is remembered.
+    if actor == Actor::User {
+        if let Some(dir) = out_dir.map(str::trim).filter(|d| !d.is_empty()) {
+            crate::export::export_dest(c.cat, Some(dir))?;
+            c.bus.call(storylight_bus::Message::backend(REMEMBER, json!({ "dir": dir })), LANE_TURN)?;
+        }
+    }
     let cat = CATALOG.get().cloned().ok_or("the catalog is not ready")?;
-    let task = crate::export::start_export(cat, paths, out_dir, None, super::actor_of(&c.msg.payload))?;
+    let task = crate::export::start_export(cat, paths, out_dir, long_edge, actor)?;
     Ok(Run::Done(json!({ "task": task })))
 }
 
@@ -118,6 +142,28 @@ mod tests {
     }
 
     /// Claude's export is one history step; undo recycles exactly the files it wrote and redo is refused once they are gone.
+    /// #1048 4c: the page's Export is the row; it runs off the lane; the remember-folder is a lane step, not a command, and it keeps the person's folder as the
+    /// newest recent one; a folder the checks refuse is not remembered;
+    #[test]
+    fn the_export_row_runs_off_the_lane_and_remembers_the_folder_in_one_lane_step() {
+        assert!(crate::commands::list::OFF_LANE.contains(&TOPIC), "the export row runs off the lane");
+        assert!(crate::commands::find(REMEMBER).is_none() && !crate::commands::list::OFF_LANE.contains(&REMEMBER), "the remember step is a lane step, not a command");
+        let d = std::env::temp_dir().join(format!("sl-export4c-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _rx = crate::commands::init_on(bus, cat.clone());
+        let wait = std::time::Duration::from_secs(20);
+        let out = d.join("out");
+        bus.call(storylight_bus::Message::backend(REMEMBER, json!({ "dir": out.to_string_lossy() })), wait).unwrap();
+        assert_eq!(cat.settings().export_folder, out.to_string_lossy().trim(), "the folder is the export folder now");
+        let before = cat.settings().export_folder;
+        let e = bus.call(storylight_bus::Message::backend(TOPIC, json!({ "paths": ["c:/x/a.cr3"], "out_dir": "relative/folder" })), wait).unwrap_err();
+        assert!(!e.is_empty() && cat.settings().export_folder == before, "a folder the checks refuse is refused and not remembered: {e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn an_export_is_one_step_and_undo_recycles_what_it_wrote() {
         let d = temp("round");

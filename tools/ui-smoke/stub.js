@@ -181,7 +181,6 @@ const CANNED = {
   library_dims: {},
   export_room: null, // #1050: {need, avail, fits, line} for the export's photos, folder and size, or null; a check sets window.__SL_EXPORT_ROOM(args)
   export_status: null, // #954: the running export's progress
-  photo_export_run: 7, // #954: the export task's id
   library_crops: {}, // #880: the edits that change a photo's shape, [l, t, r, b, quarter turns] by path; a check sets __SL_CANNED.library_crops
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search
   home_gone: [],
@@ -324,6 +323,7 @@ window.__SL_CANNED = CANNED;
 // What the page's reads answer (#1048 4a: they are rows now, and these are no longer commands): a check sets __SL_READS.crop_hints and the like.
 const READS = {
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
+  photo_export_run: 7, // #954: the export task's id
   export_name_clashes: 0, // #954: how many of the export's names are already in the folder
   frames_tags: {}, // the palette's tag search
   crop_hints: {}, // where the eyes, faces and heads are (#758)
@@ -341,6 +341,7 @@ const BUS_READS = {
   "develop.edit.get": ["develop_peek", (p) => ({ path: p.path }), (v) => ({ edit: v })],
   "photo.shot.get": ["photo_shot_info", (p) => ({ path: p.path }), (v) => ({ rows: v })],
   "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
+  "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge }), (v) => ({ task: v })],
   "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
   "ingest.event.merge.run": ["ingest_merge", (p) => ({ root: p.root, volumeId: p.volume_id, keys: p.keys }), (v) => ({ groups: v })],
   "ingest.event.split.run": ["ingest_split", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key, filename: p.filename }), (v) => ({ groups: v })],
