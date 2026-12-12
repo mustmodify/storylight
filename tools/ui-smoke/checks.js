@@ -11116,6 +11116,45 @@
       }
     }
 
+    // --- #1043 (JW 340): the Export screen's column has one width whatever is chosen, and the library's selection bar is not over it ----------------
+    {
+      const savedX = { screen: SL.getState().view.screen, lists: exportScreen.lists, source: exportScreen.source, coll: openCollection, groupings, filter: flagFilter };
+      try {
+        setScreen("library");
+        openCollection = { name: "c1043", path: "E:/c1043" };
+        const mkf = (n) => ({ filename: `${n}.CR3`, path: `E:/c1043/${n}.CR3`, captured: "10:00", epoch: 1000 });
+        const mkg = (key, names) => ({ key, uuid: `u-${key}`, is_stack: true, count: names.length, start: 0, end: 0, name: "", frames: names.map(mkf) });
+        groupings = [mkg("x1", ["a", "b"]), mkg("x2", ["c", "d"])];
+        flagFilter = "all";
+        selectedGroupings.clear(); selectedGroupings.add("x1"); selectedGroupings.add("x2");
+        updateGroupingMergeBar();
+        ok("(set-up, #1043) two stacks selected in the library show the selection bar", !!document.getElementById("gmerge-bar"));
+        const list = (n) => Array.from({ length: n }, (_, i) => `E:/x/R${i}.cr2`);
+        Object.assign(exportScreen, { lists: { selected: list(8), shortlist: list(2), picks: list(37), unrejected: [] }, source: "selected", size: "original", dir: "E:/out/w", run: null, status: null, clashes: 0, error: "", room: null });
+        showView("export");
+        renderExport();
+        ok("#1043 item 4: the selection bar is gone while the Export screen shows", onScreen("export") && !document.getElementById("gmerge-bar"));
+        updateGroupingMergeBar();
+        ok("...and a repaint of the selection does not bring it back over Export", !document.getElementById("gmerge-bar"));
+        const box = () => { const r = document.querySelector(".export-screen").getBoundingClientRect(); return `${Math.round(r.left)},${Math.round(r.width)}`; };
+        const widths = [];
+        for (const [src, n] of [["shortlist", 2], ["selected", 8], ["picks", 37]]) {
+          exportScreen.source = src;
+          renderExport();
+          widths.push(`${n}:${box()}`);
+        }
+        const w0 = widths[0].split(":")[1];
+        ok("#1043 item 2: the Export column's box is identical with 2, 8 and 37 photos chosen", widths.every((w) => w.split(":")[1] === w0) && Number(w0.split(",")[1]) > 300, widths.join(" | "));
+        exportBack();
+        ok("#1043 item 4: leaving Export puts the selection bar back with the selection", !onScreen("export") && !!document.getElementById("gmerge-bar") && /2 stacks selected/.test(document.getElementById("gmerge-bar").textContent), document.getElementById("gmerge-bar") && document.getElementById("gmerge-bar").textContent);
+      } finally {
+        selectedGroupings.clear(); updateGroupingMergeBar();
+        Object.assign(exportScreen, { lists: savedX.lists, source: savedX.source });
+        openCollection = savedX.coll; groupings = savedX.groupings; flagFilter = savedX.filter;
+        setScreen(savedX.screen);
+      }
+    }
+
     // --- #1050 (JW 335): the Export screen says what the export needs and whether the folder's drive has room; Export is off when it does not -------------
     {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -940,7 +940,7 @@ function updateGroupingMergeBar() {
   if (typeof updatePasteBar === "function") updatePasteBar(); // copied settings can go on the selected stacks (#647)
   let bar = $("gmerge-bar");
   const words = selectionWords();
-  if (words.stacks < 2) {
+  if (words.stacks < 2 || onScreen("export")) { // #1043: not over the Export screen (it comes back with the selection on the way back: showView)
     if (bar) bar.remove();
     return;
   }
