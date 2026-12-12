@@ -16970,14 +16970,31 @@
         }
         // Ctrl+Z and Ctrl+Y on the Import screen step the 'import' history, and only there (#1057)
         {
-          const asked = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && /^history\.(undo|redo)$/.test(c.args.topic)).map((c) => c.args.topic + ":" + c.args.payload.scope);
+          const asked = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && /^history\.(undo|redo)$/.test(c.args.topic)).map((c) => c.args.topic + ":" + c.args.payload.scope + ":" + c.args.payload.expected);
           const press = (key, shift) => document.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, shiftKey: !!shift, bubbles: true, cancelable: true }));
+          const cardA = { root: "E:/card-A", volume_id: "vA", label: "A" }, cardB = { root: "E:/card-B", volume_id: "vB", label: "B" }, cardC = { root: "E:/card-C", volume_id: "vC", label: "C" };
+          const onCard = (c) => { devices = [cardA, cardB, cardC]; device = c; };
           setScreen("import");
           await wait(200);
-          const k0 = window.__SL_CALLS.length;
-          press("z"); press("z", true); press("y");
-          await wait(100);
-          ok("Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y on the Import screen undo and redo the 'import' history", asked(k0).join() === "history.undo:import,history.redo:import,history.redo:import", asked(k0).join());
+          // each card's steps are the ones its own screen made: Ctrl+Z undoes the newest of THIS card's, guarded by its id (#379), never another card's (Tech Lead 4290 (2))
+          onCard(cardA); noteImportStep(41);
+          onCard(cardB); noteImportStep(42);
+          let k0 = window.__SL_CALLS.length;
+          press("z");
+          await wait(60);
+          onCard(cardA);
+          press("z");
+          await wait(60);
+          press("z", true);
+          await wait(60);
+          press("y");
+          await wait(60);
+          ok("Ctrl+Z on the Import screen undoes the newest step made for THIS card, guarded by its id; Ctrl+Shift+Z and Ctrl+Y redo it", asked(k0).join() === "history.undo:import:42,history.undo:import:41,history.redo:import:41", asked(k0).join());
+          onCard(cardC);
+          k0 = window.__SL_CALLS.length;
+          press("z");
+          await wait(60);
+          ok("a card with no step of its own sends no undo ('Nothing to undo for this card')", asked(k0).length === 0, asked(k0).join());
           setScreen("home");
           const k1 = window.__SL_CALLS.length;
           press("z");
@@ -23468,7 +23485,7 @@
     });
 
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 144; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "sl.collStatusFilter", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;

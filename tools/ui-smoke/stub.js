@@ -8,6 +8,8 @@
 window.__SL_CALLS = [];
 // What a bus request is answered with when a check has set nothing in __SL_BUS_REPLY for its topic (a check that replaces __SL_BUS_REPLY wholesale keeps these).
 window.__SL_BUS_DEFAULT = {
+  "history.undo": { status: "applied", label: "Merge events" }, // the answer a step gets (the Import screen's Ctrl+Z, #1057)
+  "history.redo": { status: "applied", label: "Merge events" },
   // #922: the statuses as a fresh catalog has them; nobody has one; a check sets __SL_BUS_DEFAULT["collection.statuses.list"]
   "collection.statuses.list": {
     statuses: [{ id: 1, name: "Unprocessed", color: "orange" }, { id: 2, name: "To post", color: "blue" }, { id: 3, name: "Done and posted", color: "green" }],
