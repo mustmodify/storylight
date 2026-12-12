@@ -5399,7 +5399,11 @@ impl Viewport {
                         let plain = if self.deep_mix.is_some() && amount < 1.0 - DEEP_AMOUNT_EPS { self.plain_camera_window(rect) } else { None };
                         match allocate_window(&self.device, rect[2], rect[3]).and_then(|t| deep::BandUpload::new(t, data, rect[2], rect[3])) {
                             Some(up) => DeepWindow::Uploading(up, plain, amount),
-                            None => DeepWindow::Off, // the GPU refused the second texture: the window stays as demosaiced
+                            None => {
+                                // the GPU refused the second texture: the window stays as it is, and is not asked for again (no wake)
+                                self.detail.as_mut().map(|d| d.mixed = None);
+                                DeepWindow::Off
+                            }
                         }
                     }
                     None => DeepWindow::Waiting,
@@ -5601,7 +5605,13 @@ impl Viewport {
     fn apply_deep_mix(&mut self) {
         let amount = self.deep_amount_now();
         let (Some(mix), Some(img)) = (self.deep_mix.as_ref(), self.image.as_ref()) else { return };
-        let Some((_, uniform)) = img.sensor.clone() else { return };
+        let Some((_, uniform)) = img.sensor.clone() else {
+            // nothing to mix with: the amount is taken as made, so no frame is asked for again and again (the wake ends)
+            if let Some(m) = self.deep_mix.as_mut() {
+                m.amount = amount;
+            }
+            return;
+        };
         let (w, h) = (img.width, img.height);
         let mut u = DemosaicUniform { window: [0, 0, w, h], ..uniform };
         u.curve[3] = 0;
@@ -10968,6 +10978,37 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(20), "the window is made again");
         }
         assert_eq!(vp.detail.as_ref().unwrap().mixed, Some(0.5));
+    }
+
+    /// #1067 (render-thread wake): once the bands are in and the window is current, nothing asks for a frame by itself, whatever Amount is and
+    /// whether Trained denoise is on or off, so an idle app never wakes every 16 ms.
+    #[test]
+    fn nothing_wakes_the_render_thread_once_the_deep_picture_is_in() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.45, 0.45, 0.1, 0.1], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
+        drawn(&mut vp);
+        assert!(!vp.deep_wants_frame(), "Trained denoise off: no source, no wake");
+        let (w, h) = {
+            let i = vp.image.as_ref().expect("loaded");
+            (i.width, i.height)
+        };
+        for amount in [1.0f32, 0.5, 0.0] {
+            vp.params.deep_amount = amount;
+            vp.set_deep_source(Some(std::sync::Arc::new(ConstSource { base: (w, h), rgb: [0.2, 0.1, 0.05] })));
+            let mut frames = 0;
+            while vp.deep_wants_frame() || !vp.deep_settled() {
+                drawn(&mut vp);
+                frames += 1;
+                assert!(frames < 2000, "Amount {amount}: the wake ends by itself");
+            }
+            assert!(!vp.deep_wants_frame(), "Amount {amount}: the bands are in and the window is current");
+        }
+        vp.set_deep_source(None);
+        assert!(!vp.deep_wants_frame(), "Trained denoise taken back: no wake");
     }
 
     /// #1067: the grain a fill carries is what the cleaned share left: none at Amount 1, all of it at 0.
