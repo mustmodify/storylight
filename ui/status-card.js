@@ -101,6 +101,10 @@ const StatusCard = (() => {
     const titleEl = card.querySelector(".wc-title");
     const noTitle = !task && !list.some((e) => e.kind === "step") && card === el && where !== "splash"; // (the splash card and the photo card keep theirs)
     if (titleEl.hidden !== noTitle) titleEl.hidden = noTitle;
+    // the owner's buttons ("Don't show this", "Wait longer") belong to a waiting list: a card of warnings alone has none (#1072)
+    const actHost = card.querySelector(".wc-actions");
+    const waiting = list.some((e) => e.kind === "task" || e.kind === "step");
+    if (actHost && actHost.hidden === waiting) actHost.hidden = !waiting;
     const warns = list.filter((e) => e.kind === "warning");
     const wHost = card.querySelector(".wc-warning");
     if (wHost.hidden !== (warns.length === 0)) wHost.hidden = warns.length === 0; // (setting the same value is still a mutation)

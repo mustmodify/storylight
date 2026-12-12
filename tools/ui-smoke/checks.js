@@ -20052,6 +20052,18 @@
         ok("...a warning that needs it has an OK, which takes it away", !!c.querySelector(".wc-ok"));
         c.querySelector(".wc-ok").click();
         ok("...(OK pressed)", !StatusModel.get("w2") && c.querySelector(".wc-warning").hidden);
+        // #1072 (JW's screenshot: the card showed "Don't show this" and "Wait longer" with no title and no rows): the owner's buttons belong to a WAITING list,
+        // so a card holding a warning alone shows its text and its own button, and nothing else
+        ok("#1072: with steps on the card the owner's two buttons show", !c.querySelector(".wc-actions").hidden && c.querySelectorAll(".wc-actions button").length === 2, String(c.querySelectorAll(".wc-actions button").length));
+        StatusModel.reset();
+        StatusModel.put({ id: "w3", kind: "warning", text: "Lightroom seems to also be running", ack: true });
+        const only = card();
+        ok("#1072: a warning alone shows its text and its OK, with no title, no rows and no owner buttons",
+          !!only && only.classList.contains("on") && /Lightroom seems/.test(only.querySelector(".wc-warning").textContent) && !!only.querySelector(".wc-ok") && only.querySelector(".wc-title").hidden && only.querySelectorAll(".wc-row").length === 0 && only.querySelector(".wc-actions").hidden,
+          JSON.stringify({ title: only?.querySelector(".wc-title").hidden, rows: only?.querySelectorAll(".wc-row").length, actions: only?.querySelector(".wc-actions").hidden }));
+        StatusModel.put({ id: "s9", kind: "step", text: "Opening the catalog", state: "running", started: fake.now - 1000 });
+        ok("#1072: and when a step joins it, the owner's buttons come back", !card().querySelector(".wc-actions").hidden);
+        StatusModel.reset();
         // news goes to the toast, not the card
         const nrows = c.querySelectorAll(".wc-row").length;
         StatusModel.news("Exported 3 photos");
