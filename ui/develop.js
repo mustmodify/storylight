@@ -1708,9 +1708,9 @@ function renderInfoCard(ctx) {
       ${row(
         "Frame",
         `<span class="info-step">` +
-          `<button id="info-prev" title="Previous (Left arrow)" ${index <= 0 ? "disabled" : ""}>&lsaquo;</button>` +
+          `<button class="icon-btn" id="info-prev" title="Previous (Left arrow)" ${index <= 0 ? "disabled" : ""}>&lsaquo;</button>` +
           `<span class="pos">${index + 1} of ${frames.length}</span>` +
-          `<button id="info-next" title="Next (Right arrow)" ${index >= frames.length - 1 ? "disabled" : ""}>&rsaquo;</button>` +
+          `<button class="icon-btn" id="info-next" title="Next (Right arrow)" ${index >= frames.length - 1 ? "disabled" : ""}>&rsaquo;</button>` +
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
@@ -1948,8 +1948,8 @@ function paintTechCard() {
   };
 }
 
-/// Settings → Develop: the Technical card's order, one row per field with
-/// up/down buttons. Like the keyboard shortcuts above it, a change applies and
+/// Settings → Develop: the Technical card's order, one row per field with a
+/// drag handle (reorder-list.js; Alt+Up / Alt+Down from the keyboard). Like the keyboard shortcuts above it, a change applies and
 /// saves at once rather than waiting for Save.
 function renderTechOrderEditor() {
   const host = $("tech-order-editor");
@@ -1958,25 +1958,19 @@ function renderTechOrderEditor() {
   host.innerHTML = order
     .map(
       (k, i) => `<div class="order-row">
+        ${reorderHandleHtml(k, i, order.length)}
         <span class="order-pos">${i + 1}</span>
         <span class="order-name">${esc(k)}</span>
-        <button type="button" class="order-btn" data-move="${i}" data-dir="-1" title="Move up" ${i === 0 ? "disabled" : ""}>↑</button>
-        <button type="button" class="order-btn" data-move="${i}" data-dir="1" title="Move down" ${i === order.length - 1 ? "disabled" : ""}>↓</button>
       </div>`
     )
     .join("");
-  host.querySelectorAll("[data-move]").forEach((b) => {
-    b.onclick = () => {
-      const i = Number(b.dataset.move), j = i + Number(b.dataset.dir);
+  wireReorder(host, {
+    onMove: (from, to) => {
       const next = techOrder();
-      if (j < 0 || j >= next.length) return;
-      [next[i], next[j]] = [next[j], next[i]];
-      setTechOrder(next);
-      // Keep the pressed button's row under the pointer's attention: refocus
-      // the same button on the row's new position, so repeated presses walk it.
-      const again = $("tech-order-editor").querySelector(`[data-move="${j}"][data-dir="${b.dataset.dir}"]`);
-      if (again && !again.disabled) again.focus();
-    };
+      const [it] = next.splice(from, 1);
+      next.splice(to, 0, it);
+      setTechOrder(next); // draws the editor and the open card again; the helper puts the focus back on the moved row's handle
+    },
   });
   const reset = $("tech-order-reset");
   if (reset) reset.onclick = () => setTechOrder(null);
@@ -2096,7 +2090,7 @@ function renderDevelopTabs() {
   // dot is always hollow. That is accurate rather than broken.
   nav.innerHTML = DEVELOP_TABS.map(
     (t) =>
-      `<button type="button" role="tab" data-tab="${t.id}" title="${esc(t.tip)}"
+      `<button type="button" class="nav-tab" role="tab" data-tab="${t.id}" title="${esc(t.tip)}"
                aria-selected="${t.id === developTab}"
                class="${t.id === developTab ? "on" : ""}"><span class="tab-dot" aria-hidden="true"></span>${esc(t.label)}</button>`
   ).join("");
@@ -2358,7 +2352,7 @@ function buildDevelopPanel() {
       <section class="dev-section ${(sectionCollapsed.has(si) ? sectionCollapsed.get(si) : s.collapsed) ? "collapsed" : ""}" data-si="${si}">
         <div class="dev-section-head" data-toggle="${si}">
           <span>${esc(s.title)}</span>
-          <button class="dev-reset" data-reset="${si}" title="Reset this section">reset</button>
+          <button class="btn small dev-reset" data-reset="${si}" title="Reset this section">reset</button>
           <span class="chev">▾</span>
         </div>
         <div class="dev-section-body">

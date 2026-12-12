@@ -1145,6 +1145,26 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
+        id: "ingest.card.delete.run", // the scrape that checks the page's topics reads this literal; card_delete::ID is the same string (a test pins it)
+        label: "Delete the copied photos from the card",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"key":{"type":"string","description":"The event (its import record)."},"shots":{"type":"array","description":"The card files of the event."},"partial":{"type":"boolean","description":"The person's word that an import not verified as a whole may still delete the files that have an identical copy."}},"required":["key","shots"]}"#,
+        enabled: always,
+        run: super::card_delete::run,
+        mcp: None,
+        effects: Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "ingest.event.step.get",
+        label: "The newest Import step for a card",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"volume_id":{"type":"string","description":"The card or folder."},"redo":{"type":"boolean"}},"required":["volume_id"]}"#,
+        enabled: always,
+        run: event_edits::step_get,
+        mcp: None,
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
         id: "ingest.event.edits.reset",
         label: "Reset an event",
         bindings: &[],
@@ -1215,6 +1235,8 @@ pub fn init(cat: Arc<Catalog>) {
 /// The commands that run OFF the lane, each on its own thread (its requests in the order sent): they read the disk or take seconds, and a read never runs on the
 /// lane (#1048): the gold dot's `photo.pending.list` reads the photo's stored record. Each sends the lane the quick steps that write the catalog.
 pub const OFF_LANE: &[&str] = &[
+    // the card delete reads every card file and its copy (minutes): the person's own row, on its own thread (#1048 step 6)
+    super::card_delete::ID,
     "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list",
     // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
@@ -1225,6 +1247,8 @@ pub const OFF_LANE: &[&str] = &[
     "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
     // the export: the folder and room checks read the disk (#1048 4c)
     "photo.export.run",
+    // the Import screen's own Ctrl+Z asks which step is its card's (#1057)
+    "ingest.event.step.get",
 ];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
