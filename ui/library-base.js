@@ -215,7 +215,7 @@ function openVerifyMenu(badge) {
       delete verifyFailed[pathKey(String(full))];
       slog(`dismissed the failed-copy badge: ${file}`);
       if (openCollection) renderCollectionLive(true);
-      else if (onScreen("home")) renderHome();
+      else if (onScreen("home")) renderHome("failed-copy badge dismissed");
     } catch (err) {
       alert(`Could not dismiss it: ${err}`);
     }
