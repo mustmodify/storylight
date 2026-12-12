@@ -16940,6 +16940,7 @@
         const merged = { ...mk(a.key, null, "09", 2), count: 3, total_bytes: 30, shots: [...a.shots, ...b.shots] };
         window.__SL_READS.ingest_merge = [merged];
         window.__SL_READS.ingest_forget_edits = [a, b];
+        CANNED.ingest_scan = [a, b];
         groups = [a, b];
         window.render();
         basketClear();
@@ -16948,10 +16949,26 @@
         n0 = window.__SL_CALLS.length;
         panel().querySelector("[data-basket-import]").click();
         await wait(150);
-        const forgot = calls("ingest_forget_edits", n0)[0];
-        ok("an import that cannot start undoes its merge", calls("ingest_merge", n0).length === 1 && !!forgot && forgot.args.key === a.key, JSON.stringify(forgot && forgot.args));
+        const undone = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo");
+        ok("an import that cannot start undoes its merge: the step is popped from the 'import' history, not a reset (#1057)", calls("ingest_merge", n0).length === 1 && undone.length === 1 && undone[0].args.payload.scope === "import" && calls("ingest_forget_edits", n0).length === 0, JSON.stringify(undone.map((c) => c.args)));
         ok("...the events are separate on the left again and still in the import", groups.length === 2 && basketState().keys.join() === [a.key, b.key].join() && panel().hidden === false);
         ok("...and it says why", told.some((m) => /could not start: the folder could not be made/.test(m)), JSON.stringify(told));
+        // Ctrl+Z and Ctrl+Y on the Import screen step the 'import' history, and only there (#1057)
+        {
+          const asked = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && /^history\.(undo|redo)$/.test(c.args.topic)).map((c) => c.args.topic + ":" + c.args.payload.scope);
+          const press = (key, shift) => document.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, shiftKey: !!shift, bubbles: true, cancelable: true }));
+          setScreen("import");
+          await wait(200);
+          const k0 = window.__SL_CALLS.length;
+          press("z"); press("z", true); press("y");
+          await wait(100);
+          ok("Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y on the Import screen undo and redo the 'import' history", asked(k0).join() === "history.undo:import,history.redo:import,history.redo:import", asked(k0).join());
+          setScreen("home");
+          const k1 = window.__SL_CALLS.length;
+          press("z");
+          await wait(100);
+          ok("...and on another screen they are not the Import screen's", !asked(k1).some((s) => s.endsWith(":import")), asked(k1).join());
+        }
       } finally {
         basketClear();
         window.alert = saved.alert;

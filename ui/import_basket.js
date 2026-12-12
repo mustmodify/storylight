@@ -416,11 +416,12 @@ async function importBasket() {
   }
 }
 
-/// An import that could not start leaves its events merged: undo the merge (the same request as the reset on an event), give the
-/// first one back its own name, and put the basket back as it was.
+/// An import that could not start leaves its events merged: undo the merge (its step is popped from the Import screen's own history, #1057, so a
+/// refused import leaves no step), give the first one back its own name, and put the basket back as it was.
 async function basketUndoMerge(key, ownName, snap) {
   try {
-    groups = (await Bus.request("ingest.event.edits.reset", { root: device.root, volume_id: device.volume_id, key })).groups;
+    await Bus.request("history.undo", { scope: "import" });
+    await scan();
     await Bus.request("ingest.name.set", { key, name: ownName });
   } catch (e) {
     slog(`could not undo the merge of ${key}: ${e}`, "error");

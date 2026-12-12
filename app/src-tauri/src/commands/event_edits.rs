@@ -48,7 +48,7 @@ pub fn edits_write(cat: &Catalog, m: &Message) -> Result<Value, String> {
     let topic = p.get("topic").and_then(Value::as_str).unwrap_or(MERGE).to_string();
     let actor = super::actor_of(p);
     let op = Op::SetEventEdits { scope, merges, splits };
-    super::record_change(cat, &topic, &m.id, history::LIBRARY, actor, |tx| {
+    super::record_change(cat, &topic, &m.id, history::IMPORT, actor, |tx| {
         let (forward, inverse) = op.apply_recorded(tx, &By { actor, seq: SeqId::next() })?;
         if inverse.is_empty() {
             return Ok(((), None));
@@ -178,18 +178,18 @@ mod tests {
         ask(bus, SPLIT, with(json!({ "key": "w", "filename": "IMG_9.CR3" }))).unwrap();
         let (merges, splits) = (cat.merges("event").unwrap(), cat.splits("event").unwrap());
         assert_eq!((merges.len(), splits.len()), (2, 2), "{merges:?} {splits:?}");
-        assert_eq!(cat.history_list("library", 20).unwrap().len(), 4, "one step each");
+        assert_eq!(cat.history_list("import", 20).unwrap().len(), 4, "one step each");
         let r = ask(bus, RESET, with(json!({ "key": "x" }))).unwrap();
         assert!(r["groups"].is_array(), "the answer is the card's events: {r}");
         assert_eq!(cat.merges("event").unwrap(), vec![vec!["a".to_string(), "b".to_string()]], "x's merge went and a's stayed");
         assert_eq!(cat.splits("event").unwrap(), splits, "the splits were not involved");
-        assert_eq!(cat.history_list("library", 20).unwrap().len(), 5);
+        assert_eq!(cat.history_list("import", 20).unwrap().len(), 5);
         let (seen, _watch) = {
             let seen = Arc::new(std::sync::Mutex::new(0usize));
             let s = seen.clone();
             (seen, storylight_bus::bus().subscribe(storylight_bus::Filter::exact(CHANGED), move |_| *s.lock().unwrap() += 1))
         };
-        let u = ask(bus, "history.undo", json!({ "scope": "library" })).unwrap();
+        let u = ask(bus, "history.undo", json!({ "scope": "import" })).unwrap();
         assert_eq!(u["status"], "applied", "{u}");
         // the bus delivers on its own thread: wait for the fact itself, not for an idle moment
         let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -199,9 +199,32 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), 1, "the undo published the fact the Import screen repaints on");
         assert_eq!((cat.merges("event").unwrap(), cat.splits("event").unwrap()), (merges, splits), "undoing the reset puts back exactly what was there, in order");
         // a reset that finds nothing to forget records nothing
-        let n = cat.history_list("library", 50).unwrap().len();
+        let n = cat.history_list("import", 50).unwrap().len();
         ask(bus, RESET, with(json!({ "key": "nothing-here" }))).unwrap();
-        assert_eq!(cat.history_list("library", 50).unwrap().len(), n, "no step for a change of nothing");
+        assert_eq!(cat.history_list("import", 50).unwrap().len(), n, "no step for a change of nothing");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #1057 (Tech Lead 4232): the Import screen's edits are the 'import' history: the library's Ctrl+Z never reaches them, the Import screen's undoes and redoes them,
+    /// and an import that cannot start (merge, then undo) leaves nothing to undo.
+    #[test]
+    fn the_import_screens_edits_have_their_own_history() {
+        let (bus, cat, _rx, d) = lanes("scope");
+        let card = d.join("card").to_string_lossy().into_owned();
+        ask(bus, MERGE, json!({ "root": card, "volume_id": "vol", "keys": ["a", "b"] })).unwrap();
+        assert_eq!(cat.history_list("library", 20).unwrap().len(), 0, "the library history has no Import step");
+        assert_eq!(cat.history_list("import", 20).unwrap().len(), 1);
+        let lib = ask(bus, "history.undo", json!({ "scope": "library" })).unwrap();
+        assert_eq!(lib["status"], "nothing", "the library's Ctrl+Z finds nothing to undo: {lib}");
+        assert_eq!(cat.merges("event").unwrap().len(), 1, "the merge is still there");
+        let u = ask(bus, "history.undo", json!({ "scope": "import" })).unwrap();
+        assert_eq!(u["status"], "applied", "{u}");
+        assert!(cat.merges("event").unwrap().is_empty(), "the Import screen's Ctrl+Z undid it");
+        let again = ask(bus, "history.undo", json!({ "scope": "import" })).unwrap();
+        assert_eq!(again["status"], "nothing", "an import that cannot start, after its undo, leaves nothing to undo: {again}");
+        let r = ask(bus, "history.redo", json!({ "scope": "import" })).unwrap();
+        assert_eq!(r["status"], "applied", "{r}");
+        assert_eq!(cat.merges("event").unwrap().len(), 1, "Ctrl+Y brought the merge back");
         let _ = std::fs::remove_dir_all(&d);
     }
 

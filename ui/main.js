@@ -1169,6 +1169,24 @@ async function scan() {
 // An undo or a redo of an event edit (Ctrl+Z after a merge, a split or a reset, #1048 4d): the card's events group differently, so the screen reads the card again.
 if (window.Bus) window.Bus.on("ingest.event.edits.changed", () => { if (onScreen("import")) scan(); });
 
+// Ctrl+Z / Ctrl+Y on the Import screen step the Import screen's own history: its merges, splits and resets (#1057). The library's Ctrl+Z never reaches them.
+// The card repaints from the fact the undo or redo publishes (ingest.event.edits.changed, above).
+async function stepImportHistory(redo) {
+  try {
+    const r = await Bus.request(redo ? "history.redo" : "history.undo", { scope: "import" });
+    slog(r.status === "applied" ? `${redo ? "redo" : "undo"}: ${r.label}` : `nothing to ${redo ? "redo" : "undo"}`);
+  } catch (e) {
+    slog(`${redo ? "redo" : "undo"} failed: ${e}`, "error");
+  }
+}
+window.addEventListener("keydown", (e) => {
+  if (!onScreen("import") || !(e.ctrlKey || e.metaKey)) return;
+  if (e.target.matches && e.target.matches("textarea, input:not([type=range])")) return;
+  const k = e.key.toLowerCase();
+  if (k === "z" && !e.shiftKey) { e.preventDefault(); stepImportHistory(false); }
+  else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepImportHistory(true); }
+});
+
 // ------------------------------------------------------------------ render
 
 function render() {
