@@ -4682,7 +4682,7 @@
       const dng = both && both.querySelector(".dng-badge"), hdr = both && both.querySelector(".bracket-badge");
       ok("a frame with both labels shows both", !!dng && !!hdr, both && both.innerHTML.slice(0, 300));
       ok("...side by side in one row, DNG first", !!dng && !!hdr && dng.parentElement === hdr.parentElement && !!(dng.compareDocumentPosition(hdr) & Node.DOCUMENT_POSITION_FOLLOWING), dng && dng.parentElement && dng.parentElement.className);
-      ok("the HDR badge still toggles (it is still a button)", !!hdr && hdr.tagName === "BUTTON");
+      ok("the HDR badge is a button (one badge, #1033)", !!hdr && hdr.tagName === "BUTTON");
 
       // A stack tile whose cover is a DNG.
       bracketMap = {};
@@ -4732,18 +4732,35 @@
         src.map((x) => hdrOffsetLabel(x.offset)).join(" / ") === "\u22122 EV / 0 / +2 EV" && src[1].base && src[0].filename === "m2.CR3",
         src.map((x) => hdrOffsetLabel(x.offset)).join(" / "));
 
-      // The button beside the badge, only where there is something to merge.
+      // ONE badge on the base frame (#1033, JW 333): where there is something to merge it opens the HDR screen; where there is not it keeps the toggle.
       openLoupeG = { frames: set };
       const host = document.createElement("div");
       host.innerHTML = framePanel({ key: "k", name: null, count: set.length, frames: set });
       const base = host.querySelector('figure[data-file="m1.CR3"]');
-      const btn = base && base.querySelector("[data-merge-open]");
-      ok("the base frame of a bracket carries Merge HDR... beside its HDR badge",
-        !!btn && btn.textContent.trim() === HDR_WORDS.open && btn.parentElement === base.querySelector(".bracket-badge").parentElement, base && base.innerHTML.slice(0, 400));
+      const badges = base ? [...base.querySelectorAll(".bracket-badge")] : [];
+      ok("#1033: the base frame of a mergeable bracket has exactly ONE HDR badge, no Merge HDR... button beside it", badges.length === 1 && !base.querySelector("button:not(.bracket-badge)[data-merge-open]") && !/Merge HDR/.test(base.textContent), base && base.innerHTML.slice(0, 400));
+      const one = badges[0];
+      ok("...it reads HDR 3+1 (three raws and a finished picture), is the opener (data-merge-open), not the toggle, and says what a click does",
+        !!one && one.textContent.trim() === "HDR 3+1" && one.hasAttribute("data-merge-open") && !one.hasAttribute("data-bracket-toggle") && one.title === "HDR bracket: 3 raws + 1 finished. Click to open it in the HDR screen.",
+        one && one.outerHTML.slice(0, 300));
+      const wasOnHdr = onScreen("hdr");
+      wireFrameFigures(openLoupeG, host);
+      one.click();
+      ok("#1033: a click on that one badge opens the HDR screen", !wasOnHdr && onScreen("hdr"), `was on hdr: ${wasOnHdr}, now: ${onScreen("hdr")}`);
+      if (onScreen("hdr")) showView("library");
+      bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6) };
+      host.innerHTML = framePanel({ key: "k", name: null, count: set.length, frames: set });
+      const noResult = host.querySelector('figure[data-file="m1.CR3"] .bracket-badge');
+      ok("...with no finished picture it reads HDR 3 and the title has no 'finished'", !!noResult && noResult.textContent.trim() === "HDR 3" && noResult.title === "HDR bracket: 3 raws. Click to open it in the HDR screen.", noResult && noResult.outerHTML.slice(0, 300));
       bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m.jpg": tag("m1.CR3", "result", null), "c:/p/m2.cr3": tag("m1.CR3", "result", null) };
       openLoupeG = { frames: set };
       host.innerHTML = framePanel({ key: "k", name: null, count: set.length, frames: set });
-      ok("a bracket with fewer than two raws that can be merged has none", !host.querySelector("[data-merge-open]"));
+      const split = host.querySelector(".bracket-badge");
+      ok("a bracket with fewer than two raws that can be merged has no opener: its one badge keeps the toggle", !host.querySelector("[data-merge-open]") && !!split && split.hasAttribute("data-bracket-toggle"), split && split.outerHTML.slice(0, 200));
+      bracketMap = {
+        "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6), "c:/p/m.jpg": tag("m1.CR3", "result", null),
+      };
+      openLoupeG = { frames: set };
 
       // Open the screen.
       bracketMap = {
