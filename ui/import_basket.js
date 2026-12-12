@@ -447,7 +447,7 @@ listen("ingest://verified", async (e) => {
     return;
   }
   try {
-    alert(deleteSummary(await invoke("ingest_delete_from_card", { key: ev.key, shots })));
+    alert(deleteSummary(await Bus.request("ingest.card.delete.run", { key: ev.key, shots }, { giveUpMs: CARD_DELETE_WAIT_MS })));
     await loadDevices();
   } catch (err) {
     alert(`Not deleted from the card: ${err}`);

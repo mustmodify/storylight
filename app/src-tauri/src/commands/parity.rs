@@ -37,7 +37,6 @@ const EXEMPT_HANDLERS: &[(&str, &str, &str)] = &[
     ("bus_publish", "door", "the page's door onto the bus: the row of the request it carries states the exact facts"),
     ("bus_request", "door", "the page's door onto COMMANDS rows"),
     ("ingest_import", "import", "copying a card into the library"),
-    ("ingest_delete_from_card", "import", "the card's own files after a verified import"),
     ("library_scan", "scan", "reading a collection's folder into the catalog"),
     ("library_seed_sidecars", "seeding", "the first read of a folder's sidecars"),
     ("library_exif", "analysis", "reading each photo's header"),
@@ -69,7 +68,7 @@ const EXEMPT_CATALOG: &[CatalogEx] = &[
     ("library_cmds.rs", "merge_draft_stacks", "", 1, "analysis", "the subject-merge pass: only DRAFT, unnamed stacks that are unchanged since it looked; any other merge is dropped whole"),
     // grow_stacks_made_mid_scan: the one stack pass that DOES touch a stack the person made (JW 2026-08-29, in the code): a stack made while the scan ran takes in the ungrouped
     // photos the scan clustered with it; stacks that existed when the scan started never grow. Recorded with the person as the actor when the stack was kept.
-    ("library_cmds.rs", "update_stack", "", 1, "scan", "grow_stacks_made_mid_scan: TOUCHES A STACK THE PERSON MADE while the scan ran (JW 2026-10-04); the Tech Lead rules whether it stays"),
+    ("library_cmds.rs", "update_stack", "", 1, "scan", "grow_stacks_made_mid_scan, the ONE named case that touches a stack the person made (Tech Lead): a stack made while the scan ran takes in the photos the scan clustered with it; per the code comment of JW 2026-10-04, stacking from the partial results is a head start, not a final say. Any other pass that touches a stack the person made becomes a row"),
     ("library_cmds.rs", "transaction", "", 1, "scan", "the same function: re-reads and writes in one transaction"),
     ("library_cmds.rs", "meta_set", "", 1, "analysis", "the mark that the subject-merge pass ran"),
     ("library_cmds.rs", "restore_exif_capture_times", "", 1, "scan", "puts back the capture times the grouping scan overwrote"),
@@ -108,7 +107,6 @@ const EXEMPT_FILES: &[FileEx] = &[
     ("mcp.rs", "OpenOptions::new(", 1, "derived", "the agent's render files (not a photo)"),
     ("main.rs", "fs::write(", 1, "derived", "a backup of Claude's own config file (~/.claude.json) before the MCP server is registered: not the library, not a photo"),
     ("ingest_cmds.rs", "import_group", 2, "import", "the importer's copy of a card into the library (ingest_import)"),
-    ("ingest_cmds.rs", "delete_verified_from_card", 1, "import", "the card delete: becomes the row ingest.card.delete.run (Tech Lead 4331 (e)) and leaves this list"),
 ];
 
 /// What a file-write check looks for: the file-system calls, and our own writers of photo files (the recycle bin, the sidecar writer, the importer's copy and card delete).
@@ -532,7 +530,7 @@ fn a_file_write_outside_commands_is_a_named_exemption() {
 }
 
 /// The real exemptions (not the things outside the rule), counted in all three tables. A new one changes this number: that is the moment to look at it.
-const REAL_EXEMPTIONS: usize = 45;
+const REAL_EXEMPTIONS: usize = 43;
 
 #[test]
 fn the_real_exemptions_are_counted() {

@@ -76,7 +76,6 @@ const CANNED = {
   },
   set_params: { latency_ms: 1 },
   photo_clipboard_set: { width: 2560, height: 1707 },
-  ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null },
   ingest_delete_preview: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null },
   // A scan of the card (the Import screen re-reads an event's record with it once
   // the background verify ends): no events. A check sets CANNED.ingest_scan to
@@ -334,6 +333,7 @@ window.__SL_CANNED = CANNED;
 const READS = {
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
   photo_export_run: 7, // #954: the export task's id
+  ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null }, // the card delete is a row now (#1048 step 6)
   export_name_clashes: 0, // #954: how many of the export's names are already in the folder
   frames_tags: {}, // the palette's tag search
   crop_hints: {}, // where the eyes, faces and heads are (#758)
@@ -353,6 +353,7 @@ const BUS_READS = {
   "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
   "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge }), (v) => ({ task: v })],
   "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
+  "ingest.card.delete.run": ["ingest_delete_from_card", (p) => ({ key: p.key, shots: p.shots, partial: p.partial }), (v) => v],
   "ingest.event.merge.run": ["ingest_merge", (p) => ({ root: p.root, volumeId: p.volume_id, keys: p.keys }), (v) => ({ groups: v, step: window.__SL_MERGE_STEP === undefined ? 41 : window.__SL_MERGE_STEP })], // step: the history step the merge recorded (null: none)
   "ingest.event.split.run": ["ingest_split", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key, filename: p.filename }), (v) => ({ groups: v })],
   "ingest.event.edits.reset": ["ingest_forget_edits", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key }), (v) => ({ groups: v })],

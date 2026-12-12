@@ -1871,7 +1871,7 @@ async function confirmDelete(g) {
   if (!ok) return;
   deletingFromCard.add(g.key);
   try {
-    const r = await invoke("ingest_delete_from_card", { key: g.key, shots: g.shots });
+    const r = await Bus.request("ingest.card.delete.run", { key: g.key, shots: g.shots }, { giveUpMs: CARD_DELETE_WAIT_MS });
     alert(deleteSummary(r));
     await loadDevices();
   } catch (e) {
@@ -1922,7 +1922,7 @@ Cards have no Recycle Bin — this cannot be undone.`,
       { title: "Delete the copied photos from the card", okLabel: `Delete ${plan.deleted} from card`, cancelLabel: "Keep them" }
     );
     if (!ok) return;
-    const r = await invoke("ingest_delete_from_card", { key: g.key, shots: g.shots, partial: true });
+    const r = await Bus.request("ingest.card.delete.run", { key: g.key, shots: g.shots, partial: true }, { giveUpMs: CARD_DELETE_WAIT_MS });
     alert(deleteSummary(r));
     await loadDevices();
   } catch (e) {
@@ -1937,6 +1937,9 @@ Cards have no Recycle Bin — this cannot be undone.`,
 const deletingFromCard = new Set();
 
 // ------------------------------------------------------------------ settings
+
+// The card delete reads every card file and its copy: a full card takes minutes, so its request waits far longer than the bus default of 60 s (#1048 step 6).
+const CARD_DELETE_WAIT_MS = 30 * 60 * 1000;
 
 /// What a delete from the card did, in words: how many went, and which were
 /// kept because no identical copy was found, or could not be removed.

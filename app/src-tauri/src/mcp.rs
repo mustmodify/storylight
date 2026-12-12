@@ -4556,6 +4556,13 @@ pub fn serve_pipe(_ctx: McpCtx) {}
 
 #[cfg(test)]
 mod tests {
+    /// #1048 step 6 (Tech Lead 4331 (e)): the card delete is the person's alone: `command_run` refuses it, however it is asked.
+    #[test]
+    fn command_run_refuses_the_card_delete() {
+        let e = command_run(Some(&json!({ "id": "ingest.card.delete.run", "params": { "key": "k", "shots": [] } }))).unwrap_err();
+        assert!(e.contains("not a command agents can run"), "{e}");
+    }
+
     use super::*;
 
     /// #394: a pipe connection that sends nothing is closed after the idle limit, but not while a call of its own is running.

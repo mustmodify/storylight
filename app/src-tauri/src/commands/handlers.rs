@@ -79,7 +79,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("ingest_importing", Effects { reads: &[Store::Catalog, Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("ingest_destination", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("ingest_import", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[Store::PhotoFiles, Store::Catalog, Store::Tasks], kept: Kept::Decision, undo: Undo::Not }),
-    ("ingest_delete_from_card", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not }),
     ("ingest_delete_preview", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("ingest_reveal", Effects { reads: &[], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_collections", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
