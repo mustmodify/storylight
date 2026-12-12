@@ -5434,6 +5434,15 @@
     );
   });
 
+  // --- every request the page sends has waiting-card words, or says why it never waits (#1048 step 6, Tech Lead 4221) -----------------
+  section("waiting words", () => {
+    const requested = window.__SL_REQUESTED || [];
+    const words = WaitCard.topicWords(), never = WaitCard.neverSlow();
+    const bare = requested.filter((t) => !words[t] && !never[t]);
+    ok("every request topic the page sends has words on the waiting card, or is on NEVER_SLOW with its reason", bare.length === 0, bare.join(", "));
+    ok("...and NEVER_SLOW names no topic that has words, none the page no longer sends, and each reason is one word", Object.entries(never).every(([t, why]) => !words[t] && requested.includes(t) && /^[a-z]+$/.test(why)), Object.entries(never).filter(([t, why]) => words[t] || !requested.includes(t) || !/^[a-z]+$/.test(why)).map(([t]) => t).join(", "));
+  });
+
   // --- bus requests have receivers -----------------------------------------
   // The messaging counterpart of the check above: every request topic the UI
   // sends must have its one receiver registered in commands/list.rs.
