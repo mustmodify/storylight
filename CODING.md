@@ -268,7 +268,9 @@ data whose `apply` returns the Op that reverses it. Design:
   rest). No new Tauri handler, MCP-only path, page `invoke()` or direct catalog
   write does it instead, whether or not it is undoable. The only exceptions are
   named in the exempt list (`view state`, the lock window, scans, analysis,
-  seeding, import), each added by the Tech Lead's ruling. The parity test
+  seeding, import, and logs and run records such as Auto's `auto_runs`: a
+  record of what ran is not a change to the library), each added by the Tech
+  Lead's ruling. The parity test
   (#1048 step 6) fails on any other.
 - **A new undoable change is a command row**, not a new Tauri command, bus
   topic or MCP tool on its own. `commands::init` registers one bus receiver per
