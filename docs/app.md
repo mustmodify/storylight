@@ -170,7 +170,7 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   bytes whose hash has been compared: a file found already there and, when the
   verify runs inside the import, each copy as that pass reaches it.
 - That quick check cannot see a flipped bit inside the picture data. When the
-  **After import, re-read and verify every file before deleting?** setting
+  **Read every file back after import and check it** setting
   (`verify_after_copy`, on by default) is on, a background chore of kind
   `verify` (Io resource, class chore: it waits at red like the other chores and
   never delays an import) hashes each freshly copied file from the library
