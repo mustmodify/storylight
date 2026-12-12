@@ -342,6 +342,10 @@ const BUS_READS = {
   "photo.shot.get": ["photo_shot_info", (p) => ({ path: p.path }), (v) => ({ rows: v })],
   "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
   "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
+  "ingest.event.merge.run": ["ingest_merge", (p) => ({ root: p.root, volumeId: p.volume_id, keys: p.keys }), (v) => ({ groups: v })],
+  "ingest.event.split.run": ["ingest_split", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key, filename: p.filename }), (v) => ({ groups: v })],
+  "ingest.event.edits.reset": ["ingest_forget_edits", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key }), (v) => ({ groups: v })],
+  "ingest.event.folder.set": ["ingest_relink", (p) => ({ key: p.key, newPath: p.new_path }), () => null],
   "develop.wb.eyedropper.get": ["wb_sample", (p) => ({ path: p.path, x: p.x, y: p.y }), (v) => v],
 };
 window.__TAURI__ = {
