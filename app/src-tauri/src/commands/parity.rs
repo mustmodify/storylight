@@ -17,7 +17,15 @@ use std::path::{Path, PathBuf};
 
 use super::{handlers, Store};
 
-const CATEGORIES: &[&str] = &["door", "import", "scan", "analysis", "seeding", "view-state", "row-callee", "read", "log", "cache", "derived"];
+/// The named exemptions of CODING.md 6c: a write to the library that the rule lets stand, each by the Tech Lead's ruling.
+const EXEMPT: &[&str] = &["import", "scan", "analysis", "seeding", "view-state", "log"];
+/// NOT exemptions: things the rule is not about, listed so the test can tell them from a write it must stop. A door to rows, a row's own lane step or callee, a read that
+/// opens a transaction, a cache, a file the agent derives (not a photo). Nothing here changes the library on its own.
+const OUTSIDE_THE_RULE: &[&str] = &["door", "row-callee", "read", "cache", "derived"];
+
+fn known(category: &str) -> bool {
+    EXEMPT.contains(&category) || OUTSIDE_THE_RULE.contains(&category)
+}
 
 /// (handler, category, reason): Tauri handlers that write the catalog or the photo files.
 const EXEMPT_HANDLERS: &[(&str, &str, &str)] = &[
@@ -31,30 +39,36 @@ const EXEMPT_HANDLERS: &[(&str, &str, &str)] = &[
     ("library_image_stats", "analysis", "measuring each photo"),
 ];
 
-/// (file under app/src-tauri/src, catalog write method, category, reason): calls outside `commands/`.
-const EXEMPT_CATALOG: &[(&str, &str, &str, &str)] = &[
-    ("devtools.rs", "meta_set", "row-callee", "the dev settings row's lane step (dev.settings.write)"),
-    ("ui_writes.rs", "develop_set", "row-callee", "the lane step of develop.edit.set"),
-    ("ui_writes.rs", "meta_set", "view-state", "the keymap and the screen the person was on: view state"),
-    ("ingest_cmds.rs", "set_name", "row-callee", "ingest.name.set"),
-    ("ingest_cmds.rs", "collection_rename", "import", "the import's destination takes the event's name"),
-    ("ingest_cmds.rs", "import_put", "import", "the import's record"),
-    ("ingest_cmds.rs", "collection_add", "import", "the import's new collection"),
-    ("ingest_cmds.rs", "import_rename_put", "import", "the import's rename record"),
-    ("ingest_cmds.rs", "set_verify_failed", "import", "the import's verification marks"),
-    ("ingest_cmds.rs", "set_verify_sources", "import", "the import's verification sources"),
-    ("ingest_cmds.rs", "import_add_copy", "import", "the import's extra copy"),
-    ("ingest_cmds.rs", "import_mark_verified", "import", "the import's verified mark"),
-    ("ingest_cmds.rs", "replace_verify_failed", "import", "the import's verification marks"),
-    ("landing.rs", "photo_add", "import", "an import's photos land in the catalog"),
-    ("library_cmds.rs", "seed_dir_from_sidecars", "seeding", "the first read of a folder's sidecars"),
-    ("library_cmds.rs", "replace_draft_stacks", "scan", "the scan's grouping of a folder"),
-    ("library_cmds.rs", "merge_draft_stacks", "analysis", "the subject-merge pass"),
-    ("library_cmds.rs", "update_stack", "analysis", "the pass that joins photos to a stack the algorithm made"),
-    ("library_cmds.rs", "transaction", "analysis", "the same pass (re-reads inside one write)"),
-    ("library_cmds.rs", "meta_set", "analysis", "the mark that the subject-merge pass ran"),
-    ("library_cmds.rs", "restore_exif_capture_times", "scan", "puts back the capture times the grouping scan overwrote"),
-    ("mcp.rs", "transaction", "read", "reads the next history entry to name it: no write"),
+/// (file under app/src-tauri/src, catalog write method, text the call line must contain ("" for any), category, reason): calls outside `commands/`.
+const EXEMPT_CATALOG: &[(&str, &str, &str, &str, &str)] = &[
+    ("devtools.rs", "meta_set", "", "row-callee", "the dev settings row's lane step (dev.settings.write)"),
+    ("ui_writes.rs", "develop_set", "", "row-callee", "the lane step of develop.edit.set"),
+    ("ui_writes.rs", "meta_set", "meta_set(\"keymap\"", "row-callee", "the keymap.set row's lane step"),
+    ("ui_writes.rs", "meta_set", "meta_set(\"ui_location\"", "view-state", "the screen the person was on (ui.location.set)"),
+    ("ui_writes.rs", "save_settings", "", "row-callee", "the ingest.settings.set row's lane step"),
+    ("ui_writes.rs", "record_recent", "", "view-state", "recent.collection.add and recent.photo.add: the recent lists (closed group, Tech Lead)"),
+    ("export.rs", "transaction", "", "read", "reads a photo's flag for the export's filename: no write"),
+    ("ingest_cmds.rs", "set_name", "", "row-callee", "ingest.name.set"),
+    ("ingest_cmds.rs", "collection_rename", "", "import", "the import's destination takes the event's name"),
+    ("ingest_cmds.rs", "import_put", "", "import", "the import's record"),
+    ("ingest_cmds.rs", "collection_add", "", "import", "the import's new collection"),
+    ("ingest_cmds.rs", "import_rename_put", "", "import", "the import's rename record"),
+    ("ingest_cmds.rs", "set_verify_failed", "", "import", "the import's verification marks"),
+    ("ingest_cmds.rs", "set_verify_sources", "", "import", "the import's verification sources"),
+    ("ingest_cmds.rs", "import_add_copy", "", "import", "the import's extra copy"),
+    ("ingest_cmds.rs", "import_mark_verified", "", "import", "the import's verified mark"),
+    ("ingest_cmds.rs", "replace_verify_failed", "", "import", "the import's verification marks"),
+    ("landing.rs", "photo_add", "", "import", "an import's photos land in the catalog"),
+    ("library_cmds.rs", "seed_dir_from_sidecars", "", "seeding", "the first read of a folder's sidecars"),
+    ("library_cmds.rs", "replace_draft_stacks", "", "analysis", "the scan's grouping: replaces this collection's DRAFT stacks only; kept stacks are untouched (catalog doc and test)"),
+    ("library_cmds.rs", "merge_draft_stacks", "", "analysis", "the subject-merge pass: only DRAFT, unnamed stacks that are unchanged since it looked; any other merge is dropped whole"),
+    // grow_stacks_made_mid_scan: the one stack pass that DOES touch a stack the person made (JW 2026-08-29, in the code): a stack made while the scan ran takes in the ungrouped
+    // photos the scan clustered with it; stacks that existed when the scan started never grow. Recorded with the person as the actor when the stack was kept.
+    ("library_cmds.rs", "update_stack", "", "scan", "grow_stacks_made_mid_scan: TOUCHES A STACK THE PERSON MADE while the scan ran (JW 2026-10-04); the Tech Lead rules whether it stays"),
+    ("library_cmds.rs", "transaction", "", "scan", "the same function: re-reads and writes in one transaction"),
+    ("library_cmds.rs", "meta_set", "", "analysis", "the mark that the subject-merge pass ran"),
+    ("library_cmds.rs", "restore_exif_capture_times", "", "scan", "puts back the capture times the grouping scan overwrote"),
+    ("mcp.rs", "transaction", "", "read", "reads the next history entry to name it: no write"),
 ];
 
 /// (file, file-system call, category, reason): writes to the disk outside `commands/`.
@@ -66,7 +80,7 @@ const EXEMPT_FILES: &[(&str, &str, &str, &str)] = &[
     ("fills_job.rs", "fs::write(", "cache", "the fills cache"),
     ("fills_job.rs", "fs::rename(", "cache", "the fills cache"),
     ("fills_job.rs", "fs::remove_file(", "cache", "the fills cache"),
-    ("library_cmds.rs", "fs::remove_dir(", "analysis", "removes the new folder it just made when a move failed: empty, no photo in it"),
+    ("library_cmds.rs", "fs::remove_dir(", "row-callee", "a row's own cleanup: removes the new folder it just made when a move failed (empty, no photo in it)"),
     ("mcp.rs", "fs::write(", "derived", "the agent's render and report files (not a photo)"),
     ("mcp.rs", "fs::remove_file(", "derived", "its own half-written render"),
     ("applog.rs", "OpenOptions::new(", "log", "the log files"),
@@ -102,7 +116,10 @@ fn outside_commands() -> Vec<(String, Vec<String>)> {
             continue;
         }
         let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
-        let code: Vec<String> = text.lines().take_while(|l| !l.starts_with("#[cfg(test)]")).filter(|l| !l.trim_start().starts_with("//")).map(str::to_string).collect();
+        // the test module (`#[cfg(test)]` then `mod`) ends the code; a test-only item before it (a helper) does not
+        let all: Vec<&str> = text.lines().collect();
+        let end = (0..all.len()).find(|&i| all[i].starts_with("#[cfg(test)]") && all.get(i + 1).is_some_and(|n| n.starts_with("mod "))).unwrap_or(all.len());
+        let code: Vec<String> = all[..end].iter().filter(|l| !l.trim_start().starts_with("//")).map(|l| l.to_string()).collect();
         out.push((rel, code));
     }
     out
@@ -156,7 +173,7 @@ fn a_tauri_handler_that_writes_the_catalog_or_photos_is_a_named_exemption() {
     let stale: Vec<_> = named.difference(&found).collect();
     assert!(stale.is_empty(), "exemptions for handlers that no longer write the library: {stale:?}");
     for (_, cat, why) in EXEMPT_HANDLERS {
-        assert!(CATEGORIES.contains(cat) && !why.is_empty(), "{cat} {why}");
+        assert!(known(cat) && !why.is_empty(), "{cat} {why}");
     }
     for lock in ["collection_unlock", "collection_relock"] {
         let e = handlers::HANDLERS.iter().find(|(n, _)| *n == lock).unwrap_or_else(|| panic!("{lock}")).1;
@@ -167,24 +184,34 @@ fn a_tauri_handler_that_writes_the_catalog_or_photos_is_a_named_exemption() {
 #[test]
 fn a_catalog_write_outside_commands_is_a_named_exemption() {
     let methods = catalog_write_methods();
-    let mut found: BTreeSet<(String, String)> = BTreeSet::new();
+    // every call line is matched to an entry (same file and method, and the needle in the line); a line no entry matches is new, an entry no line matches is stale
+    let mut new: Vec<(String, String)> = Vec::new();
+    let mut used = vec![false; EXEMPT_CATALOG.len()];
     for (file, lines) in outside_commands() {
         for l in &lines {
             for m in &methods {
-                if l.contains(&format!(".{m}(")) {
-                    found.insert((file.clone(), m.clone()));
+                if !l.contains(&format!(".{m}(")) {
+                    continue;
+                }
+                let mut hit = false;
+                for (i, (f, em, needle, ..)) in EXEMPT_CATALOG.iter().enumerate() {
+                    if *f == file && em == m && l.contains(needle) {
+                        used[i] = true;
+                        hit = true;
+                    }
+                }
+                if !hit {
+                    new.push((file.clone(), format!("{m}: {}", l.trim())));
                 }
             }
         }
     }
-    let named: BTreeSet<(String, String)> = EXEMPT_CATALOG.iter().map(|(f, m, ..)| (f.to_string(), m.to_string())).collect();
-    let new: Vec<_> = found.difference(&named).collect();
     assert!(new.is_empty(), "catalog writes outside commands/ that are not a named exemption: {new:?}. Make the change a COMMANDS row (a lane step for the write, CODING.md 6c); \
         a new exemption needs the Tech Lead's ruling.");
-    let stale: Vec<_> = named.difference(&found).collect();
+    let stale: Vec<_> = EXEMPT_CATALOG.iter().zip(&used).filter(|(_, u)| !**u).map(|(e, _)| (e.0, e.1, e.2)).collect();
     assert!(stale.is_empty(), "exemptions that match no call any more: {stale:?}");
-    for (_, _, cat, why) in EXEMPT_CATALOG {
-        assert!(CATEGORIES.contains(cat) && !why.is_empty(), "{cat} {why}");
+    for (_, _, _, cat, why) in EXEMPT_CATALOG {
+        assert!(known(cat) && !why.is_empty(), "{cat} {why}");
     }
 }
 

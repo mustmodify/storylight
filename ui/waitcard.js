@@ -56,9 +56,12 @@ const { WaitCard, waitCardClock } = (() => {
     "ingest.event.split.run": "splitting the collection",
     "ingest.event.edits.reset": "forgetting the edits",
     "ingest.event.folder.set": "finding the moved folder",
+    "hdr.mosaic.render": "drawing the HDR draft", // Tech Lead, #1048 step 6
+    "stack.reset": "regrouping the stacks",
+    "trace.run": "writing a trace",
   };
   // The requests the page sends that never wait long enough to say what for (#1048 step 6: a ui-smoke check wants every topic here or in TOPIC_WORDS). The reason is one word:
-  // read (one small read), write (one small write on the command lane), working (answers at once and shows its own progress), pending (can take seconds: it needs words).
+  // read (one small read), write (one small write on the command lane), working (answers at once and shows its own progress).
   const NEVER_SLOW = {
     // read: one small read, answered from the catalog or memory
     "auto.runs.list": "read",
@@ -116,10 +119,6 @@ const { WaitCard, waitCardClock } = (() => {
     // working: answers {status:working} at once and shows its own progress
     "history.redo": "working",
     "history.undo": "working",
-    // pending: can take seconds: the Tech Lead words it (Dev-3 4310)
-    "hdr.mosaic.render": "pending",
-    "stack.reset": "pending",
-    "trace.run": "pending",
   };
   const WORDS = {
     title: "Still waiting on:",
