@@ -19,6 +19,9 @@ use super::{history, Ctx, Run};
 pub const MERGE: &str = "ingest.event.merge.run";
 pub const SPLIT: &str = "ingest.event.split.run";
 pub const RESET: &str = "ingest.event.edits.reset";
+/// The id of the newest step of the Import screen made for one source (the card or folder key): what its Ctrl+Z (or Ctrl+Y, `redo`) means (#1057).
+pub const STEP_GET: &str = "ingest.event.step.get";
+
 pub const FOLDER_SET: &str = "ingest.event.folder.set";
 /// The catalog half of the three edits, served on the command lane: `{ scope, merges, splits, label, topic, actor }`.
 pub const EDITS_WRITE: &str = "ingest.edits.write";
@@ -47,7 +50,8 @@ pub fn edits_write(cat: &Catalog, m: &Message) -> Result<Value, String> {
     let label = p.get("label").and_then(Value::as_str).unwrap_or("Change events").to_string();
     let topic = p.get("topic").and_then(Value::as_str).unwrap_or(MERGE).to_string();
     let actor = super::actor_of(p);
-    let op = Op::SetEventEdits { scope, merges, splits };
+    let source = p.get("source").and_then(Value::as_str).unwrap_or_default().to_string();
+    let op = Op::SetEventEdits { scope, merges, splits, source };
     let recorded = super::record_change(cat, &topic, &m.id, history::IMPORT, actor, |tx| {
         let (forward, inverse) = op.apply_recorded(tx, &By { actor, seq: SeqId::next() })?;
         if inverse.is_empty() {
@@ -72,7 +76,7 @@ fn edit(c: &Ctx, label: &str, change: impl FnOnce(&mut Vec<Vec<String>>, &mut Ve
         let mut merges = c.cat.merges(scope).map_err(|e| e.to_string())?;
         let mut splits = c.cat.splits(scope).map_err(|e| e.to_string())?;
         change(&mut merges, &mut splits);
-        let mut payload = json!({ "scope": scope, "merges": merges, "splits": splits, "label": label, "topic": c.msg.topic });
+        let mut payload = json!({ "scope": scope, "merges": merges, "splits": splits, "label": label, "topic": c.msg.topic, "source": volume_id });
         if let Some(a) = c.msg.payload.get("actor") {
             payload["actor"] = a.clone();
         }
@@ -105,6 +109,18 @@ pub fn relink_write(cat: &Catalog, m: &Message) -> Result<Value, String> {
     let get = |k: &str| m.payload.get(k).and_then(Value::as_str).ok_or(format!("{k} is required"));
     cat.relink_import(get("key")?, get("new_path")?).map_err(|e| e.to_string())?;
     Ok(Value::Null)
+}
+
+/// `ingest.event.step.get { volume_id, redo? }`: the id of the newest step made for this source that Ctrl+Z would undo (the newest applied), or for `redo` the one Ctrl+Y
+/// would redo (the earliest undone, as the history redoes); `null` when this source has none. The Import screen sends it back as `expected`, so a newer edit made for another
+/// source is never undone from this one (#379).
+pub fn step_get(c: &Ctx) -> Result<Run, String> {
+    let volume_id = text(c, "volume_id")?;
+    let redo = c.msg.payload.get("redo").and_then(Value::as_bool).unwrap_or(false);
+    let entries = c.cat.history_list(history::IMPORT, 500).map_err(|e| e.to_string())?; // newest first
+    let mine = |e: &&storylight_catalog::HistoryEntry| matches!(&e.op, Op::SetEventEdits { source, .. } if source == volume_id);
+    let step = if redo { entries.iter().filter(|e| e.undone).filter(mine).last() } else { entries.iter().filter(|e| !e.undone).find(mine) };
+    Ok(Run::Done(json!({ "step": step.map(|e| e.id) })))
 }
 
 /// `ingest.event.folder.set`: the folder is checked (a disk read), then the write goes to the lane.
@@ -240,6 +256,32 @@ mod tests {
         let r = ask(bus, "history.redo", json!({ "scope": "import" })).unwrap();
         assert_eq!(r["status"], "applied", "{r}");
         assert_eq!(cat.merges("event").unwrap().len(), 1, "Ctrl+Y brought the merge back");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #1057 (Tech Lead 4292): each step carries the card it was made for. Card B's Ctrl+Z never undoes card A's merge: B has no step of its own, and a newer step of
+    /// another card makes the guarded undo `stale`.
+    #[test]
+    fn a_card_finds_only_its_own_steps_and_never_undoes_another_cards() {
+        let (bus, cat, _rx, d) = lanes("source");
+        let card = d.join("card").to_string_lossy().into_owned();
+        let step = |vol: &str, redo: bool| ask(bus, STEP_GET, json!({ "volume_id": vol, "redo": redo })).unwrap()["step"].as_i64();
+        assert!(find(STEP_GET).is_some() && crate::commands::list::OFF_LANE.contains(&STEP_GET), "a read row off the lane");
+        let a = ask(bus, MERGE, json!({ "root": card, "volume_id": "vA", "keys": ["a1", "a2"] })).unwrap()["step"].as_i64().unwrap();
+        assert_eq!(step("vA", false), Some(a));
+        assert_eq!(step("vB", false), None, "card B has no step: its Ctrl+Z has nothing to undo, and A's merge stays");
+        let b = ask(bus, SPLIT, json!({ "root": card, "volume_id": "vB", "key": "b1", "filename": "IMG_1.CR3" })).unwrap()["step"].as_i64().unwrap();
+        assert_eq!((step("vA", false), step("vB", false)), (Some(a), Some(b)), "each card finds its own");
+        // card A's Ctrl+Z, with B's step newer: guarded by A's id it is stale, and neither edit is touched
+        let stale = ask(bus, "history.undo", json!({ "scope": "import", "expected": a })).unwrap();
+        assert_eq!(stale["status"], "stale", "{stale}");
+        assert_eq!((cat.merges("event").unwrap().len(), cat.splits("event").unwrap().len()), (1, 1));
+        // card B undoes its own step; then A's is the newest and A's Ctrl+Z works; redo finds the card's own undone step
+        assert_eq!(ask(bus, "history.undo", json!({ "scope": "import", "expected": b })).unwrap()["status"], "applied");
+        assert_eq!((step("vB", false), step("vB", true)), (None, Some(b)));
+        assert_eq!(step("vA", true), None, "A has nothing undone to redo");
+        assert_eq!(ask(bus, "history.undo", json!({ "scope": "import", "expected": a })).unwrap()["status"], "applied");
+        assert!(cat.merges("event").unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -374,7 +374,6 @@ async function importBasket() {
       const reply = await Bus.request("ingest.event.merge.run", { root: device.root, volume_id: device.volume_id, keys });
       groups = reply.groups;
       mergeStep = reply.step == null ? null : reply.step;
-      noteImportStep(mergeStep);
     } catch (e) {
       alert(`Could not merge these events: ${e}`);
       return;
@@ -426,10 +425,7 @@ async function basketUndoMerge(key, ownName, snap, step) {
   try {
     // Only the step the merge recorded, and only while it is still the newest ('expected', #379): a merge that recorded nothing, or an edit made since, is not ours to reverse.
     // The card reads again from the fact the undo publishes (ingest.event.edits.changed), so this does not scan a second time.
-    if (step != null) {
-      const r = await Bus.request("history.undo", { scope: "import", expected: step });
-      if (r && r.status === "applied") noteImportStepUndone(step);
-    }
+    if (step != null) await Bus.request("history.undo", { scope: "import", expected: step });
     await Bus.request("ingest.name.set", { key, name: ownName });
   } catch (e) {
     slog(`could not undo the merge of ${key}: ${e}`, "error");

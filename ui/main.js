@@ -1170,42 +1170,17 @@ async function scan() {
 if (window.Bus) window.Bus.on("ingest.event.edits.changed", () => { if (onScreen("import")) scan(); });
 
 // Ctrl+Z / Ctrl+Y on the Import screen step the Import screen's own history: its merges, splits and resets (#1057). The library's Ctrl+Z never reaches them.
-// Each card keeps the ids of the steps ITS edits made (the rows answer them), and Ctrl+Z undoes the newest of those, guarded by its id ('expected', #379):
-// an edit made for another card is never undone from this one (Tech Lead 4290). The card repaints from the fact the undo publishes (ingest.event.edits.changed).
-// loose: the history step ids each card's Import edits made, which Ctrl+Z undoes (an undo guard, not shown)
-const importSteps = new Map(); // volume_id -> { done: [step ids, oldest first], undone: [...] }
-function importStepsOf(volumeId) {
-  if (!importSteps.has(volumeId)) importSteps.set(volumeId, { done: [], undone: [] });
-  return importSteps.get(volumeId);
-}
-/// An edit for the current card recorded step `step` (null: it changed nothing). A new edit ends what could still be redone, as everywhere.
-function noteImportStep(step) {
-  if (step == null || !device) return;
-  const s = importStepsOf(device.volume_id);
-  s.done.push(step);
-  s.undone.length = 0;
-}
-/// The current card's step `step` was undone from somewhere other than Ctrl+Z (an import that could not start).
-function noteImportStepUndone(step) {
-  if (step == null || !device) return;
-  const s = importStepsOf(device.volume_id);
-  const i = s.done.lastIndexOf(step);
-  if (i >= 0) s.undone.push(...s.done.splice(i, 1));
-}
+// Each step records the card it was made for; the screen asks for THIS card's newest one (ingest.event.step.get) and sends its id back as 'expected' (#379), so an edit
+// made for another card is never undone from here (Tech Lead 4292). The card repaints from the fact the undo publishes (ingest.event.edits.changed).
 async function stepImportHistory(redo) {
   const verb = redo ? "redo" : "undo";
   if (!device) return;
-  const s = importStepsOf(device.volume_id);
-  const id = (redo ? s.undone : s.done).at(-1);
-  if (id === undefined) return slog(`Nothing to ${verb} for this card`);
   try {
-    const r = await Bus.request(redo ? "history.redo" : "history.undo", { scope: "import", expected: id });
-    if (r.status === "applied") {
-      const from = redo ? s.undone : s.done, to = redo ? s.done : s.undone;
-      from.splice(from.lastIndexOf(id), 1);
-      to.push(id);
-      slog(`${verb}: ${r.label}`);
-    } else if (r.status === "stale") slog(`Newer edits were made for another card: nothing to ${verb} for this card`);
+    const { step } = await Bus.request("ingest.event.step.get", { volume_id: device.volume_id, redo });
+    if (step == null) return slog(`Nothing to ${verb} for this card`);
+    const r = await Bus.request(redo ? "history.redo" : "history.undo", { scope: "import", expected: step });
+    if (r.status === "applied") slog(`${verb}: ${r.label}`);
+    else if (r.status === "stale") slog(`Newer edits were made for another card: nothing to ${verb} for this card`);
     else slog(`nothing to ${verb}`);
   } catch (e) {
     slog(`${verb} failed: ${e}`, "error");
@@ -1429,9 +1404,7 @@ function wireGroup(g) {
   if (forget)
     forget.onclick = async () => {
       try {
-        const r = await Bus.request("ingest.event.edits.reset", { root: device.root, volume_id: device.volume_id, key: g.key });
-        groups = r.groups;
-        noteImportStep(r.step);
+        groups = (await Bus.request("ingest.event.edits.reset", { root: device.root, volume_id: device.volume_id, key: g.key })).groups;
       } catch (e) {
         alert(`Could not reset this event: ${e}`);
         return;
@@ -1489,9 +1462,7 @@ Has this collection moved? Choose its new folder to relink it.`,
       img.onclick = async (ev) => {
         if (!ev.shiftKey) return;
         try {
-          const r = await Bus.request("ingest.event.split.run", { root: device.root, volume_id: device.volume_id, key: g.key, filename: img.dataset.file });
-          groups = r.groups;
-          noteImportStep(r.step);
+          groups = (await Bus.request("ingest.event.split.run", { root: device.root, volume_id: device.volume_id, key: g.key, filename: img.dataset.file })).groups;
         } catch (e) {
           alert(`Could not split this event: ${e}`);
           return;

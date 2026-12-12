@@ -1145,6 +1145,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
+        id: "ingest.event.step.get",
+        label: "The newest Import step for a card",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"volume_id":{"type":"string","description":"The card or folder."},"redo":{"type":"boolean"}},"required":["volume_id"]}"#,
+        enabled: always,
+        run: event_edits::step_get,
+        mcp: None,
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
         id: "ingest.event.edits.reset",
         label: "Reset an event",
         bindings: &[],
@@ -1223,6 +1233,8 @@ pub const OFF_LANE: &[&str] = &[
     "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
     // the export: the folder and room checks read the disk (#1048 4c)
     "photo.export.run",
+    // the Import screen's own Ctrl+Z asks which step is its card's (#1057)
+    "ingest.event.step.get",
 ];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one

@@ -16977,24 +16977,25 @@
           setScreen("import");
           await wait(200);
           // each card's steps are the ones its own screen made: Ctrl+Z undoes the newest of THIS card's, guarded by its id (#379), never another card's (Tech Lead 4290 (2))
-          onCard(cardA); noteImportStep(41);
-          onCard(cardB); noteImportStep(42);
+          // the screen asks which step is THIS card's (ingest.event.step.get) and sends it back as expected; a card with none sends no undo
+          const reply = (step) => { window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "ingest.event.step.get": { step } }; };
+          const askedStep = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.event.step.get").map((c) => c.args.payload.volume_id + (c.args.payload.redo ? "+redo" : ""));
           let k0 = window.__SL_CALLS.length;
+          onCard(cardB); reply(42);
           press("z");
-          await wait(60);
-          onCard(cardA);
+          await wait(80);
+          onCard(cardA); reply(41);
           press("z");
-          await wait(60);
+          await wait(80);
           press("z", true);
-          await wait(60);
-          press("y");
-          await wait(60);
-          ok("Ctrl+Z on the Import screen undoes the newest step made for THIS card, guarded by its id; Ctrl+Shift+Z and Ctrl+Y redo it", asked(k0).join() === "history.undo:import:42,history.undo:import:41,history.redo:import:41", asked(k0).join());
-          onCard(cardC);
+          await wait(80);
+          ok("Ctrl+Z on the Import screen asks for THIS card's newest step and undoes it guarded by its id; Ctrl+Shift+Z redoes", asked(k0).join() === "history.undo:import:42,history.undo:import:41,history.redo:import:41" && askedStep(k0).join() === "vB,vA,vA+redo", asked(k0).join() + " | " + askedStep(k0).join());
+          onCard(cardC); reply(null);
           k0 = window.__SL_CALLS.length;
           press("z");
           await wait(60);
-          ok("a card with no step of its own sends no undo ('Nothing to undo for this card')", asked(k0).length === 0, asked(k0).join());
+          ok("a card with no step of its own sends no undo ('Nothing to undo for this card'): another card's merge stays", asked(k0).length === 0, asked(k0).join());
+          delete window.__SL_BUS_REPLY["ingest.event.step.get"];
           setScreen("home");
           const k1 = window.__SL_CALLS.length;
           press("z");
@@ -23485,7 +23486,7 @@
     });
 
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 144; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "sl.collStatusFilter", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
