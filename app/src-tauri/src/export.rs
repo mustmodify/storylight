@@ -347,7 +347,7 @@ pub(crate) fn engine_for_task() -> Result<EngineGuard, String> {
     take_engine("trained denoise")
 }
 
-/// The demosaic of an export that is drawn at full size (every one over [`FIT_MAX`], and none under it): Settings > Image quality's
+/// The demosaic of an export that is drawn at full size (every one over [`FIT_MAX`], and since #1066 every raw's too): Settings > Image quality's
 /// choice for exports, whatever the size asked for (#1001). Until then (#711) a size under the frame's own was pinned to Malvar-He-Cutler so
 /// that it "came out as it always did", and that band kept MHC's green and cyan rims round small bright lights; JW's answer 238 moved it to
 /// RCD with the rest. `frame` is the full frame's size once the photo is loaded.
@@ -538,6 +538,24 @@ fn file_stem_as_stored(src: &str) -> String {
 /// sensor: 4096 for a 45 MP R5.
 pub(crate) const FIT_MAX: u32 = 4096;
 
+/// Who is drawing (#1066): a picture for the screen or a tool (`Fit`: Develop's fit view, the Library's stills, rendered://, frame_render, the
+/// histogram) or a file for a person to keep (`Export`: [`export_photo`] and nothing else).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Draw {
+    Fit,
+    Export,
+}
+
+/// Does this draw go through the full-size tiles (and so take the RCD setting, then shrink)? One decision for every band (#1066, JW 356): a size over
+/// [`FIT_MAX`] or no size always does; an export of a raw does at every size, so a 2048 px file has the full-size demosaic's colour and none of the
+/// fringes of the half-size working image; a non-raw export (nothing to demosaic) and every `Fit` draw keep the one pass for sizes up to [`FIT_MAX`].
+pub(crate) fn draws_full_size(draw: Draw, raw: bool, long_edge: Option<u32>) -> bool {
+    match long_edge {
+        None => true,
+        Some(le) => le > FIT_MAX || (draw == Draw::Export && raw),
+    }
+}
+
 /// A photo developed: its pixels and what goes into the file besides them.
 pub struct Developed {
     pub image: storylight_pipeline::ExportImage,
@@ -547,7 +565,7 @@ pub struct Developed {
 /// Develop `src` with its stored edit (the defaults when it has none), as Develop shows it:
 /// at full size through the tiles when `long_edge` is None, else shrunk to fit that many pixels
 /// on its long side (never enlarged). Up to [`FIT_MAX`] the picture is drawn from the working
-/// image in one pass (about a Develop frame); a longer edge takes the tiles and is shrunk
+/// image in one pass (about a Develop frame), except an export of a raw (#1066: [`draws_full_size`]); a longer edge takes the tiles and is shrunk
 /// afterwards. `progress` is asked before each tile with (done, in all) and says whether to go
 /// on; `cancel` stops a raw decode at its next stop point.
 pub fn develop_photo(
@@ -572,7 +590,7 @@ pub fn develop_photo_as(
     with_edit: bool,
 ) -> Result<Developed, Failure> {
     let how = if with_edit { crate::deep_export::Use::IfReady } else { crate::deep_export::Use::Off };
-    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) }, None, how)
+    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) }, None, how, Draw::Fit)
 }
 
 /// [`develop_photo`] (or, with `settings`, [`develop_photo_settings`]) with the photo's mask `mask` = (id, alpha only) drawn over it as Develop's
@@ -590,7 +608,7 @@ pub fn develop_photo_masked(
         Some(s) => Some(edit_with_settings(cat, src, s)?),
         None => None,
     };
-    develop_photo_edit(cat, src, long_edge, cancel, &mut |_, _| true, edit, Some((slot, mask.1)), crate::deep_export::Use::Off)
+    develop_photo_edit(cat, src, long_edge, cancel, &mut |_, _| true, edit, Some((slot, mask.1)), crate::deep_export::Use::Off, Draw::Fit)
 }
 
 /// The photo with its stored edit and `settings` on top (the same keys as `develop.set`), as a dry run: nothing is
@@ -604,7 +622,7 @@ pub fn develop_photo_settings(
     settings: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Developed, Failure> {
     let edit = edit_with_settings(cat, src, settings)?;
-    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit), None, crate::deep_export::Use::Off)
+    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit), None, crate::deep_export::Use::Off, Draw::Fit)
 }
 
 /// The photo's stored edit with `settings` merged on top (a dry run: nothing is written).
@@ -630,8 +648,10 @@ fn develop_photo_edit(
     edit_override: Option<crate::DevelopEdit>,
     overlay: Option<(u32, bool)>,
     how: crate::deep_export::Use,
+    draw: Draw,
 ) -> Result<Developed, Failure> {
     let rcd = cat.settings().rcd_export;
+    let full_size = draws_full_size(draw, crate::decodes_as_raw(Path::new(src)), long_edge);
     // Trained denoise (#933 S5): a raw whose edit says so is drawn from its denoised frame. Asked for BEFORE the engine is taken: making the
     // result takes an engine of its own, and an export that cannot have it fails or goes on without it as crate::deep_export::WHEN_IT_CANT_RUN says.
     let on = match &edit_override {
@@ -645,7 +665,7 @@ fn develop_photo_edit(
             vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
         }
         match long_edge {
-        Some(le) if le <= FIT_MAX => {
+        Some(le) if !full_size => {
             // a cropped photo's fit draw reaches the full-size demosaic window: it takes the setting like every other draw there (#1040 e)
             vp.demosaic_method = demosaic_for(rcd);
             vp.export_fit_rgb8(le)
@@ -657,7 +677,7 @@ fn develop_photo_edit(
         }
     })?;
     refuse_black(src, &developed.image)?;
-    if let Some(le) = long_edge.filter(|le| *le > FIT_MAX && *le < developed.image.w.max(developed.image.h)) {
+    if let Some(le) = long_edge.filter(|le| full_size && *le < developed.image.w.max(developed.image.h)) {
         developed.image = shrink(developed.image, le).map_err(|e| failed(format!("{e:#}")))?;
     }
     Ok(developed)
@@ -1579,7 +1599,7 @@ pub struct Rendered {
 
 pub fn render_export(cat: &Catalog, src: &str, quality: u8, long_edge: Option<u32>, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Rendered, Failure> {
     // an export may MAKE the Trained denoise result when the cache has none (a sheet or a tool's render only uses one that is there)
-    let Developed { image, meta } = develop_photo_edit(cat, src, long_edge, cancel, progress, None, None, crate::deep_export::Use::Make)?;
+    let Developed { image, meta } = develop_photo_edit(cat, src, long_edge, cancel, progress, None, None, crate::deep_export::Use::Make, Draw::Export)?;
     let jpeg = encode_jpeg(&image.rgb, image.w, image.h, quality, &meta).map_err(|e| failed(format!("{e:#}")))?;
     Ok(Rendered { jpeg, stem: file_stem_as_stored(src), width: image.w, height: image.h, tiles: image.times.tiles })
 }
@@ -1588,7 +1608,7 @@ pub fn render_export(cat: &Catalog, src: &str, quality: u8, long_edge: Option<u3
 /// measurement in `deep_export`'s tests.
 #[cfg(test)]
 pub fn develop_photo_for_measurement(cat: &Catalog, src: &str, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<storylight_pipeline::ExportImage, Failure> {
-    develop_photo_edit(cat, src, None, cancel, progress, None, None, crate::deep_export::Use::Make).map(|d| d.image)
+    develop_photo_edit(cat, src, None, cancel, progress, None, None, crate::deep_export::Use::Make, Draw::Export).map(|d| d.image)
 }
 
 /// Whether an export can run here (a GPU device can be made); for tests that need one.
@@ -1886,6 +1906,24 @@ mod tests {
         }
         assert_eq!(full_draw_demosaic(true, Some(5000), None), Rcd, "and before the frame's size is known");
     }
+    /// #1066 (JW 356): the one decision for every size band. An export of a raw draws at full size at EVERY size (a 2048 px file gets the full-size
+    /// demosaic, not the half-size working image's fringes), and so does anything over the fit limit or with no size; a non-raw export and every
+    /// non-export draw (Develop's fit view, stills, rendered://, frame_render, the histogram) keep the one pass up to the fit limit.
+    #[test]
+    fn every_raw_export_band_draws_at_full_size_and_the_other_draws_keep_the_fit_path() {
+        let edges = [Some(64), Some(256), Some(2048), Some(FIT_MAX - 1), Some(FIT_MAX), Some(FIT_MAX + 1), Some(6000), Some(8192), Some(12000)];
+        for le in edges {
+            assert!(draws_full_size(Draw::Export, true, le), "a raw export at {le:?} draws at full size");
+        }
+        assert!(draws_full_size(Draw::Export, true, None) && draws_full_size(Draw::Export, false, None) && draws_full_size(Draw::Fit, true, None), "no size: full size");
+        for (draw, raw, what) in [(Draw::Export, false, "a non-raw export"), (Draw::Fit, true, "a raw's fit draw"), (Draw::Fit, false, "a non-raw's fit draw")] {
+            for le in edges {
+                let want = le.is_some_and(|le| le > FIT_MAX);
+                assert_eq!(draws_full_size(draw, raw, le), want, "{what} at {le:?}: full size only over the fit limit");
+            }
+        }
+    }
+
     /// #996: a taker that asks again while it holds the engine is refused by name (it would wait on itself), and the first still works.
     #[test]
     fn a_nested_take_is_refused_by_name_not_deadlocked() {
