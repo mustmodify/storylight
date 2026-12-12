@@ -488,7 +488,9 @@ async function stepLibraryHistory(redo, confirmed = false) {
       const a = await hdrAskUndo(r.file);
       if (a.dontAsk && typeof settings !== "undefined" && settings) {
         settings = { ...settings, hdr_confirm_undo: false };
-        Bus.request("ingest.settings.set", { settings }).catch((e) => slog(`settings not saved: ${e}`, "warn"));
+        Bus.request("ingest.settings.set", { settings: { hdr_confirm_undo: false } }) // only the field this owns (#1062)
+          .then((stored) => { if (stored && typeof stored === "object") SL.dispatch({ type: "fact/settings.loaded", settings: stored }); })
+          .catch((e) => slog(`settings not saved: ${e}`, "warn"));
       }
       if (a.yes) return stepLibraryHistory(false, true);
       slog(`undo: kept "${r.label}"`);
