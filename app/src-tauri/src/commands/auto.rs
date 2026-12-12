@@ -470,7 +470,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
         let spec = crate::tasks::Spec {
             kind: "auto",
-            label: format!("Auto fix on {distinct} photos"),
+            label: format!("Auto on {distinct} photos"),
             resource: crate::tasks::Resource::GpuDecode,
             class: crate::tasks::Class::Action,
             total: distinct * if texture { 2 } else { 1 },

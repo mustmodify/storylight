@@ -2945,7 +2945,8 @@
       ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
 
       // Auto (#71): a row of the Utilities menu; on the open photo it is one request for that photo
-      ok("Auto fix is a row of Develop's Utilities menu, and no row says just Auto", !!document.getElementById("util-auto") && /Auto fix/.test(document.getElementById("util-auto").textContent) && !/^\s*Auto\s*$/.test(document.getElementById("util-auto").textContent), document.getElementById("util-auto")?.textContent);
+      ok("Develop has ONE Auto (#1068): its button, and no Auto row in the Utilities menu", !document.getElementById("util-auto") && !!document.getElementById("dev-auto-go") && ![...document.querySelectorAll("#group-actions .hrow-act")].some((b) => /Auto/.test(b.textContent)), [...document.querySelectorAll(".hrow-act")].map((b) => b.textContent).join("|"));
+      ok("...and the word 'Auto fix' is on no part of Develop's page", !/Auto fix/.test(["develop-controls", "group-actions", "dev-autobar"].map((i) => document.getElementById(i)?.textContent || "").join(" ")) && !/Auto fix/.test([...document.querySelectorAll("#group-actions [title], #dev-autobar [title], #develop-controls [title]")].map((e) => e.title).join(" ")));
       setScreen("develop");
       currentDevelopPath = "E:/x/a.cr3";
       const u0 = sentTo("develop.auto.run").length;
@@ -7250,11 +7251,11 @@
       ok("a Utilities menu holds Dissolve stack, and Winnow is no longer in it (#808: it is the View card's)", !!card && !card.querySelector('[data-act="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
       ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
       // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
-      ok("the Utilities menu holds Auto fix: whole stack and Auto fix: selected photos, and the old 'Auto:' labels are gone",
-        /^Auto fix: whole stack$/.test(card.querySelector('[data-act="auto-stack"]')?.textContent.trim()) && /^Auto fix: selected photos$/.test(card.querySelector('[data-act="auto-selected"]')?.textContent.trim()) && ![...card.querySelectorAll("button")].some((b) => /^Auto:/.test(b.textContent.trim())));
+      ok("the Utilities menu holds Auto: whole stack and Auto: selected photos, and no 'Auto fix' (#1068)",
+        /^Auto: whole stack$/.test(card.querySelector('[data-act="auto-stack"]')?.textContent.trim()) && /^Auto: selected photos$/.test(card.querySelector('[data-act="auto-selected"]')?.textContent.trim()) && !/Auto fix/.test(card.textContent) && !/Auto fix/.test((card.querySelector('[data-act="auto-stack"]')?.title || "") + (card.querySelector('[data-act="auto-selected"]')?.title || "")));
       // the strength slider sits right under the Auto fix buttons (#737)
       const strengthIn = card.querySelector('[data-util="auto-strength"]'), lastBtn = card.querySelector('[data-act="auto-selected"]').getBoundingClientRect(), sRow = strengthIn?.closest("label")?.getBoundingClientRect();
-      ok("a Strength slider sits right under the Auto fix buttons in the Utilities panel", !!strengthIn && strengthIn.type === "range" && !!sRow && sRow.top >= lastBtn.bottom - 1 && sRow.top - lastBtn.bottom <= 30 && /Strength/.test(strengthIn.closest("label").textContent), sRow && `${sRow.top} vs ${lastBtn.bottom}`);
+      ok("a Strength slider sits right under the Auto buttons in the Utilities panel", !!strengthIn && strengthIn.type === "range" && !!sRow && sRow.top >= lastBtn.bottom - 1 && sRow.top - lastBtn.bottom <= 30 && /Strength/.test(strengthIn.closest("label").textContent), sRow && `${sRow.top} vs ${lastBtn.bottom}`);
       ok("...at 100% to begin with", strengthIn && strengthIn.value === "100" && /100%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
       const autoCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
       let a0 = autoCalls().length;
@@ -7270,13 +7271,13 @@
       card.querySelector('[data-act="auto-stack"]').click();
       const at40 = autoCalls().slice(a0 + 1);
       autoBusyDrop(names.map((n) => `E:/x/${n}.cr3`));
-      ok("...and Auto fix then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
+      ok("...and Auto then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
       strengthIn.value = "100";
       strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
       a0 += 1;
       frameSelection.clear();
       card.querySelector('[data-act="auto-selected"]').click();
-      ok("Auto fix: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
+      ok("Auto: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
       frameSelection.add("E:/x/b.cr3");
       frameSelection.add("E:/x/d.cr3");
       card.querySelector('[data-act="auto-selected"]').click();
@@ -16548,7 +16549,7 @@
           ok("Auto fix on a stack marks every frame of it, with the request still pending", autoCalls().length === a0 + 1 && dots().length === names.length, `${dots().length} dots, ${autoCalls().length - a0} requests`);
           ok("...and a stack card in the column shows a dot while any of its photos is marked", !!document.querySelector("#library-body .grouping .stack > .change-dot"));
           const dot = document.querySelector(".stack-loupe figure[data-path] > .change-dot");
-          ok("...the dot is small, in the photo's top-left corner, titled with what is about to change it", dot.title === "Marked for change: Auto fix" && parseFloat(getComputedStyle(dot).left) < 40 && parseFloat(getComputedStyle(dot).top) < 40 && getComputedStyle(dot).position === "absolute" && parseFloat(getComputedStyle(dot).width) === 8, `${dot.title} ${getComputedStyle(dot).left} ${getComputedStyle(dot).top} ${getComputedStyle(dot).width}`);
+          ok("...the dot is small, in the photo's top-left corner, titled with what is about to change it", dot.title === "Marked for change: Auto" && parseFloat(getComputedStyle(dot).left) < 40 && parseFloat(getComputedStyle(dot).top) < 40 && getComputedStyle(dot).position === "absolute" && parseFloat(getComputedStyle(dot).width) === 8, `${dot.title} ${getComputedStyle(dot).left} ${getComputedStyle(dot).top} ${getComputedStyle(dot).width}`);
           ok("...and it pulses, slowly", getComputedStyle(dot).animationName === "change-pulse" && parseFloat(getComputedStyle(dot).animationDuration) >= 1);
           ok("...and a rule turns the animation off under prefers-reduced-motion", [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.media && /prefers-reduced-motion/.test(r.conditionText || r.media.mediaText) && [...r.cssRules].some((x) => /\.change-dot/.test(x.selectorText) && x.style.animationName === "none")); } catch (e) { return false; } }));
     
@@ -16613,7 +16614,7 @@
           unmarkForChange([paths[2]]);
           ok("...and unmarks them", dots().length === 0 && !document.querySelector(".change-dot"));
           reopen();
-          markForChange([paths[5]], "Auto fix");
+          markForChange([paths[5]], "Auto");
           removeLoupe();
           reopen();
           ok("a stack opened again, or switched back to, shows the dots of a run still pending", dots().length === 1 && dots()[0] === paths[5], dots().join(","));

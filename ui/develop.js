@@ -666,7 +666,7 @@ function autoEdited() {
 
 function autoExtrasHtml() {
   return `<div class="dev-auto" id="dev-auto" hidden>
-      <label for="dev-auto-strength"><span>Auto fix strength</span><output id="dev-auto-out"></output></label>
+      <label for="dev-auto-strength"><span>Auto strength</span><output id="dev-auto-out"></output></label>
       <input type="range" id="dev-auto-strength" min="0" max="100" step="1" value="100" title="How much of what Auto proposed is on the sliders (Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance, Saturation). White balance is left alone.">
       <div class="dev-auto-note" id="dev-auto-note"></div>
       <div class="dev-auto-shown" id="dev-auto-shown" hidden></div>
@@ -2137,7 +2137,7 @@ function renderGroupActions() {
 }
 
 /// The Auto button and its card (#864), above the first slider group on every tab that has sliders (not Info, and not Masks, which has its own scope). A click
-/// on Auto runs it on this photo with the saved options (`autoParts`, the same ones the stack drawer's Auto fix and the Utilities rows read); the arrow opens the
+/// on Auto runs it on this photo with the saved options (`autoParts`, the same ones the stack drawer's Auto buttons read); the arrow opens the
 /// card: a box for Exposure, Tone, Colour and Texture, and the Strength of the run. An option that is off leaves its sliders or its mask exactly as they are; with
 /// every box off the button is off, and says so.
 const AUTO_PART_ROWS = [
@@ -2233,7 +2233,6 @@ function developUtilitiesCardHtml() {
   const copied = typeof settingsClipboard !== "undefined" && !!settingsClipboard;
   const anyVibe = typeof vibeList !== "undefined" && vibeList.length > 0;
   return (
-    row("util-auto", "wand", "Auto fix", { title: "Set Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation the way Lightroom's Auto would (white balance stays)" }) +
     row("util-reset", "restore", `Reset ${tab.label}`, { off: developTab === "info", title: `Put every control in ${tab.label} back to its default` }) +
     row("settings-copy", "copy", "Copy settings", { title: PASTE_WORDS.copyButtonTitle, kbd: key("copySettings") }) +
     row("settings-paste", "clipboard", "Paste settings", { off: !copied, title: copied ? PASTE_WORDS.pasteTitle : "Copy settings first", kbd: key("pasteSettings") }) +
@@ -2251,7 +2250,6 @@ function wireDevelopUtilities(card) {
       fn();
     };
   };
-  on("util-auto", autoTone);
   on("util-reset", resetGroup);
   on("settings-copy", () => openCopyCard());
   on("settings-paste", () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []));

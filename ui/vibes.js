@@ -44,15 +44,15 @@ const VIBE_WORDS = {
 };
 
 const AUTO_WORDS = {
-  name: "Auto fix",
-  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto fix on.",
-  running: (n) => `Auto fix on ${n} photos (see Tasks)`,
-  done: (n) => `Auto fix set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
+  name: "Auto",
+  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto on.",
+  running: (n) => `Auto on ${n} photos (see Tasks)`,
+  done: (n) => `Auto set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
   nothing: "Nothing chosen in Auto",
   working: "Auto is working on this photo",
   failed: (why) => `Auto did not finish: ${why}`,
   strength: "Strength",
-  strengthTitle: "How much of what Auto fix proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto fix strength in Develop.",
+  strengthTitle: "How much of what Auto proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto strength in Develop.",
 };
 
 /// How much of its proposal Auto fix puts on the sliders (percent). One value for the stack drawer's Utilities panel and
