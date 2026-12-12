@@ -57,7 +57,8 @@ behind choosing this over a pure browser app or a pure native app is in
         └─────────────────────────────────────────────────────────────────────┘
                          │ (in-process, no serialization on the hot path)
         ┌────────────────┴───────────── Rust core (crate workspace) ──────────┐
-        │  pipeline · ingest · catalog · library · metrics · bus · cli        │
+        │  pipeline · ingest · catalog · library · vision · metrics · bus     │
+        │  grade · threads · flight · cli                                     │
         │  mcp-proxy (storylight-mcp relay, a separate exe)                   │
         └─────────────────────────────────────────────────────────────────────┘
 ```
@@ -69,15 +70,19 @@ Each crate is a subsystem with its own architecture note:
 | Crate | Does | Deep dive |
 |---|---|---|
 | `pipeline` | raw decode → GPU image pipeline → native viewport; the Develop engine | @docs/architecture/pipeline.md |
-| `ingest` | card detection, event grouping, verified import | @docs/architecture/ingest.md |
+| `ingest` | card detection, event grouping, verified import; and the workspace's **base crate**: most of its modules are not about import. It holds what other crates share: thumbnails and their cache, the app-wide `Settings`, path keys (`pathkey`), local data folders (`localdata`), the content key, the rendered-picture and denoise caches, `rawwhite`, passwords | @docs/architecture/ingest.md |
 | `catalog` | the SQLite catalog (all persistent state) + XMP sidecars | @docs/architecture/data.md |
 | `library` | collections, similarity grouping, manual stacks, quality scoring | @docs/architecture/library.md |
-| `metrics` | system-health sensing (CPU/mem/disk/GPU → a 0–4 score); a leaf (it depends only on `grade`), consumed by the shell | @docs/design/task-system.md §7 |
-| `bus` | the message bus — broadcasts (facts, alive messages only) and requests (one receiver, a reply) that any subsystem and the JS UI ride; user actions are request receivers in `app/src-tauri/src/commands/` (topics listed in @docs/design/messaging.md); a leaf, like `metrics` | @docs/async.md "The message bus" |
+| `metrics` | system-health sensing (CPU/mem/disk/GPU → a 0–4 score); also the work-scheduling place table (`place.rs`); depends on `grade` and `threads`, consumed by the shell | @docs/design/task-system.md §7 |
+| `bus` | the message bus — broadcasts (facts, alive messages only) and requests (one receiver, a reply) that any subsystem and the JS UI ride; user actions are request receivers in `app/src-tauri/src/commands/` (topics listed in @docs/design/messaging.md); depends on `flight` (it records spans) and `threads` | @docs/async.md "The message bus" |
 | `grade` | the report-card letter read off a 0–4 score: the one rule the photo rubrics (`library`) and the health metrics (`metrics`) share; depends on nothing | `crates/grade/src/lib.rs` |
 | `cli` | `slcli` — a standalone contact-sheet tool (scene split by capture-time gaps, Lightroom catalog read); it uses `ingest` and `pipeline` and does not open the Storylight catalog | @docs/slcli.md |
 | `mcp-proxy` | `storylight-mcp` — dependency-free relay that pumps MCP JSON-RPC between Claude Code and the running app's named pipe; opens no catalog. Owns `tools.json` (the one copy of the tool definitions) and a one-shot `list` / `call` command line | @README.md "MCP surface conventions" |
-| `vision` | person and face detection through ONNX Runtime (YuNet, RT-DETRv2, YOLO11n; DirectML or CPU chosen at session creation). A dependency of `library` (its `subjects` module runs RT-DETRv2 + YuNet on the CPU inside the analysis decode); ONNX Runtime is downloaded at build time and linked statically; the models are downloaded, not in git (@crates/vision/MODELS.md). Also the masking trial's ADE20K semantic segmentation, BiRefNet foreground masks and guided-filter / colour-key edge refinement (`segment`, `refine`, `tile`, `ade20k`; compiled in, called only by the `mask_trial` example) | @docs/design/person-detection-trial.md, @docs/design/masking-trial.md |
+| `vision` | person and face detection through ONNX Runtime (YuNet, RT-DETRv2, YOLO11n; DirectML or CPU chosen at session creation). A dependency of `library` (its `subjects` module runs RT-DETRv2 + YuNet on the CPU inside the analysis decode); ONNX Runtime is downloaded at build time and linked statically; the models are downloaded, not in git (@crates/vision/MODELS.md). Also the masking trial's ADE20K semantic segmentation, BiRefNet foreground masks and guided-filter / colour-key edge refinement (`segment`, `refine`, `tile`, `ade20k`), which the app's AI masks use through `library::ai_mask` (the Sky and Subject masks, Auto Texture). The shell also calls `vision` directly | @docs/design/person-detection-trial.md, @docs/design/masking-trial.md |
+| `threads` | the one way Storylight starts a thread of its own: `spawn_named(name, kind, prio, f)`, and thread priority | `crates/threads/src/lib.rs` |
+| `flight` | the flight recorder's ring: spans of the last two minutes, in memory only (observability) | `crates/flight/src/lib.rs` |
+| `devtools` | dev tools only, not in the app: the dev store and the storylight-dev MCP tools the building sessions share (todos, claims, the board, build leases, schema-number claims) | `crates/devtools/src/lib.rs` |
+| `costharness` | dev tools only, not in the app: a headless tool that measures how much each kind of background work slows the machine; never launches the app or opens AppData | @docs/cost-harness.md |
 | the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |
 
 Three cross-cutting rules live in `crates/ingest` and `crates/catalog` and are
@@ -204,8 +209,9 @@ on-disk caches for thumbnails and sharpness. Develop edits persist per photo.
   they work in tests and on this machine, and have no real-world mileage yet
   (below, and @docs/app.md "Known gaps").
 - **Scaffolding / placeholder:** the demosaic is a WGSL compute pass, simple-quad
-  at half resolution for the whole image and Malvar-He-Cutler at full
-  resolution for a zoomed-in view (RCD-grade interpolation is ahead); the catalog is new and lightly travelled (its migration retry and corruption rebuild work in tests and on the dev machine, not yet in the field); Texture/Clarity/Dehaze
+  at half resolution for the whole image and, at full resolution for a
+  zoomed-in view, RCD (on by default; Settings has one switch each for Develop,
+  preview-view and export) or Malvar-He-Cutler; the catalog is new and lightly travelled (its migration retry and corruption rebuild work in tests and on the dev machine, not yet in the field); Texture/Clarity/Dehaze
   work now (a real GPU blur pyramid, not faked) but are approximations of
   their reference algorithms (local-contrast ratio instead of a true Local
   Laplacian filter; Encrisp's dark-channel-prior dehaze uses a coarse/sharp
@@ -213,9 +219,9 @@ on-disk caches for thumbnails and sharpness. Develop edits persist per photo.
   upgrade path; noise reduction (a compute pass over the zoomed-in window)
   and capture sharpening (an unsharp mask in the display shader) are simple
   filters matched to Lightroom's defaults on one frame; grouping uses a
-  hand-rolled descriptor, not the CLIP embedding the spec envisions, and its
-  pass-2 merge can transitively chain a whole slowly-drifting session into
-  one stack (@docs/concerns.md).
+  hand-rolled descriptor, not the CLIP embedding the spec envisions; its pass 2
+  joins a run only to a group whose whole centroid is near, so a slowly
+  drifting session cannot chain into one stack (@docs/architecture/library.md).
 
 The authoritative, continuously-updated list of gaps is the end of
 @docs/app.md.
