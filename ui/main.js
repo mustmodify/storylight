@@ -832,6 +832,7 @@ function showView(name) {
   // kept for the neighbours rather than holding them while browsing. Coming back
   // says the Develop position again.
   const wasDevelop = onScreen("develop");
+  const wasExport = onScreen("export");
   // The Copy settings and Vibes cards belong to Develop (#681).
   if (name !== "develop") {
     closeCopyCard();
@@ -842,6 +843,7 @@ function showView(name) {
   if (name !== "library" && typeof fullViewIsOpen === "function" && fullViewIsOpen() && !(name === "home" && fullView && fullView.home)) fullViewClose(false); // the full-view sheet is the library's: it does not stay over (or under) another screen (#849)
   SL.dispatch({ type: "screen.set", screen: name });
   SL.flush(); // what follows measures the screen that was just shown
+  if ((wasExport || name === "export") && typeof updateGroupingMergeBar === "function") updateGroupingMergeBar(); // #1043: the selection bar is away while Export shows, and back with the selection
   publishAttention(name, wasDevelop);
   // The GPU viewport is a native window: hide it when we leave Develop,
   // otherwise it floats above the import screen.
