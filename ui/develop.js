@@ -165,9 +165,13 @@ const DEVELOP_SECTIONS = [
     title: "Noise reduction",
     note: "Like sharpening, judge it zoomed in.",
     extrasAfter: "trained",
+    // Trained denoise's Amount (#1067) is drawn by trainedExtrasHtml, under its checkbox, and only while the box is ticked; it is a row here so
+    // that it is a slider like the others (state, default, saving, undo, reset)
+    shown: (r) => r.k !== "trained_denoise_amount",
     rows: [
       { k: "noise_luminance", label: "Luminance", tip: "smooths grain, keeps edges", min: 0, max: 100, def: 0 },
       { k: "noise_color", label: "Color", tip: "evens out coloured speckle, keeps brightness", min: 0, max: 100, def: RAW_COLOR_NR_DEFAULT, rawDef: RAW_COLOR_NR_DEFAULT },
+      { k: "trained_denoise_amount", label: "Amount", tip: "how much of the trained model's cleaned picture is mixed in: 0 is the photo as it was, 100 is the cleaned picture alone", min: 0, max: 100, def: 50 },
     ],
   },
   {
@@ -917,10 +921,12 @@ function syncLens() {
 // is noticed by the difference), `refreshTrained.timer` the poll while it works and `refreshTrained.idle` how many polls found it not started.
 
 function trainedExtrasHtml() {
+  const r = DEVELOP_SECTIONS.flatMap((s) => s.rows).find((q) => q.k === "trained_denoise_amount");
   return `<div class="dev-trained">
       <label title="Cleans noise with a trained model. Runs in the background."><input type="checkbox" id="trained-denoise"> Trained denoise</label>
       <div class="dev-note">Cleans noise with a trained model. Runs in the background.</div>
       <div class="dev-note" id="trained-line"></div>
+      ${rowHtml(r)}
     </div>`;
 }
 
@@ -931,6 +937,8 @@ function paintTrained() {
   const why = !paintTrained.info.raw ? "Raw photos only" : !paintTrained.info.model ? "Model not installed" : "";
   box.checked = on;
   box.disabled = !!why && !on;
+  const amount = box.closest(".dev-trained")?.querySelector('[data-k="trained_denoise_amount"]');
+  if (amount) amount.hidden = !on; // Amount is for the cleaned picture: nothing to mix while the box is not ticked (#1067)
   // The whole block is hidden while the model file is not on this machine (JW ticked it with no model and nothing happened); it comes back by itself
   // once the model is bundled (the backend then says model: true). A photo whose saved edit already has it ON keeps it, so it can be switched off.
   const block = box.closest(".dev-trained");
@@ -2296,6 +2304,24 @@ function wireColourPickers(host) {
   );
 }
 
+
+/// One slider row's markup: its label, its value as the photo has it, and the range input (wired by the panel's renderer).
+function rowHtml(r) {
+  const fmt = r.fmt || ((v) => `${v > 0 && r.min < 0 ? "+" : ""}${Math.round(v)}`);
+  // The photo's value, not the default: the panel is rebuilt on every group
+  // switch and the picture is already rendered with developState.
+  const cur = developState[r.k] != null ? developState[r.k] : r.def;
+  return `
+          <div class="control ${r.soon ? "soon" : ""}" data-k="${r.k}" title="${esc(r.tip || r.label)}">
+            <label>
+              <span>${esc(r.label)}</span>
+              <output data-out="${r.k}">${fmt(cur)}</output>
+            </label>
+            <input type="range" data-slider="${r.k}"${r.ramp ? ` data-ramp="${r.ramp}"` : ""}
+                   min="0" max="1" step="0.0002" value="${valueToPos(r, cur)}">
+          </div>`;
+}
+
 function buildDevelopPanel() {
   const host = $("develop-controls");
   if (!host) return;
@@ -2332,21 +2358,7 @@ function buildDevelopPanel() {
     .map(([s, si]) => {
     const rows = s.rows
       .filter((r) => !s.shown || s.shown(r))
-      .map((r) => {
-        const fmt = r.fmt || ((v) => `${v > 0 && r.min < 0 ? "+" : ""}${Math.round(v)}`);
-        // The photo's value, not the default: the panel is rebuilt on every group
-        // switch and the picture is already rendered with developState.
-        const cur = developState[r.k] != null ? developState[r.k] : r.def;
-        return `
-          <div class="control ${r.soon ? "soon" : ""}" data-k="${r.k}" title="${esc(r.tip || r.label)}">
-            <label>
-              <span>${esc(r.label)}</span>
-              <output data-out="${r.k}">${fmt(cur)}</output>
-            </label>
-            <input type="range" data-slider="${r.k}"${r.ramp ? ` data-ramp="${r.ramp}"` : ""}
-                   min="0" max="1" step="0.0002" value="${valueToPos(r, cur)}">
-          </div>`;
-      })
+      .map(rowHtml)
       .join("");
     return `
       <section class="dev-section ${(sectionCollapsed.has(si) ? sectionCollapsed.get(si) : s.collapsed) ? "collapsed" : ""}" data-si="${si}">

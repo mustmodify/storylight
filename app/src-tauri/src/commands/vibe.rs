@@ -179,6 +179,7 @@ impl Vibe {
         // Trained denoise is a per-photo choice a vibe never carries (#933 S7b): a stored vibe that has it (written by hand or by an old build) loses it here
         let mut settings = v.get("settings")?.as_object()?.clone();
         settings.remove(TRAINED);
+        settings.remove("trained_denoise_amount"); // #1067: the Amount that goes with it
         Some(Vibe {
             name: v.get("name")?.as_str()?.to_string(),
             groups: v.get("groups")?.as_array()?.iter().filter_map(|g| g.as_str().map(str::to_string)).filter(|g| !g.eq_ignore_ascii_case(TRAINED)).collect(),
