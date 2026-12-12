@@ -2,7 +2,7 @@
 //!
 //! All persistent state lives in the SQLite catalog
 //! (`%APPDATA%\Storylight\catalog.slcat`, see `storylight-catalog`).
-//! Nothing here ever writes to a source card except `ingest_delete_from_card`,
+//! Nothing here ever writes to a source card (the delete is the row `ingest.card.delete.run`, commands/card_delete.rs),
 //! which the UI only offers after a verified import and which removes only
 //! the photos whose identical copy is found in the imported folder.
 
@@ -230,10 +230,10 @@ pub const ALREADY_IMPORTING: &str = "This event is already importing.";
 
 /// Holds a key in [`IMPORTING`] until dropped (the import finished, failed or
 /// panicked).
-struct ImportingKey(String);
+pub(crate) struct ImportingKey(String);
 
 impl ImportingKey {
-    fn take(key: &str) -> Option<ImportingKey> {
+    pub(crate) fn take(key: &str) -> Option<ImportingKey> {
         let mut k = IMPORTING.lock().unwrap_or_else(|e| e.into_inner());
         if k.iter().any(|x| x == key) {
             return None;
@@ -968,28 +968,6 @@ fn clear_replaced_marks(cat: &storylight_catalog::Catalog, job: &VerifyJob, repo
     cleared
 }
 
-/// Permanently remove a group's frames from the card. Refuses unless a verified
-/// import of this event exists — removable media has no Recycle Bin — and then
-/// removes only the frames that are on a card and have an identical copy in the
-/// imported folder, reporting the rest. The record's content hash is not
-/// compared: it is a hash of the card's filenames, so it changes once any frame
-/// has been deleted, which would make a partial delete impossible to finish; the
-/// per-file check is the real guard. Runs as a task, because it reads every
-/// card file and its copy.
-///
-/// `partial` (#132) is for an import that is not verified as a whole, because one file failed to copy or its verify never finished: only
-/// then is an unverified record let through, and the per-file check above is what decides, so a card file with no identical copy stays. It
-/// is the caller's explicit word (a confirmation that named the count); without it an unverified import is refused as always.
-#[tauri::command]
-pub async fn ingest_delete_from_card(
-    cat: tauri::State<'_, CatalogState>,
-    key: String,
-    shots: Vec<ing::Shot>,
-    partial: Option<bool>,
-) -> Result<ing::CardDelete, String> {
-    card_delete_task(&cat.0, key, shots, partial.unwrap_or(false), false).await
-}
-
 /// What a delete from the card would do right now, counted and NOT done (#132): the same refusals and the same per-file check
 /// (size and blake3 against the copy), read only. The Delete-from-card confirmation names its count from this.
 #[tauri::command]
@@ -998,103 +976,7 @@ pub async fn ingest_delete_preview(
     key: String,
     shots: Vec<ing::Shot>,
 ) -> Result<ing::CardDelete, String> {
-    card_delete_task(&cat.0, key, shots, true, true).await
-}
-
-/// Whether an import record lets a delete from the card begin: a verified one always; an unverified one only for a `partial` delete.
-fn delete_gate(verified: bool, partial: bool) -> Result<(), String> {
-    if verified || partial {
-        Ok(())
-    } else {
-        Err("Import was not verified — refusing to delete the originals.".into())
-    }
-}
-
-async fn card_delete_task(cat: &storylight_catalog::Catalog, key: String, shots: Vec<ing::Shot>, partial: bool, dry_run: bool) -> Result<ing::CardDelete, String> {
-    // Not while this group is still copying: the record may be about to change.
-    let Some(_running) = ImportingKey::take(&key) else {
-        return Err("This event is still importing, or its photos are still being checked for deletion.".into());
-    };
-    let rec = cat.import_get(&key).map_err(err)?.ok_or("This event has not been imported yet.")?;
-    delete_gate(rec.verified, partial)?;
-    let dest = PathBuf::from(&rec.destination);
-    if !dest.is_dir() {
-        return Err(format!(
-            "Imported folder is missing: {}. Refusing to delete the originals.",
-            rec.destination
-        ));
-    }
-    let total = shots.len();
-    // The probing (a lookup of every lettered drive, a canonicalize) runs inside
-    // the task, off the async workers; a refusal comes back as `refused`.
-    let volume_id = key.split('|').next().unwrap_or_default().to_string();
-    // An import that renamed its copies is matched through its record: each card file's copy carries the name the record gave it.
-    let names: Option<Vec<String>> = cat.import_rename_get(&key).map_err(err)?.map(|rn| {
-        shots.iter().map(|s| rn.names.get(&ing::card_key(s)).cloned().unwrap_or_else(|| s.filename.clone())).collect()
-    });
-    // A refusal, or a delete that did not do what it was asked, ends the task as that and never as "done" (#487 5): the Tasks panel
-    // says what happened. Progress is per card file, not 0/N for the whole run.
-    let report = crate::tasks::run_job_task_noting(
-        crate::tasks::Spec {
-            kind: if dry_run { "check-card-delete" } else { "delete-from-card" },
-            label: if dry_run { "Checking which photos can be deleted from the card" } else { "Checking copies, then deleting from the card" }.to_string(),
-            resource: crate::tasks::Resource::Io,
-            class: crate::tasks::Class::Action,
-            total,
-            writes_disk: false,
-        },
-        move |task| {
-            // The card this event was imported from, found by the volume id in
-            // its key. If it is not attached (or a different card is), there is
-            // nothing to delete.
-            let refuse = |why: String| Err(anyhow::anyhow!(why));
-            let Some(card) = ing::card_dcim_for_volume(&volume_id) else {
-                return refuse("The card this event came from is not attached. Insert it and rescan.".into());
-            };
-            let roots = vec![card];
-            if ing::on_card_volume(&dest, &roots) {
-                return refuse(format!(
-                    "The imported folder {} is on the same drive as the card. A copy on the card is not a copy; refusing to delete.",
-                    dest.display()
-                ));
-            }
-            let progress = |n| crate::tasks::progress(task, n);
-            let r = if dry_run {
-                ing::plan_delete_from_card_progress(&shots, names.as_deref(), &dest, &roots, progress)
-            } else {
-                ing::delete_verified_from_card_progress(&shots, names.as_deref(), &dest, &roots, progress)
-            };
-            match r.refused.clone() {
-                Some(why) => refuse(why),
-                None => Ok(r),
-            }
-        },
-        move |r| if dry_run { plan_note(r) } else { delete_note(r) },
-    )
-    .await?;
-    Ok(report)
-}
-
-/// What a finished check says (the plan, nothing deleted): how many would go and how many would stay.
-fn plan_note(r: &ing::CardDelete) -> String {
-    let kept = r.missing.len() + r.unreadable.len() + r.not_on_card.len();
-    format!("{} on the card have an identical copy, {} would stay", r.deleted, kept)
-}
-
-/// What a finished delete-from-card task says, in numbers: the Tasks panel shows it instead of a bare "done".
-fn delete_note(r: &ing::CardDelete) -> String {
-    let mut s = format!("{} deleted from the card", r.deleted);
-    for (n, what) in [
-        (r.missing.len(), "kept for want of an identical copy"),
-        (r.unreadable.len(), "kept because they could not be read"),
-        (r.failed.len(), "had a copy but could not be removed"),
-        (r.not_on_card.len(), "not on the card"),
-    ] {
-        if n > 0 {
-            s.push_str(&format!(", {n} {what}"));
-        }
-    }
-    s
+    crate::commands::card_delete::task(&cat.0, key, shots, true, true).await
 }
 
 #[tauri::command(async)]
@@ -1104,27 +986,6 @@ pub fn ingest_reveal(path: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(err)
-}
-
-#[cfg(test)]
-mod delete_gate_tests {
-    use super::*;
-
-    /// #132: a verified import lets a delete from the card begin; an unverified one only for a partial delete (the caller's explicit word, after a
-    /// confirmation that named the count), and the per-file check then keeps every card file with no identical copy.
-    #[test]
-    fn an_unverified_import_is_refused_unless_the_delete_is_partial() {
-        assert!(delete_gate(true, false).is_ok());
-        assert!(delete_gate(true, true).is_ok());
-        assert!(delete_gate(false, false).unwrap_err().contains("not verified"), "refused as always");
-        assert!(delete_gate(false, true).is_ok(), "a partial delete is let through; the per-file check decides");
-    }
-
-    #[test]
-    fn a_plan_note_says_how_many_would_go_and_how_many_would_stay() {
-        let r = ing::CardDelete { deleted: 5, missing: vec!["a".into()], unreadable: vec![ing::UnreadableFile { filename: "b".into(), why: "locked".into() }], not_on_card: vec!["c".into()], ..Default::default() };
-        assert_eq!(plan_note(&r), "5 on the card have an identical copy, 3 would stay");
-    }
 }
 
 #[cfg(test)]
