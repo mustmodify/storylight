@@ -5434,6 +5434,15 @@
     );
   });
 
+  // --- every request the page sends has waiting-card words, or says why it never waits (#1048 step 6, Tech Lead 4221) -----------------
+  section("waiting words", () => {
+    const requested = window.__SL_REQUESTED || [];
+    const words = WaitCard.topicWords(), never = WaitCard.neverSlow();
+    const bare = requested.filter((t) => !words[t] && !never[t]);
+    ok("every request topic the page sends has words on the waiting card, or is on NEVER_SLOW with its reason", bare.length === 0, bare.join(", "));
+    ok("...and NEVER_SLOW names no topic that has words, none the page no longer sends, and each reason is one word", Object.entries(never).every(([t, why]) => !words[t] && requested.includes(t) && /^[a-z]+$/.test(why)), Object.entries(never).filter(([t, why]) => words[t] || !requested.includes(t) || !/^[a-z]+$/.test(why)).map(([t]) => t).join(", "));
+  });
+
   // --- bus requests have receivers -----------------------------------------
   // The messaging counterpart of the check above: every request topic the UI
   // sends must have its one receiver registered in commands/list.rs.
@@ -16947,7 +16956,7 @@
 
     // --- the import-action-view's Options (#794 S2): delete from the card once verified, the folder, and a merge that cannot be left behind ---
     try {
-      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, merge: window.__SL_READS.ingest_merge, forget: window.__SL_READS.ingest_forget_edits, del: CANNED.ingest_delete_from_card, alert: window.alert, enter: enterCollection };
+      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, merge: window.__SL_READS.ingest_merge, forget: window.__SL_READS.ingest_forget_edits, del: window.__SL_READS.ingest_delete_from_card, alert: window.alert, enter: enterCollection };
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
       try {
         settings = { ...(settings || {}), library_root: "E:/Photography" };
@@ -16969,7 +16978,7 @@
         const calls = (cmd, since) => window.__SL_CALLS.slice(since).filter((x) => x.cmd === cmd);
         enterCollection = async () => {};
         Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Hike" }) });
-        CANNED.ingest_delete_from_card = { deleted: 2, missing: [], failed: [], not_on_card: [] };
+        window.__SL_READS.ingest_delete_from_card = { deleted: 2, missing: [], failed: [], not_on_card: [] };
 
         row(a.key).querySelector('[data-act="basket-add"]').click();
         const stepOpen = (id) => panel().querySelector(`.basket-step[data-step="${id}"]`).classList.contains("open");
@@ -17042,6 +17051,7 @@
         const merged = { ...mk(a.key, null, "09", 2), count: 3, total_bytes: 30, shots: [...a.shots, ...b.shots] };
         window.__SL_READS.ingest_merge = [merged];
         window.__SL_READS.ingest_forget_edits = [a, b];
+        CANNED.ingest_scan = [a, b];
         groups = [a, b];
         window.render();
         basketClear();
@@ -17050,19 +17060,78 @@
         n0 = window.__SL_CALLS.length;
         panel().querySelector("[data-basket-import]").click();
         await wait(150);
-        const forgot = calls("ingest_forget_edits", n0)[0];
-        ok("an import that cannot start undoes its merge", calls("ingest_merge", n0).length === 1 && !!forgot && forgot.args.key === a.key, JSON.stringify(forgot && forgot.args));
+        const undone = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo");
+        ok("an import that cannot start undoes its merge: the step is popped from the 'import' history, guarded by the step id the merge answered, not a reset (#1057)", calls("ingest_merge", n0).length === 1 && undone.length === 1 && undone[0].args.payload.scope === "import" && undone[0].args.payload.expected === 41 && calls("ingest_forget_edits", n0).length === 0, JSON.stringify(undone.map((c) => c.args)));
         ok("...the events are separate on the left again and still in the import", groups.length === 2 && basketState().keys.join() === [a.key, b.key].join() && panel().hidden === false);
         ok("...and it says why", told.some((m) => /could not start: the folder could not be made/.test(m)), JSON.stringify(told));
+        // a merge that recorded no step has nothing to undo: the refused import sends no undo at all
+        {
+          told.length = 0;
+          window.__SL_MERGE_STEP = null;
+          groups = [a, b];
+          window.render();
+          basketClear();
+          row(a.key).querySelector('[data-act="basket-add"]').click();
+          row(b.key).querySelector('[data-act="basket-add"]').click();
+          const m0 = window.__SL_CALLS.length;
+          panel().querySelector("[data-basket-import]").click();
+          await wait(150);
+          ok("a merge that recorded no step is not undone when the import cannot start", window.__SL_CALLS.slice(m0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo").length === 0 && told.some((m) => /could not start/.test(m)), JSON.stringify(told));
+          delete window.__SL_MERGE_STEP;
+        }
+        // Ctrl+Z and Ctrl+Y on the Import screen step the 'import' history, and only there (#1057)
+        {
+          const asked = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && /^history\.(undo|redo)$/.test(c.args.topic)).map((c) => c.args.topic + ":" + c.args.payload.scope + ":" + c.args.payload.expected);
+          const press = (key, shift) => document.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, shiftKey: !!shift, bubbles: true, cancelable: true }));
+          const cardA = { root: "E:/card-A", volume_id: "vA", label: "A" }, cardB = { root: "E:/card-B", volume_id: "vB", label: "B" }, cardC = { root: "E:/card-C", volume_id: "vC", label: "C" };
+          const onCard = (c) => { devices = [cardA, cardB, cardC]; device = c; };
+          setScreen("import");
+          await wait(200);
+          // each card's steps are the ones its own screen made: Ctrl+Z undoes the newest of THIS card's, guarded by its id (#379), never another card's (Tech Lead 4290 (2))
+          // the screen asks which step is THIS card's (ingest.event.step.get) and sends it back as expected; a card with none sends no undo
+          const reply = (step) => { window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "ingest.event.step.get": { step } }; };
+          const askedStep = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.event.step.get").map((c) => c.args.payload.volume_id + (c.args.payload.redo ? "+redo" : ""));
+          let k0 = window.__SL_CALLS.length;
+          onCard(cardB); reply(42);
+          press("z");
+          await wait(80);
+          onCard(cardA); reply(41);
+          press("z");
+          await wait(80);
+          press("z", true);
+          await wait(80);
+          ok("Ctrl+Z on the Import screen asks for THIS card's newest step and undoes it guarded by its id; Ctrl+Shift+Z redoes", asked(k0).join() === "history.undo:import:42,history.undo:import:41,history.redo:import:41" && askedStep(k0).join() === "vB,vA,vA+redo", asked(k0).join() + " | " + askedStep(k0).join());
+          onCard(cardC); reply(null);
+          k0 = window.__SL_CALLS.length;
+          press("z");
+          await wait(60);
+          ok("a card with no step of its own sends no undo ('Nothing to undo for this card'): another card's merge stays", asked(k0).length === 0, asked(k0).join());
+          const toastText = () => [...document.querySelectorAll(".key-hint")].map((n) => n.textContent).join("|");
+          ok("...and the line is ON SCREEN (the toast), not only in the log", toastText() === "Nothing to undo for this card", toastText());
+          // a newer step of another card: the history answers stale; the screen says so and undoes nothing
+          document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+          onCard(cardA); reply(41);
+          window.__SL_BUS_REPLY = { ...window.__SL_BUS_REPLY, "history.undo": { status: "stale", top: { id: 42 } } };
+          press("z");
+          await wait(100);
+          ok("a stale answer shows its line on screen too", /^Newer edits were made for another card/.test(toastText()), toastText());
+          delete window.__SL_BUS_REPLY["history.undo"];
+          delete window.__SL_BUS_REPLY["ingest.event.step.get"];
+          setScreen("home");
+          const k1 = window.__SL_CALLS.length;
+          press("z");
+          await wait(100);
+          ok("...and on another screen they are not the Import screen's", !asked(k1).some((s) => s.endsWith(":import")), asked(k1).join());
+        }
       } finally {
         basketClear();
         window.alert = saved.alert;
         enterCollection = saved.enter;
         if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
-        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan], ["ingest_delete_from_card", saved.del]]) {
+        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan]]) {
           if (v === undefined) delete CANNED[k]; else CANNED[k] = v;
         }
-        for (const [k, v] of [["ingest_merge", saved.merge], ["ingest_forget_edits", saved.forget]]) {
+        for (const [k, v] of [["ingest_merge", saved.merge], ["ingest_forget_edits", saved.forget], ["ingest_delete_from_card", saved.del]]) {
           if (v === undefined) delete window.__SL_READS[k]; else window.__SL_READS[k] = v;
         }
         deleteAfter.clear();
@@ -17954,12 +18023,12 @@
       const said = [];
       window.alert = (m) => said.push(String(m));
       const calls = (cmd, from) => window.__SL_CALLS.slice(from).filter((c) => c.cmd === cmd);
-      const savedPreview = CANNED.ingest_delete_preview, savedDel = CANNED.ingest_delete_from_card;
+      const savedPreview = CANNED.ingest_delete_preview, savedDel = window.__SL_READS.ingest_delete_from_card;
       const g = { key: "smoke-132", count: 3, content_hash: "h", shots: [{ path: "D:/DCIM/100/a.CR3", filename: "a.CR3" }], imported: { verified: false, destination: "E:/Photography/x", copies: [], imported_at: "2026-09-07 12:00:00", file_count: 2 } };
       try {
         // an unverified group is no longer refused outright: the count comes first, and says what would stay
         CANNED.ingest_delete_preview = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
-        CANNED.ingest_delete_from_card = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
+        window.__SL_READS.ingest_delete_from_card = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
         window.__SL_CONFIRM_ANSWER = false;
         window.__SL_CONFIRMS = [];
         let n0 = window.__SL_CALLS.length;
@@ -17988,6 +18057,29 @@
         await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
         const full = calls("ingest_delete_from_card", n0)[0];
         ok("a verified import deletes as before (no check first, not partial)", calls("ingest_delete_preview", n0).length === 0 && !!full && !full.args.partial, JSON.stringify(full));
+        // the card delete is a row that takes minutes on a full card: the page asks with a long wait, not the 60 s default (#1048 step 6, Tech Lead 4331 (e))
+        {
+          window.__SL_BUS_SILENT = window.__SL_BUS_SILENT || {};
+          window.__SL_BUS_SILENT["ingest.card.delete.run"] = true;
+          const slow = confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+          await wait(60);
+          const mine = Bus.pendingSnapshot().filter((p) => p.topic === "ingest.card.delete.run");
+          ok("the card delete waits for its row for minutes, not the default 60 s", mine.length === 1 && mine[0].giveUpMs >= 10 * 60 * 1000, JSON.stringify(mine));
+          delete window.__SL_BUS_SILENT["ingest.card.delete.run"];
+          for (const p of mine) window.__SL_EMIT("bus://message", { topic: "ingest.card.delete.run/done", reply_to: p.id, payload: { deleted: 0, missing: [], failed: [], not_on_card: [] }, origin: "backend" });
+          await slow;
+          // the wait ends while the delete goes on: it must not say "Not deleted" (the bus's own words for a request it gave up on)
+          window.__SL_BUS_FAIL = window.__SL_BUS_FAIL || {};
+          window.__SL_BUS_FAIL["ingest.card.delete.run"] = "no reply to ingest.card.delete.run yet after 1800 s; it may still finish";
+          said.length = 0;
+          await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+          ok("when the long wait ends the page says it is still deleting and points at Tasks, never 'Not deleted'", said.length === 1 && /Still deleting/.test(said[0]) && /Tasks/.test(said[0]) && !/Not deleted/.test(said[0]), JSON.stringify(said));
+          window.__SL_BUS_FAIL["ingest.card.delete.run"] = "The card this event came from is not attached.";
+          said.length = 0;
+          await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+          ok("...but a real refusal is still 'Not deleted', with its reason", said.length === 1 && /^Not deleted: .*not attached/.test(said[0]), JSON.stringify(said));
+          delete window.__SL_BUS_FAIL["ingest.card.delete.run"];
+        }
         // the unfinished event offers it beside Finish import (and still not the plain Delete from card)
         const unfinished = { key: "smoke-132u", name: "Roadside Flowers", start: "2026-09-07 10:00:00", end: "2026-09-07 10:00:00", count: 207, total_bytes: 10, shots: [g.shots[0]], content_hash: "h", changed_since_import: false, imported: { destination: "E:/Photography/2026/Roadside Flowers", content_hash: "h", copies: [], imported_at: "2026-09-07 12:00:00", file_count: 96, verified: false } };
         const savedGroups = groups;
@@ -17999,7 +18091,7 @@
         window.render();
       } finally {
         CANNED.ingest_delete_preview = savedPreview;
-        CANNED.ingest_delete_from_card = savedDel;
+        window.__SL_READS.ingest_delete_from_card = savedDel;
         window.alert = realAlert;
         window.__SL_CONFIRM_ANSWER = undefined;
       }
@@ -24811,7 +24903,7 @@
     WRITE_SETTLE_MS = settleWas;
     // #1048 4a: the page asks for what it reads through the bus (rows off the lane); its old direct commands are gone from the backend, so none is called
     {
-      const gone = ["photo_export_run", "ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes"];
+      const gone = ["photo_export_run", "ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes", "ingest_delete_from_card"];
       const direct = window.__SL_CALLS.filter((c) => gone.includes(c.cmd) && c.via !== "bus").map((c) => c.cmd);
       ok("the page called none of the retired read and event commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
       // an undone event edit makes the Import screen read the card again (#1048 4d)
@@ -24833,7 +24925,7 @@
           ok("...and on another screen it reads nothing", !window.__SL_CALLS.slice(s1).some((c) => c.cmd === "ingest_scan"), SL.getState().view.screen + " " + JSON.stringify(device) + " " + JSON.stringify(window.__SL_CALLS.slice(s0).map((c) => c.cmd)));
         } finally { device = was; devices = wasDevices; setScreen(screenWas); }
       }
-      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset", "photo.export.run"];
+      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset", "photo.export.run", "ingest.card.delete.run"];
       const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
       ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
     }

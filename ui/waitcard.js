@@ -56,6 +56,70 @@ const { WaitCard, waitCardClock } = (() => {
     "ingest.event.split.run": "splitting the collection",
     "ingest.event.edits.reset": "forgetting the edits",
     "ingest.event.folder.set": "finding the moved folder",
+    "ingest.card.delete.run": "deleting the copied photos from the card",
+    "hdr.mosaic.render": "drawing the HDR draft", // Tech Lead, #1048 step 6
+    "stack.reset": "regrouping the stacks",
+    "trace.run": "writing a trace",
+  };
+  // The requests the page sends that never wait long enough to say what for (#1048 step 6: a ui-smoke check wants every topic here or in TOPIC_WORDS). The reason is one word:
+  // read (one small read), write (one small write on the command lane), working (answers at once and shows its own progress).
+  const NEVER_SLOW = {
+    // read: one small read, answered from the catalog or memory
+    "auto.runs.list": "read",
+    "camera.profiles.list": "read",
+    "collection.statuses.list": "read",
+    "crop.hints.get": "read",
+    "develop.edit.get": "read",
+    "develop.hue.get": "read",
+    "develop.vibe.list": "read",
+    "flight.timeline.get": "read",
+    "hdr.merge.get": "read",
+    "hdr.mosaic.get": "read",
+    "ingest.event.step.get": "read",
+    "models.list": "read",
+    "photo.caption.get": "read",
+    "photo.export.clashes.get": "read",
+    "photo.pending.list": "read",
+    "photo.removed.list": "read",
+    "photo.tags.list": "read",
+    "tag.vocabulary.list": "read",
+    // write: one small write on the lane
+    "auto.runs.remove": "write",
+    "catalog.damage.close": "write",
+    "collection.name.set": "write",
+    "collection.privacy.set": "write",
+    "collection.remove": "write",
+    "collection.status.set": "write",
+    "collection.statuses.set": "write",
+    "describe.words.set": "write",
+    "dev.settings.set": "write",
+    "develop.auto.strength.set": "write",
+    "develop.mask.sky.set": "write",
+    "develop.vibe.remove": "write",
+    "develop.vibe.set": "write",
+    "hdr.mosaic.open": "write",
+    "hdr.region.set": "write",
+    "ingest.name.set": "write",
+    "keymap.set": "write",
+    "label.name.set": "write",
+    "library.verify.remove": "write",
+    "photo.caption.set": "write",
+    "photo.flag.set": "write",
+    "photo.label.set": "write",
+    "photo.score.set": "write",
+    "photo.shortlist.set": "write",
+    "photo.tag.set": "write",
+    "recent.collection.add": "write",
+    "recent.photo.add": "write",
+    "stack.cover.set": "write",
+    "stack.name.set": "write",
+    "stack.set": "write",
+    "task.cancel": "write",
+    "ui.location.set": "write",
+    "ui.log.add": "write",
+    // working: answers {status:working} at once and shows its own progress
+    "history.redo": "working",
+    "history.undo": "working",
   };
   const WORDS = {
     title: "Still waiting on:",
@@ -234,6 +298,9 @@ const { WaitCard, waitCardClock } = (() => {
       if (notices.delete(id)) check();
     },
     state: () => ({ shown, extraSecs, notices: notices.size }),
+    /// The two lists the ui-smoke check reads: what a topic is called, and the topics that never wait.
+    topicWords: () => TOPIC_WORDS,
+    neverSlow: () => NEVER_SLOW,
     /// A test's clean slate.
     reset() {
       notices.clear();

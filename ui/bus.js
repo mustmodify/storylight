@@ -194,9 +194,9 @@
   });
 
   window.Bus = {
-    /// The requests still waiting for an answer, read only: [{ topic, sent }] (#970, the waiting card).
+    /// The requests still waiting for an answer, read only: [{ topic, sent, id, giveUpMs }] (#970, the waiting card).
     pendingSnapshot() {
-      return [...pending.values()].map((p) => ({ topic: p.topic, sent: p.sent }));
+      return [...pending.entries()].map(([id, p]) => ({ topic: p.topic, sent: p.sent, id, giveUpMs: p.giveUpMs }));
     },
     /// Subscribe to every message whose topic starts with `prefix`. `cb` is
     /// called `(payload, message)`. Returns an unsubscribe function.
@@ -245,7 +245,8 @@
     /// reply message arrives, with its payload, or rejects with its error. The
     /// caller may ignore it if it only needs the send to happen. No reply in
     /// 10 s is logged; none in 60 s rejects with "no reply yet" (the work may
-    /// still finish, and a reply after that is logged).
+    /// still finish, and a reply after that is logged). A row that takes minutes
+    /// (the card delete) asks with `opts.giveUpMs`.
     request(topic, payload = null, opts = {}) {
       const t = String(topic);
       const id = newId();
@@ -264,6 +265,7 @@
         }, LOG_EVENTS_KEEP_MS);
       }
       // Listening before the request exists, so even an instant reply is heard.
+      const giveUpMs = (opts && opts.giveUpMs) || REPLY_GIVE_UP_MS;
       const settled = new Promise((resolve, reject) => {
         const slow = setTimeout(
           () => log("warn", `bus request ${t} (${id}): no reply after ${REPLY_SLOW_MS / 1000} s`),
@@ -273,12 +275,13 @@
           pending.delete(id);
           givenUp.set(id, { topic: t, sent });
           if (givenUp.size > GIVEN_UP_KEEP) givenUp.delete(givenUp.keys().next().value);
-          log("error", `bus request ${t} (${id}): no reply after ${REPLY_GIVE_UP_MS / 1000} s; giving up`);
-          reject(`no reply to ${t} yet after ${REPLY_GIVE_UP_MS / 1000} s; it may still finish`);
-        }, REPLY_GIVE_UP_MS);
+          log("error", `bus request ${t} (${id}): no reply after ${giveUpMs / 1000} s; giving up`);
+          reject(`no reply to ${t} yet after ${giveUpMs / 1000} s; it may still finish`);
+        }, giveUpMs);
         pending.set(id, {
           topic: t,
           sent,
+          giveUpMs,
           finish(ok, value) {
             clearTimeout(slow);
             clearTimeout(giveUp);
