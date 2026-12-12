@@ -1222,6 +1222,8 @@ mod tests {
         assert!(t.elapsed() >= one_at + std::time::Duration::from_millis(1500), "the second read began after the first landed: {one_at:?} / {:?}", t.elapsed());
         assert_eq!(develop::skipped_of(&one), Vec::<String>::new(), "{one}");
         assert_eq!(develop::skipped_of(&two), Vec::<String>::new(), "the second saw the first's work in its snapshot: {two}");
+        // the run's record (a log, exempt from the commands' one entry by the Tech Lead's ruling) is written once per run, off the lane
+        assert_eq!(cat.auto_runs_count().unwrap(), 2, "each run left its row");
         let _ = std::fs::remove_dir_all(&d);
     }
 
