@@ -205,11 +205,11 @@ function winnowPaintHeader() {
   }
   if (top) {
     top.innerHTML = `
-      <button type="button" class="winnow-details${winnowState.details ? " on" : ""}" title="${esc(WINNOW_WORDS.detailsTitle)}" aria-pressed="${winnowState.details}">${esc(WINNOW_WORDS.details)}</button>
+      <button type="button" class="btn small winnow-details${winnowState.details ? " on" : ""}" title="${esc(WINNOW_WORDS.detailsTitle)}" aria-pressed="${winnowState.details}">${esc(WINNOW_WORDS.details)}</button>
       ${pass2
         ? `<span class="winnow-pass">${esc(WINNOW_WORDS.picksOn(picks))}</span>
-           <button type="button" class="winnow-all" title="${esc(WINNOW_WORDS.allBackTitle)}">${esc(WINNOW_WORDS.allBack)}</button>`
-        : `<button type="button" class="winnow-picks" title="${esc(WINNOW_WORDS.picksTitle)}"${picks ? "" : " disabled"}>${esc(WINNOW_WORDS.picks(picks))}</button>`}
+           <button type="button" class="btn small winnow-all" title="${esc(WINNOW_WORDS.allBackTitle)}">${esc(WINNOW_WORDS.allBack)}</button>`
+        : `<button type="button" class="btn small winnow-picks" title="${esc(WINNOW_WORDS.picksTitle)}"${picks ? "" : " disabled"}>${esc(WINNOW_WORDS.picks(picks))}</button>`}
       <button type="button" class="winnow-close" title="${esc(WINNOW_WORDS.close)}">✕</button>`;
     top.querySelector(".winnow-details").onclick = () => winnowSetDetails(!winnowState.details);
     const p = top.querySelector(".winnow-picks");

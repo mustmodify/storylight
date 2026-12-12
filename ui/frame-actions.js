@@ -10,7 +10,7 @@ function hideFrameMenu() {
 function ctxItemHtml(it) {
   if (it.sep) return `<div class="ctx-sep"></div>`;
   if (it.head) return `<div class="ctx-head">${esc(it.label)}</div>`;
-  return `<button data-mact="${it.act}"${it.sub ? ' class="ctx-sub"' : ""}${it.disabled ? " disabled" : ""}${it.title ? ` title="${esc(it.title)}"` : ""}>${esc(it.label)}</button>`;
+  return `<button class="menu-item${it.sub ? " ctx-sub" : ""}" data-mact="${it.act}"${it.disabled ? " disabled" : ""}${it.title ? ` title="${esc(it.title)}"` : ""}>${esc(it.label)}</button>`;
 }
 
 /// The Remove group of both menus (#859): a heading and its two choices.
@@ -887,8 +887,8 @@ function beginLoupeRename(g, loupe) {
     // Keep the breadcrumb's last segment in step with the title.
     if (openCollection) {
       $("library-crumbs").innerHTML =
-        `<button id="crumb-catalog">Library</button><span>›</span>` +
-        `<button id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
+        `<button class="crumb" id="crumb-catalog">Library</button><span>›</span>` +
+        `<button class="crumb" id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
         `<span>${esc(shown)}</span>`;
       $("crumb-catalog").onclick = () => { closeLoupe(); renderLibraryRoot(); };
       $("crumb-coll").onclick = () => closeLoupe();

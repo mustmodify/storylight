@@ -423,7 +423,7 @@ function closeLoupe() {
   // Restore the two-level crumb.
   if (openCollection) {
     $("library-crumbs").innerHTML =
-      `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(openCollection.name)}</span>`;
+      `<button class="crumb" id="crumb-catalog">Library</button><span>›</span><span>${esc(openCollection.name)}</span>`;
     $("crumb-catalog").onclick = () => renderLibraryRoot();
   }
   if (l) {

@@ -117,7 +117,7 @@
     menu.setAttribute("role", "menu");
     for (const s of SITUATIONS) {
       const b = document.createElement("button");
-      b.type = "button"; b.dataset.startup = s.id; b.textContent = s.label; b.setAttribute("role", "menuitem");
+      b.type = "button"; b.className = "menu-item"; b.dataset.startup = s.id; b.textContent = s.label; b.setAttribute("role", "menuitem");
       b.addEventListener("click", () => { closeMenu(); play(s.id); });
       menu.appendChild(b);
     }
