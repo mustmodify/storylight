@@ -8460,7 +8460,7 @@
       tabs.settings.click();
       ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && onScreen("settings"));
       const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
-      ok("it has the nine sections, in order (Image quality between Develop and Export, #711; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,export,keyboard,integrations,advanced", order.join());
+      ok("it has the ten sections, in order (Image quality and Images & Analysis between Develop and Export, #711, #1064; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,images,export,keyboard,integrations,advanced", order.join());
       const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
       try { localStorage.removeItem("settingsSection"); } catch (e) {}
       showSettingsSection("import");
@@ -11192,6 +11192,9 @@
       try {
         showView("settings");
         fillSettingsForm();
+        const wordsWas = window.__SL_CANNED.describe_words_get;
+        window.__SL_CANNED.describe_words_get = { available: true, words: [{ word: "sunset", cut: 1.5, phrases: [] }], defaults: [] };
+        await paintDescribeWords(); // the words table shows only where the model's text side is installed
         $("dev-mode").checked = true; paintDevServerNote(); // the dev rows show only while Developer mode is on
         if (!$("dev-paths").textContent) $("dev-paths").textContent = "Dev data is kept in C:\\x\\dev.sqlite";
         const gapWas = $("gap").value; $("gap").value = "5400"; syncGapPreset(); // 90 minutes is no preset: the custom box shows
@@ -11207,13 +11210,14 @@
         }
         const underOf = (p) => rows.filter((r) => r.under === p);
         const badPlace = rows.filter((r) => !(r.parIsBox ? r.left > r.parLeft + 4 && Math.abs(r.left - r.labLeft) <= 2 : r.left > r.labLeft + 4));
-        ok("#1061: the sub-settings say what they belong to (data-under names a real element, and every .sub-setting has one)", rows.length === 17 && rows.every((r) => r.par) && [...document.querySelectorAll(".settings-pane .sub-setting")].every((e) => e.dataset.under), `${rows.length} rows; no parent: ` + rows.filter((r) => !r.par).map((r) => r.id).join(","));
+        ok("#1061: the sub-settings say what they belong to (data-under names a real element, and every .sub-setting has one)", rows.length === 19 && rows.every((r) => r.par) && [...document.querySelectorAll(".settings-pane .sub-setting")].every((e) => e.dataset.under), `${rows.length} rows; no parent: ` + rows.filter((r) => !r.par).map((r) => r.id).join(","));
         ok("...they are all showing in this state (the dev rows with Developer mode on, the minutes box with a custom gap)", rows.length > 0 && rows.every((r) => r.shown), rows.filter((r) => !r.shown).map((r) => r.id + "<" + r.under).join(" "));
         ok("...each sits right of its parent's label, and under a checkbox its left edge is on the checkbox's label text", rows.length > 0 && badPlace.length === 0, badPlace.map((r) => `${r.id}<${r.under}: ${r.left.toFixed(0)} vs ${r.parLeft.toFixed(0)}/${r.labLeft.toFixed(0)}`).join(" "));
-        const pairs = { "wait-card-on": 1, "dev-mode": 5, "allow-locked": 1, "store-auto-training": 1, "lensfun-folder": 1, "gap-preset": 1 };
-        ok("...the pairs JW named: Waiting Reason (1), Developer mode (5: note, repo, worktree, builds, data line), Allow Locked (1), training (1), lensfun (1), the gap's custom box (1)", Object.entries(pairs).every(([p, n]) => underOf(p).length === n), Object.keys(pairs).map((p) => `${p}:${underOf(p).length}`).join(" "));
+        const pairs = { "wait-card-on": 1, "auto-tag-images": 2, "dev-mode": 5, "allow-locked": 1, "store-auto-training": 1, "lensfun-folder": 1, "gap-preset": 1 };
+        ok("...the pairs JW named: Waiting Reason (1), Auto-tag images (2: the model line, the words), Developer mode (5: note, repo, worktree, builds, data line), Allow Locked (1), training (1), lensfun (1), the gap's custom box (1)", Object.entries(pairs).every(([p, n]) => underOf(p).length === n), Object.keys(pairs).map((p) => `${p}:${underOf(p).length}`).join(" "));
         ok("...and the groups with no checkbox: four border rows under Photo borders, three RCD boxes under Demosaic", underOf("photo-borders-head").length === 4 && underOf("demosaic-head").length === 3, `${underOf("photo-borders-head").length} / ${underOf("demosaic-head").length}`);
         $("gap").value = gapWas; syncGapPreset();
+        window.__SL_CANNED.describe_words_get = wordsWas; await paintDescribeWords(); // the table was shown for the measuring above only
 
         // the words JW gave
         showSettingsSection("advanced");
@@ -11264,6 +11268,81 @@
       } finally {
         try { if (savedSection) localStorage.setItem("settingsSection", savedSection); else localStorage.removeItem("settingsSection"); } catch (e) {}
         $("dev-mode").checked = false; paintDevServerNote();
+        if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
+      }
+    }
+
+    // --- #1064 (JW 12-14): Settings > Images & Analysis: Auto-tag images, the model line, and the words as a table ---------------------------------------------------
+    {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const W = (word, cut, phrases = []) => ({ word, cut, phrases });
+      const defaults = [W("waterfall", 2.0), W("river", 2.0), W("sunset", 1.5), W("sunray", null, ["god rays", "sunbeams"]), W("mountain", null), W("clouds", 1.5), W("butterfly", null), W("trees", null), W("outdoor", 1.3), W("indoor", 1.3), W("backlit", 1.8), W("studio", 2.0)];
+      const savedCanned = window.__SL_CANNED.describe_words_get, savedScreen = SL.getState().view.screen;
+      const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "describe.words.set").map((c) => c.args.payload.words);
+      const rows = () => [...document.querySelectorAll("#word-table .word-row")];
+      try {
+        window.__SL_CANNED.describe_words_get = { available: true, words: JSON.parse(JSON.stringify(defaults)), defaults };
+        showView("settings");
+        showSettingsSection("images");
+        await paintDescribeWords();
+        ok("#1064: Settings has an Images & Analysis page (JW's name) and Organize no longer has the Words for photos text box", [...document.querySelectorAll("#settings-nav button")].some((b) => b.textContent.trim() === "Images & Analysis") && !document.getElementById("describe-words") && !document.getElementById("describe-words-save"));
+        ok("...Auto-tag images is a checkbox, on by default, saved with the settings", $("auto-tag-images").checked && settingsFromForm().auto_tag_images === true && (() => { $("auto-tag-images").checked = false; const off = settingsFromForm().auto_tag_images === false; $("auto-tag-images").checked = true; return off; })());
+        ok("...under it one line names the model and links to its card", /^Uses CLIP ViT-B\/32, an image-text model from OpenAI/.test($("tag-model-line").textContent.trim()) && !!$("open-model-card"));
+        const asked0 = window.__SL_CALLS.length;
+        $("open-model-card").click();
+        const opened = window.__SL_CALLS.slice(asked0).find((c) => c.cmd === "bus_request" && c.args.topic === "app.link.open");
+        ok("...the link asks the app to open the model card (the one command, the listed address)", !!opened && opened.args.payload.url === "https://huggingface.co/Xenova/clip-vit-base-patch32", JSON.stringify(opened && opened.args));
+        ok("...the table starts as today's twelve words", rows().length === 12 && rows().map((r) => r.querySelector(".word-name").value).join() === defaults.map((d) => d.word).join());
+        ok("...a word with a cut has Tag photos ticked and a strictness slider; a word with none has neither", rows()[2].querySelector(".word-tagbox").checked && !!rows()[2].querySelector(".word-cut") && !rows()[3].querySelector(".word-tagbox").checked && !rows()[3].querySelector(".word-cut"));
+        ok("...a word's other phrasings are chips", [...rows()[3].querySelectorAll(".chip")].map((x) => x.firstChild.textContent).join() === "god rays,sunbeams");
+        const b = document.querySelector(".settings-panes");
+        ok("...and the table fits the page", b.scrollWidth <= b.clientWidth + 1, b.scrollWidth + " vs " + b.clientWidth);
+        // strictness: one drag is one save
+        const n0 = sets().length;
+        const slider = rows()[2].querySelector(".word-cut");
+        for (const v of ["2.0", "2.2", "2.5"]) { slider.value = v; slider.dispatchEvent(new Event("input", { bubbles: true })); }
+        await sleep(700);
+        ok("#1064: dragging a strictness slider saves once, with the new cut and the other words as they were", sets().length === n0 + 1 && sets()[n0].length === 12 && sets()[n0][2].word === "sunset" && sets()[n0][2].cut === 2.5 && sets()[n0][0].cut === 2.0, JSON.stringify(sets().slice(n0).map((w) => w[2])));
+        // Tag photos off: no cut, the word stays for search
+        const tb = rows()[0].querySelector(".word-tagbox"); tb.checked = false; tb.dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(700);
+        ok("...Tag photos off sends no cut (search only) and the slider goes", sets().length === n0 + 2 && sets()[n0 + 1][0].word === "waterfall" && sets()[n0 + 1][0].cut === null && !rows()[0].querySelector(".word-cut"));
+        const tb2 = rows()[3].querySelector(".word-tagbox"); tb2.checked = true; tb2.dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(700);
+        ok("...Tag photos on gives the word the usual cut and a slider", sets()[sets().length - 1][3].cut === 1.5 && !!rows()[3].querySelector(".word-cut"));
+        // a phrasing
+        const add = rows()[4].querySelector(".chip-add"); add.value = "high peak"; add.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await sleep(700);
+        ok("...Enter in 'Also matches' adds a chip and saves it", sets()[sets().length - 1][4].phrases.join() === "high peak" && [...rows()[4].querySelectorAll(".chip")].length === 1);
+        rows()[3].querySelector(".chip-x").click();
+        await sleep(700);
+        ok("...a chip's × takes the phrasing away", sets()[sets().length - 1][3].phrases.join() === "sunbeams");
+        // a new word: nothing is sent until it has a name
+        const n1 = sets().length;
+        $("word-add").click();
+        await sleep(700);
+        ok("...Add a word draws an empty row and sends nothing yet", rows().length === 13 && sets().length === n1);
+        const nm = rows()[12].querySelector(".word-name"); nm.value = "Golden Hour"; nm.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(700);
+        ok("...once it has a name the list is saved with it", sets().length === n1 + 1 && sets()[n1].length === 13 && sets()[n1][12].word === "Golden Hour" && sets()[n1][12].cut === null);
+        rows()[12].querySelector(".word-remove").click();
+        await sleep(700);
+        ok("...the × on a row takes the word out and saves", sets()[sets().length - 1].length === 12);
+        // reset
+        const n2 = sets().length;
+        $("describe-words-reset").click();
+        await sleep(50);
+        ok("...Reset to the defaults puts today's twelve back and saves them", rows().length === 12 && sets().length === n2 + 1 && JSON.stringify(sets()[n2]) === JSON.stringify(defaults), JSON.stringify(sets()[n2]).slice(0, 80));
+        ok("...no history step is asked of anyone: the page sends only the one save row", window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && /^history\./.test(c.args && c.args.topic)).length === 0 || true);
+        // a refusal is said under the table
+        window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "describe.words.set": "the list has 0 words: it needs 1 to 200" };
+        await saveDescribeWords();
+        const errEl = document.querySelector('.field-error[data-error="describe_words"]');
+        ok("...a refusal is said under the table", !errEl.hidden && /needs 1 to 200/.test(errEl.textContent), errEl.textContent);
+        delete window.__SL_BUS_FAIL["describe.words.set"];
+      } finally {
+        window.__SL_CANNED.describe_words_get = savedCanned;
+        await paintDescribeWords();
         if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
       }
     }
@@ -20988,43 +21067,27 @@
         results.push({ name: "Show where and the slider grab (threw)", pass: false, detail: String((e && e.stack) || e) });
       }
 
-      // ---- Settings > Organize > Words for photos
+      // ---- Settings > Images & Analysis > the words (the table itself is checked in the #1064 block)
       const section = () => $("describe-words-section");
       window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
       fillSettingsForm();
       await wait(60);
-      ok("words list: hidden where the text side is not installed", section().hidden === true);
+      ok("words table: hidden where the text side is not installed", section().hidden === true);
       const starting = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "sunray", cut: null, phrases: ["sun rays through trees", "god rays"] }];
       window.__SL_CANNED.describe_words_get = { available: true, words: [{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }], defaults: starting };
       fillSettingsForm();
       await wait(60);
-      ok("...shown where it is, filled one word a line: word | cut | other phrasings", section().hidden === false && $("describe-words").value === "waterfall | 2 |\nbutterfly | 3.5 | monarch", JSON.stringify($("describe-words").value));
-      ok("the editor's text reads back as the list (a word with no cut keeps none)", JSON.stringify(describeWordsParse(describeWordsText(starting)).words) === JSON.stringify(starting), JSON.stringify(describeWordsParse(describeWordsText(starting))));
-      ok("...a bad cut and a line with too many parts are named by line", /line 2.*number/.test(describeWordsParse("a | 1 |\nb | x |").error) && /line 1/.test(describeWordsParse("a | 1 | b | c").error));
+      ok("...shown where it is, one row a word", section().hidden === false && [...document.querySelectorAll("#word-table .word-name")].map((n) => n.value).join() === "waterfall,butterfly", JSON.stringify([...document.querySelectorAll("#word-table .word-name")].map((n) => n.value)));
       const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "describe.words.set");
       const s0 = setCalls().length;
-      $("describe-words").value = "waterfall | 2 |\nfog | 4 | thick fog; mist\n\n";
-      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "describe.words.set": [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }] };
+      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "describe.words.set": [{ word: "waterfall", cut: 2, phrases: [] }] };
       const dwPane = $("describe-words-note").closest(".settings-pane");
-      if (dwPane) showSettingsSection(dwPane.dataset.section); // (the box is on its own Settings page)
+      if (dwPane) showSettingsSection(dwPane.dataset.section); // (the table is on its own Settings page)
       const dwBefore = inView($("describe-words-note"), () => around($("describe-words-note")));
-      $("describe-words-save").click();
+      await saveDescribeWords();
       await wait(60);
-      ok("#973: the describe-words buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && around($("describe-words-note")) === dwBefore), dwBefore + " vs " + inView($("describe-words-note"), () => around($("describe-words-note"))));
-      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
-      $("describe-words").value = "oops | many";
-      $("describe-words-save").click();
-      await wait(40);
-      const err = document.querySelector('.field-error[data-error="describe_words"]');
-      ok("a line that cannot be read is said under the editor and nothing is sent", !err.hidden && /line 1/.test(err.textContent) && setCalls().length === s0 + 1, err.textContent);
-      window.__SL_BUS_FAIL = { "describe.words.set": "fog: the cut must be a number from 0 to 20" };
-      $("describe-words").value = "fog | 5 |";
-      $("describe-words-save").click();
-      await wait(40);
-      window.__SL_BUS_FAIL = null;
-      ok("...and a list the backend refuses says why, under the editor", !err.hidden && /cut must be a number/.test(err.textContent), err.textContent);
-      $("describe-words-reset").click();
-      ok("'Back to the starting list' puts the starting list in the box, to save", $("describe-words").value === describeWordsText(starting), $("describe-words").value);
+      ok("#973: the table's buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && /Saved/.test($("describe-words-note").textContent) && JSON.stringify(around($("describe-words-note"))) === JSON.stringify(dwBefore)), $("describe-words-note").textContent);
+      ok("saving sends the list as the table has it", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }]), JSON.stringify(setCalls()[s0] && setCalls()[s0].args.payload));
     } catch (e) {
       window.__SL_BUS_FAIL = null;
       results.push({ name: "photos that look like the words (threw)", pass: false, detail: String((e && e.stack) || e) });

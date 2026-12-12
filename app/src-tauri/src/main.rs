@@ -3073,6 +3073,8 @@ fn main() {
                 commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
                 render::note_settings(&catalog.settings());
+                storylight_library::describe_words::set_auto_tag(catalog.settings().auto_tag_images); // #1064
+                commands::saves::describe_words_load(&catalog); // the tag words in force: the catalog's row, the old file once, or the defaults (#1064)
                 app.manage(CatalogState(catalog));
                 // A child window belongs to the thread that makes it and needs that thread's message loop: the window's own thread makes
                 // it, and this one waits for the answer.

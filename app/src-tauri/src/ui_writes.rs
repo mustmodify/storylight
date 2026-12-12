@@ -182,6 +182,14 @@ pub fn ingest_settings_write(cat: &Catalog, m: &Message) -> Result<Value, String
     let before = root_key(&cat.settings().library_root);
     cat.save_settings(&settings).map_err(err)?;
     crate::render::note_settings(&settings);
+    // "Auto-tag images" (#1064): off, no describe tag is made; a change writes the tags again in the background, so the ones that were made go or come back
+    let tags_were_on = storylight_library::describe_words::auto_tag();
+    storylight_library::describe_words::set_auto_tag(settings.auto_tag_images);
+    if tags_were_on != settings.auto_tag_images {
+        if let Some(arc) = crate::commands::arc_of(cat) {
+            crate::tag_index::refresh_all_later(arc);
+        }
+    }
     // A new library root is walked at once, in the background: every folder under it that holds photos becomes a
     // collection, with no prompt (#324).
     let now = root_key(&settings.library_root);

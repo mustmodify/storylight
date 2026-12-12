@@ -1550,6 +1550,17 @@
     .settings-pane .inline-setting > small, .settings-pane .inline-setting > .dest { flex: 1 1 100%; margin: 0; }
     .settings-pane .inline-setting > select { flex: none; }
     .settings-pane .sub-setting { margin-left: var(--sub-indent); }
+    /* The tag words (#1064): one row each; the columns wrap, so the table never runs sideways. */
+    .word-table { display: flex; flex-direction: column; }
+    .word-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+    .word-row .word-name { width: 11em; flex: none; }
+    .word-row .word-phrases { flex: 1 1 14em; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+    .word-row .chip { display: inline-flex; align-items: center; gap: 2px; padding: 0 4px 0 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+    .word-row .chip-x, .word-row .word-remove { background: none; border: 0; color: var(--text); cursor: pointer; font: inherit; padding: 0 4px; }
+    .word-row .chip-add { width: 10em; }
+    .word-row .word-tag { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+    .word-row .word-cut { width: 8em; }
+    .word-row .word-cut-value { min-width: 2.5em; font-variant-numeric: tabular-nums; }
     .token-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
     .token-row .btn { padding: 2px 8px; font-family: Consolas, monospace; }
     .settings-pane p.hint { color: var(--dim); margin-bottom: 16px; }
@@ -2601,6 +2612,7 @@
           <button type="button" data-section="culling"><span class="settings-icon"></span><span>Culling</span></button>
           <button type="button" data-section="develop"><span class="settings-icon"></span><span>Develop</span></button>
           <button type="button" data-section="quality"><span class="settings-icon"></span><span>Image quality</span></button>
+          <button type="button" data-section="images"><span class="settings-icon"></span><span>Images &amp; Analysis</span></button>
           <button type="button" data-section="export"><span class="settings-icon"></span><span>Export</span></button>
           <button type="button" data-section="keyboard"><span class="settings-icon"></span><span>Keyboard</span></button>
           <button type="button" data-section="integrations"><span class="settings-icon"></span><span>Integrations</span></button>
@@ -2711,17 +2723,6 @@
               <input type="number" id="unlock-minutes" min="1" max="240" step="1" /> <span class="unit">minutes</span>
               <small>How long a Locked collection stays open after its password is entered. Quitting Storylight locks everything again. 1-240.</small></div>
             <p class="field-error" data-error="unlock_minutes" hidden></p>
-            <div id="describe-words-section" hidden>
-              <h3 id="describe-words-heading">Words for photos</h3>
-              <p class="hint">What the image-text model looks for in a photo. One word a line: <code>word | cut | other phrasing; another</code>. A word with a cut becomes a tag on every photo whose score reaches it (a higher cut is stricter); a word with none is kept for the search. Names are lower case with hyphens. Saving writes the tags again in the background.</p>
-              <textarea id="describe-words" rows="10" spellcheck="false" style="width:100%;box-sizing:border-box;font-family:Consolas,monospace;font-size:12px"></textarea>
-              <div class="ov-actions">
-                <button type="button" class="btn" id="describe-words-save">Save the words</button>
-                <button type="button" class="btn" id="describe-words-reset">Back to the starting list</button>
-                <span id="describe-words-note" class="hint"></span>
-              </div>
-              <p class="field-error" data-error="describe_words" hidden></p>
-            </div>
             <h3 id="removed-heading">Removed from Storylight</h3>
             <p class="hint">Photos you removed from Storylight with Remove. Their files are still on disk. Bring back adds a photo to its collection again, and its .xmp sidecar, when it has one, brings back the pick, label, caption and Lightroom-compatible edit it holds. (Photos you deleted from disk are not here: they are in the Windows Recycle Bin.)</p>
             <div id="removed-list" class="removed-list"></div>
@@ -2831,6 +2832,29 @@
                 <span class="dest" id="trained-cache-size" style="flex:1;align-self:center"></span>
                 <button type="button" class="btn" id="trained-cache-clear" disabled>Clear</button>
               </div>
+            </div>
+          </section>
+
+          <section class="settings-pane" data-section="images" hidden>
+            <h2>Images &amp; Analysis</h2>
+            <p class="hint">How Storylight describes your photos.</p>
+            <div class="checkline">
+              <input type="checkbox" id="auto-tag-images" />
+              <label for="auto-tag-images" style="margin:0">Auto-tag images
+                <small>Tags each photo with the words below that fit it, and keeps the tags up to date. Off: no automatic tags are made or kept; searching by description still works.</small>
+              </label>
+            </div>
+            <div class="dest sub-setting" id="tag-model-line" data-under="auto-tag-images">Uses CLIP ViT-B/32, an image-text model from OpenAI (<button type="button" class="link" id="open-model-card">model card</button>).</div>
+            <div class="sub-setting" id="describe-words-section" data-under="auto-tag-images" hidden>
+              <h3 class="group-head" id="describe-words-heading">Words</h3>
+              <p class="dest" style="margin-bottom:6px">The words the model looks for in a photo. Tag photos makes a tag of the word on every photo that fits it; a stricter setting tags fewer photos. Without Tag photos a word is kept for searching only. Saving writes the tags again in the background.</p>
+              <div id="word-table" class="word-table"></div>
+              <div class="ov-actions">
+                <button type="button" class="btn" id="word-add">+ Add a word</button>
+                <button type="button" class="btn" id="describe-words-reset">Reset to the defaults</button>
+                <span id="describe-words-note" class="hint"></span>
+              </div>
+              <p class="field-error" data-error="describe_words" hidden></p>
             </div>
           </section>
 

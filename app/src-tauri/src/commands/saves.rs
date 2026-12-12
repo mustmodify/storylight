@@ -21,6 +21,15 @@ pub const DEV_SETTINGS_SAVE: &str = "dev.settings.set";
 pub const DEV_SETTINGS_WRITE: &str = "dev.settings.write";
 /// Keep the person's tag-word list and answer with the list as kept: `{words}`. Off the lane.
 pub const DESCRIBE_WORDS_SET: &str = "describe.words.set";
+/// The catalog half of [`DESCRIBE_WORDS_SET`], served on the command lane (a step, not a command): `{words}`, already checked.
+pub const DESCRIBE_WORDS_WRITE: &str = "describe.words.write";
+/// Open a web page in the person's browser: `{url}`. Off the lane. Only the pages in [`LINKS`] open, and only exactly as listed.
+pub const LINK_OPEN: &str = "app.link.open";
+/// The pages a link in the app may open: https only, each an exact string, so nothing appended, no other scheme and no other host opens (#1064; Tech Lead, board 4315).
+/// The model card of the image-text model is the only one for now; a page that needs another adds it here.
+pub const LINKS: &[&str] = &["https://huggingface.co/Xenova/clip-vit-base-patch32"];
+/// The catalog's meta row that holds the tag-word list (#1064).
+pub const DESCRIBE_WORDS_KEY: &str = "describe_words";
 
 const LANE_TURN: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -53,23 +62,89 @@ pub fn dev_settings_save(c: &Ctx) -> Result<Value, String> {
     serde_json::to_value(crate::devtools::view(c.cat)?).map_err(|e| e.to_string())
 }
 
-/// `describe.words.set`: keep the person's tag-word list (checked first: the error says what is wrong). Tags are derived from it, so the tags lines of the catalog are
-/// written again in the background.
-pub fn describe_words_set(c: &Ctx) -> Result<Value, String> {
-    let words: Vec<storylight_library::describe_words::TagWord> =
-        serde_json::from_value(c.msg.payload.get("words").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+/// `app.link.open`: open a listed page in the browser, the way `ingest_reveal` opens a folder (`explorer <address>`; Windows hands an https address to the default
+/// browser). Nothing else: no new crate, no handler of its own. A test never spawns (the seam is [`spawn_opener`]).
+pub fn link_open(c: &Ctx) -> Result<Value, String> {
+    let url = c.msg.payload.get("url").and_then(Value::as_str).ok_or("url (text) is required")?;
+    open_link(url)?;
+    Ok(Value::Null)
+}
+
+pub fn open_link(url: &str) -> Result<(), String> {
+    if !LINKS.contains(&url) {
+        return Err(format!("this address is not one the app opens: {url}"));
+    }
+    spawn_opener(url)
+}
+
+#[cfg(not(test))]
+fn spawn_opener(url: &str) -> Result<(), String> {
+    std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| format!("could not open the browser: {e}"))
+}
+
+/// Under test nothing spawns: the address that would have opened is recorded.
+#[cfg(test)]
+pub static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn spawn_opener(url: &str) -> Result<(), String> {
+    OPENED.lock().unwrap_or_else(|e| e.into_inner()).push(url.to_string());
+    Ok(())
+}
+
+/// `describe.words.write` (a step on the command lane, not a command): the catalog write alone, the list's meta row, and the list in force in memory. Undo::Not:
+/// a library undo must never revert the words (FPA 4316); Reset to the defaults is the way back.
+pub fn describe_words_write(cat: &Catalog, m: &Message) -> Result<Value, String> {
     use storylight_library::describe_words as dw;
+    let words: Vec<dw::TagWord> = serde_json::from_value(m.payload.get("words").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+    let words = dw::check_words(&words)?;
+    cat.meta_set(DESCRIBE_WORDS_KEY, &serde_json::to_string(&words).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    dw::set_current(Some(words.clone()));
+    serde_json::to_value(words).map_err(|e| e.to_string())
+}
+
+/// `describe.words.set`: keep the person's tag-word list (checked first: the error says what is wrong). The model's files are looked at off the lane; the catalog write
+/// goes to the lane as one step. Tags are derived from the list, so the tags lines of the catalog are written again in the background.
+pub fn describe_words_set(c: &Ctx) -> Result<Value, String> {
+    use storylight_library::describe_words as dw;
+    let words: Vec<dw::TagWord> = serde_json::from_value(c.msg.payload.get("words").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
     if !dw::words_available() {
         return Err("the image-text model's text side is not installed".into());
     }
+    let words = dw::check_words(&words)?;
     let before = dw::load_words();
-    let saved = dw::save_words(&words)?;
-    if saved != before {
+    let saved = c.bus.call(Message::backend(DESCRIBE_WORDS_WRITE, serde_json::json!({ "words": words })), LANE_TURN)?;
+    if words != before {
         if let Some(arc) = super::arc_of(c.cat) {
             crate::tag_index::refresh_all_later(arc);
         }
     }
-    serde_json::to_value(saved).map_err(|e| e.to_string())
+    Ok(saved)
+}
+
+/// At start, with the catalog open: put the catalog's tag-word list in force. A catalog with no list yet takes the old file's list ONCE (read through the data-dir
+/// resolver, never written or deleted) and keeps it as its row, so the file is not read again; with no good file the default list stays in force and nothing is written.
+/// Returns how it came: "row", "migrated" or "default".
+pub fn describe_words_load(cat: &Catalog) -> &'static str {
+    use storylight_library::describe_words as dw;
+    let row = cat.meta_get(DESCRIBE_WORDS_KEY).ok().flatten();
+    if let Some(list) = row.and_then(|j| serde_json::from_str::<Vec<dw::TagWord>>(&j).ok()).and_then(|l| dw::check_words(&l).ok()) {
+        dw::set_current(Some(list));
+        return "row";
+    }
+    match dw::legacy_file_list() {
+        Some(list) => {
+            if let Ok(j) = serde_json::to_string(&list) {
+                let _ = cat.meta_set(DESCRIBE_WORDS_KEY, &j);
+            }
+            dw::set_current(Some(list));
+            "migrated"
+        }
+        None => {
+            dw::set_current(None);
+            "default"
+        }
+    }
 }
 
 
@@ -82,6 +157,8 @@ mod tests {
     use std::time::Duration;
 
     const WAIT: Duration = Duration::from_secs(20);
+    /// The tag-word list in force and the old file's folder are process-wide: a test that sets either holds this.
+    static WORDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn lanes(name: &str) -> (&'static storylight_bus::Bus, Arc<Catalog>, Vec<storylight_bus::Receiver>) {
         let d = std::env::temp_dir().join(format!("sl-saves-{name}-{}", std::process::id()));
@@ -120,6 +197,7 @@ mod tests {
 
     #[test]
     fn the_damage_note_row_runs_and_a_word_list_is_refused_without_the_text_model() {
+        let _one = WORDS.lock().unwrap_or_else(|e| e.into_inner());
         let (bus, _cat, _rx) = lanes("damage");
         // the word list is a file in the app's local data: a test never writes the real one
         let root = std::env::temp_dir().join(format!("sl-saves-words-{}", std::process::id()));
@@ -133,6 +211,76 @@ mod tests {
         }
         let e = bus.call(Message::backend(DESCRIBE_WORDS_SET, json!({ "words": "nope" })), WAIT).err().expect("refused");
         assert!(!e.is_empty());
+        storylight_library::describe_words::set_current(None);
+    }
+
+    /// #1064: the list is the catalog's row. The lane's step writes it and puts it in force; a restart (a load) reads it back; and the old file is read once.
+    #[test]
+    fn the_word_list_is_a_catalog_row_it_survives_a_restart_and_the_old_file_migrates_once_untouched() {
+        use storylight_library::describe_words as dw;
+        let _one = WORDS.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("sl-saves-words-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _cache = storylight_ingest::localdata::redirect_local_data(&root); // the old file's folder is this one, never JW's own
+        let (bus, cat, _rx) = lanes("words-row");
+        let file = root.join(dw::WORDS_FILE);
+        let mine = vec![dw::TagWord { word: "beach".into(), cut: Some(3.0), phrases: vec!["sand and surf".into()] }, dw::TagWord { word: "fog".into(), cut: None, phrases: vec![] }];
+
+        // no row, no file: the defaults stay in force and nothing is written
+        dw::set_current(Some(mine.clone()));
+        assert_eq!(describe_words_load(&cat), "default");
+        assert_eq!(dw::load_words(), dw::default_words());
+        assert_eq!(cat.meta_get(DESCRIBE_WORDS_KEY).unwrap(), None, "nothing to keep: no row");
+
+        // an old file: its list moves into the row ONCE, and the file is left exactly as it was
+        std::fs::create_dir_all(&root).unwrap();
+        let json = serde_json::to_string_pretty(&mine).unwrap();
+        std::fs::write(&file, &json).unwrap();
+        assert_eq!(describe_words_load(&cat), "migrated");
+        assert_eq!(dw::load_words(), mine);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), json, "the file is untouched");
+        std::fs::write(&file, "[]").unwrap(); // a changed file is not read again: the row is the home
+        dw::set_current(None);
+        assert_eq!(describe_words_load(&cat), "row", "the second start reads the row, not the file");
+        assert_eq!(dw::load_words(), mine, "the list survives a restart from the catalog");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]", "and the file was not written again");
+
+        // a save: the lane's step writes the row (checked and tidied) and puts it in force; a bad list is refused and changes nothing
+        let saved = bus.call(Message::backend(DESCRIBE_WORDS_WRITE, json!({ "words": [{ "word": " Golden Hour ", "cut": 2.5, "phrases": [] }] })), WAIT).unwrap();
+        assert_eq!(saved[0]["word"], "golden-hour");
+        assert!(bus.call(Message::backend(DESCRIBE_WORDS_WRITE, json!({ "words": [] })), WAIT).is_err());
+        dw::set_current(None);
+        assert_eq!(describe_words_load(&cat), "row");
+        assert_eq!(dw::load_words()[0].word, "golden-hour", "the saved list is what a restart finds");
+        assert!(cat.history_list("library", 10).unwrap().is_empty(), "no history step: a library undo never reverts the words");
+        dw::set_current(None);
+    }
+
+    /// #1064 (Tech Lead, board 4315): the link row opens only the listed https page, exactly; nothing spawns under test.
+    #[test]
+    fn the_link_row_opens_only_the_listed_page_exactly_and_nothing_spawns_under_test() {
+        let spec = find(LINK_OPEN).expect("a row");
+        assert!(spec.effects.reads.is_empty() && spec.effects.writes.is_empty() && spec.effects.undo == Undo::Not && spec.mcp.is_none());
+        assert!(crate::commands::list::OFF_LANE.contains(&LINK_OPEN), "it starts a process: off the lane");
+        let listed = LINKS[0];
+        assert!(LINKS.iter().all(|u| u.starts_with("https://")), "https only");
+        let before = OPENED.lock().unwrap().len();
+        assert!(open_link(listed).is_ok(), "the listed page opens");
+        for bad in [
+            "https://example.com/".to_string(),
+            listed.replace("https://", "http://"),
+            "file:///C:/Windows/System32/calc.exe".to_string(),
+            format!("{listed}/"),
+            format!("{listed}?x=1"),
+            format!("{listed} --evil"),
+            format!("{listed}.evil.com"),
+            String::new(),
+        ] {
+            assert!(open_link(&bad).is_err(), "refused: {bad}");
+        }
+        let opened = OPENED.lock().unwrap();
+        assert_eq!(opened.len(), before + 1, "only the listed one was handed to the opener (which is a recorder under test)");
+        assert_eq!(opened.last().unwrap(), listed);
     }
 
     /// The dev settings are saved through the lane's step and answered with the view as kept (builds capped at 3).
