@@ -113,6 +113,46 @@
   // --- the panel built at all ------------------------------------------
   // --- #685: a photo's saved look is a VIBE; "preset" is left only to the crop tool's aspect choices ----------------------------------
   // #828 1a: the built-in vibes lead the list, grouped, each with its line, and cannot be deleted
+  // #1072 (JW 12-15: "this modal is the same color as the bar so it's hard to see... maybe just off the bottom, centered, covering 40% width"): warnings are a NOTICE BAR
+  section("the notice bar (#1072)", () => {
+    const was = { where: StatusCard.where(), develop: onScreen("develop") };
+    try {
+      StatusCard.place("corner");
+      toggleScreen("develop", true);
+      StatusModel.put({ id: "nb1", kind: "warning", text: "Lightroom seems to also be running", ack: true, actions: [{ label: "Dismiss", onclick: () => {} }] });
+      const bar = document.getElementById("notice-bar");
+      ok("a warning is drawn in the notice bar, and the card is not up for it", !!bar && bar.classList.contains("on") && /Lightroom seems/.test(bar.textContent) && !document.getElementById("wait-card")?.classList.contains("on"));
+      bar.style.transition = "none"; // the box at rest, not mid-slide
+      const W = window.innerWidth, H = window.innerHeight, r = bar.getBoundingClientRect();
+      const side = document.getElementById("develop-controls").closest("aside").getBoundingClientRect();
+      const geo = JSON.stringify({ W, H, left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), side: [Math.round(side.left), Math.round(side.right)] });
+      const bx = (W2, side2) => { const b2 = StatusCard.noticeBox(W2, side2); return { w: Math.round(b2.w), centre: Math.round(W2 / 2 + b2.shift), right: Math.round(W2 / 2 + b2.shift + b2.w / 2) }; };
+      ok("...centred in the window when the panel is out of its way (1920 wide: 640 px; 1280: 40%, 512 px)", JSON.stringify([bx(1920, 1620), bx(1280, 980)]) === JSON.stringify([{ w: 640, centre: 960, right: 1280 }, { w: 512, centre: 640, right: 896 }]), JSON.stringify([bx(1920, 1620), bx(1280, 980)]));
+      ok("...and centred over the picture area, never under the panel, where the window is too narrow for both", JSON.stringify([bx(1000, 700), bx(756, 456)]) === JSON.stringify([{ w: 400, centre: 350, right: 550 }, { w: 360, centre: 228, right: 408 }]), JSON.stringify([bx(1000, 700), bx(756, 456)]));
+      const want = bx(W, side.width > 0 ? side.left : 0);
+      ok("...in this window it is where that says (and clear of the panel)", Math.abs(r.left + r.width / 2 - want.centre) <= 1 && Math.abs(r.width - want.w) <= 1, geo + JSON.stringify(want));
+      ok("...at most 40% of the window wide (never under 360 px nor over 640 px)", r.width <= Math.max(0.4 * W, 360) + 1 && r.width >= 359 && r.width <= 641, geo);
+      ok("...16 px above the bottom edge", Math.abs(H - r.bottom - 16) <= 1, geo);
+      ok("...and clear of Develop's right panel", side.width === 0 || r.right <= side.left || r.left >= side.right || r.bottom <= side.top || r.top >= side.bottom, geo);
+      const probe = document.body.appendChild(Object.assign(document.createElement("div"), { className: "wait-card", hidden: true }));
+      const bs = getComputedStyle(bar), cs = getComputedStyle(probe);
+      probe.hidden = false;
+      const cardBg = cs.backgroundColor;
+      probe.remove();
+      ok("...fixed, so it moves nothing in the page", bs.position === "fixed");
+      ok("...in a colour of its own: not the card's grey nor the raised grey, with a 3 px accent edge", bs.backgroundColor !== cardBg && bs.backgroundColor !== getComputedStyle(document.body).getPropertyValue("--raised") && parseFloat(bs.borderLeftWidth) === 3 && bs.borderLeftColor === getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().replace(/^#(..)(..)(..)$/, (m, x, y, z) => "rgb(" + [x, y, z].map((h) => parseInt(h, 16)).join(", ") + ")"), JSON.stringify([bs.backgroundColor, cardBg, bs.borderLeftColor]));
+      ok("...the text is the page's text colour", bs.color === getComputedStyle(document.body).color, bs.color);
+      StatusModel.put({ id: "nb2", kind: "warning", text: "The catalog was damaged" });
+      const rows = [...bar.querySelectorAll(".wc-warn")];
+      ok("...several stack upward, the newest at the bottom, the bar's bottom edge staying 16 px up", rows.length === 2 && /damaged/.test(rows[1].textContent) && rows[1].getBoundingClientRect().top > rows[0].getBoundingClientRect().top && Math.abs(H - bar.getBoundingClientRect().bottom - 16) <= 1);
+      bar.style.transition = "";
+    } finally {
+      StatusModel.drop("nb1");
+      StatusModel.drop("nb2");
+      StatusCard.place(was.where);
+      toggleScreen("develop", was.develop);
+    }
+  });
   section("built-in vibes in the card", () => {
     const saved = vibeList;
     try {
@@ -6942,7 +6982,7 @@
 
   section("a failed catalog check after the launch shows a notice now, without a damaged copy to show (#949)", () => {
     const entry = () => StatusModel.get("notice:catalog");
-    const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
+    const row = () => document.querySelector('#notice-bar .wc-warn[data-key="notice:catalog"], #wait-card .wc-warn[data-key="notice:catalog"]');
     window.Bus.publish("catalog.check_failed", { text: "Storylight's check of its catalog found damage. It will be set aside and rebuilt the next time Storylight starts." });
     ok("the notice is shown, as a warning in the status card", !!entry() && entry().kind === "warning" && !!row() && /found damage/.test(row().textContent), row() && row().textContent);
     ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(entry().text));
@@ -15193,7 +15233,7 @@
     // --- a damaged catalog that was set aside and rebuilt is said on every screen until it is dismissed (#87) ----------------
     try {
       const entry = () => StatusModel.get("notice:catalog");
-      const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
+      const row = () => document.querySelector('#notice-bar .wc-warn[data-key="notice:catalog"], #wait-card .wc-warn[data-key="notice:catalog"]');
       const btn = (label) => [...(row() ? row().querySelectorAll(".wc-acts button") : [])].find((b) => b.textContent === label);
       const reveals = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_reveal");
       const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "catalog.damage.close");
@@ -15501,10 +15541,12 @@
       await wait(6200);
       ok("(#966) it is still there when the preview's splash would have gone: it waits for his OK", !host() || cardTexts().length === 1, cardTexts().join(" | "));
       await leave();
-      ok("(#966) after the splash it is the corner card over the app, with the same OK", modelThere && cardOn() && !cardEl().classList.contains("in-splash") && /Drive M: isn't connected/.test(cardEl().textContent) && !!cardEl().querySelector(".wc-ok") && getComputedStyle(cardEl()).position === "fixed", cardEl() && cardEl().className);
-      if (cardEl() && cardEl().querySelector(".wc-ok")) cardEl().querySelector(".wc-ok").click();
+      const barEl = () => document.getElementById("notice-bar");
+      const barOn = () => !!barEl() && barEl().classList.contains("on") && !barEl().hidden;
+      ok("(#966, #1072) after the splash it is the notice bar over the app, with the same OK, and the corner card is not up for it", modelThere && barOn() && !cardOn() && /Drive M: isn't connected/.test(barEl().textContent) && !!barEl().querySelector(".wc-ok") && getComputedStyle(barEl()).position === "fixed", barEl() && barEl().className);
+      if (barEl() && barEl().querySelector(".wc-ok")) barEl().querySelector(".wc-ok").click();
       await wait(400);
-      ok("(#966) OK on the card over the app takes it away", modelThere && !cardOn() && StatusModel.list("card").length === 0);
+      ok("(#966) OK on the bar over the app takes it away", modelThere && !barOn() && StatusModel.list("notice").length === 0);
       // a startup error: today's error text and OK; OK closes the preview instead of quitting
       play("error");
       await wait(200);
@@ -15533,7 +15575,7 @@
       card.notice({ id: "d", text: "fourth", level: "info" });
       ok("(#966) at most three notices show: a fourth replaces the oldest info one", JSON.stringify(shown()) === JSON.stringify(["second info", "a warning", "fourth"]), shown().join(" | "));
       card.notice({ id: "c", text: "the warning, updated", level: "warn", detail: "why" });
-      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && StatusModel.get("t966:c").hint === "why" && document.querySelector('#wait-card .wc-warn[data-key="t966:c"]').title === "why", shown().join(" | "));
+      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && StatusModel.get("t966:c").hint === "why" && document.querySelector('#notice-bar .wc-warn[data-key="t966:c"], #wait-card .wc-warn[data-key="t966:c"]').title === "why", shown().join(" | "));
       card.clearNotice("c"); card.clearNotice("b", 0); card.clearNotice("d", 0);
       await wait(1000);
       ok("(#966) clearing a notice leaves it showing: it fades 2 s later, not at once", shown().includes("the warning, updated"), shown().join(" | "));
@@ -15546,8 +15588,8 @@
       card.notice({ id: "drive", text: "Drive M: isn't connected", level: "warn", ack: true });
       card.clearNotice("drive", 0);
       await wait(100);
-      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!document.querySelector('#wait-card .wc-warn[data-key="t966:drive"] .wc-ok'), shown().join(" | "));
-      document.querySelector('#wait-card .wc-warn[data-key="t966:drive"] .wc-ok').click();
+      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!document.querySelector('#notice-bar .wc-warn[data-key="t966:drive"] .wc-ok, #wait-card .wc-warn[data-key="t966:drive"] .wc-ok'), shown().join(" | "));
+      document.querySelector('#notice-bar .wc-warn[data-key="t966:drive"] .wc-ok, #wait-card .wc-warn[data-key="t966:drive"] .wc-ok').click();
       await wait(100);
       ok("(#966) OK takes it away", shown().length === 0 && card.pending().length === 0);
       card.settle();
@@ -15739,7 +15781,7 @@
     // --- the notice for sidecars that could not be written (#331) -----------------------------------
     try {
       const entry = () => StatusModel.get("notice:sidecars");
-      const dismiss = () => document.querySelector('#wait-card .wc-warn[data-key="notice:sidecars"] .wc-acts button').click();
+      const dismiss = () => document.querySelector('#notice-bar .wc-warn[data-key="notice:sidecars"] .wc-acts button, #wait-card .wc-warn[data-key="notice:sidecars"] .wc-acts button').click();
       ok("the sidecar notice is hidden to begin with", !entry());
       updateSidecarNotice({ count: 3, folders: ["e:/shoot"] });
       ok("three unwritable sidecars show it (a warning in the status card), naming the folder", !!entry() && entry().kind === "warning" && /3 Lightroom sidecars/.test(entry().text) && /e:\/shoot/.test(entry().text), entry() && entry().text);
@@ -15765,7 +15807,7 @@
       lrWarningDismissed = false;
       await checkLightroom();
       ok("(#1029 S3) Lightroom running is a warning in the status card, in the old words", !!entry() && entry().kind === "warning" && /^Lightroom seems to also be running\. If that's true, PLEASE don't edit files in both Lightroom and Storylight\./.test(entry().text), entry() && entry().text.slice(0, 80));
-      document.querySelector('#wait-card .wc-warn[data-key="notice:lightroom"] .wc-acts button').click();
+      document.querySelector('#notice-bar .wc-warn[data-key="notice:lightroom"] .wc-acts button, #wait-card .wc-warn[data-key="notice:lightroom"] .wc-acts button').click();
       ok("...Dismiss hides it", !entry() && lrWarningDismissed === true);
       await checkLightroom();
       ok("...and it stays hidden while Lightroom stays up (the focus check does not bring it back)", !entry());
@@ -15784,13 +15826,12 @@
       const pos = () => [...cardEl.querySelectorAll(".wc-title, .wc-row")].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|");
       const before = pos();
       setNotice("s3test", true, "A notice for the box check", [{ label: "Dismiss", onclick: () => {} }]);
-      ok("(#1029 S3) a notice joining the corner card moves neither its title nor any row", !!before && pos() === before && !!cardEl.querySelector('.wc-warn[data-key="notice:s3test"]'), before + " vs " + pos());
+      ok("(#1029 S3, #1072) a notice joining moves neither the card's title nor any row: it is the notice bar's", !!before && pos() === before && !cardEl.querySelector('.wc-warn[data-key="notice:s3test"]') && !!document.querySelector('#notice-bar .wc-warn[data-key="notice:s3test"]'), before + " vs " + pos());
       setNotice("s3test", false);
       ok("...nor does it going", pos() === before);
       StatusModel.sync("t1029s3", []);
-      const noTitle = () => cardEl.querySelector(".wc-title").hidden;
       setNotice("s3test", true, "Only a notice", []);
-      ok("(#1029 S3) a card of notices only has no 'Still waiting on:' title over them", noTitle() === true);
+      ok("(#1029 S3, #1072) a notice alone brings up the notice bar and not the waiting card", !!document.querySelector('#notice-bar.on .wc-warn[data-key="notice:s3test"]') && !cardEl.classList.contains("on"));
       setNotice("s3test", false);
     } catch (e) {
       results.push({ name: "Lightroom notice (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -19987,8 +20028,9 @@
         fake.now += 3000;
         WaitCard.check();
         WaitCard.notice({ id: "t970", level: "warn", text: "Lightroom is open: its catalog waits", ack: true });
-        ok("#970: a notice shows at once, whatever the delay, with its OK", on() && /Lightroom is open/.test(card().textContent) && !!card().querySelector(".wc-ok"), rowsText());
-        card().querySelector(".wc-ok").click();
+        const bar = () => document.getElementById("notice-bar");
+        ok("#970: a notice shows at once, whatever the delay, with its OK (in the notice bar, #1072)", !!bar() && bar().classList.contains("on") && /Lightroom is open/.test(bar().textContent) && !!bar().querySelector(".wc-ok"), rowsText());
+        bar().querySelector(".wc-ok").click();
         fake.now += 2500;
         WaitCard.check();
         ok("...and OK takes it away", !on());
@@ -20018,7 +20060,7 @@
       const rowsRects = () => [...card().querySelectorAll(".wc-row")].map(rect).join("|");
       try {
         StatusModel.reset();
-        ok("#1029: the routing table sends tasks, steps and warnings to the card and news to the toast", JSON.stringify(StatusModel.routes()) === JSON.stringify({ task: "card", step: "card", warning: "card", news: "toast" }));
+        ok("#1029: the routing table sends tasks and steps to the card, warnings to the notice bar and news to the toast", JSON.stringify(StatusModel.routes()) === JSON.stringify({ task: "card", step: "card", warning: "notice", news: "toast" }));
         let heard = 0;
         const off = StatusModel.subscribe(() => heard++);
         StatusModel.put({ id: "t1", kind: "task", text: "Opening your catalog" });
@@ -20038,31 +20080,31 @@
         const r0 = c.querySelector(".wc-row");
         ok("...a row has an icon, a label and a time column; the done step shows its 44 ms as 0 s and a tick", !!r0.querySelector(".wc-icon") && !!r0.querySelector(".wc-what") && !!r0.querySelector(".wc-time") && r0.querySelector(".wc-icon").textContent === "\u2713");
         ok("...and the step with no start shows no time", card().querySelectorAll(".wc-row")[1].querySelector(".wc-time").textContent === "");
-        // the warning: no icon, at the card's left edge, in the top section; the title and rows do not move
+        // the warning (#1072): its own notice bar, not the card; the card's title and rows do not move for it
         const title0 = rect(c.querySelector(".wc-title")), rows0 = rowsRects(), bottom0 = Math.round(c.getBoundingClientRect().bottom);
         StatusModel.put({ id: "w1", kind: "warning", text: "Lightroom is open: its catalog waits" });
-        const wEl = c.querySelector(".wc-warning");
-        ok("...a warning shows in the card's top section, before the title, with no icon", !wEl.hidden && /Lightroom is open/.test(wEl.textContent) && !wEl.querySelector(".wc-icon") && !!(wEl.compareDocumentPosition(c.querySelector(".wc-title")) & Node.DOCUMENT_POSITION_FOLLOWING));
-        ok("...its text starts at the card's left padding edge, as the title does", Math.abs(wEl.querySelector(".wc-warn-text").getBoundingClientRect().left - c.querySelector(".wc-title").getBoundingClientRect().left) <= 1);
-        ok("...the title and every row stay exactly where they were when it came (the card grew upward)", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && Math.round(c.getBoundingClientRect().bottom) === bottom0);
+        const bar = () => document.getElementById("notice-bar");
+        ok("...a warning shows in the notice bar, with no icon, and not in the card", !!bar() && bar().classList.contains("on") && /Lightroom is open/.test(bar().textContent) && !bar().querySelector(".wc-icon") && c.querySelector(".wc-warning").hidden);
+        ok("...the card's title and every row stay exactly where they were when it came", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && Math.round(c.getBoundingClientRect().bottom) === bottom0);
         StatusModel.drop("w1");
-        ok("...and again when it went", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && wEl.hidden);
+        ok("...and again when it went (the bar slides out)", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && !bar().classList.contains("on"));
         // an OK warning
         StatusModel.put({ id: "w2", kind: "warning", text: "The catalog was damaged", ack: true });
-        ok("...a warning that needs it has an OK, which takes it away", !!c.querySelector(".wc-ok"));
-        c.querySelector(".wc-ok").click();
-        ok("...(OK pressed)", !StatusModel.get("w2") && c.querySelector(".wc-warning").hidden);
+        ok("...a warning that needs it has an OK, which takes it away", !!bar().querySelector(".wc-ok"));
+        bar().querySelector(".wc-ok").click();
+        ok("...(OK pressed)", !StatusModel.get("w2") && !bar().classList.contains("on"));
         // #1072 (JW's screenshot: the card showed "Don't show this" and "Wait longer" with no title and no rows): the owner's buttons belong to a WAITING list,
         // so a card holding a warning alone shows its text and its own button, and nothing else
         ok("#1072: with steps on the card the owner's two buttons show", !c.querySelector(".wc-actions").hidden && c.querySelectorAll(".wc-actions button").length === 2, String(c.querySelectorAll(".wc-actions button").length));
         StatusModel.reset();
         StatusModel.put({ id: "w3", kind: "warning", text: "Lightroom seems to also be running", ack: true });
         const only = card();
-        ok("#1072: a warning alone shows its text and its OK, with no title, no rows and no owner buttons",
-          !!only && only.classList.contains("on") && /Lightroom seems/.test(only.querySelector(".wc-warning").textContent) && !!only.querySelector(".wc-ok") && only.querySelector(".wc-title").hidden && only.querySelectorAll(".wc-row").length === 0 && only.querySelector(".wc-actions").hidden,
-          JSON.stringify({ title: only?.querySelector(".wc-title").hidden, rows: only?.querySelectorAll(".wc-row").length, actions: only?.querySelector(".wc-actions").hidden }));
+        const barOnly = document.getElementById("notice-bar");
+        ok("#1072: a warning alone shows its text and its OK in the notice bar, and the card is not up at all (no title, no rows, no owner buttons)",
+          !!barOnly && barOnly.classList.contains("on") && /Lightroom seems/.test(barOnly.textContent) && !!barOnly.querySelector(".wc-ok") && !barOnly.querySelector(".wc-actions") && !only.classList.contains("on"),
+          JSON.stringify({ bar: barOnly && barOnly.className, card: only && only.className }));
         StatusModel.put({ id: "s9", kind: "step", text: "Opening the catalog", state: "running", started: fake.now - 1000 });
-        ok("#1072: and when a step joins it, the owner's buttons come back", !card().querySelector(".wc-actions").hidden);
+        ok("#1072: and when a step joins it, the card comes up with the owner's buttons, and the warning stays in the bar", card().classList.contains("on") && !card().querySelector(".wc-actions").hidden && !card().querySelector(".wc-warning .wc-warn") && /Lightroom seems/.test(barOnly.textContent));
         StatusModel.reset();
         // news goes to the toast, not the card
         const nrows = c.querySelectorAll(".wc-row").length;
@@ -20638,7 +20680,7 @@
     // loading.js judges the SECOND health tick; by now the splash has gone, so these ticks are not judged. Checked by what is drawn.
     try {
       const shown = () => !!StatusModel.get("notice:red");
-      const close = () => document.querySelector('#wait-card .wc-warn[data-key="notice:red"] .wc-acts button').click();
+      const close = () => document.querySelector('#notice-bar .wc-warn[data-key="notice:red"] .wc-acts button, #wait-card .wc-warn[data-key="notice:red"] .wc-acts button').click();
       ok("red notice: hidden before any notice", !shown());
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
       ok("red notice: shown when the tick says redNotice", shown());

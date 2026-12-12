@@ -1134,6 +1134,19 @@
     .wait-card .wc-health { margin-top: 6px; color: var(--muted, #9aa); min-height: 1lh; }
     .wait-card .wc-actions { display: flex; gap: 6px; margin-top: 8px; }
     .wait-card .wc-actions[hidden] { display: none; }
+    /* #1072 (JW 12-15: the warning card "is the same color as the bar so it's hard to see"): warnings are a NOTICE BAR of their own: centred at the bottom of the
+       window, 40% wide (360 to 640 px), 16 px up, the accent mixed into the raised colour with an accent edge, and a heavier shadow. Fixed: it moves nothing in the page
+       (#972); it slides on transform and opacity only. Several stack upward, the newest at the bottom. */
+    .notice-bar { position: fixed; left: calc(50% + var(--nb-shift, 0px)); bottom: 16px; width: var(--nb-w, clamp(360px, 40vw, 640px)); z-index: calc(var(--z-popover) + 2); display: flex; flex-direction: column; gap: 6px;
+      background: color-mix(in srgb, var(--accent) 16%, var(--raised)); color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-left: 3px solid var(--accent);
+      border-radius: 8px; padding: 10px 12px; box-shadow: 0 10px 30px #000b; font-size: 12.5px; line-height: 1.4;
+      opacity: 0; transform: translate(-50%, 12px); transition: opacity .25s, transform .25s; pointer-events: none; }
+    .notice-bar.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+    .notice-bar[hidden] { display: none; }
+    .notice-bar .wc-warn { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+    .notice-bar .wc-warn-text { flex: 1 1 auto; min-width: 12em; }
+    .notice-bar .wc-ok, .notice-bar .wc-acts { margin-left: 0; }
+    @media (prefers-reduced-motion: reduce) { .notice-bar { transition: opacity .25s; transform: translate(-50%, 0); } }
     @media (prefers-reduced-motion: reduce) { .wait-card { transition: opacity .25s; transform: none; } }
     /* The flag glow (#614): around the picture itself, not the window. A drop-shadow follows the
        drawn pixels, so the letterbox is left alone and the photo's own pixels are untouched.

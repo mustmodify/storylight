@@ -85,7 +85,8 @@ const StatusCard = (() => {
   }
 
   function paintCard() {
-    const list = StatusModel.list("card");
+    // the splash is the one place a warning stays in the card (under the wordmark, there is no bar); everywhere else warnings are the notice bar's
+    const list = StatusModel.list("card").concat(where === "splash" ? StatusModel.list("notice") : []);
     if (!list.length) return hideCard();
     const card = build();
     if (!card) return;
@@ -93,22 +94,9 @@ const StatusCard = (() => {
     revealCard(card);
   }
 
-  /// Draw `list` (the model's entries for this card) into `card`: the warning section, the title, the rows. The same for every placement.
-  function drawInto(card, list) {
-    const task = list.find((e) => e.kind === "task");
-    put(card.querySelector(".wc-title"), task ? task.text : TITLE);
-    // a card of notices only (Lightroom is open, a damaged catalog) has nothing it is "waiting on": no title over them
-    const titleEl = card.querySelector(".wc-title");
-    const noTitle = !task && !list.some((e) => e.kind === "step") && card === el && where !== "splash"; // (the splash card and the photo card keep theirs)
-    if (titleEl.hidden !== noTitle) titleEl.hidden = noTitle;
-    // the owner's buttons ("Don't show this", "Wait longer") belong to a waiting list: a card of warnings alone has none (#1072)
-    const actHost = card.querySelector(".wc-actions");
-    const waiting = list.some((e) => e.kind === "task" || e.kind === "step");
-    if (actHost && actHost.hidden === waiting) actHost.hidden = !waiting;
-    const warns = list.filter((e) => e.kind === "warning");
-    const wHost = card.querySelector(".wc-warning");
-    if (wHost.hidden !== (warns.length === 0)) wHost.hidden = warns.length === 0; // (setting the same value is still a mutation)
-    keepRows(wHost, warns.map((e) => ({
+  /// The warnings' rows in `host` (the notice bar's, or the splash card's warning section): the text, the entry's own buttons, and an OK when it needs one.
+  function drawWarnings(into, warns) {
+    keepRows(into, warns.map((e) => ({
       key: e.id,
       make(li) {
         li.innerHTML = `<span class="wc-warn-text"></span>`;
@@ -150,6 +138,25 @@ const StatusCard = (() => {
         }
       },
     })), "wc-warn");
+  }
+
+  /// Draw `list` (the model's entries for this card) into `card`: the warning section, the title, the rows. The same for every placement.
+  function drawInto(card, list) {
+    const task = list.find((e) => e.kind === "task");
+    put(card.querySelector(".wc-title"), task ? task.text : TITLE);
+    // a card of notices only (Lightroom is open, a damaged catalog) has nothing it is "waiting on": no title over them
+    const titleEl = card.querySelector(".wc-title");
+    const noTitle = !task && !list.some((e) => e.kind === "step") && card === el && where !== "splash"; // (the splash card and the photo card keep theirs)
+    if (titleEl.hidden !== noTitle) titleEl.hidden = noTitle;
+    // the owner's buttons ("Don't show this", "Wait longer") belong to a waiting list: a card of warnings alone has none (#1072)
+    const actHost = card.querySelector(".wc-actions");
+    const waiting = list.some((e) => e.kind === "task" || e.kind === "step");
+    if (actHost && actHost.hidden === waiting) actHost.hidden = !waiting;
+    // a warning in the card is the splash's only (the notice bar draws every other: ui/status-card.js, #1072)
+    const warns = list.filter((e) => e.kind === "warning");
+    const wHost = card.querySelector(".wc-warning");
+    if (wHost.hidden !== (warns.length === 0)) wHost.hidden = warns.length === 0; // (setting the same value is still a mutation)
+    drawWarnings(wHost, warns);
     keepRows(card.querySelector(".wc-rows"), list.filter((e) => e.kind === "step").map((e) => ({
       key: e.id,
       make(li) {
@@ -235,6 +242,75 @@ const StatusCard = (() => {
     }
   }
 
+  // ---- the notice bar (#1072): the warnings, centred at the bottom of the window in a colour of their own ----
+  let barEl = null;
+  let barShown = false;
+  let barOut = 0;
+
+  /// Centred in the window, 40% wide (360 to 640 px): but never over Develop's right panel. Where that does not fit, the bar is centred over the picture area
+  /// instead, and narrower if it must be (the panel's left edge less a margin). Set as two variables the stylesheet reads; the bar itself stays fixed.
+  let sideWatch = null;
+  /// The bar's width and its shift from the window's centre, for a window `W` wide whose right panel starts at `sideLeft` (0 or less: no panel).
+  function noticeBox(W, sideLeft) {
+    let w = Math.min(640, Math.max(360, 0.4 * W));
+    let shift = 0;
+    if (sideLeft > 0 && W / 2 + w / 2 + 16 > sideLeft) {
+      w = Math.max(240, Math.min(w, sideLeft - 32));
+      shift = (sideLeft - W) / 2;
+    }
+    return { w, shift };
+  }
+  function placeNotice() {
+    if (!barEl) return;
+    const side = document.getElementById("develop-controls") && document.getElementById("develop-controls").closest("aside");
+    if (side && !sideWatch && typeof ResizeObserver === "function") {
+      sideWatch = new ResizeObserver(() => placeNotice());
+      sideWatch.observe(side); // the panel appearing or changing width moves the bar
+    }
+    const r = side ? side.getBoundingClientRect() : null;
+    const { w, shift } = noticeBox(window.innerWidth, r && r.width > 0 ? r.left : 0);
+    barEl.style.setProperty("--nb-w", `${Math.round(w)}px`);
+    barEl.style.setProperty("--nb-shift", `${Math.round(shift)}px`);
+  }
+  window.addEventListener("resize", () => placeNotice());
+
+  function paintNotice() {
+    const warns = where === "splash" ? [] : StatusModel.list("notice");
+    if (!warns.length) return hideNotice();
+    if (!barEl || !barEl.isConnected) {
+      if (!document.body) return;
+      barEl = document.createElement("div");
+      barEl.id = "notice-bar";
+      barEl.className = "notice-bar";
+      barEl.setAttribute("role", "status");
+      barEl.setAttribute("aria-live", "polite");
+      barEl.hidden = true;
+      document.body.appendChild(barEl);
+    }
+    drawWarnings(barEl, warns);
+    placeNotice();
+    clearTimeout(barOut);
+    barEl.hidden = false;
+    if (!barShown) {
+      barShown = true;
+      void barEl.offsetWidth; // the slide starts from where it is
+      barEl.classList.add("on");
+    }
+  }
+
+  function hideNotice() {
+    if (!barShown) return;
+    barShown = false;
+    if (!barEl) return;
+    barEl.classList.remove("on");
+    const gone = barEl;
+    barOut = setTimeout(() => {
+      if (barShown) return;
+      gone.hidden = true;
+      gone.textContent = ""; // what it held goes with it
+    }, OUT_MS);
+  }
+
   // ---- the agent cover's card (#1029 S4): the same card, drawn inside the cover over the photo ----
   let coverCardEl = null;
   function paintCover() {
@@ -277,8 +353,11 @@ const StatusCard = (() => {
     place(mode) {
       where = mode === "splash" ? "splash" : "corner";
       if (el) el.classList.toggle("in-splash", where === "splash");
+      paintCard();
+      paintNotice();
     },
     where: () => where,
+    noticeBox,
     state: () => ({ shown }),
     /// The photo card up beside `anchor` (a tile's dot) for `path`: it draws what the model holds for that photo, now and as it changes.
     hover(path, anchor) {
@@ -313,10 +392,18 @@ const StatusCard = (() => {
         el.classList.remove("on");
         el.hidden = true;
       }
+      clearTimeout(barOut);
+      barShown = false;
+      if (barEl) {
+        barEl.classList.remove("on");
+        barEl.hidden = true;
+        barEl.textContent = "";
+      }
     },
   };
   StatusModel.subscribe(() => {
     paintCard();
+    paintNotice();
     paintToast();
     if (photoPath) paintPhoto();
     paintCover();
