@@ -11159,6 +11159,17 @@
       }
     }
 
+    // --- #1065 (JW 12-14): inputs are dark in the dark theme ------------------------------------------------------------------------------------
+    {
+      const lum = (rgb) => { const m = String(rgb).match(/rgba?\(([^)]+)\)/); if (!m) return null; const [r, g, b, a = 1] = m[1].split(/[ ,\/]+/).filter(Boolean).map(Number); if (a === 0) return null; const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+      const panelLum = (el) => { for (let p = el.parentElement; p; p = p.parentElement) { const l = lum(getComputedStyle(p).backgroundColor); if (l !== null) return l; } return lum(getComputedStyle(document.body).backgroundColor) ?? 0; };
+      const skip = new Set(["checkbox", "radio", "range", "color", "file", "button", "submit", "reset", "image", "hidden"]);
+      const boxes = [...document.querySelectorAll("input, textarea, select")].filter((e) => !skip.has((e.getAttribute("type") || "").toLowerCase()));
+      const light = boxes.filter((e) => { const l = lum(getComputedStyle(e).backgroundColor); return l !== null && l > panelLum(e) + 0.02; });
+      ok("#1065: the page asks for dark controls (color-scheme: dark on the root)", getComputedStyle(document.documentElement).colorScheme.includes("dark"), getComputedStyle(document.documentElement).colorScheme);
+      ok("...no input, textarea or select in the page is lighter than the panel it sits on", boxes.length > 20 && light.length === 0, `${boxes.length} boxes; light: ` + light.map((e) => `${e.tagName.toLowerCase()}#${e.id || ""}.${e.className}[${e.type || ""}]=${getComputedStyle(e).backgroundColor}`).join(" | "));
+    }
+
     // --- #1050 (JW 335): the Export screen says what the export needs and whether the folder's drive has room; Export is off when it does not -------------
     {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
