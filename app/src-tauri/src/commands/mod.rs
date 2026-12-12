@@ -399,6 +399,21 @@ pub(crate) fn read_stacks(cat: &Catalog, path: &str) -> Result<serde_json::Value
     serde_json::to_value(g).map_err(|e| e.to_string())
 }
 
+/// How long the fastest of `n` runs of a lane step took (FPA 4259, #1025). A test that says a command holds the lane for under so many ms times the step `n`
+/// times and asserts on the fastest: load (a neighbour's build) can only make a run slower, so the minimum still fails every time for a step that decodes or
+/// reads a file, and ignores a stolen time slice. `step` is run `n` times, each run timed alone.
+#[cfg(test)]
+pub fn hold_time_min_of<T>(n: usize, mut step: impl FnMut() -> T) -> std::time::Duration {
+    (0..n.max(1))
+        .map(|_| {
+            let t = std::time::Instant::now();
+            let _ = step();
+            t.elapsed()
+        })
+        .min()
+        .expect("at least one run")
+}
+
 #[cfg(test)]
 mod stacking_params_tests {
     use super::stacking_params;

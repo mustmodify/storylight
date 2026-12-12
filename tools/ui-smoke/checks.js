@@ -19908,6 +19908,50 @@
     }
   }
 
+  // --- #1025: an edit of a photo waits for the Auto running on it; nothing else waits, and nothing waits on the page's thread ------------------------
+  { // (a block, not section(): section() does not await an async body)
+    const mark = window.__SL_CALLS.length;
+    const wasSilent = window.__SL_BUS_SILENT;
+    const sentTo = (topic) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+    try {
+      await wait(80);
+      window.__SL_BUS_SILENT = { ...(wasSilent || {}), "develop.auto.run": true }; // Auto's reply has not come: its read is still going
+      autoRun(["E:/x/held.cr3"], false, "button");
+      await wait(30);
+      ok("Auto on a photo is out and unanswered", sentTo("develop.auto.run").length === 1 && autoBusyHas("E:/x/held.cr3"));
+      // the same photo's slider save and its undo wait; they are promises, so the page runs on
+      let ticks = 0;
+      const timer = setInterval(() => ticks++, 5);
+      const save = afterAuto("E:/x/held.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/held.cr3", edit: {} }));
+      const undo = afterAuto("E:/x/held.cr3", () => Bus.request("history.undo", { image: "E:/x/held.cr3", actor: "user" }));
+      // a flag press, another photo's edit and another photo's undo go out at once
+      Bus.request("photo.flag.set", { paths: ["E:/x/held.cr3"], flag: "pick" });
+      const other = afterAuto("E:/x/other.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/other.cr3", edit: {} }));
+      const otherUndo = afterAuto("E:/x/other.cr3", () => Bus.request("history.undo", { image: "E:/x/other.cr3", actor: "user" }));
+      await wait(60);
+      ok("the same photo's save and undo are held while its Auto runs", sentTo("history.undo").filter((p) => p.image === "E:/x/held.cr3").length === 0 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/held.cr3").length === 0);
+      ok("...a flag press and another photo's edit and undo went out at once", sentTo("photo.flag.set").length === 1 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/other.cr3").length === 1 && sentTo("history.undo").filter((p) => p.image === "E:/x/other.cr3").length === 1);
+      ok("...and the page kept running while they waited (a promise, not a block)", ticks >= 5, String(ticks));
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK(); // Auto's reply lands
+      await wait(60);
+      const order = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && (c.args.payload || {}).image === "E:/x/held.cr3" || (c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && (c.args.payload || {}).path === "E:/x/held.cr3")).map((c) => c.args.topic);
+      ok("when Auto has landed the held save and undo go out, in the order they were asked", order.join() === "develop.edit.set,history.undo", order.join());
+      ok("...and Auto is no longer busy on the photo", !autoBusyHas("E:/x/held.cr3"));
+      clearInterval(timer);
+      await Promise.allSettled([save, undo, other, otherUndo]);
+      // with no Auto on the photo, nothing is held: the request goes out in the same tick
+      const n = sentTo("develop.edit.set").length;
+      afterAuto("E:/x/free.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/free.cr3", edit: {} }));
+      ok("a photo with no Auto running is not held at all", sentTo("develop.edit.set").length === n + 1);
+    } finally {
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK();
+      autoBusyDrop(["E:/x/held.cr3"]);
+      window.__SL_CALLS.splice(mark);
+    }
+  }
+
   // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
     // The clicked row grows into the header (a layout rect measured before anything moves), the panel slides away and the mask's own panel
     // slides in; Back reverses it. One transition at a time: a click in the middle finishes the first. Reduced motion: a cross-fade, no movement.
