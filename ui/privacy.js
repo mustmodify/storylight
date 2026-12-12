@@ -11,6 +11,8 @@ const LOCKED_AVAILABLE = true; // (the page gate for opening a locked collection
 (() => {
   const row = document.getElementById("allow-locked-row");
   if (row) row.hidden = !LOCKED_AVAILABLE;
+  const unlock = document.getElementById("unlock-row"); // "Unlock for [ 15 ] minutes" belongs to Allow Locked: it shows only while that does (#1061)
+  if (unlock) unlock.hidden = !LOCKED_AVAILABLE;
 })();
 
 /// The generic picture a Locked collection shows wherever it would show a cover (#707): a padlock, never a photo.

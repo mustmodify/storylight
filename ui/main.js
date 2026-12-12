@@ -2425,18 +2425,43 @@ function updateTmplPreview() {
     .join("\\");
   $("tmpl-preview").textContent = `Example: ${root}\\${rel}`;
 }
-function syncGapPreset() {
-  const v = String($("gap").value);
+/// The gap is stored in seconds (#gap, a hidden field); a person sees a preset, or "Custom…" with a box in minutes under it (#1061).
+/// `keepCustom`: the minutes box is being typed in, so a number that happens to equal a preset leaves it showing.
+function syncGapPreset(keepCustom) {
+  const secs = Number($("gap").value);
   const sel = $("gap-preset");
-  sel.value = [...sel.options].some((o) => o.value === v) ? v : "";
+  const preset = [...sel.options].some((o) => o.value !== "" && o.value === String(secs));
+  sel.value = preset && keepCustom !== true ? String(secs) : "";
+  $("gap-custom").hidden = sel.value !== "";
+  if (document.activeElement !== $("gap-minutes")) $("gap-minutes").value = Number.isFinite(secs) && secs > 0 ? String(Math.round((secs / 60) * 100) / 100) : "";
 }
 $("gap-preset").onchange = () => {
   if ($("gap-preset").value) {
     $("gap").value = $("gap-preset").value;
+    syncGapPreset();
     $("gap").dispatchEvent(new Event("change"));
+  } else {
+    $("gap-custom").hidden = false; // "Custom…": the minutes box shows, with the gap it has now
+    $("gap-minutes").focus();
   }
 };
-$("gap").oninput = syncGapPreset;
+$("gap-minutes").oninput = () => {
+  const m = $("gap-minutes").value === "" ? NaN : Number($("gap-minutes").value);
+  $("gap").value = Number.isFinite(m) ? String(Math.round(m * 60)) : "";
+  syncGapPreset(true);
+};
+$("gap-minutes").onchange = () => $("gap").dispatchEvent(new Event("change"));
+/// The token buttons under the subfolder pattern put their token at the cursor (#1061: no list of tokens to type from memory).
+$("import-tokens").onclick = (e) => {
+  const b = e.target.closest("[data-token]");
+  if (!b) return;
+  const t = $("tmpl");
+  const at = t.selectionStart ?? t.value.length;
+  t.setRangeText(b.dataset.token, at, t.selectionEnd ?? at, "end");
+  t.focus();
+  t.dispatchEvent(new Event("input"));
+  t.dispatchEvent(new Event("change"));
+};
 $("tmpl").oninput = updateTmplPreview;
 $("lib-root").oninput = updateTmplPreview;
 $("browse-root").onclick = async () => {
