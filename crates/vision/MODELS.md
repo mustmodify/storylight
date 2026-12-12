@@ -123,3 +123,21 @@ byte for byte the same on every machine (a test makes it twice and checks the ha
 |---|---|---|---|
 | `lama_fp32.onnx` | Carve's `lama_fp32.onnx`, as downloaded | 208,044,816 | `1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6` |
 | `lama_dml.onnx` | the above, rewritten for DirectML on this machine (the file the app runs) | 208,192,368 | `a8c2dacd7002f29fba85bd03940d2d33edb699d9c431a96f47ec26af9c10805b` |
+
+## Trained denoise: SCUNet (#933)
+
+SCUNet (Swin-Conv-UNet), Kai Zhang, Yawei Li, Jingyun Liang, Jiezhang Cao, Yulun Zhang, Hao Tang, Deng-Ping Fan, Radu Timofte and Luc Van Gool,
+"Practical Blind Image Denoising via Swin-Conv-UNet and Data Synthesis", 2022. Code and weights: https://github.com/cszn/SCUNet, Apache-2.0
+(`LICENSE`, copyright 2022 Kai Zhang; the full text is `licenses/scunet-APACHE-2.0.txt`). Model id `denoise`; the app downloads it from the Models
+list and checks the sha256 below. The file is made by us, with no third-party ONNX in the chain: the weights `scunet_color_real_psnr.pth`
+(71,982,841 bytes, sha256 `fa78899ba2caec9d235a900e91d96c689da71c42029230c2028b00f09f809c2e`; the file KAIR's v1.0 release, github.com/cszn/KAIR, lists
+under that name with the same size; KAIR publishes no hash) are loaded strictly into the authors' `network_scunet.py` and exported with `torch.onnx.export`
+(opset 17, a static 1 x 3 x 512 x 512 shape; ONNX Runtime against torch on the CPU: 3.6e-07), then rebuilt for DirectML: constant folding, the 56
+window-attention `Einsum` nodes as 3-D MatMuls (DirectML runs them 7 times slower), fp16 weights with fp32 in and out, equal constants stored once, one
+file. Against the PyTorch fp32 answer on the parity tile: 0.094 of 255 at most; against the file made from a third-party conversion that the research used first: 0.25 at most on
+eight real high-ISO crops. Scripts: `E:\research\933\own\` (`export_own.py`, `build_own.py`, `one.py`). Published as a release file of our public repository
+(JW's yes to hosting, question 217): `https://github.com/mustmodify/storylight-models/releases/download/models-v1/scunet_dml_fp16.onnx`.
+
+| File (as saved) | What | Bytes | sha256 |
+|---|---|---|---|
+| `scunet_dml_fp16.onnx` | SCUNet colour, real-noise PSNR, fixed 512 x 512, fp16 weights, for DirectML | 59,267,855 | `dc7553bb49965ac8918ff1b1950619633e386122c645d39105f375363ce7f687` |

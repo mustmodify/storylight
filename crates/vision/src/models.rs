@@ -188,6 +188,20 @@ pub const MODELS: &[Model] = &[
             sha256: "a8c2dacd7002f29fba85bd03940d2d33edb699d9c431a96f47ec26af9c10805b",
             make: make_lama_dml }],
     },
+    // SCUNet, Trained denoise (#933; MODELS.md "Trained denoise"). Made by us from the authors' Apache-2.0 weights (our own ONNX export, then
+    // the DirectML fixes) and hosted as a release file of our own public repo (JW's yes, question 217): the URL is the one thing not yet
+    // live until the asset is published.
+    Model {
+        id: "denoise",
+        what: "Trained denoise: cleans the noise of a raw photo with a trained model (SCUNet, Kai Zhang et al.).",
+        files: &[File {
+            name: "scunet_dml_fp16.onnx",
+            url: Some("https://github.com/mustmodify/storylight-models/releases/download/models-v1/scunet_dml_fp16.onnx"),
+            bytes: 59_267_855,
+            sha256: "dc7553bb49965ac8918ff1b1950619633e386122c645d39105f375363ce7f687",
+        }],
+        derived: &[],
+    },
 ];
 
 /// The two eye models are exported locally (`export-face-mesh.py`), so they are not downloads and not in
@@ -450,6 +464,27 @@ mod tests {
         for m in MODELS {
             assert!(m.total_bytes() > 0 && m.files.iter().all(|f| f.sha256.len() == 64), "{}", m.id);
         }
+    }
+
+    /// #933: the Trained denoise model is one download whose size and sha256 are pinned, under the name the app looks for; a copy with
+    /// any other fingerprint is refused and leaves nothing behind.
+    #[test]
+    fn the_trained_denoise_model_is_pinned_and_a_wrong_fingerprint_is_refused() {
+        let m = find("denoise").expect("the denoise model");
+        assert!(m.downloadable() && m.derived.is_empty());
+        assert_eq!(m.files.len(), 1);
+        let f = &m.files[0];
+        assert_eq!(f.name, crate::scunet::FILE, "the name the app opens is the name the list downloads");
+        assert_eq!((f.bytes, f.sha256), (59_267_855, "dc7553bb49965ac8918ff1b1950619633e386122c645d39105f375363ce7f687"));
+        assert_eq!(known_sha256(f.name), Some(f.sha256), "wherever it is found, it must have this fingerprint");
+        assert!(f.url.is_some_and(|u| u.starts_with("https://github.com/") && u.ends_with("/scunet_dml_fp16.onnx")));
+        // the right size with a different fingerprint: refused, no file and no part file
+        let d = dir("denoise_pin");
+        let body = vec![7u8; 4096];
+        let dest = d.join(f.name);
+        let e = fetch_to(&serve(body.clone()), &dest, body.len() as u64, f.sha256, &mut |_| true).unwrap_err();
+        assert!(e.to_string().contains("sha256"), "{e}");
+        assert!(!dest.exists() && !d.join(format!("{}.part", f.name)).exists());
     }
 
     /// #790: the Words model is one downloadable model of three files (both towers and the tokenizer) with the sizes and hashes
