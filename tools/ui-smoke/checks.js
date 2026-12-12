@@ -398,6 +398,8 @@
       // the answer comes back as the photo's changed edit
       applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
       ok("...and the panel is not edited", document.getElementById("dev-auto-note").textContent === "");
+      // JW 12-15: "I slid the strength slider and it didn't appear to do anything": the move has to reach the photo, and a refusal has to be SEEN
+      ok("the one slider is the card's, as a person's own move: the request says actor user", sent[0].args.payload.actor === "user", JSON.stringify(sent[0].args.payload));
       // the same value is the next run's strength
       const r0 = sentTo("develop.auto.run").length;
       autoRun(["E:/x/a.cr3"], false, "button");
@@ -17122,6 +17124,28 @@
           await wait(150);
           ok("a merge that recorded no step is not undone when the import cannot start", window.__SL_CALLS.slice(m0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo").length === 0 && told.some((m) => /could not start/.test(m)), JSON.stringify(told));
           delete window.__SL_MERGE_STEP;
+        }
+        // #1068 (JW 12-15: "I slid the strength slider and it didn't appear to do anything"): a strength change the backend refuses is SEEN, as a toast, not only logged
+        {
+          const keep = { path: currentDevelopPath, loaded: developEditLoaded, auto: developState.auto, fail: window.__SL_BUS_FAIL };
+          try {
+            currentDevelopPath = "E:/x/a.cr3";
+            developEditLoaded = true;
+            developState.auto = { proposed: { exposure: 0.8, contrast: 40 }, strength: 100 };
+            document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+            window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "develop.auto.strength.set": "the photo is not in the catalog" };
+            const done = await setAutoStrength(30);
+            await wait(20);
+            const toastNow = [...document.querySelectorAll(".key-hint")].map((n) => n.textContent).join("|");
+            ok("a strength change the backend refuses says so on screen (a toast), not only in the log", done === false && /not applied/i.test(toastNow) && /not in the catalog/.test(toastNow), toastNow);
+          } finally {
+            window.__SL_BUS_FAIL = keep.fail;
+            if (keep.fail === undefined) delete window.__SL_BUS_FAIL;
+            developState.auto = keep.auto;
+            currentDevelopPath = keep.path;
+            developEditLoaded = keep.loaded;
+            document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+          }
         }
         // Ctrl+Z and Ctrl+Y on the Import screen step the 'import' history, and only there (#1057)
         {

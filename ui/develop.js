@@ -715,6 +715,8 @@ async function setAutoStrength(pct) {
     return true;
   } catch (err) {
     slog(`auto strength failed: ${err}`, "warn");
+    // seen, not only logged (JW 12-15: the slider "didn't appear to do anything")
+    showKeyHint(`Auto strength was not applied: ${String((err && err.message) || err).replace(/^Error: /, "")}`);
     return false;
   }
 }
