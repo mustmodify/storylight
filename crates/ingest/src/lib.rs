@@ -2859,8 +2859,12 @@ pub struct Settings {
     /// "configurable, don't know if I will want that or not"). Settings > Advanced. Off: the agent's tools return ok and show nothing.
     #[serde(default = "yes")]
     pub processing_cover: bool,
+    /// Auto corrects the white balance (Settings > Develop, #1069; JW 2026-12-13: "a setting default to yes"): on, Auto moves Temp together with the light,
+    /// from the as-shot light toward the blend of as shot and grey world; off, Auto leaves Temp and Tint alone. A settings blob from before it reads as on.
+    #[serde(default = "yes")]
+    pub auto_wb: bool,
     /// Move to the next photo after P or X (Settings > Culling, #701; it was the Auto-advance toolbar button, #83). Off
-    /// unless turned on: a cursor that moves unasked is worse than one that stays. N and K always advance.
+    /// unless turned on: a cursor that moves unasked is worse than one that stays. Y, K and N always advance (#1073).
     #[serde(default)]
     pub advance_on_flag: bool,
     /// Where Export writes its JPEGs (docs/design/export.md section 3.4; a working name).
@@ -3014,6 +3018,7 @@ impl Default for Settings {
             show_flag_in_preview: true,
             processing_cover: true,
             advance_on_flag: false,
+            auto_wb: true,
             export_folder: String::new(),
             export_recent: Vec::new(),
             lensfun_folder: String::new(),
@@ -3628,6 +3633,9 @@ mod settings_tests {
         let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
         assert!(old.show_flag_in_preview, "a settings blob from before the setting reads as on");
         assert!(!old.advance_on_flag, "...and a blob from before the advance setting reads as off");
+        assert!(Settings::default().auto_wb && old.auto_wb, "Auto corrects the white balance: on by default, and a blob from before the setting reads as on (#1069)");
+        let off: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true,"auto_wb":false}"#).unwrap();
+        assert!(!off.auto_wb, "...and off is kept");
         assert_eq!((old.border_flagged, old.border_selected, old.border_active, old.select_wash), (2, 3, 3, 32), "...and one from before the border settings has the default widths and wash (#773)");
         // #914: the saved border widths that are still the OLD defaults move to the new ones, once; a width JW chose stays; the marker makes it once
         let saved = |json: &str| serde_json::from_str::<Settings>(json).unwrap().normalized();

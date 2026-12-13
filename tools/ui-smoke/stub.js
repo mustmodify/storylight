@@ -149,6 +149,7 @@ const CANNED = {
     show_flag_in_preview: true,
     processing_cover: true,
     advance_on_flag: false,
+    auto_wb: true,
     border_flagged: 2,
     border_selected: 3,
     border_active: 3,

@@ -2137,13 +2137,12 @@ function renderGroupActions() {
 
 /// The Auto button and its card (#864), above the first slider group on every tab that has sliders (not Info, and not Masks, which has its own scope). A click
 /// on Auto runs it on this photo with the saved options (`autoParts`, the same ones the stack drawer's Auto buttons read); the arrow opens the
-/// card: a box for Exposure, Tone, Colour and Texture, and the Strength of the run. An option that is off leaves its sliders or its mask exactly as they are; with
+/// card: a box for Exposure, Tone, Colour and Texture, and the Strength of the run (white balance is Settings > Develop's "Auto corrects white balance", #1069). An option that is off leaves its sliders or its mask exactly as they are; with
 /// every box off the button is off, and says so.
 const AUTO_PART_ROWS = [
   ["exposure", "Exposure", "How bright the photo is"],
   ["tone", "Tone", "Contrast, Highlights, Shadows, Whites, Blacks"],
   ["colour", "Colour", "Vibrance, Saturation"],
-  ["wb", "White balance", "Dark, high-ISO photos only: the light pulled a quarter of the way toward 3200 K"],
   ["texture", "Texture", "A mask that adds Texture where the photo wants it"],
 ];
 

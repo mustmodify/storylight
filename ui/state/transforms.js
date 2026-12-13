@@ -68,7 +68,7 @@
       // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Vibes
       // menu and of Auto fix (strength in percent; pooled = one set of values for a whole stack)
       titleParts: [], // the window title's parts, outermost last: what the callers of setWindowTitle said is where the user is
-      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, mixerBand: "red", gradeWheel: "shadows", vibeStrength: 100, vibePooled: false, autoFixStrength: 100, autoParts: { exposure: true, tone: true, colour: true, wb: true, texture: true } }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
+      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, mixerBand: "red", gradeWheel: "shadows", vibeStrength: 100, vibePooled: false, autoFixStrength: 100, autoParts: { exposure: true, tone: true, colour: true, texture: true } }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
     },
     data: {
       collections: {}, // uuid -> collection

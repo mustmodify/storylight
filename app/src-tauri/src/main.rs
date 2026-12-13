@@ -1112,12 +1112,29 @@ pub(crate) struct AutoEdit {
     pub wb: Option<AutoWb>,
 }
 
-/// What Auto WB did to a frame: the as-shot light (K) it pulled from and the Temp (Develop's units) it put.
+/// What Auto WB did to a frame: the as-shot light (K) it started from, the grey-world light it blended and the light it went to, and the Temp (Develop's units) it
+/// put (#1069). A record from before the blend (#739's pull toward 3200 K) has only `shot_k` and `temp`: [`AutoWb::target_k`] gives the light that pull went to.
 #[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub(crate) struct AutoWb {
     pub shot_k: f64,
     pub temp: f64,
+    pub grey_k: f64,
+    pub target_k: f64,
+    /// The light the blend asked for, before the 60 mired limit held it (equal to `target_k` when the limit did not).
+    pub asked_k: f64,
+    pub clamped: bool,
+}
+
+impl AutoWb {
+    /// The light the move goes to: the record's own, or for a #739 record (no `target_k`) the light a quarter of the way in mired from as shot to 3200 K.
+    pub(crate) fn target_k(&self) -> f32 {
+        if self.target_k > 0.0 {
+            return self.target_k as f32;
+        }
+        let m0 = 1.0e6 / self.shot_k.max(1.0);
+        (1.0e6 / (m0 + 0.25 * (1.0e6 / 3200.0 - m0))) as f32
+    }
 }
 
 impl Default for AutoEdit {

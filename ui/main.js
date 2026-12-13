@@ -2236,6 +2236,7 @@ function fillSettingsForm() {
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
   $("processing-cover").checked = settings.processing_cover !== false; // on unless turned off (#939)
   $("advance-on-flag").checked = settings.advance_on_flag === true;
+  $("auto-wb").checked = settings.auto_wb !== false; // on unless turned off (#1069)
   $("allow-archiving").checked = settings.allow_archiving !== false;
   $("allow-sensitive").checked = settings.allow_sensitive !== false;
   $("allow-locked").checked = settings.allow_locked === true;
@@ -2792,6 +2793,7 @@ function settingsFromForm() {
     show_flag_in_preview: $("show-flag-in-preview").checked,
     processing_cover: $("processing-cover").checked,
     advance_on_flag: $("advance-on-flag").checked,
+    auto_wb: $("auto-wb").checked,
     allow_archiving: $("allow-archiving").checked,
     allow_sensitive: $("allow-sensitive").checked,
     allow_locked: $("allow-locked").checked,

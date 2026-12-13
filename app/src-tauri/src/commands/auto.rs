@@ -3,7 +3,7 @@
 //! `develop.auto.run { paths, pooled?, strength?, dry_run?, actor? }` (`strength` is the percent of the proposal put on the sliders, 100 when left out; `dry_run` answers with the values per photo and writes nothing). Each photo is read once (`export::auto_reading`: its developed
 //! picture with the lens correction and the white balance it has, the sliders Auto sets at zero) and
 //! `pipeline::auto::values` turns the reading into Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance
-//! and Saturation. White balance is never touched (its own button). With `pooled` (a stack) every photo gets the
+//! and Saturation. White balance follows Settings' "Auto corrects white balance" (#1069). With `pooled` (a stack) every photo gets the
 //! values of the middle reading, so the frames of a burst do not flicker. More than [`SYNC_MAX`] photos run as a
 //! task, as a vibe that matches a look does.
 //!
@@ -36,7 +36,14 @@ pub const RUNS_REMOVE: &str = "auto.runs.remove";
 const SYNC_MAX: usize = 3;
 
 /// The frames Auto WB acts on (#739): path -> the as-shot light in Kelvin, for each frame the gate takes.
-type Shots = std::collections::HashMap<String, f32>;
+/// The as-shot and the grey-world light of a frame, in kelvin: what Auto's white balance blends (#1069).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lights {
+    pub shot_k: f32,
+    pub grey_k: f32,
+}
+
+type Shots = std::collections::HashMap<String, Lights>;
 
 /// The reading of every distinct path, all or nothing, and with `wb` the as-shot light of each frame the gate takes (a raw of ISO 1600 or more whose
 /// reading is -1.6 stops or darker). `step` is told how many are done.
@@ -58,11 +65,8 @@ fn read_all(cat: &storylight_catalog::Catalog, list: &[String], wb: bool, cancel
             Failure::Cancelled => "cancelled".to_string(),
             Failure::Failed(e) => format!("Not applied: {path}: {e}"),
         })?;
-        if let Some(k) = shot.filter(|_| wb) {
-            let iso = storylight_ingest::capture::read_exif(std::path::Path::new(path)).and_then(|e| e.iso);
-            if storylight_pipeline::auto::wb_gated(iso, stat) {
-                shots.insert(path.clone(), k);
-            }
+        if let Some((shot_k, grey_k)) = shot.filter(|_| wb) {
+            shots.insert(path.clone(), Lights { shot_k, grey_k });
         }
         out.push((path.clone(), stat));
         step(out.len());
@@ -89,22 +93,19 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// The three slider parts on and White balance off: what Auto did before #739, and what a run that does not name `wb` still does.
+    /// The three slider parts on and White balance off: the sliders alone (the import basket's own switches, tests).
     pub const ALL: Parts = Parts { exposure: true, tone: true, colour: true, wb: false };
 
-    /// From the request's `parts` object; a slider part not named is on, `wb` not named is off.
-    fn of(p: &Value) -> Result<Parts, String> {
-        let Some(o) = p.get("parts") else { return Ok(Parts::ALL) };
+    /// From the request's `parts` object; a slider part not named is on. White balance is Settings' "Auto corrects white balance" (`wb`, default on), never the
+    /// request's: a `parts.wb` in an old request or an old record is not read (#1069).
+    fn of(p: &Value, wb: bool) -> Result<Parts, String> {
+        let all = Parts { wb, ..Parts::ALL };
+        let Some(o) = p.get("parts") else { return Ok(all) };
         let o = o.as_object().ok_or("parts is an object: { exposure, tone, colour } of booleans.")?;
         let on = |k: &str| match o.get(k) {
             None | Some(Value::Null) => Ok(true),
             Some(Value::Bool(b)) => Ok(*b),
             Some(_) => Err(format!("parts.{k} is true or false.")),
-        };
-        let wb = match o.get("wb") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            Some(_) => return Err("parts.wb is true or false.".into()),
         };
         Ok(Parts { exposure: on("exposure")?, tone: on("tone")?, colour: on("colour")?, wb })
     }
@@ -124,24 +125,31 @@ impl Parts {
     }
 }
 
-/// Auto's sliders for a reading at `strength`, the parts that run. `shot_k` is the as-shot light of a frame the gate took (and only then): with the White balance
-/// part on, Temp goes to the pull toward 3200 K at this strength (in mired) and Tint to 0, and the proposal keeps the full-strength Temp and the light it pulled from.
-fn settings_of(stat: f32, strength: f64, parts: &Parts, shot_k: Option<f32>) -> Map<String, Value> {
+/// What the proposal keeps of a white balance move: the lights it blended, the light it went to (and the one the blend asked for, before the clamp held it), and
+/// the Temp it put. The strength drag scales from this; nothing else reads it back.
+fn wb_record(l: Lights, t: storylight_pipeline::auto::WbTarget, temp: f64) -> Value {
+    json!({ "shot_k": f64::from(l.shot_k), "grey_k": f64::from(l.grey_k), "target_k": f64::from(t.target_k), "asked_k": f64::from(t.asked_k), "clamped": t.clamped, "temp": temp })
+}
+
+/// Auto's sliders for a reading at `strength`, the parts that run. `lights` are the as-shot and grey-world light of the frame (a raw whose camera and picture can tell
+/// both; none for anything else): with the White balance part on, Temp goes the share of the way `strength` says from as shot to the blend's target (in mired, held
+/// within 60 of as shot) and Tint stays 0, and the proposal keeps the full-strength Temp and the lights. A frame with no usable lights gets no move.
+fn settings_of(stat: f32, strength: f64, parts: &Parts, lights: Option<Lights>) -> Map<String, Value> {
     let full: Map<String, Value> = storylight_pipeline::auto::values(stat).into_iter().filter(|(k, _)| parts.has(k)).map(|(k, v)| (k.to_string(), json!(v))).collect();
     // What Auto proposed, kept with the photo so its strength can be changed later (#71); the sliders get `strength` percent of it.
     let mut m: Map<String, Value> = full.iter().map(|(k, v)| (k.clone(), json!(applied(k, v.as_f64().unwrap_or(0.0), strength)))).collect();
-    let wb = shot_k.filter(|_| parts.wb);
-    if let Some(k) = wb {
-        let temp = storylight_pipeline::auto::wb_temp(k, strength);
+    let wb = lights.filter(|_| parts.wb).and_then(|l| storylight_pipeline::auto::wb_target(l.shot_k, l.grey_k).map(|t| (l, t)));
+    if let Some((l, t)) = wb {
+        let temp = storylight_pipeline::auto::wb_temp(l.shot_k, t.target_k, strength);
         m.insert("temp".into(), json!(temp));
         m.insert("tint".into(), json!(0.0));
     }
     if !full.is_empty() || wb.is_some() {
         let mut kept = proposal(&full, strength); // no slider and no White balance run: nothing to keep a proposal of
-        if let Some(k) = wb {
-            kept["proposed"]["temp"] = json!(storylight_pipeline::auto::wb_temp(k, 100.0));
+        if let Some((l, t)) = wb {
+            kept["proposed"]["temp"] = json!(storylight_pipeline::auto::wb_temp(l.shot_k, t.target_k, 100.0));
             kept["proposed"]["tint"] = json!(0.0);
-            kept["wb"] = json!({ "shot_k": f64::from(k), "temp": m["temp"] });
+            kept["wb"] = wb_record(l, t, m["temp"].as_f64().unwrap_or(0.0));
         }
         m.insert("auto".into(), kept);
     }
@@ -151,7 +159,7 @@ fn settings_of(stat: f32, strength: f64, parts: &Parts, shot_k: Option<f32>) -> 
 /// What Auto's click puts on `path` at each of `shares` percent, as sliders (the look browser's Auto tiles, #791): the parts the request's `parts` has on, and
 /// White balance on a frame the gate takes. One reading for all the shares. Auto Texture is not here: it is a mask, made apart ([`auto_texture::treat`]).
 pub fn tile_values(cat: &storylight_catalog::Catalog, path: &str, shares: &[f64], request: &Value, cancel: &CancelFlag) -> Result<Vec<Map<String, Value>>, String> {
-    let parts = Parts::of(request)?;
+    let parts = Parts::of(request, cat.settings().auto_wb)?;
     let (readings, shots) = read_all(cat, &[path.to_string()], parts.wb, cancel, &mut |_| {})?;
     let stat = readings.first().map_or(0.0, |(_, s)| *s);
     Ok(shares
@@ -203,10 +211,14 @@ fn sliders_for(readings: &[(String, f32)], pooled: bool, strength: f64, parts: &
     settings_of(stat, strength, parts, shot_for(shots, pooled, path))
 }
 
-/// The as-shot light Auto WB pulls from for `path`: its own, or for a stack (`pooled`) the middle of the gated frames' (a burst is one light), and only for a frame the gate took.
-fn shot_for(shots: &Shots, pooled: bool, path: &str) -> Option<f32> {
+/// The lights Auto WB blends for `path`: its own, or for a stack (`pooled`) the middle of its frames' (a burst is one light); none for a frame whose lights could not be told.
+fn shot_for(shots: &Shots, pooled: bool, path: &str) -> Option<Lights> {
     let own = shots.get(path).copied()?;
-    if pooled { Some(median(shots.values().copied().collect())) } else { Some(own) }
+    if pooled {
+        Some(Lights { shot_k: median(shots.values().map(|l| l.shot_k).collect()), grey_k: median(shots.values().map(|l| l.grey_k).collect()) })
+    } else {
+        Some(own)
+    }
 }
 
 /// Auto Texture on each photo read: the masks each photo is to have, and what was decided for it (the numbers, or why it goes without). `store` false
@@ -283,7 +295,7 @@ fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, strength: f64
         // a stack's frames the gate took each get the White balance (and the proposal that names it); the rest keep theirs as it is
         let gated: Map<String, Value> = readings
             .iter()
-            .filter_map(|(p, _)| shot_for(shots, true, p).filter(|_| parts.wb).map(|k| (p.clone(), Value::Object(settings_of(middle, strength, parts, Some(k))))))
+            .filter_map(|(p, _)| shot_for(shots, true, p).filter(|_| parts.wb).map(|l| (p.clone(), Value::Object(settings_of(middle, strength, parts, Some(l))))))
             .collect();
         if !gated.is_empty() {
             payload["per_photo"] = Value::Object(gated);
@@ -328,8 +340,12 @@ fn run_rows(readings: &[(String, f32)], pooled: bool, strength: f64, parts: &Par
         .map(|(path, stat)| {
             let full = settings_of(if pooled { middle } else { *stat }, strength, parts, shot_for(shots, pooled, path));
             let mut proposed = full.get("auto").and_then(|a| a.get("proposed")).cloned().unwrap_or_else(|| json!({})); // only the parts that ran
-            if let Some(k) = shot_for(shots, pooled, path).filter(|_| parts.wb) {
-                proposed["shot_k"] = json!(f64::from(k)); // the light the pull started from, kept for the tuning that reads the record
+            if let Some((l, t)) = shot_for(shots, pooled, path).filter(|_| parts.wb).and_then(|l| storylight_pipeline::auto::wb_target(l.shot_k, l.grey_k).map(|t| (l, t))) {
+                // the lights and where they went, kept for the tuning that reads the record (and to count how often the clamp held)
+                proposed["shot_k"] = json!(f64::from(l.shot_k));
+                proposed["grey_k"] = json!(f64::from(l.grey_k));
+                proposed["target_k"] = json!(f64::from(t.target_k));
+                proposed["clamped"] = json!(t.clamped);
             }
             AutoRun {
                 path: path.clone(),
@@ -384,11 +400,8 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, 
         }
         match crate::export::auto_reading_wb(cat, path, cancel) {
             Ok((stat, shot)) => {
-                if let Some(k) = shot.filter(|_| wb) {
-                    let iso = storylight_ingest::capture::read_exif(std::path::Path::new(path)).and_then(|e| e.iso);
-                    if storylight_pipeline::auto::wb_gated(iso, stat) {
-                        shots.insert(path.clone(), k);
-                    }
+                if let Some((shot_k, grey_k)) = shot.filter(|_| wb) {
+                    shots.insert(path.clone(), Lights { shot_k, grey_k });
                 }
                 readings.push((path.clone(), stat));
             }
@@ -463,11 +476,11 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
     let source = source_of(p)?;
-    let parts = Parts::of(p)?;
+    let parts = Parts::of(p, c.cat.settings().auto_wb)?;
     // Auto Texture (#749) is on unless the request says `texture: false` (2883). It renders at the working size, so a run with it is always a task
     let texture = p.get("texture").and_then(Value::as_bool).unwrap_or(true);
     if !parts.any() && !texture {
-        return Err("Nothing chosen in Auto: turn on Exposure, Tone, Colour, White balance or Texture.".into());
+        return Err("Nothing chosen in Auto: turn on Exposure, Tone, Colour or Texture.".into());
     }
     if dry && distinct > SYNC_MAX {
         return Err(format!("A dry run covers at most {SYNC_MAX} photos; run it on fewer, or apply for real, which runs as a task."));
@@ -636,12 +649,12 @@ pub fn strength(c: &Ctx) -> Result<Run, String> {
             let edit: Option<crate::DevelopEdit> = stored_edit_of(c.cat, path);
             let untouched = edit.as_ref().is_some_and(|e| wb_untouched(f64::from(e.temp), f64::from(e.tint), wb));
             if untouched {
-                let temp = storylight_pipeline::auto::wb_temp(wb.shot_k as f32, pct);
+                let temp = storylight_pipeline::auto::wb_temp(wb.shot_k as f32, wb.target_k(), pct);
                 values.insert("temp".into(), json!(temp));
                 values.insert("tint".into(), json!(0.0));
-                kept["wb"] = json!({ "shot_k": wb.shot_k, "temp": temp });
+                kept["wb"] = json!({ "shot_k": wb.shot_k, "grey_k": wb.grey_k, "target_k": wb.target_k(), "asked_k": wb.asked_k, "clamped": wb.clamped, "temp": temp });
             } else {
-                kept["wb"] = json!({ "shot_k": wb.shot_k, "temp": wb.temp }); // still the Temp Auto put: the edit says 'edited'
+                kept["wb"] = json!({ "shot_k": wb.shot_k, "grey_k": wb.grey_k, "target_k": wb.target_k(), "asked_k": wb.asked_k, "clamped": wb.clamped, "temp": wb.temp }); // still the Temp Auto put: the edit says 'edited'
             }
         }
         values.insert("auto".into(), kept);
@@ -698,7 +711,7 @@ mod tests {
     fn auto_never_sets_trained_denoise() {
         let all = Parts { exposure: true, tone: true, colour: true, wb: true };
         for stat in [0.05f32, 0.4, 0.9] {
-            let m = settings_of(stat, 100.0, &all, Some(5200.0));
+            let m = settings_of(stat, 100.0, &all, Some(Lights { shot_k: 5200.0, grey_k: 4800.0 }));
             assert!(!m.contains_key("trained_denoise"), "{:?}", m.keys().collect::<Vec<_>>());
             assert!(m.keys().all(|k| k == "auto" || matches!(k.as_str(), "exposure" | "contrast" | "highlights" | "shadows" | "whites" | "blacks" | "vibrance" | "saturation" | "temp" | "tint")), "{:?}", m.keys().collect::<Vec<_>>());
         }
@@ -1059,11 +1072,15 @@ mod tests {
 
     #[test]
     fn the_parts_of_a_request_default_to_all_on_and_refuse_a_wrong_shape() {
-        assert_eq!(Parts::of(&json!({})), Ok(Parts::ALL));
-        assert_eq!(Parts::of(&json!({ "parts": { "tone": false } })), Ok(Parts { tone: false, ..Parts::ALL }));
-        assert_eq!(Parts::of(&json!({ "parts": { "exposure": null } })), Ok(Parts::ALL), "a part not named is on");
-        assert!(Parts::of(&json!({ "parts": 3 })).is_err());
-        assert!(Parts::of(&json!({ "parts": { "tone": "no" } })).is_err());
+        assert_eq!(Parts::of(&json!({}), false), Ok(Parts::ALL));
+        assert_eq!(Parts::of(&json!({ "parts": { "tone": false } }), false), Ok(Parts { tone: false, ..Parts::ALL }));
+        assert_eq!(Parts::of(&json!({ "parts": { "exposure": null } }), false), Ok(Parts::ALL), "a part not named is on");
+        assert!(Parts::of(&json!({ "parts": 3 }), false).is_err());
+        assert!(Parts::of(&json!({ "parts": { "tone": "no" } }), false).is_err());
+        // #1069: White balance is the setting's, not the request's: on with the setting, and a `parts.wb` in an old request is not read either way
+        assert_eq!(Parts::of(&json!({}), true), Ok(Parts { wb: true, ..Parts::ALL }));
+        assert_eq!(Parts::of(&json!({ "parts": { "wb": false } }), true), Ok(Parts { wb: true, ..Parts::ALL }), "the old request's wb is ignored");
+        assert_eq!(Parts::of(&json!({ "parts": { "wb": true } }), false), Ok(Parts::ALL), "...in both directions");
         assert!(!Parts { exposure: false, tone: false, colour: false, wb: false }.any());
         assert!(Parts { exposure: false, tone: false, colour: false, wb: true }.any(), "White balance alone is a run");
     }
@@ -1075,54 +1092,92 @@ mod tests {
         assert!(m.contains_key("vibrance") && m.contains_key("saturation") && m.contains_key("exposure"));
     }
 
-    /// #739: on a frame the gate took and with the box ticked, Temp goes to the quarter-way pull and Tint to 0; the proposal keeps the full-strength Temp and the light.
+    /// #1069: a frame with both lights, and White balance on: Temp goes to the blend's target and Tint to 0; the proposal keeps the full-strength Temp and the lights.
     #[test]
-    fn a_gated_frame_gets_the_white_balance_pull_and_the_proposal_names_it() {
+    fn a_frame_with_both_lights_gets_the_blend_and_the_proposal_names_it() {
         let wb = Parts { wb: true, ..Parts::ALL };
-        let m = settings_of(-2.0, 100.0, &wb, Some(4003.0));
-        let full = storylight_pipeline::auto::wb_temp(4003.0, 100.0);
-        assert!(full < 0.0, "a 4003 K frame is cooled");
+        let l = Lights { shot_k: 4003.0, grey_k: 3500.0 };
+        let t = storylight_pipeline::auto::wb_target(l.shot_k, l.grey_k).unwrap();
+        let m = settings_of(-2.0, 100.0, &wb, Some(l));
+        let full = storylight_pipeline::auto::wb_temp(4003.0, t.target_k, 100.0);
+        assert!(full < 0.0, "a grey world warmer than the 4003 K as shot pulls it warmer: the correction cools, Temp goes negative ({full})");
         assert_eq!(m["temp"], json!(full));
         assert_eq!(m["tint"], json!(0.0));
         assert_eq!(m["auto"]["proposed"]["temp"], json!(full));
         assert_eq!(m["auto"]["proposed"]["tint"], json!(0.0));
-        assert_eq!(m["auto"]["wb"], json!({ "shot_k": 4003.0, "temp": full }));
+        assert_eq!(m["auto"]["wb"], wb_record(l, t, full));
+        assert_eq!(m["auto"]["wb"]["clamped"], json!(false));
         assert_eq!(m["auto"]["proposed"].as_object().unwrap().len(), 10, "the eight sliders and Temp and Tint");
         // half the strength: half the way in mired (the Temp scales about linearly), the proposal still the full one
-        let half = settings_of(-2.0, 50.0, &wb, Some(4003.0));
+        let half = settings_of(-2.0, 50.0, &wb, Some(l));
         let t50 = half["temp"].as_f64().unwrap();
         assert!(t50.abs() < full.abs() && t50.abs() > 0.0, "{t50} vs {full}");
         assert_eq!(half["auto"]["proposed"]["temp"], json!(full), "the proposal is at full strength");
         assert_eq!(half["auto"]["wb"]["temp"], json!(t50), "the Temp put at this strength");
     }
 
+    /// #1069: a bright, low-ISO frame is no longer left out (the gate is gone), and a frame whose camera or picture cannot tell its lights, or a setting that is off,
+    /// leaves Temp and Tint alone.
     #[test]
-    fn an_ungated_frame_or_an_unticked_box_leaves_the_white_balance_alone() {
+    fn no_lights_or_the_setting_off_leaves_the_white_balance_alone() {
         let wb = Parts { wb: true, ..Parts::ALL };
-        let ungated = settings_of(0.0, 100.0, &wb, None);
-        assert!(!ungated.contains_key("temp") && !ungated.contains_key("tint"), "no shot light: the frame was not taken by the gate");
-        assert!(ungated["auto"].get("wb").is_none() && ungated["auto"]["proposed"].get("temp").is_none());
-        let unticked = settings_of(-2.0, 100.0, &Parts::ALL, Some(4003.0));
-        assert!(!unticked.contains_key("temp") && !unticked.contains_key("tint"), "White balance is off: even a gated frame keeps its own");
-        assert!(unticked["auto"].get("wb").is_none());
+        let none = settings_of(0.0, 100.0, &wb, None);
+        assert!(!none.contains_key("temp") && !none.contains_key("tint"), "an unknown camera, or too few usable blocks: no move");
+        assert!(none["auto"].get("wb").is_none() && none["auto"]["proposed"].get("temp").is_none());
+        let bright = settings_of(1.2, 100.0, &wb, Some(Lights { shot_k: 5200.0, grey_k: 4700.0 }));
+        assert!(bright.contains_key("temp"), "a bright frame at a low ISO gets the move too: there is no gate");
+        let off = settings_of(-2.0, 100.0, &Parts::ALL, Some(Lights { shot_k: 4003.0, grey_k: 3500.0 }));
+        assert!(!off.contains_key("temp") && !off.contains_key("tint"), "the setting is off: even a frame with lights keeps its own");
+        assert!(off["auto"].get("wb").is_none());
+        let nonsense = settings_of(-2.0, 100.0, &wb, Some(Lights { shot_k: f32::NAN, grey_k: 3500.0 }));
+        assert!(!nonsense.contains_key("temp"), "a light that is not a number is no move");
+    }
+
+    /// #1069: when the 60 mired limit holds a move, the proposal and the run's record say so, and the Temp is the limit's, not the blend's.
+    #[test]
+    fn a_clamp_hit_is_recorded_in_the_proposal_and_the_run_row() {
+        let wb = Parts { wb: true, ..Parts::ALL };
+        let l = Lights { shot_k: 5000.0, grey_k: 2500.0 };
+        let m = settings_of(-2.0, 100.0, &wb, Some(l));
+        assert_eq!(m["auto"]["wb"]["clamped"], json!(true));
+        let held = m["auto"]["wb"]["target_k"].as_f64().unwrap();
+        assert!((1.0e6 / held - 260.0).abs() < 0.1, "held at 60 mired warmer than as shot: {held}");
+        assert!(m["auto"]["wb"]["asked_k"].as_f64().unwrap() < held, "the blend asked for a warmer light than the limit allowed");
+        let mut shots = Shots::new();
+        shots.insert("a.cr3".into(), l);
+        let rows = run_rows(&[("a.cr3".to_string(), -2.0f32)], false, 100.0, &wb, &shots, "button", false, &std::collections::HashMap::new());
+        let rec: Value = serde_json::from_str(&rows[0].proposal).unwrap();
+        assert_eq!((rec["clamped"].clone(), rec["grey_k"].clone()), (json!(true), json!(2500.0)));
+        assert_eq!(rows[0].auto_version, 3);
+    }
+
+    /// #1069: a record from #739 (no target) still scales its strength: the light it went to was a quarter of the way in mired to 3200 K.
+    #[test]
+    fn an_old_record_scales_to_the_light_the_old_pull_went_to() {
+        let old: crate::AutoWb = serde_json::from_value(json!({ "shot_k": 4003.0, "temp": -12.0 })).unwrap();
+        let t = old.target_k();
+        let want = 1.0e6 / (1.0e6 / 4003.0 + 0.25 * (1.0e6 / 3200.0 - 1.0e6 / 4003.0));
+        assert!((t - want as f32).abs() < 1.0, "{t} vs {want}");
+        let new: crate::AutoWb = serde_json::from_value(json!({ "shot_k": 4003.0, "target_k": 3700.0, "temp": -12.0 })).unwrap();
+        assert_eq!(new.target_k(), 3700.0, "a record with a target uses it");
     }
 
     /// #739: White balance alone is a run (no slider part on): Temp and Tint and a proposal that holds only them.
     #[test]
     fn white_balance_alone_is_a_run_with_a_proposal_of_temp_and_tint() {
         let only = Parts { exposure: false, tone: false, colour: false, wb: true };
-        let m = settings_of(-2.0, 100.0, &only, Some(4003.0));
+        let m = settings_of(-2.0, 100.0, &only, Some(Lights { shot_k: 4003.0, grey_k: 3500.0 }));
         let keys: std::collections::BTreeSet<&str> = m.keys().map(String::as_str).collect();
         assert_eq!(keys, ["auto", "temp", "tint"].into());
         assert_eq!(m["auto"]["proposed"].as_object().unwrap().len(), 2);
         let none = settings_of(-2.0, 100.0, &only, None);
-        assert!(none.is_empty(), "White balance alone on a frame the gate did not take changes nothing");
+        assert!(none.is_empty(), "White balance alone on a frame with no lights changes nothing");
     }
 
     /// #739: Temp and Tint are compared with what Auto WB put, not scaled from neutral like the eight sliders; the strength slider moves them only while they are.
     #[test]
     fn the_edited_check_and_the_strength_follow_the_white_balance_auto_put() {
-        let wb = crate::AutoWb { shot_k: 4003.0, temp: -12.0 };
+        let wb = crate::AutoWb { shot_k: 4003.0, temp: -12.0, ..Default::default() };
         assert!(wb_untouched(-12.0, 0.0, &wb) && wb_untouched(-11.7, 0.2, &wb), "what Auto put, within a hair");
         assert!(!wb_untouched(-3.0, 0.0, &wb), "Temp moved by hand");
         assert!(!wb_untouched(-12.0, 6.0, &wb), "Tint moved by hand");
@@ -1148,8 +1203,8 @@ mod tests {
         let list = vec!["a.cr3".to_string(), "b.cr3".to_string(), "c.cr3".to_string()];
         let readings = vec![("a.cr3".to_string(), -2.0f32), ("b.cr3".to_string(), -2.1), ("c.cr3".to_string(), 0.5)];
         let mut shots = Shots::new();
-        shots.insert("a.cr3".into(), 4000.0);
-        shots.insert("b.cr3".into(), 4100.0);
+        shots.insert("a.cr3".into(), Lights { shot_k: 4000.0, grey_k: 3500.0 });
+        shots.insert("b.cr3".into(), Lights { shot_k: 4100.0, grey_k: 3600.0 });
         let wb = Parts { wb: true, ..Parts::ALL };
         let (payload, results) = plan(&list, &readings, true, 100.0, &wb, &shots, None, None);
         let per = payload["per_photo"].as_object().unwrap();

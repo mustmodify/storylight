@@ -112,7 +112,7 @@ async function autoTone(source = "utilities") {
 /// stack drawer's Auto fix and the Utilities rows all read it here. It is a convenience, so it comes back next time (browser storage, like the
 /// strength). Texture starts OFF: Auto Texture lands dark until JW has seen it (#749); when its default flips, flip it here too.
 // (autoParts is view.prefs.autoParts)
-const AUTO_PARTS_DEFAULT = { exposure: true, tone: true, colour: true, wb: true, texture: true };
+const AUTO_PARTS_DEFAULT = { exposure: true, tone: true, colour: true, texture: true }; // white balance is a setting now (#1069), not a part
 try {
   const saved = JSON.parse(localStorage.getItem("autoParts") || "null");
   if (saved && typeof saved === "object") autoParts = Object.fromEntries(Object.entries(AUTO_PARTS_DEFAULT).map(([k, d]) => [k, typeof saved[k] === "boolean" ? saved[k] : d]));
@@ -125,7 +125,7 @@ function setAutoParts(patch) {
 const autoPartsAny = () => Object.values(autoParts).some(Boolean);
 
 /// The `parts` of an Auto request: the parts left out keep their sliders; White balance (#739) is off unless a request says it is on. The look browser's Auto tiles ask the same.
-const autoPartsRequest = () => ({ exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour, wb: autoParts.wb });
+const autoPartsRequest = () => ({ exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour });
 
 /// Auto fix on `paths`: with `pooled` one set of values for all of them (a stack), at `autoFixStrength` percent of the
 /// proposal. The stack drawer's Auto fix buttons and the Utilities menu both end here.
