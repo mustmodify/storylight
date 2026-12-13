@@ -15,6 +15,8 @@
 //! catalog transaction, record in the history and publish ([`Run::Ops`]), or the
 //! reply of a command that applied and recorded its own change ([`Run::Done`]).
 
+#[cfg(test)]
+mod agent_parity;
 pub mod auto;
 pub mod card_delete;
 pub mod auto_texture;

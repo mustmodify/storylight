@@ -11235,6 +11235,24 @@
       ok("...no input, textarea or select in the page is lighter than the panel it sits on", boxes.length > 20 && light.length === 0, `${boxes.length} boxes; light: ` + light.map((e) => `${e.tagName.toLowerCase()}#${e.id || ""}.${e.className}[${e.type || ""}]=${getComputedStyle(e).backgroundColor}`).join(" | "));
     }
 
+    // --- #1062 (Tech Lead 4318): a Settings save takes the page's copy from the backend's reply, and the library and read-only folders still show ------------------
+    {
+      const savedReply = window.__SL_BUS_REPLY, savedSettings = settings, savedScreen = SL.getState().view.screen;
+      try {
+        showView("settings");
+        const stored = { ...settings, folders: [{ path: "E:/Photography", name: "Photography", read_only: false }, { path: "R:/old", name: "old", read_only: true }], import_destination: "E:/Photography/Imports", export_recent: ["E:/out"], gap_secs: 3600 };
+        window.__SL_BUS_REPLY = { ...(savedReply || {}), "ingest.settings.set": stored };
+        $("unlock-minutes").value = "12";
+        await saveSettings();
+        ok("#1062: after a save the page's settings are the backend's reply: its recent export folders are there", Array.isArray(settings.export_recent) && settings.export_recent[0] === "E:/out", JSON.stringify(settings.export_recent));
+        ok("...and the library folder and the read-only places still show (derived as before)", settings.library_root === "E:/Photography" && settings.overflow.length === 1 && settings.overflow[0].path === "R:/old" && settings.folders.length === 2, JSON.stringify([settings.library_root, settings.overflow, settings.folders && settings.folders.length]));
+      } finally {
+        window.__SL_BUS_REPLY = savedReply;
+        SL.dispatch({ type: "fact/settings.loaded", settings: savedSettings });
+        if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
+      }
+    }
+
     // --- #1061 (JW 12-14; docs/design/settings-pass.md): sub-settings indented under their parent, short inputs inline, nothing faded, the text 30% larger --------------
     {
       const savedSection = (() => { try { return localStorage.getItem("settingsSection"); } catch (e) { return null; } })();
@@ -13018,12 +13036,18 @@
         const coll = { path: "E:/Photography/2026/Versions Smoke", name: "Versions Smoke", count: 2, start: "2026-01-01", end: "2026-01-02", sample: [p, q], stacks: [], portrait: null, locked: false, closed: false, sensitive: false };
         const home = (versions) => ({ recent_collections: [coll], random_stacks: [], recent_photos: [], has_any: true, unfinished_imports: 0, versions });
         const srcOf = (path) => [...document.querySelectorAll("#home-body img[data-path]")].map((i) => i.getAttribute("src")).find((s) => s && s.includes(encodeURIComponent(pathKey(path)))) || "";
+        const redrawLines = () => (window.__SL_CALLS || []).filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add").map((c) => String((c.args.payload || {}).msg || "")).filter((m) => /^welcome: full redraw/.test(m));
+        const nLines = redrawLines().length;
         SL.dispatch({ type: "fact/home.loaded", home: home({ [pathKey(p)]: 1111, [pathKey(q)]: 2222 }) });
-        renderHome();
+        renderHome("plan");
+        const line1 = redrawLines().slice(nLines);
+        ok("#1059: a Welcome full redraw writes a log line with its reason and the tile count before and after (the first draw of the plan: none before)", line1.length >= 1 && /^welcome: full redraw \(plan\): 0 tiles before, [1-9]\d* after, \d+ columns$/.test(line1[0]) && /^welcome: full redraw \(plan\): \d+ tiles before, [1-9]\d* after, \d+ columns$/.test(line1[line1.length - 1]), JSON.stringify(line1));
         const first = [srcOf(p), srcOf(q)];
         ok("(#245) a Welcome tile's thumbnail address carries the photo's version", /[?&]v=1111(?!\d)/.test(first[0]) && /[?&]v=2222(?!\d)/.test(first[1]), JSON.stringify(first));
         SL.dispatch({ type: "fact/home.loaded", home: home({ [pathKey(p)]: 1111, [pathKey(q)]: 3333 }) });
-        renderHome();
+        renderHome("resize");
+        const line2 = redrawLines().slice(nLines + line1.length);
+        ok("...and a later one says its own reason and that the tiles it replaced are the ones it drew", line2.length >= 1 && /\(resize\): ([1-9]\d*) tiles before, \1 after/.test(line2[line2.length - 1]), JSON.stringify(line2));
         const second = [srcOf(p), srcOf(q)];
         ok("...a photo whose mtime changed gets a new address", /[?&]v=3333(?!\d)/.test(second[1]) && second[1] !== first[1], JSON.stringify(second));
         ok("...and one that did not keeps its address (no reload churn)", second[0] === first[0] && second[0] !== "", JSON.stringify([first[0], second[0]]));

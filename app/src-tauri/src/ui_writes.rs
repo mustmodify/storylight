@@ -136,22 +136,24 @@ pub fn ingest_name_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-/// The settings as the screen sent them, with the parts a caller that does not name them left as they are (#896, #870).
+/// The settings as they will be: what the caller sent laid over what is stored. `ingest.settings.set` is a MERGE (#1062): a caller names the fields it owns or changed and
+/// every other field stays as the catalog has it (the recent export folders, the border-defaults version, ...), so no caller needs a whole copy of the settings, and a
+/// copy that lags the backend cannot write old values back. A caller that sends every field (a tool, a test, an older screen) changes every field, as before.
 fn settings_as_sent(cat: &Catalog, m: &Message) -> Result<storylight_ingest::Settings, String> {
-    let mut settings: storylight_ingest::Settings =
-        serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+    let sent = m.payload.get("settings").and_then(Value::as_object).ok_or("settings (an object) is required")?;
+    let mut merged = serde_json::to_value(cat.settings()).map_err(|e| e.to_string())?;
+    if let Some(obj) = merged.as_object_mut() {
+        for (k, v) in sent {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    let mut settings: storylight_ingest::Settings = serde_json::from_value(merged).map_err(|e| e.to_string())?;
     // The Settings screen sends the folder list and NOT the library root or the Overflow places (#896); a caller that names the library root (a tool, a
     // test, an older screen: the Settings it read, edited) is editing those two as ever, and its copy of the list is ignored. Such a caller that does not
     // name the Overflow places leaves them as they are, not empty (#870).
     let named = |k: &str| m.payload.get("settings").and_then(|s| s.get(k)).is_some();
     if named("library_root") || !named("folders") {
-        settings.folders = None;
-        if !named("overflow") {
-            settings.overflow = cat.settings().overflow;
-        }
-        if !named("import_destination") {
-            settings.import_destination = cat.settings().import_destination;
-        }
+        settings.folders = None; // the other fields are the stored ones unless named: the merge above
     }
     Ok(settings)
 }
@@ -190,7 +192,8 @@ pub fn ingest_settings_write(cat: &Catalog, m: &Message) -> Result<Value, String
             crate::library_cmds::start_walk(arc, settings.library_root.trim().to_string());
         }
     }
-    Ok(Value::Null)
+    // The settings as the catalog now holds them: the page takes its copy from this, not from what it sent (#1062).
+    serde_json::to_value(cat.settings()).map_err(|e| e.to_string())
 }
 
 /// `ingest.settings.set`: check the settings off the lane, then send the lane the write. A command row that runs on its own thread, like `stack.reset`; no history step.
@@ -290,6 +293,38 @@ mod tests {
         empty.export_folder = String::new();
         empty.lensfun_folder = String::new();
         bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": empty })), WAIT).unwrap();
+    }
+
+    /// #1062: `ingest.settings.set` merges. A caller that names one field changes that field only: the recent export folders, the border-defaults version, the
+    /// border widths and the export folder all survive an unrelated save, and the reply is the settings as stored.
+    #[test]
+    fn a_partial_settings_save_changes_only_its_own_field_and_answers_the_stored_settings() {
+        let (bus, cat, _lane) = lane("settings-merge");
+        let dir = std::env::temp_dir().join(format!("sl-ui-writes-merge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mine = cat.settings();
+        mine.export_folder = dir.to_string_lossy().into_owned();
+        mine.export_recent = vec!["E:/one".into(), "E:/two".into()];
+        mine.border_flagged = 1;
+        mine.border_selected = 2;
+        mine.border_active = 2;
+        mine.border_defaults_v = storylight_ingest::BORDER_DEFAULTS_V;
+        cat.save_settings(&mine).unwrap();
+        let before = serde_json::to_value(cat.settings()).unwrap();
+        // what the Settings form sends: some fields, not export_recent and not border_defaults_v
+        let reply = bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": { "unlock_minutes": 20, "gap_secs": 7200 } })), WAIT).unwrap();
+        let after = serde_json::to_value(cat.settings()).unwrap();
+        assert_eq!(after["unlock_minutes"], 20);
+        assert_eq!(after["gap_secs"], 7200);
+        assert_eq!(after["export_recent"], json!(["E:/one", "E:/two"]), "the recent export folders survive an unrelated save");
+        assert_eq!((after["border_flagged"].clone(), after["border_selected"].clone(), after["border_active"].clone()), (json!(1), json!(2), json!(2)), "so do the border widths");
+        assert_eq!(after["border_defaults_v"], before["border_defaults_v"], "and the version of the border defaults, so the migration does not run again");
+        let (b, a) = (before.as_object().unwrap(), after.as_object().unwrap());
+        let changed: Vec<&String> = a.keys().filter(|k| a[*k] != b[*k]).collect();
+        assert_eq!(changed.len(), 2, "only the two named fields changed: {changed:?}");
+        assert_eq!(reply, after, "the reply is the settings as stored, for the page to take its copy from");
+        assert!(bus.call(Message::backend(INGEST_SETTINGS_SET, json!({})), WAIT).is_err(), "settings are required");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #324: setting the library root registers every folder under it that holds photos, in the background and with no

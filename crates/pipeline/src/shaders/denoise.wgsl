@@ -132,14 +132,19 @@ fn lum(c: vec3<f32>) -> f32 {
 }
 
 fn root(l: f32) -> f32 {
-    return sqrt(max(l, 0.0) + FLOOR);
+    // Below black (#999) the root carries on as its own tangent at 0, so two pixels below black are still told apart by the weights: with
+    // them all at sqrt(FLOOR) the neighbours at or below black always got full weight and the positive ones less, a bias to the low side.
+    // Exactly the old value for l >= 0.
+    return select(sqrt(FLOOR) + l / (2.0 * sqrt(FLOOR)), sqrt(l + FLOOR), l >= 0.0);
 }
 
 // Colour as a ratio to brightness, offset by the floor so it stays finite at
 // black. lum(chroma(c)) is 1, so scaling it by a brightness gives back that
 // brightness exactly.
 fn chroma(c: vec3<f32>) -> vec3<f32> {
-    return (max(c, vec3<f32>(0.0)) + vec3<f32>(FLOOR)) / (max(lum(c), 0.0) + FLOOR);
+    // Signed (#999): the working image carries what sensor noise puts below black, so the averages keep their mean. For c >= 0 this is exactly
+    // what it was. The divisor is kept above FLOOR / 4 so a pixel whose brightness is deep below black cannot blow its ratio up.
+    return (c + vec3<f32>(FLOOR)) / max(lum(c) + FLOOR, FLOOR * 0.25);
 }
 
 // The colour of the 5×5 neighbours about `apart` photosites apart around `p`
@@ -229,6 +234,9 @@ fn denoise_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         ch = mix(ch, avg / (1.0 + w3 + w5), col_amt);
     }
 
-    let out = ch * (max(l_out, 0.0) + FLOOR) - vec3<f32>(FLOOR);
+    // Brightness l_out may be below black too (#999). Where it is not far below, the colour ratio scales it as before (and the result's
+    // brightness is exactly l_out); deep below, the pixel keeps its own values shifted by the brightness change.
+    let scale = l_out + FLOOR;
+    let out = select(c + vec3<f32>(l_out - lc), ch * scale - vec3<f32>(FLOOR), scale >= FLOOR * 0.25);
     textureStore(dst, p, vec4<f32>(out, 1.0));
 }

@@ -39,7 +39,7 @@ fn smooth_input_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let suv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(sp.size);
-    let raw = textureSampleLevel(img, samp, suv, sp.lod).rgb;
+    let raw = max(textureSampleLevel(img, samp, suv, sp.lod).rgb, vec3<f32>(0.0)); // signed below black (#999): the masks and the lit mask read light >= 0
     G_POS = to_display(suv, i32(params.masks.z)); // the picture's own space, as display.wgsl and histogram.wgsl set it
     apply_masks(white_balance(raw, params.orient_wb_sat.y, params.orient_wb_sat.z));
     var w = clamp(G_LOCAL.smooth_w, 0.0, 1.0);

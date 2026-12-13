@@ -63,7 +63,11 @@ pub struct PartMask {
 
 /// Are the models the parts need on this machine? `Ok` or the reason, in the words the screen shows.
 pub fn availability() -> Result<(), String> {
-    availability_in(&crate::subjects::model_dirs())
+    let answer = availability_in(&crate::subjects::model_dirs());
+    if answer.is_err() {
+        crate::subjects::missing_model("a face model the parts need");
+    }
+    answer
 }
 
 /// [`availability`] over the folders `dirs`.
