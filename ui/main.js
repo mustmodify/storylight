@@ -2834,13 +2834,14 @@ function saveSettings() {
     const prevGap = settings.gap_secs;
     const next = settingsFromForm();
     document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
+    let stored;
     try {
-      await Bus.request("ingest.settings.set", { settings: next });
+      stored = await Bus.request("ingest.settings.set", { settings: next }); // a merge: the fields the form owns; the backend keeps the rest (#1062)
     } catch (e) {
       showSettingsProblem(e);
       return;
     }
-    SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders(next) });
+    SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders(stored && typeof stored === "object" ? stored : { ...settings, ...next }) }); // the page's copy is the backend's reply, with the folder fields derived as before
     applyBorderSettings();
     if (settings.gap_secs !== prevGap) await scan();
     else render();
@@ -3042,15 +3043,15 @@ async function chooseExportFolder() {
     title: "Choose the folder exports go to",
   });
   if (!dest) return null;
-  const next = { ...settings, export_folder: dest };
+  let stored;
   try {
-    await Bus.request("ingest.settings.set", { settings: next });
+    stored = await Bus.request("ingest.settings.set", { settings: { export_folder: dest } }); // only the field this owns (#1062)
   } catch (e) {
     slog(`export folder not saved: ${e}`, "error");
     try { await window.__TAURI__.dialog.message(`The export folder was not saved: ${(e && e.message) || e}`, { title: "Export", kind: "error" }); } catch (_) {}
     return null;
   }
-  SL.dispatch({ type: "fact/settings.loaded", settings: next });
+  SL.dispatch({ type: "fact/settings.loaded", settings: stored && typeof stored === "object" ? stored : { ...settings, export_folder: dest } });
   return dest;
 }
 
