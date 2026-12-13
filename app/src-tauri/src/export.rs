@@ -2110,6 +2110,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 
+    /// #1066's cost bench, not a check: `STORYLIGHT_1066_PHOTO` names a raw (a copy: it is only read). A 2048 px export of it, drawn the old way (`Draw::Fit`, the
+    /// one pass off the working image) and the new way (`Draw::Export`, full-size tiles with RCD and the shrink), 5 runs each, the fastest of the 5 printed, with
+    /// the size it came out at. Run with `--ignored --nocapture`; it needs the GPU and writes nothing.
+    #[test]
+    #[ignore]
+    fn measure_export_2048_cost_1066() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let Ok(p) = std::env::var("STORYLIGHT_1066_PHOTO") else { return };
+        let f = fixture("measure1066");
+        let src = storylight_ingest::pathkey::canon(&p);
+        let cancel = CancelFlag::default();
+        for draw in [Draw::Fit, Draw::Export, Draw::Fit, Draw::Export] {
+            let mut runs = Vec::new();
+            let mut size = (0, 0);
+            let mut times = Default::default();
+            for _ in 0..5 {
+                let t = std::time::Instant::now();
+                let d = develop_photo_edit(&f.cat, &src, Some(2048), &cancel, &mut no_progress(), None, None, crate::deep_export::Use::Off, draw).unwrap_or_else(|e| panic!("{}", e.message()));
+                runs.push(t.elapsed());
+                size = (d.image.w, d.image.h);
+                times = d.image.times;
+            }
+            runs.sort();
+            eprintln!("BENCH1066 {draw:?}: fastest {:?}, median {:?}, slowest {:?} ({}x{})", runs[0], runs[2], runs[4], size.0, size.1);
+            eprintln!("BENCH1066   last run's tiles: {} tiles, draw {:.0} ms, readback {:.0} ms, slowest tile {:.0} ms", times.tiles, times.render_ms, times.readback_ms, times.slowest_tile_ms);
+        }
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
     /// FNV-1a over the bytes: a stable fingerprint for the pins below (no dependency; the same on every machine).
     fn fingerprint(bytes: &[u8]) -> u64 {
         bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
