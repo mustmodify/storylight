@@ -11231,6 +11231,24 @@
       ok("...no input, textarea or select in the page is lighter than the panel it sits on", boxes.length > 20 && light.length === 0, `${boxes.length} boxes; light: ` + light.map((e) => `${e.tagName.toLowerCase()}#${e.id || ""}.${e.className}[${e.type || ""}]=${getComputedStyle(e).backgroundColor}`).join(" | "));
     }
 
+    // --- #1062 (Tech Lead 4318): a Settings save takes the page's copy from the backend's reply, and the library and read-only folders still show ------------------
+    {
+      const savedReply = window.__SL_BUS_REPLY, savedSettings = settings, savedScreen = SL.getState().view.screen;
+      try {
+        showView("settings");
+        const stored = { ...settings, folders: [{ path: "E:/Photography", name: "Photography", read_only: false }, { path: "R:/old", name: "old", read_only: true }], import_destination: "E:/Photography/Imports", export_recent: ["E:/out"], gap_secs: 3600 };
+        window.__SL_BUS_REPLY = { ...(savedReply || {}), "ingest.settings.set": stored };
+        $("unlock-minutes").value = "12";
+        await saveSettings();
+        ok("#1062: after a save the page's settings are the backend's reply: its recent export folders are there", Array.isArray(settings.export_recent) && settings.export_recent[0] === "E:/out", JSON.stringify(settings.export_recent));
+        ok("...and the library folder and the read-only places still show (derived as before)", settings.library_root === "E:/Photography" && settings.overflow.length === 1 && settings.overflow[0].path === "R:/old" && settings.folders.length === 2, JSON.stringify([settings.library_root, settings.overflow, settings.folders && settings.folders.length]));
+      } finally {
+        window.__SL_BUS_REPLY = savedReply;
+        SL.dispatch({ type: "fact/settings.loaded", settings: savedSettings });
+        if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
+      }
+    }
+
     // --- #1061 (JW 12-14; docs/design/settings-pass.md): sub-settings indented under their parent, short inputs inline, nothing faded, the text 30% larger --------------
     {
       const savedSection = (() => { try { return localStorage.getItem("settingsSection"); } catch (e) { return null; } })();
