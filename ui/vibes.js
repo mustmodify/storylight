@@ -44,22 +44,27 @@ const VIBE_WORDS = {
 };
 
 const AUTO_WORDS = {
-  name: "Auto fix",
-  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto fix on.",
-  running: (n) => `Auto fix on ${n} photos (see Tasks)`,
-  done: (n) => `Auto fix set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
+  name: "Auto",
+  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto on.",
+  running: (n) => `Auto on ${n} photos (see Tasks)`,
+  done: (n) => `Auto set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
   nothing: "Nothing chosen in Auto",
   working: "Auto is working on this photo",
   failed: (why) => `Auto did not finish: ${why}`,
   strength: "Strength",
-  strengthTitle: "How much of what Auto fix proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto fix strength in Develop.",
+  strengthTitle: "How much of what Auto proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto strength in Develop.",
 };
 
 /// How much of its proposal Auto fix puts on the sliders (percent). One value for the stack drawer's Utilities panel and
 /// Develop's Utilities row; it is a convenience, so it comes back next time.
 // (autoFixStrength is view.prefs.autoFixStrength)
-try { autoFixStrength = Math.min(100, Math.max(0, Number(localStorage.getItem("autoFixStrength") ?? 100))); } catch (e) {}
-if (!Number.isFinite(autoFixStrength)) autoFixStrength = 100;
+/// The strength a profile starts with: what was stored, and 100 (all of Auto's proposal) when nothing is (JW via Tech Lead 4378, #1068).
+function storedAutoFixStrength() {
+  let v = 100;
+  try { v = Math.min(100, Math.max(0, Number(localStorage.getItem("autoFixStrength") ?? 100))); } catch (e) {}
+  return Number.isFinite(v) ? v : 100;
+}
+autoFixStrength = storedAutoFixStrength();
 function setAutoFixStrength(pct) {
   autoFixStrength = Math.min(100, Math.max(0, Math.round(pct)));
   try { localStorage.setItem("autoFixStrength", String(autoFixStrength)); } catch (e) {}

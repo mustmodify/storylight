@@ -113,6 +113,30 @@
   // --- the panel built at all ------------------------------------------
   // --- #685: a photo's saved look is a VIBE; "preset" is left only to the crop tool's aspect choices ----------------------------------
   // #828 1a: the built-in vibes lead the list, grouped, each with its line, and cannot be deleted
+  // #1068 (JW via Tech Lead 4378: "as long as it defaults to 100% I'm fine with trying it"): a fresh profile, with no stored value, runs Auto at 100%
+  section("Auto defaults to 100%", () => {
+    ok("a fresh profile (nothing stored) has Auto's one Strength at 100%", localStorage.getItem("autoFixStrength") === null && autoFixStrength === 100, String(autoFixStrength));
+    // ...and a run from it carries 100: the stored value cleared, the page reads its start value again, Auto runs, and the request asks for all of the proposal
+    // (no `strength` field: 100 is what the backend does when it is left out)
+    const keep = { stored: localStorage.getItem("autoFixStrength"), now: autoFixStrength, parts: { ...autoParts } };
+    const mark = window.__SL_CALLS.length;
+    try {
+      localStorage.removeItem("autoFixStrength");
+      autoFixStrength = 50; // as if moved by hand, then the profile is "fresh" again
+      autoFixStrength = storedAutoFixStrength();
+      autoParts = { ...autoParts, exposure: true };
+      autoRun(["E:/x/fresh.cr3"], false, "button");
+      autoBusyDrop(["E:/x/fresh.cr3"]);
+      const ran = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
+      ok("a fresh profile's Auto run asks for 100% of the proposal (no strength below 100 is sent)", autoFixStrength === 100 && ran.length === 1 && (ran[0].args.payload.strength === undefined || ran[0].args.payload.strength === 100), JSON.stringify(ran.map((c) => c.args.payload)));
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      autoFixStrength = keep.now;
+      autoParts = keep.parts;
+      if (keep.stored !== null) localStorage.setItem("autoFixStrength", keep.stored);
+    }
+  });
+
   // #1072 (JW 12-15: "this modal is the same color as the bar so it's hard to see... maybe just off the bottom, centered, covering 40% width"): warnings are a NOTICE BAR
   section("the notice bar (#1072)", () => {
     const was = { where: StatusCard.where(), develop: onScreen("develop") };
@@ -374,7 +398,9 @@
       ok("a photo with no proposal shows no Auto strength row", document.getElementById("dev-auto").hidden);
       applyDevelop({ exposure: 0.8, contrast: 40, highlights: -20, shadows: 10, vibrance: 30, auto: { proposed, strength: 100 } });
       const row = document.getElementById("dev-auto");
-      ok("a stored proposal shows the row at its strength, not edited", !row.hidden && document.getElementById("dev-auto-out").textContent === "100%" && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      ok("a stored proposal shows the row, not edited", !row.hidden && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      // #1068 (Tech Lead 4377): ONE strength control in Develop, the card's; none in the panel
+      ok("#1068: exactly one strength slider in Develop, in Auto's card, and the panel has none", document.querySelectorAll("#dev-auto-card-strength").length === 1 && !document.getElementById("dev-auto-strength") && !document.getElementById("dev-auto-out") && document.querySelectorAll("#dev-autobar input[type=range], #dev-auto input[type=range], #develop-controls input[type=range][id*=strength]").length === 1);
       { // #973 slice A: the "edited [show auto]" line keeps its place
         const dn = document.getElementById("dev-auto-note");
         const keep = dn.innerHTML;
@@ -404,14 +430,34 @@
       currentDevelopPath = "E:/x/a.cr3";
       developEditLoaded = true;
       const n0 = sentTo("develop.auto.strength.set").length;
-      const sl = document.getElementById("dev-auto-strength");
+      const sl = document.getElementById("dev-auto-card-strength");
       sl.value = "50";
+      sl.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("moving the card's Strength shows its percent", document.getElementById("dev-auto-card-out").textContent === "50%" && autoFixStrength === 50);
       sl.dispatchEvent(new Event("change", { bubbles: true }));
       const sent = sentTo("develop.auto.strength.set").slice(n0);
-      ok("releasing the slider sends ONE strength request for the open photo", sent.length === 1 && sent[0].args.payload.strength === 50 && JSON.stringify(sent[0].args.payload.paths) === '["E:/x/a.cr3"]', JSON.stringify(sent.map((c) => c.args.payload)));
+      ok("releasing it after a run sends ONE strength request for the open photo (the sliders re-scale)", sent.length === 1 && sent[0].args.payload.strength === 50 && JSON.stringify(sent[0].args.payload.paths) === '["E:/x/a.cr3"]', JSON.stringify(sent.map((c) => c.args.payload)));
       // the answer comes back as the photo's changed edit
       applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
-      ok("...and the panel shows 50% and not edited", document.getElementById("dev-auto-out").textContent === "50%" && document.getElementById("dev-auto-note").textContent === "");
+      ok("...and the panel is not edited", document.getElementById("dev-auto-note").textContent === "");
+      // JW 12-15: "I slid the strength slider and it didn't appear to do anything": the move has to reach the photo, and a refusal has to be SEEN
+      ok("the one slider is the card's, as a person's own move: the request says actor user", sent[0].args.payload.actor === "user", JSON.stringify(sent[0].args.payload));
+      // the same value is the next run's strength
+      const r0 = sentTo("develop.auto.run").length;
+      autoRun(["E:/x/a.cr3"], false, "button");
+      autoBusyDrop(["E:/x/a.cr3"]);
+      const next = sentTo("develop.auto.run").slice(r0);
+      ok("...and the next Auto run uses that same value", next.length === 1 && next[0].args.payload.strength === 50, JSON.stringify(next.map((c) => c.args.payload)));
+      // no run on this photo: the slider only sets the next run's strength, nothing is sent for the photo
+      applyDevelop(null);
+      const n1 = sentTo("develop.auto.strength.set").length;
+      const sl2 = document.getElementById("dev-auto-card-strength");
+      sl2.value = "70";
+      sl2.dispatchEvent(new Event("input", { bubbles: true }));
+      sl2.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("with no Auto on the photo the card's Strength sends nothing for it, and is still 70%", sentTo("develop.auto.strength.set").length === n1 && autoFixStrength === 70);
+      setAutoFixStrength(100);
+      applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
       // Reset of the Light group clears the proposal (no render is started: pushDevelop returns early with no picture)
       developPictureReady = false;
       resetGroup();
@@ -2990,7 +3036,8 @@
       ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
 
       // Auto (#71): a row of the Utilities menu; on the open photo it is one request for that photo
-      ok("Auto fix is a row of Develop's Utilities menu, and no row says just Auto", !!document.getElementById("util-auto") && /Auto fix/.test(document.getElementById("util-auto").textContent) && !/^\s*Auto\s*$/.test(document.getElementById("util-auto").textContent), document.getElementById("util-auto")?.textContent);
+      ok("Develop has ONE Auto (#1068): its button, and no Auto row in the Utilities menu", !document.getElementById("util-auto") && !!document.getElementById("dev-auto-go") && ![...document.querySelectorAll("#group-actions .hrow-act")].some((b) => /Auto/.test(b.textContent)), [...document.querySelectorAll(".hrow-act")].map((b) => b.textContent).join("|"));
+      ok("...and the word 'Auto fix' is on no part of Develop's page", !/Auto fix/.test(["develop-controls", "group-actions", "dev-autobar"].map((i) => document.getElementById(i)?.textContent || "").join(" ")) && !/Auto fix/.test([...document.querySelectorAll("#group-actions [title], #dev-autobar [title], #develop-controls [title]")].map((e) => e.title).join(" ")));
       setScreen("develop");
       currentDevelopPath = "E:/x/a.cr3";
       const u0 = sentTo("develop.auto.run").length;
@@ -7295,11 +7342,11 @@
       ok("a Utilities menu holds Dissolve stack, and Winnow is no longer in it (#808: it is the View card's)", !!card && !card.querySelector('[data-act="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
       ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
       // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
-      ok("the Utilities menu holds Auto fix: whole stack and Auto fix: selected photos, and the old 'Auto:' labels are gone",
-        /^Auto fix: whole stack$/.test(card.querySelector('[data-act="auto-stack"]')?.textContent.trim()) && /^Auto fix: selected photos$/.test(card.querySelector('[data-act="auto-selected"]')?.textContent.trim()) && ![...card.querySelectorAll("button")].some((b) => /^Auto:/.test(b.textContent.trim())));
+      ok("the Utilities menu holds Auto: whole stack and Auto: selected photos, and no 'Auto fix' (#1068)",
+        /^Auto: whole stack$/.test(card.querySelector('[data-act="auto-stack"]')?.textContent.trim()) && /^Auto: selected photos$/.test(card.querySelector('[data-act="auto-selected"]')?.textContent.trim()) && !/Auto fix/.test(card.textContent) && !/Auto fix/.test((card.querySelector('[data-act="auto-stack"]')?.title || "") + (card.querySelector('[data-act="auto-selected"]')?.title || "")));
       // the strength slider sits right under the Auto fix buttons (#737)
       const strengthIn = card.querySelector('[data-util="auto-strength"]'), lastBtn = card.querySelector('[data-act="auto-selected"]').getBoundingClientRect(), sRow = strengthIn?.closest("label")?.getBoundingClientRect();
-      ok("a Strength slider sits right under the Auto fix buttons in the Utilities panel", !!strengthIn && strengthIn.type === "range" && !!sRow && sRow.top >= lastBtn.bottom - 1 && sRow.top - lastBtn.bottom <= 30 && /Strength/.test(strengthIn.closest("label").textContent), sRow && `${sRow.top} vs ${lastBtn.bottom}`);
+      ok("a Strength slider sits right under the Auto buttons in the Utilities panel", !!strengthIn && strengthIn.type === "range" && !!sRow && sRow.top >= lastBtn.bottom - 1 && sRow.top - lastBtn.bottom <= 30 && /Strength/.test(strengthIn.closest("label").textContent), sRow && `${sRow.top} vs ${lastBtn.bottom}`);
       ok("...at 100% to begin with", strengthIn && strengthIn.value === "100" && /100%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
       const autoCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
       let a0 = autoCalls().length;
@@ -7315,13 +7362,13 @@
       card.querySelector('[data-act="auto-stack"]').click();
       const at40 = autoCalls().slice(a0 + 1);
       autoBusyDrop(names.map((n) => `E:/x/${n}.cr3`));
-      ok("...and Auto fix then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
+      ok("...and Auto then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
       strengthIn.value = "100";
       strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
       a0 += 1;
       frameSelection.clear();
       card.querySelector('[data-act="auto-selected"]').click();
-      ok("Auto fix: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
+      ok("Auto: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
       frameSelection.add("E:/x/b.cr3");
       frameSelection.add("E:/x/d.cr3");
       card.querySelector('[data-act="auto-selected"]').click();
@@ -16618,7 +16665,7 @@
           ok("Auto fix on a stack marks every frame of it, with the request still pending", autoCalls().length === a0 + 1 && dots().length === names.length, `${dots().length} dots, ${autoCalls().length - a0} requests`);
           ok("...and a stack card in the column shows a dot while any of its photos is marked", !!document.querySelector("#library-body .grouping .stack > .change-dot"));
           const dot = document.querySelector(".stack-loupe figure[data-path] > .change-dot");
-          ok("...the dot is small, in the photo's top-left corner, titled with what is about to change it", dot.title === "Marked for change: Auto fix" && parseFloat(getComputedStyle(dot).left) < 40 && parseFloat(getComputedStyle(dot).top) < 40 && getComputedStyle(dot).position === "absolute" && parseFloat(getComputedStyle(dot).width) === 8, `${dot.title} ${getComputedStyle(dot).left} ${getComputedStyle(dot).top} ${getComputedStyle(dot).width}`);
+          ok("...the dot is small, in the photo's top-left corner, titled with what is about to change it", dot.title === "Marked for change: Auto" && parseFloat(getComputedStyle(dot).left) < 40 && parseFloat(getComputedStyle(dot).top) < 40 && getComputedStyle(dot).position === "absolute" && parseFloat(getComputedStyle(dot).width) === 8, `${dot.title} ${getComputedStyle(dot).left} ${getComputedStyle(dot).top} ${getComputedStyle(dot).width}`);
           ok("...and it pulses, slowly", getComputedStyle(dot).animationName === "change-pulse" && parseFloat(getComputedStyle(dot).animationDuration) >= 1);
           ok("...and a rule turns the animation off under prefers-reduced-motion", [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.media && /prefers-reduced-motion/.test(r.conditionText || r.media.mediaText) && [...r.cssRules].some((x) => /\.change-dot/.test(x.selectorText) && x.style.animationName === "none")); } catch (e) { return false; } }));
     
@@ -16683,7 +16730,7 @@
           unmarkForChange([paths[2]]);
           ok("...and unmarks them", dots().length === 0 && !document.querySelector(".change-dot"));
           reopen();
-          markForChange([paths[5]], "Auto fix");
+          markForChange([paths[5]], "Auto");
           removeLoupe();
           reopen();
           ok("a stack opened again, or switched back to, shows the dots of a run still pending", dots().length === 1 && dots()[0] === paths[5], dots().join(","));
@@ -17148,6 +17195,28 @@
           await wait(150);
           ok("a merge that recorded no step is not undone when the import cannot start", window.__SL_CALLS.slice(m0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo").length === 0 && told.some((m) => /could not start/.test(m)), JSON.stringify(told));
           delete window.__SL_MERGE_STEP;
+        }
+        // #1068 (JW 12-15: "I slid the strength slider and it didn't appear to do anything"): a strength change the backend refuses is SEEN, as a toast, not only logged
+        {
+          const keep = { path: currentDevelopPath, loaded: developEditLoaded, auto: developState.auto, fail: window.__SL_BUS_FAIL };
+          try {
+            currentDevelopPath = "E:/x/a.cr3";
+            developEditLoaded = true;
+            developState.auto = { proposed: { exposure: 0.8, contrast: 40 }, strength: 100 };
+            document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+            window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "develop.auto.strength.set": "the photo is not in the catalog" };
+            const done = await setAutoStrength(30);
+            await wait(20);
+            const toastNow = [...document.querySelectorAll(".key-hint")].map((n) => n.textContent).join("|");
+            ok("a strength change the backend refuses says so on screen (a toast), not only in the log", done === false && /not applied/i.test(toastNow) && /not in the catalog/.test(toastNow), toastNow);
+          } finally {
+            window.__SL_BUS_FAIL = keep.fail;
+            if (keep.fail === undefined) delete window.__SL_BUS_FAIL;
+            developState.auto = keep.auto;
+            currentDevelopPath = keep.path;
+            developEditLoaded = keep.loaded;
+            document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+          }
         }
         // Ctrl+Z and Ctrl+Y on the Import screen step the 'import' history, and only there (#1057)
         {

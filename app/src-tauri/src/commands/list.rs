@@ -524,7 +524,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "develop.auto.run",
-        label: "Auto fix",
+        label: "Auto",
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the sliders (100 when left out). The whole proposal is kept, so it can be raised later."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"parts":{"type":"object","description":"Which parts of Auto to run: { exposure, tone, colour } of booleans, each on when left out. Tone is Contrast, Highlights, Shadows, Whites and Blacks; Colour is Vibrance and Saturation. A part that is off leaves its sliders exactly as they are. `texture` is its own switch.","properties":{"exposure":{"type":"boolean"},"tone":{"type":"boolean"},"colour":{"type":"boolean"}}},"texture":{"type":"boolean","description":"Also put an Auto Texture mask on each photo (default off)."},"source":{"type":"string","description":"Where Auto was asked from, for the record: button, drawer, utilities or tool (the default is button, or tool when Claude asks)."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
@@ -564,7 +564,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "develop.auto.strength.set",
-        label: "Auto fix strength",
+        label: "Auto strength",
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos; each must have an Auto proposal."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the eight sliders."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","strength"]}"#,
         enabled: always,

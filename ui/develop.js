@@ -666,8 +666,6 @@ function autoEdited() {
 
 function autoExtrasHtml() {
   return `<div class="dev-auto" id="dev-auto" hidden>
-      <label for="dev-auto-strength"><span>Auto fix strength</span><output id="dev-auto-out"></output></label>
-      <input type="range" id="dev-auto-strength" min="0" max="100" step="1" value="100" title="How much of what Auto proposed is on the sliders (Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance, Saturation). White balance is left alone.">
       <div class="dev-auto-note" id="dev-auto-note"></div>
       <div class="dev-auto-shown" id="dev-auto-shown" hidden></div>
     </div>`;
@@ -680,9 +678,6 @@ function paintAuto() {
   const a = developState.auto;
   row.hidden = !a;
   if (!a) return;
-  const slider = $("dev-auto-strength");
-  if (slider && document.activeElement !== slider) slider.value = String(Math.round(a.strength));
-  $("dev-auto-out").textContent = `${Math.round(slider ? Number(slider.value) : a.strength)}%`;
   const note = $("dev-auto-note");
   if (autoEdited()) {
     note.innerHTML = `edited <button type="button" class="link" id="dev-auto-show" title="See what Auto proposed (changes nothing)">show auto</button>`;
@@ -707,17 +702,11 @@ function toggleAutoShown() {
 }
 
 function wireAuto(host) {
-  const slider = host.querySelector("#dev-auto-strength");
-  if (!slider) return;
-  slider.addEventListener("input", () => {
-    $("dev-auto-out").textContent = `${slider.value}%`;
-  });
-  // On release: put the proposal on the eight sliders at this strength, as one undo step; the answer comes back as the
-  // photo's changed edit and fills the panel.
-  slider.addEventListener("change", () => setAutoStrength(Number(slider.value)));
   paintAuto();
 }
 
+/// The card's one Strength, released after Auto ran on this photo (#1068): the proposal goes on the sliders at that strength, as one undo step; the answer comes
+/// back as the photo's changed edit and fills the panel. The same value is the next run's strength.
 async function setAutoStrength(pct) {
   if (!currentDevelopPath || !developEditLoaded || !developState.auto) return false;
   flushDevelopSave(); // what is on screen is saved first, so the answer builds on it
@@ -726,6 +715,8 @@ async function setAutoStrength(pct) {
     return true;
   } catch (err) {
     slog(`auto strength failed: ${err}`, "warn");
+    // seen, not only logged (JW 12-15: the slider "didn't appear to do anything")
+    showKeyHint(`Auto strength was not applied: ${String((err && err.message) || err).replace(/^Error: /, "")}`);
     return false;
   }
 }
@@ -2137,7 +2128,7 @@ function renderGroupActions() {
 }
 
 /// The Auto button and its card (#864), above the first slider group on every tab that has sliders (not Info, and not Masks, which has its own scope). A click
-/// on Auto runs it on this photo with the saved options (`autoParts`, the same ones the stack drawer's Auto fix and the Utilities rows read); the arrow opens the
+/// on Auto runs it on this photo with the saved options (`autoParts`, the same ones the stack drawer's Auto buttons read); the arrow opens the
 /// card: a box for Exposure, Tone, Colour and Texture, and the Strength of the run. An option that is off leaves its sliders or its mask exactly as they are; with
 /// every box off the button is off, and says so.
 const AUTO_PART_ROWS = [
@@ -2188,6 +2179,9 @@ function renderAutoBar() {
     setAutoFixStrength(Number(slider.value));
     $("dev-auto-card-out").textContent = `${autoFixStrength}%`;
   };
+  slider.onchange = () => {
+    if (developState.auto) setAutoStrength(autoFixStrength);
+  };
   paintAutoBar();
 }
 
@@ -2233,7 +2227,6 @@ function developUtilitiesCardHtml() {
   const copied = typeof settingsClipboard !== "undefined" && !!settingsClipboard;
   const anyVibe = typeof vibeList !== "undefined" && vibeList.length > 0;
   return (
-    row("util-auto", "wand", "Auto fix", { title: "Set Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation the way Lightroom's Auto would (white balance stays)" }) +
     row("util-reset", "restore", `Reset ${tab.label}`, { off: developTab === "info", title: `Put every control in ${tab.label} back to its default` }) +
     row("settings-copy", "copy", "Copy settings", { title: PASTE_WORDS.copyButtonTitle, kbd: key("copySettings") }) +
     row("settings-paste", "clipboard", "Paste settings", { off: !copied, title: copied ? PASTE_WORDS.pasteTitle : "Copy settings first", kbd: key("pasteSettings") }) +
@@ -2251,7 +2244,6 @@ function wireDevelopUtilities(card) {
       fn();
     };
   };
-  on("util-auto", autoTone);
   on("util-reset", resetGroup);
   on("settings-copy", () => openCopyCard());
   on("settings-paste", () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []));
