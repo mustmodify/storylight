@@ -405,8 +405,8 @@ fn copy_step_named<F: FnMut(ing::ImportProgress), P: FnMut(), L: FnMut(ing::Land
     }
 }
 
-/// What an import does before its first byte (#559, import-flow.md section
-/// 3.1), so the Library can open the collection while the copy runs: the folder
+/// What an import writes before its first byte (#559, import-flow.md section
+/// 3.1; the row `ingest.import.run` makes the folder off the command lane, then sends the lane this as one step, [`import_begin`]), so the Library can open the collection while the copy runs: the folder
 /// exists, the record says "started" and, for a primary import, the folder is a
 /// collection already, named after the event. An extra copy (another folder) is
 /// none of that: it creates no collection and leaves the record alone.
@@ -417,18 +417,7 @@ fn copy_step_named<F: FnMut(ing::ImportProgress), P: FnMut(), L: FnMut(ing::Land
 /// never imported while half its files sit in the folder. A second event into the
 /// same folder (the destination override) finds the collection there:
 /// `collection_add` dedupes by path.
-fn prepare_import(
-    cat: &storylight_catalog::Catalog,
-    key: &str,
-    name: &str,
-    content_hash: &str,
-    dest: &std::path::Path,
-    extra_copy: bool,
-) -> Result<(), String> {
-    if extra_copy {
-        return Ok(());
-    }
-    std::fs::create_dir_all(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+fn write_started(cat: &storylight_catalog::Catalog, key: &str, name: &str, content_hash: &str, dest: &std::path::Path) -> Result<(), String> {
     let destination = dest.to_string_lossy().into_owned();
     let prev = cat.import_get(key).map_err(err)?;
     let started = ing::ImportRecord {
@@ -447,6 +436,16 @@ fn prepare_import(
     Ok(())
 }
 
+/// The tests' way to set an import up: the folder, then [`write_started`] (the row does the first off the lane and the second as its lane step).
+#[cfg(test)]
+fn prepare_import(cat: &storylight_catalog::Catalog, key: &str, name: &str, content_hash: &str, dest: &std::path::Path, extra_copy: bool) -> Result<(), String> {
+    if extra_copy {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+    write_started(cat, key, name, content_hash, dest)
+}
+
 /// Tell the Tasks panel how many of the import's files are done (#293): the import task used to be
 /// started without ever hearing about its files, so the panel sat at 0 / N until it ended. Only the
 /// copy's own count is the task's: the compare of a file already at the destination reports 0, and a
@@ -455,17 +454,6 @@ fn note_import_progress(task: u64, p: &ing::ImportProgress) {
     if matches!(p.phase.as_str(), "copy" | "done") {
         crate::tasks::progress(task, p.done);
     }
-}
-
-/// What `ingest_import` answers. A primary import answers at once with where it
-/// is going and nothing else: the copy goes on as the job it is, and its outcome
-/// arrives as the `ingest://done` event. An extra copy keeps the awaited answer
-/// (`outcome` and `record` set).
-#[derive(serde::Serialize, Clone)]
-pub struct ImportReply {
-    pub destination: String,
-    pub outcome: Option<ing::ImportOutcome>,
-    pub record: Option<ing::ImportRecord>,
 }
 
 /// The copy of an import and what follows it: the files copied and checked, the
@@ -592,91 +580,6 @@ async fn run_import(
     Ok(ImportResult { outcome, record })
 }
 
-/// Copy a group into the library, then record it. Each file is hashed as it
-/// comes off the card and its size and header are checked before it is
-/// published; when the setting is on, a background job verifies the fresh
-/// copies afterwards ([`start_verify`]). Refuses while the same group is already
-/// importing.
-///
-/// A primary import RETURNS AT ONCE (#559): the folder and the collection exist
-/// ([`prepare_import`]), the reply names the destination, and the copy goes on as
-/// the job it is. Each landed file is recorded and announced as `photo.added` in
-/// 250 ms batches ([`crate::landing`]), `ingest://progress` keeps counting, and
-/// the outcome arrives as `ingest://done` (`{key, destination, outcome, record}`,
-/// or `{key, destination, error}`). The import key is held until then.
-///
-/// `extra_copy` targets a second destination without touching the import record's
-/// primary destination (the "Make Another Copy" path); it keeps the awaited
-/// answer and makes no collection.
-#[tauri::command]
-pub async fn ingest_import(
-    app: tauri::AppHandle,
-    cat: tauri::State<'_, CatalogState>,
-    key: String,
-    name: String,
-    start: String,
-    content_hash: String,
-    shots: Vec<ing::Shot>,
-    override_dest: Option<String>,
-    extra_copy: bool,
-    force_verify: Option<bool>,
-    rename: Option<String>,
-    auto_color: Option<bool>,
-    auto_wb: Option<bool>,
-) -> Result<ImportReply, String> {
-    // Auto WB correction (#739): the white balance pull on the dark, high-ISO frames, after the copy, with or without the color correction.
-    let Some(running) = ImportingKey::take(&key) else {
-        return Err(ALREADY_IMPORTING.into());
-    };
-    let settings = cat.0.settings();
-    if settings.library_root.trim().is_empty() && override_dest.is_none() {
-        return Err("No library folder set — choose one with the settings cog first.".into());
-    }
-    let dest: PathBuf = match &override_dest {
-        Some(d) => PathBuf::from(d),
-        None => ing::destination_for(&settings, &name, &start),
-    };
-    // Rename images (#794): the copies' names are planned before the first byte and kept on the record, so a later Finish, Verify,
-    // Import N new or Delete from card finds each card file's copy by its new name. A name typed that Windows refuses is refused here.
-    let rename_check = if extra_copy { Ok(None) } else { rename.as_deref().filter(|t| !t.trim().is_empty()).map(ing::check_rename_base).transpose() };
-    let typed_base = rename_check?;
-    // Room first (#424): an import that would not fit, with the margin left free, starts nothing: no folder, no merge, no copy. The
-    // panel says how much it needs and how much is free; the basket stays as it was.
-    storylight_ingest::diskfree::check_import_space(&shots, &dest, typed_base.is_some(), storylight_ingest::diskfree::disk_space)?;
-    prepare_import(&cat.0, &key, &name, &content_hash, &dest, extra_copy)?;
-    let names = if extra_copy { None } else { plan_import_rename(&cat.0, &key, &shots, typed_base.as_deref(), &dest)? };
-    let destination = dest.to_string_lossy().into_owned();
-    let verify = verify_wanted(settings.verify_after_copy, force_verify);
-
-    if extra_copy {
-        let done = run_import(app, cat.0.clone(), key, name, content_hash, shots, names, dest, true, verify).await?;
-        drop(running);
-        return Ok(ImportReply { destination, outcome: Some(done.outcome), record: Some(done.record) });
-    }
-
-    let (cat2, key2, dest_str) = (cat.0.clone(), key.clone(), destination.clone());
-    tauri::async_runtime::spawn(async move {
-        let _running = running; // held until the import has ended
-        let app2 = app.clone();
-        let label = name.clone();
-        let event = match run_import(app, cat2, key2.clone(), name, content_hash, shots, names, dest, false, verify).await {
-            Ok(done) => {
-                // Auto color correction (#794 S4): after the copy, as background work, on the photos this run copied.
-                if auto_color.unwrap_or(false) || auto_wb.unwrap_or(false) {
-                    start_auto_after_import(&label, auto_targets(&done.outcome.copied_files), auto_color.unwrap_or(false), auto_wb.unwrap_or(false));
-                }
-                serde_json::json!({ "key": key2, "destination": dest_str, "outcome": done.outcome, "record": done.record })
-            }
-            Err(e) => {
-                crate::applog::warn("proc", &format!("import of {dest_str} failed: {e}"));
-                serde_json::json!({ "key": key2, "destination": dest_str, "error": e })
-            }
-        };
-        let _ = app2.emit("ingest://done", event);
-    });
-    Ok(ImportReply { destination, outcome: None, record: None })
-}
-
 // ---- #1074: `ingest.import.run`, the import as a row (principle 5: one entry point for what writes the catalog and the photo files) ----
 
 /// The row: start an import of one group. Its reply is `{destination, extra_copy}` at once, for a primary import and for an extra copy alike; the copy goes on as a
@@ -795,20 +698,7 @@ pub fn import_begin(cat: &storylight_catalog::Catalog, m: &storylight_bus::Messa
     }
     let shots: Vec<ing::Shot> = serde_json::from_value(p.get("shots").cloned().unwrap_or_else(|| serde_json::json!([]))).map_err(|e| format!("shots: {e}"))?;
     let typed = p.get("rename").and_then(serde_json::Value::as_str);
-    let destination = dest.to_string_lossy().into_owned();
-    let prev = cat.import_get(&key).map_err(err)?;
-    let started = ing::ImportRecord {
-        destination: destination.clone(),
-        // Empty until it finishes: that is what marks it unfinished.
-        imported_at: String::new(),
-        file_count: prev.as_ref().map(|r| r.file_count).unwrap_or(0),
-        verified: false,
-        content_hash,
-        copies: prev.map(|r| r.copies).unwrap_or_default(),
-    };
-    cat.import_put(&key, &started).map_err(err)?;
-    let display = if name.trim().is_empty() { ing::pathkey::display_name(&destination) } else { name.trim().to_string() };
-    cat.collection_add(&destination, &display, "import").map_err(err)?;
+    write_started(cat, &key, &name, &content_hash, &dest)?;
     let names = plan_import_rename(cat, &key, &shots, typed, &dest)?;
     Ok(serde_json::json!({ "names": names }))
 }

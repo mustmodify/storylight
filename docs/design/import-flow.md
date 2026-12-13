@@ -42,7 +42,7 @@ itself.
 
 ### 3.1 The collection exists from the first byte
 
-`ingest_import` does, in this order, before the copy:
+the row `ingest.import.run` (was the Tauri command `ingest_import`, #1074) does, in this order, before the copy:
 
 1. the folder is created and the import record written as started (today);
 2. **the collection row is added now** (`collection_add`, with the name), not
@@ -169,7 +169,7 @@ missing capture times).
 
 | File | Change |
 |---|---|
-| `app/src-tauri/src/ingest_cmds.rs` | `ingest_import` returns after creating the folder, record and collection row; the job continues; per-file `photos` row + `photo.added` fact from the progress callback (batched) |
+| `app/src-tauri/src/ingest_cmds.rs` | the row `ingest.import.run` returns after creating the folder, record and collection row; the job continues; per-file `photos` row + `photo.added` fact from the progress callback (batched) |
 | `crates/ingest/src/lib.rs` | `import_group`'s per-file callback gains the committed file's path and mtime (it has them) |
 | `crates/catalog/src/lib.rs` | `photo_add(&[(path, captured_at)])`: one transaction per batch (`load_images` already upserts a list; this is that, called per batch) |
 | `app/src-tauri/src/library_cmds.rs` | receiver for `photo.added`: append + incremental rescan (Phase A), later the Phase D push |

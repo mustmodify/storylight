@@ -98,11 +98,11 @@ fn a_removed_duplicate_is_not_a_row_and_the_page_does_not_send_it_and_its_surviv
 }
 
 /// #1074: the page's own Tauri commands (`#[tauri::command]`) are a second door beside the rows (JW 6c: what changes the catalog or a photo file has ONE entry point, a row). Measured
-/// 12-17: 73 of them; the writes moved into rows in #1048 but one: `ingest_import`, which writes through the helper it calls. This pins it: a Tauri command that calls a catalog
+/// 12-17: 73 of them; the writes moved into rows in #1048 but one, `ingest_import`, which wrote through the helper it called; it is the row `ingest.import.run` now (#1074 S2) and this list is empty. This pins it: a Tauri command that calls a catalog
 /// write or writes, moves or removes a file, in its own body OR in the body of a function it calls by name (one level down), is listed here with the reason, or it fails. A write
 /// two levels down is not seen by this text scan: the call chain is the thing to read in review.
 /// (file, Tauri fn, reason). The list may only get shorter.
-const TAURI_DOOR_WRITERS: &[(&str, &str, &str)] = &[("ingest_cmds.rs", "ingest_import", "the import entry is a Tauri command, not a row; becoming ingest.import.run (#1074)")];
+const TAURI_DOOR_WRITERS: &[(&str, &str, &str)] = &[];
 
 #[test]
 fn a_tauri_command_does_not_write_the_catalog_or_a_file_in_its_own_body_or_one_call_down() {

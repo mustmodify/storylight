@@ -206,7 +206,7 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   `import_group(verify: true)` runs the same verification before it returns
   (tests, `rawler_check`); the app passes `false` and starts the chore.
 - **A primary import returns at once and the Library opens its collection
-  (#559, docs/design/import-flow.md).** `ingest_import` creates the folder,
+  (#559, docs/design/import-flow.md).** the row `ingest.import.run` (formerly the Tauri command `ingest_import`; #1074) creates the folder,
   writes the import record as started and adds the collection (named after the
   event) before the first byte, then answers `{destination}` and nothing else;
   the copy goes on as the job it is, and its outcome arrives as the
