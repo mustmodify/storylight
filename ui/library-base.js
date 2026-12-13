@@ -382,7 +382,7 @@ function loadBrackets(dir, still) {
 // Values are matched case-insensitively against KeyboardEvent.key.
 const KEYMAP = {
   pick: ["p"],
-  // JW (#1073, store 370): "get rid of the other K": K is Keep and move on (keepNext); Keep alone has no key.
+  // JW (#1073): Y, K and N each set their flag and always move on: Pick and next, Keep and next, Reject and next. Keep alone has no key.
   keep: [],
   reject: ["x"],
   unflag: ["u"],
@@ -403,7 +403,7 @@ const KEYMAP = {
   score3: ["3"],
   score4: ["4"],
   keepNext: ["k"],
-  pickNext: [], // no default key since #1073; still an action in Settings > Keyboard
+  pickNext: ["y"],
   rejectNext: ["n"],
   next: ["ArrowRight", "ArrowDown"],
   prev: ["ArrowLeft", "ArrowUp"],

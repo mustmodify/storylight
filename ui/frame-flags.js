@@ -305,9 +305,9 @@ const advanceOnFlag = () => !!(typeof settings !== "undefined" && settings && se
 /// spells the mnemonic, (N)ope and (K)eep.
 function advanceHelpText() {
   const key = (act) => keyLabel((KEYMAP[act] || [""])[0] || "");
-  const [n, k] = [key("rejectNext"), key("keepNext")];
+  const [n, k, y] = [key("rejectNext"), key("keepNext"), key("pickNext")];
   const word = (letter, rest) => (letter === rest[0].toUpperCase() ? `(${letter})${rest.slice(1)}` : `${letter} (${rest})`);
-  return `Alternately, you can use ${word(n, "Nope")} or ${word(k, "Keep")} to flag and move on.`;
+  return `Alternately, you can use ${y} (Yes), ${word(k, "Keep")} or ${word(n, "Nope")} to flag and move on.`;
 }
 
 /// Step to the next frame that is still VISIBLE. With rejects filtered out,

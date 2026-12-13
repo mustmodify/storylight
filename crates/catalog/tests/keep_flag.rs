@@ -30,6 +30,17 @@ fn v36_catalog(name: &str) -> std::path::PathBuf {
          INSERT INTO mask_rasters(id, photo_id, w, h, alpha) VALUES('m1', 2, 1, 1, x'ff');",
     )
     .unwrap();
+    drop(conn);
+    // This build's base schema text already says (-1,0,1,2), so a catalog made by the ladder up to 36 would not need the rebuild at all. What a
+    // real v36 file has is the old text: put it back (stored text only; a new connection reads it, so a Keep is refused until the step has run).
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+    let n = conn.execute("UPDATE sqlite_master SET sql = replace(sql, 'flag IN (-1,0,1,2)', 'flag IN (-1,0,1)') WHERE type='table' AND name='photos'", []).unwrap();
+    assert_eq!(n, 1);
+    conn.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    drop(conn);
+    let check: String = Connection::open(&db).unwrap().query_row("SELECT sql FROM sqlite_master WHERE name='photos'", [], |r| r.get(0)).unwrap();
+    assert!(check.contains("flag IN (-1,0,1)") && !check.contains("(-1,0,1,2)"), "the fixture has the v36 CHECK text: {check}");
     db
 }
 
@@ -81,6 +92,35 @@ fn a_v36_catalog_opens_with_every_photo_raster_trigger_and_index_kept() {
 
 /// The second open is a no-op, and a catalog that already has a row pointing at a photo that is gone still migrates (the orphan stays: the step
 /// neither fixes nor fails on what was there before it).
+/// A photos table whose CHECK is spelled some other way is not rebuilt on a guess: the open stops with the stored text, the catalog is left as it
+/// was (still version 36, rows and all) and is not set aside, because the failed step was never a damaged file (Dev-3's skeptic note on #1073 A).
+#[test]
+fn an_unexpected_check_spelling_stops_the_open_with_the_stored_text_and_changes_nothing() {
+    let db = v36_catalog("keep-odd-check");
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+        let n = conn.execute("UPDATE sqlite_master SET sql = replace(sql, 'flag IN (-1,0,1)', 'flag IN (-1, 0, 1)') WHERE type='table' AND name='photos'", []).unwrap();
+        assert_eq!(n, 1);
+        conn.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    }
+    let err = match Catalog::open_at(&db, None) {
+        Ok(_) => {
+            let c = Connection::open(&db).unwrap();
+            let sql: String = c.query_row("SELECT sql FROM sqlite_master WHERE name='photos'", [], |r| r.get(0)).unwrap();
+            panic!("an unexpected CHECK spelling must stop the open; version {} and the stored text {sql}", version_of(&db))
+        }
+        Err(e) => format!("{e:#}"),
+    };
+    assert!(err.contains("flag IN (-1, 0, 1)"), "the message carries the stored text: {err}");
+    assert_eq!(version_of(&db), 36, "the step was not stamped");
+    let conn = Connection::open(&db).unwrap();
+    let rows: i64 = conn.query_row("SELECT count(*) FROM photos", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 3, "every photo is still there");
+    let aside = std::fs::read_dir(db.parent().unwrap()).unwrap().filter_map(|e| e.ok()).any(|e| { let n = e.file_name().to_string_lossy().to_string(); n.contains("keep-odd-check") && n.contains(".corrupt-") });
+    assert!(!aside, "a refused migration is not a damaged catalog and is not set aside");
+}
+
 #[test]
 fn an_old_orphan_does_not_fail_the_step_and_a_second_open_changes_nothing() {
     let db = v36_catalog("keep-orphan");
@@ -131,6 +171,10 @@ fn the_rebuild_time_at_many_photos() {
             }
         }
         tx.commit().unwrap();
+        // the old CHECK text, as in v36_catalog: without it the step finds nothing to rebuild and the number is only the backup
+        conn.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+        conn.execute("UPDATE sqlite_master SET sql = replace(sql, 'flag IN (-1,0,1,2)', 'flag IN (-1,0,1)') WHERE type='table' AND name='photos'", []).unwrap();
+        conn.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
     }
     let size = std::fs::metadata(&db).unwrap().len();
     let t = std::time::Instant::now();

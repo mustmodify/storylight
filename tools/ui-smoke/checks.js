@@ -1899,11 +1899,17 @@
       const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       const flag = (n) => flagMap[`e:/x/pn-${n}.cr3`];
       const at = (n) => { focusFile = `${n}.cr3`; frameSelection = new Set([focusFile]); };
-      ok("K and N are bound, and have names in the keymap editor", KEYMAP.keepNext.includes("k") && KEYMAP.pickNext.length === 0 && KEYMAP.rejectNext.includes("n") && /Keep and next/.test(KEYMAP_LABELS.keepNext) && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
+      ok("K and N are bound, and have names in the keymap editor", KEYMAP.keepNext.includes("k") && KEYMAP.pickNext.includes("y") && KEYMAP.rejectNext.includes("n") && /Keep and next/.test(KEYMAP_LABELS.keepNext) && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
 
       at("a");
       press("k");
       ok("K keeps the photo (flag 2) and moves to the next one (#1073)", flag("a") === 2 && focusFile === "b.cr3", `${flag("a")} ${focusFile}`);
+      press("y");
+      ok("Y picks the photo (sets flag 1, never a toggle) and moves on (#1073)", flag("b") === 1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
+      at("b");
+      press("y");
+      ok("...Y again leaves it picked: it sets, never toggles", flag("b") === 1);
+      at("b");
       press("n");
       ok("N rejects it and moves on", flag("b") === -1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
       press("p");
@@ -8637,7 +8643,7 @@
         ok("#1028: and checking it", settingsFromForm().render_above_normal === true);
       }
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
-      ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
+      ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use Y \(Yes\), \(K\)eep or \(N\)ope to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
       ok("...and the help line shows rebound keys", (() => { const keep = KEYMAP.rejectNext; KEYMAP.rejectNext = ["x"]; const t = advanceHelpText(); KEYMAP.rejectNext = keep; return t.includes("X (Nope)"); })());
       ok("...with the line under Culling's pointing at Keyboard (#1061; JW's older words, 'also available under keyboard', are gone)", /The same shortcuts are under Keyboard\./.test(document.querySelector('.settings-pane[data-section="culling"]').textContent));
 
