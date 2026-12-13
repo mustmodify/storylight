@@ -2313,9 +2313,15 @@ function needsFirst(k) {
 }
 
 /// Dim the rows that wait on another slider and say which, from the values now in developState. Cheap: called with every dot refresh.
-function paintNeedsFirst() {
-  document.querySelectorAll("#develop-controls .control[data-k]").forEach((c) => {
-    const why = needsFirst(c.dataset.k);
+/// While the camera's preview is still up (the picture not ready) a moved slider is dimmed too and says it applies when the photo opens: its value is kept
+/// and drawn then (touchedBeforePicture), but the preview shows no grading, so the move would otherwise seem to do nothing (#1079).
+function paintNeedsFirst(root = document.getElementById("develop-controls")) {
+  const waiting = !developPictureReady && touchedBeforePicture;
+  const rows = waiting ? DEVELOP_SECTIONS.flatMap((s) => s.rows || []) : [];
+  if (!root) return;
+  root.querySelectorAll(".control[data-k]").forEach((c) => {
+    const row = waiting ? rows.find((r) => r.k === c.dataset.k) : null;
+    const why = needsFirst(c.dataset.k) || (row && developState[row.k] != null && developState[row.k] !== row.def ? "Applies when the photo opens" : null);
     c.classList.toggle("needs-first", !!why);
     const hint = c.querySelector(".needs-hint");
     if (hint) hint.textContent = why || "";

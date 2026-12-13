@@ -13372,6 +13372,24 @@
         developState.sharpen_amount = 40;
         developState.grading_global_sat = 20;
         ok("set the parent and the dependents stop asking", needsFirst("vignette_midpoint") === null && needsFirst("sharpen_radius") === null && needsFirst("grading_global_hue") === null && needsFirst("grading_blending") === null && needsFirst("grading_shadows_hue") === "Set Saturation first", [needsFirst("vignette_midpoint"), needsFirst("sharpen_radius"), needsFirst("grading_global_hue"), needsFirst("grading_blending"), needsFirst("grading_shadows_hue")].join("|"));
+        // while the camera's preview is up, a moved slider says it waits for the photo to open
+        const was = { r: developPictureReady, t: touchedBeforePicture };
+        try {
+          developPictureReady = false;
+          touchedBeforePicture = true;
+          developState.exposure = 1;
+          const host = document.createElement("div");
+          host.innerHTML = rowHtml(row("exposure"));
+          paintNeedsFirst(host);
+          const c = host.querySelector(".control");
+          ok("(#1079) a slider moved while the camera preview is on screen is dimmed and says it applies when the photo opens", c.classList.contains("needs-first") && /Applies when the photo opens/.test(c.querySelector(".needs-hint").textContent), c.outerHTML);
+          developPictureReady = true;
+          paintNeedsFirst(host);
+          ok("...and says nothing once the photo has opened", !c.classList.contains("needs-first") && c.querySelector(".needs-hint").textContent === "");
+        } finally {
+          developPictureReady = was.r;
+          touchedBeforePicture = was.t;
+        }
         ok("a slider with no parent never asks", needsFirst("exposure") === null && needsFirst("vignette_amount") === null && needsFirst("sharpen_amount") === null && needsFirst("grading_global_sat") === null);
       } finally {
         Object.keys(developState).forEach((k) => delete developState[k]);
