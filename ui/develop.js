@@ -1716,9 +1716,9 @@ function renderInfoCard(ctx) {
       ${row(
         "Frame",
         `<span class="info-step">` +
-          `<button id="info-prev" title="Previous (Left arrow)" ${index <= 0 ? "disabled" : ""}>&lsaquo;</button>` +
+          `<button class="icon-btn" id="info-prev" title="Previous (Left arrow)" ${index <= 0 ? "disabled" : ""}>&lsaquo;</button>` +
           `<span class="pos">${index + 1} of ${frames.length}</span>` +
-          `<button id="info-next" title="Next (Right arrow)" ${index >= frames.length - 1 ? "disabled" : ""}>&rsaquo;</button>` +
+          `<button class="icon-btn" id="info-next" title="Next (Right arrow)" ${index >= frames.length - 1 ? "disabled" : ""}>&rsaquo;</button>` +
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
@@ -2098,7 +2098,7 @@ function renderDevelopTabs() {
   // dot is always hollow. That is accurate rather than broken.
   nav.innerHTML = DEVELOP_TABS.map(
     (t) =>
-      `<button type="button" role="tab" data-tab="${t.id}" title="${esc(t.tip)}"
+      `<button type="button" class="nav-tab" role="tab" data-tab="${t.id}" title="${esc(t.tip)}"
                aria-selected="${t.id === developTab}"
                class="${t.id === developTab ? "on" : ""}"><span class="tab-dot" aria-hidden="true"></span>${esc(t.label)}</button>`
   ).join("");
@@ -2364,7 +2364,7 @@ function buildDevelopPanel() {
       <section class="dev-section ${(sectionCollapsed.has(si) ? sectionCollapsed.get(si) : s.collapsed) ? "collapsed" : ""}" data-si="${si}">
         <div class="dev-section-head" data-toggle="${si}">
           <span>${esc(s.title)}</span>
-          <button class="dev-reset" data-reset="${si}" title="Reset this section">reset</button>
+          <button class="btn small dev-reset" data-reset="${si}" title="Reset this section">reset</button>
           <span class="chev">▾</span>
         </div>
         <div class="dev-section-body">
