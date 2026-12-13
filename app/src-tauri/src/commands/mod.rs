@@ -974,7 +974,7 @@ mod tests {
             let m = Message::backend("photo.label.set", json!({"paths": [a, b], "label": label}));
             execute(spec, &cat, storylight_bus::bus(), &m)
         };
-        let label = |p: &str| cat.transaction(|tx| tx.label_of(p)).unwrap();
+        let label = |p: &str| cat.transaction(|tx| tx.label_of(&storylight_ingest::location::File::parse(p).unwrap())).unwrap();
         let steps = |c: &Catalog| c.history_list("library", 20).unwrap().len();
         let before = steps(&cat);
         assert_eq!(send(json!("green")).unwrap()["count"], 2);

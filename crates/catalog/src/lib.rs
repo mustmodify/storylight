@@ -585,10 +585,10 @@ impl CatalogTx<'_> {
     }
 
     /// The colour label slot on one photo (None when it has none or is unknown).
-    pub fn label_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<u8>> {
+    pub fn label_of(&self, path: &ing::location::File) -> Result<Option<u8>> {
         Ok(self
             .tx
-            .query_row("SELECT label_slot FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, Option<u8>>(0))
+            .query_row("SELECT label_slot FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, Option<u8>>(0))
             .optional()?
             .flatten())
     }
@@ -596,7 +596,7 @@ impl CatalogTx<'_> {
     /// Set (or, with None, clear) a photo's colour label (#111). The slot must be one the catalog has, and the
     /// photo must exist: a label never makes a row (a phantom frame). Clearing remembers that it was cleared here
     /// (`label_clear`), which tells the sidecar drain to remove the `xmp:Label` it wrote; setting forgets it.
-    pub fn set_label(&self, path: &(impl LocationArg + ?Sized), slot: Option<u8>) -> Result<()> {
+    pub fn set_label(&self, path: &ing::location::File, slot: Option<u8>) -> Result<()> {
         if let Some(s) = slot {
             let known = self.tx.query_row("SELECT 1 FROM labels WHERE slot=?1", [s], |r| r.get::<_, i64>(0)).optional()?.is_some();
             if !known {
@@ -605,7 +605,7 @@ impl CatalogTx<'_> {
         }
         self.tx.execute(
             "UPDATE photos SET label_slot=?2, label_clear=?3, xmp_dirty=1 WHERE path=?1",
-            params![path.arg_key(), slot, slot.is_none() as i64],
+            params![path.key(), slot, slot.is_none() as i64],
         )?;
         Ok(())
     }
@@ -760,16 +760,16 @@ impl CatalogTx<'_> {
     }
 
     /// Is the photo on its collection's shortlist (#839)?
-    pub fn shortlisted(&self, path: &(impl LocationArg + ?Sized)) -> Result<bool> {
-        Ok(self.tx.query_row("SELECT 1 FROM shortlist WHERE path=?1", params![path.arg_key()], |_| Ok(())).optional()?.is_some())
+    pub fn shortlisted(&self, path: &ing::location::File) -> Result<bool> {
+        Ok(self.tx.query_row("SELECT 1 FROM shortlist WHERE path=?1", params![path.key()], |_| Ok(())).optional()?.is_some())
     }
 
     /// Put a photo on its collection's shortlist, or take it off (#839). Catalog only: nothing reaches the sidecar.
-    pub fn set_shortlisted(&self, path: &(impl LocationArg + ?Sized), on: bool) -> Result<()> {
+    pub fn set_shortlisted(&self, path: &ing::location::File, on: bool) -> Result<()> {
         if on {
-            self.tx.execute("INSERT OR IGNORE INTO shortlist(path) VALUES (?1)", params![path.arg_key()])?;
+            self.tx.execute("INSERT OR IGNORE INTO shortlist(path) VALUES (?1)", params![path.key()])?;
         } else {
-            self.tx.execute("DELETE FROM shortlist WHERE path=?1", params![path.arg_key()])?;
+            self.tx.execute("DELETE FROM shortlist WHERE path=?1", params![path.key()])?;
         }
         Ok(())
     }
@@ -785,14 +785,14 @@ impl CatalogTx<'_> {
 
     /// Set (or, with None, clear) a photo's hand score (#710). The photo must exist (the Op checks it): a score never
     /// makes a row. Catalog only: nothing reaches the sidecar, and a re-measure leaves it alone.
-    pub fn set_score(&self, path: &(impl LocationArg + ?Sized), score: Option<u16>) -> Result<()> {
+    pub fn set_score(&self, path: &ing::location::File, score: Option<u16>) -> Result<()> {
         match score {
             Some(s) => self.tx.execute(
                 "INSERT INTO score_edits(path, score) VALUES (?1, ?2)
                  ON CONFLICT(path) DO UPDATE SET score=excluded.score, at=unixepoch('subsec')",
-                params![path.arg_key(), s as i64],
+                params![path.key(), s as i64],
             )?,
-            None => self.tx.execute("DELETE FROM score_edits WHERE path=?1", params![path.arg_key()])?,
+            None => self.tx.execute("DELETE FROM score_edits WHERE path=?1", params![path.key()])?,
         };
         Ok(())
     }
@@ -808,14 +808,14 @@ impl CatalogTx<'_> {
 
     /// Set (or, with None, clear) a photo's correction of `tag` (#691). The photo must exist (the Op checks it): a
     /// correction never makes a row. It touches nothing else, the sidecar included: corrections live in the catalog only.
-    pub fn set_tag_edit(&self, path: &(impl LocationArg + ?Sized), tag: &str, edit: Option<TagEdit>) -> Result<()> {
+    pub fn set_tag_edit(&self, path: &ing::location::File, tag: &str, edit: Option<TagEdit>) -> Result<()> {
         match edit {
             Some(e) => self.tx.execute(
                 "INSERT INTO tag_edits(path, tag, edit) VALUES (?1, ?2, ?3)
                  ON CONFLICT(path, tag) DO UPDATE SET edit=excluded.edit, at=unixepoch('subsec')",
-                params![path.arg_key(), tag, e.as_str()],
+                params![path.key(), tag, e.as_str()],
             )?,
-            None => self.tx.execute("DELETE FROM tag_edits WHERE path=?1 AND tag=?2", params![path.arg_key(), tag])?,
+            None => self.tx.execute("DELETE FROM tag_edits WHERE path=?1 AND tag=?2", params![path.key(), tag])?,
         };
         Ok(())
     }
@@ -844,10 +844,10 @@ impl CatalogTx<'_> {
     }
 
     /// The stored display-oriented size of one photo, `None` when none is stored yet (the camera-data pass has not reached it). The paste of spots compares shapes (#913).
-    pub fn photo_dims(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<(u32, u32)>> {
+    pub fn photo_dims(&self, path: &ing::location::File) -> Result<Option<(u32, u32)>> {
         Ok(self
             .tx
-            .query_row("SELECT width, height FROM photos WHERE path=?1 AND width > 0 AND height > 0", [path.arg_key()], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)))
+            .query_row("SELECT width, height FROM photos WHERE path=?1 AND width > 0 AND height > 0", [path.key()], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)))
             .optional()?)
     }
 
@@ -1475,8 +1475,8 @@ impl CatalogTx<'_> {
 
     /// Record one image's develop-state stats (the image-stats pass, v11).
     /// Creates the photo row if new; updates only `stats` (non-content).
-    pub fn set_stats(&self, path: &(impl LocationArg + ?Sized), stats_json: &str) -> Result<()> {
-        let key = path.arg_key();
+    pub fn set_stats(&self, path: &ing::location::File, stats_json: &str) -> Result<()> {
+        let key = path.key();
         if Self::gone_from_its_folder(&key) {
             return Ok(()); // a move took the file while this scan was reading it: no row at the old path (#486)
         }
@@ -3491,7 +3491,7 @@ impl Catalog {
     /// Store develop-state stats for a batch of images in one transaction (the
     /// image-stats pass, v11).
     pub fn set_stats_rows(&self, rows: &[StatsRow]) -> Result<()> {
-        self.in_chunks(rows, STATS_CHUNK, |tx, r| tx.set_stats(&r.path, &r.stats_json))
+        self.in_chunks(rows, STATS_CHUNK, |tx, r| tx.set_stats(&ing::location::File::parse(&r.path)?, &r.stats_json))
     }
 
     /// Of the images under `dir` (a collection folder), the canonical paths that
@@ -6030,7 +6030,7 @@ mod tests {
         let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
         cat.transaction(|tx| tx.set_exif(&path(0), None, None, None, Some(6000), Some(4000))).unwrap();
         let t = std::time::Instant::now();
-        let dims = cat.transaction(|tx| (0..1000).map(|i| tx.photo_dims(&path(i))).collect::<anyhow::Result<Vec<_>>>()).unwrap();
+        let dims = cat.transaction(|tx| (0..1000).map(|i| tx.photo_dims(&storylight_ingest::location::File::parse(&path(i)).unwrap())).collect::<anyhow::Result<Vec<_>>>()).unwrap();
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         println!("photo_dims: 1000 reads in one transaction held the writer {ms:.1} ms");
         assert_eq!(dims[0], Some((6000, 4000)));

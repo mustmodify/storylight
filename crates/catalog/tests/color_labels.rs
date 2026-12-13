@@ -109,7 +109,7 @@ fn a_sidecar_label_lands_by_name_then_by_colour_word() {
     let by_name = photo("b.cr3", "Maybe");
     let none = photo("c.cr3", "Select");
     cat.seed_dir_from_sidecars(&shoot).unwrap();
-    let slot = |m: &std::path::Path| cat.transaction(|tx| tx.label_of(&m.to_string_lossy())).unwrap();
+    let slot = |m: &std::path::Path| cat.transaction(|tx| tx.label_of(&storylight_ingest::location::File::parse(&m.to_string_lossy()).unwrap())).unwrap();
     assert_eq!(slot(&by_word), Some(2), "Lightroom's colour word");
     assert_eq!(slot(&by_name), Some(2), "the slot's own name");
     assert_eq!(slot(&none), None, "a custom label set's word has no slot");

@@ -19,6 +19,11 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// A photo's path text, parsed once where the history applies it (a stored key parses to itself: the golden and form tests in ingest::location).
+fn place(path: &str) -> Result<storylight_ingest::location::File> {
+    storylight_ingest::location::File::parse(path).map_err(|e| anyhow::anyhow!("{path}: {e}"))
+}
+
 use crate::{pathkey, Actor, CatalogTx, Element, StackSnap, SeqId};
 
 /// The `last_change` fields the undo conflict check runs under.
@@ -355,11 +360,12 @@ impl Op {
                 Ok(Op::SetFlag { path: path.clone(), flag: before })
             }
             Op::SetLabel { path, slot } => {
-                let before = tx.label_of(path)?;
+                let file = place(path)?;
+                let before = tx.label_of(&file)?;
                 if before == *slot {
                     return Ok(Op::none());
                 }
-                tx.set_label(path, *slot)?;
+                tx.set_label(&file, *slot)?;
                 Ok(Op::SetLabel { path: path.clone(), slot: before })
             }
             Op::SetLabelName { slot, name } => {
@@ -410,11 +416,12 @@ impl Op {
                 Ok(Op::SetCollectionRemoved { path: path.clone(), removed: was })
             }
             Op::SetShortlist { path, on } => {
-                let before = tx.shortlisted(path)?;
+                let file = place(path)?;
+                let before = tx.shortlisted(&file)?;
                 if before == *on {
                     return Ok(Op::none());
                 }
-                tx.set_shortlisted(path, *on)?;
+                tx.set_shortlisted(&file, *on)?;
                 Ok(Op::SetShortlist { path: path.clone(), on: before })
             }
             Op::SetScore { path, score } => {
@@ -423,7 +430,7 @@ impl Op {
                 if before == *score {
                     return Ok(Op::none());
                 }
-                tx.set_score(path, *score)?;
+                tx.set_score(&place(path)?, *score)?;
                 Ok(Op::SetScore { path: path.clone(), score: before })
             }
             Op::SetTag { path, tag, edit } => {
@@ -431,7 +438,7 @@ impl Op {
                 if before == *edit {
                     return Ok(Op::none());
                 }
-                tx.set_tag_edit(path, tag, *edit)?;
+                tx.set_tag_edit(&place(path)?, tag, *edit)?;
                 Ok(Op::SetTag { path: path.clone(), tag: tag.clone(), edit: before })
             }
             Op::SetName { scope, key, name, stack } => {

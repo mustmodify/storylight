@@ -430,7 +430,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
             // the shape of the spots' source: true landscape (or square), false portrait; `None` when none is stored
             let carries_spots = settings.contains_key("removals") || per.values().any(|m| m.contains_key("removals"));
             let source_shape: Option<Option<bool>> = match (&spots_from, carries_spots) {
-                (Some(src), true) => Some(tx.photo_dims(src)?.map(|(w, h)| w >= h)),
+                (Some(src), true) => Some(tx.photo_dims(&storylight_ingest::location::File::parse(src).map_err(|e| anyhow::anyhow!("{src}: {e}"))?)?.map(|(w, h)| w >= h)),
                 _ => None,
             };
             let mut ops = Vec::new();
@@ -468,7 +468,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 // spots only onto a photo of the same shape as their source; a photo or a source with no size stored is skipped too, and listed
                 if let Some(source) = source_shape {
                     if keys.contains_key("removals") {
-                        let same = match (source, tx.photo_dims(path)?.map(|(w, h)| w >= h)) {
+                        let same = match (source, tx.photo_dims(&storylight_ingest::location::File::parse(path).map_err(|e| anyhow::anyhow!("{path}: {e}"))?)?.map(|(w, h)| w >= h)) {
                             (Some(a), Some(b)) => a == b,
                             _ => false,
                         };
