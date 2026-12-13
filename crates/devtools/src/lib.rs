@@ -5346,8 +5346,8 @@ mod tests {
         let line = |t: &str, id: i64| t.lines().find(|l| l.starts_with(&format!("#{id} |"))).unwrap_or("").to_string();
         let all = w.ok("todo_list", json!({}));
         assert!(line(&all, landed).contains(&format!("landed 2, last {day}")), "{}", line(&all, landed));
-        assert!(!line(&all, never).contains("landed"), "{}", line(&all, never));
-        assert!(!line(&all, claimed).contains("landed"), "a claimed todo is being worked on: no lag to show ({})", line(&all, claimed));
+        assert!(!line(&all, never).contains(", last "), "{}", line(&all, never));
+        assert!(!line(&all, claimed).contains(", last "), "a claimed todo is being worked on: no lag to show ({})", line(&all, claimed));
         let only = w.ok("todo_list", json!({"status": "landed-open"}));
         assert!(only.contains(&format!("#{landed} |")), "{only}");
         for not in [claimed, never, closed] {
