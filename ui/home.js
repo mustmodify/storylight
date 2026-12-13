@@ -9,7 +9,7 @@ SL.render((next, prev) => {
   // a plan the page patched in place (#1041) is already on screen: only a new plan, or new counts, are drawn
   if (homeRun.skip && next.data.home.data === homeRun.skip && next.data.home.counts === prev.data.home.counts) { homeRun.skip = null; return; }
   if (onScreen("home") && next.data.home.data) {
-    renderHome();
+    renderHome(next.data.home.data !== prev.data.home.data ? "plan" : "counts");
     // First real screen is up — dismiss the startup light-field (idempotent).
     try { window.SLLoading && window.SLLoading.finish(); } catch (_) {}
   }
@@ -211,16 +211,19 @@ async function showHome() {
   if (homeRun.plan) {
     // a later visit of the run: the plan stands (#1012). It is drawn only if the page does not already hold it.
     if (homeNow().data !== homeRun.plan) SL.dispatch({ type: "fact/home.loaded", home: homeRun.plan });
-    if (!host.querySelector(".home-tile") && onScreen("home")) renderHome();
+    if (!host.querySelector(".home-tile") && onScreen("home")) renderHome("visit, nothing drawn yet");
     homeLoadAround();
     homeCheckGone(); // (the fallback: the facts ask too, while Welcome shows; a fact that came while it did not leaves homeRun.dirty)
     return;
   }
+  const asked = performance.now();
+  slog("welcome: asking for the plan (home_data)");
   const fresh = invoke("home_data", { seed: homeRunSeed() });
   if (!homeNow().data) host.innerHTML = '<div class="home-empty">Loading…</div>';
   homeLoadAround();
   try {
     const plan = await fresh;
+    slog(`welcome: the plan came after ${Math.round(performance.now() - asked)} ms (${(plan.recent_collections || []).length} collections, ${(plan.random_stacks || []).length} stacks, ${(plan.recent_photos || []).length} photos)`);
     homeRun.plan = plan;
     SL.dispatch({ type: "fact/home.loaded", home: plan });
   } catch (e) {
@@ -233,17 +236,22 @@ async function showHome() {
 /// What a visit reads besides the plan: Home shows tiles from every collection, so it needs the whole catalog's undecodable list (not the per-collection
 /// slice the library uses), and the image counts of every collection for the tile sizes. Fetched, not awaited, so the screen paints at once.
 function homeLoadAround() {
+  const asked = performance.now();
   invoke("library_undecodable", { path: null })
     .then((m) => {
+      slog(`welcome: the undecodable list came after ${Math.round(performance.now() - asked)} ms (${Object.keys(m || {}).length} entries)`);
       // redrawn only if the list is not the one already drawn from: a visit that finds nothing changed draws nothing (#1012)
       const next = m || {};
       const changed = JSON.stringify(next) !== JSON.stringify(undecodable);
       undecodable = next;
-      if (changed && onScreen("home")) renderHome();
+      if (changed && onScreen("home")) renderHome("undecodable list changed");
     })
     .catch(() => {});
   invoke("collection_image_counts")
-    .then((rows) => SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] }))
+    .then((rows) => {
+      slog(`welcome: the image counts came after ${Math.round(performance.now() - asked)} ms (${(rows || []).length} collections)`);
+      SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] });
+    })
     .catch(() => {});
 }
 
@@ -258,7 +266,7 @@ window.addEventListener("resize", () => {
   if (!onScreen("home")) return;
   clearTimeout(homeResizeTimer);
   homeResizeTimer = setTimeout(() => {
-    if (onScreen("home")) renderHome();
+    if (onScreen("home")) renderHome("resize");
   }, 160);
 });
 
@@ -636,10 +644,11 @@ function wireSlideshow(tile, samplePaths) {
   schedule();
 }
 
-function renderHome() {
+function renderHome(reason = "unnamed") {
   const d = homeNow().data;
   const host = $("home-body");
   if (!d) return;
+  const tilesBefore = host.querySelectorAll(".home-tile").length; // #1059: every full redraw says why, and what it did to the tile count
   // Each tile photo's file version, before anything is drawn: a photo changed on disk gets a new thumbnail address (#245).
   noteThumbVersions(Object.entries(d.versions || {}).map(([path, mtime]) => ({ path, mtime })));
 
@@ -753,7 +762,7 @@ function renderHome() {
   }
   if (toValidate.size) {
     Promise.all([...toValidate].map(validateThumb)).then(() => {
-      if (onScreen("home")) renderHome();
+      if (onScreen("home")) renderHome("tile pictures tested");
     });
   }
 
@@ -763,6 +772,7 @@ function renderHome() {
   host.innerHTML = `<div class="home-grid">` + shown.map((x) => homeTileHtml(x, sizeOf, d)).join("") + `</div>`;
   host.querySelectorAll(".home-tile").forEach((el) => homeWireTile(el, d, false));
   homeRun.skip = null;
+  slog(`welcome: full redraw (${reason}): ${tilesBefore} tiles before, ${host.querySelectorAll(".home-tile").length} after, ${cols} columns`);
 
   // Orientation is decided per collection in the wiring (probeOrientation), which grows mostly-portrait tiles taller once their
   // sample thumbnails report real dimensions; the dense grid re-packs itself.
