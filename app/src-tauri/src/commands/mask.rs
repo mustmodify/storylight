@@ -184,7 +184,7 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
     let (group, face_part, face) = read_request(p, &storylight_library::subjects::model_dirs())?;
     let given = p.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let name = given.clone().unwrap_or_else(|| if face_part { storylight_library::face_parts::base_name(&group) } else { default_name(&group) });
-    if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
+    if !crate::commands::photo_known(c.cat, &path).map_err(|e| e.to_string())? {
         return Err(format!("Not made: {path} is not in the catalog."));
     }
     if masks_of(c.cat, &path)?.len() >= MAX_MASKS {
@@ -351,7 +351,7 @@ pub fn sky(c: &Ctx) -> Result<Run, String> {
     if mode.is_none() && precise.is_none() {
         return Err("mode (clear or whole) or precise (true or false) is required.".to_string());
     }
-    if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
+    if !crate::commands::photo_known(c.cat, &path).map_err(|e| e.to_string())? {
         return Err(format!("Not changed: {path} is not in the catalog."));
     }
     let masks = masks_of(c.cat, &path)?;

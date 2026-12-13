@@ -35,14 +35,14 @@ fn seeded(name: &str) -> Catalog {
 fn a_recycled_file_leaves_its_stack_and_its_collection() {
     let cat = seeded("stack");
     let path = |f: &str| format!("{COLL}/{f}");
-    assert!(cat.photo_exists(&path("a.cr3")).unwrap());
+    assert!(cat.photo_exists(&storylight_ingest::location::File::parse(&path("a.cr3")).unwrap()).unwrap());
 
     cat.photo_forget(&storylight_ingest::location::File::parse(&path("a.cr3")).unwrap()).unwrap();
 
     let stacks = cat.stacks_of(COLL).unwrap();
     assert_eq!(stacks.len(), 2);
     assert_eq!(stacks[0].files, files(&["b.cr3", "c.cr3"]), "the stack keeps the others");
-    assert!(!cat.photo_exists(&path("a.cr3")).unwrap(), "its row is gone");
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&path("a.cr3")).unwrap()).unwrap(), "its row is gone");
     let still_listed: Vec<String> = cat.images_of(COLL).unwrap().into_iter().map(|i| i.filename).collect();
     assert!(!still_listed.contains(&"a.cr3".to_string()), "and the collection no longer lists it: {still_listed:?}");
     assert!(still_listed.contains(&"b.cr3".to_string()));

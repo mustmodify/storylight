@@ -1230,8 +1230,8 @@ mod tests {
         let go = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: Some("Keepers".into()), hide_from: false, guard: vec![] };
 
         let back = c.transaction(|tx| go.apply(tx, &by())).unwrap();
-        assert!(!c.photo_exists(A).unwrap() && !c.photo_exists(B).unwrap(), "the rows left the old paths");
-        assert!(c.photo_exists(C).unwrap() && c.photo_exists(a_new).unwrap() && c.photo_exists(b_new).unwrap());
+        assert!(!c.photo_exists(&fl(A)).unwrap() && !c.photo_exists(&fl(B)).unwrap(), "the rows left the old paths");
+        assert!(c.photo_exists(&fl(C)).unwrap() && c.photo_exists(&fl(a_new)).unwrap() && c.photo_exists(&fl(b_new)).unwrap());
         assert_eq!(flag(&c, a_new), 1, "the flag came along");
         assert_eq!(c.transaction(|tx| tx.score_of(&fl(a_new))).unwrap(), Some(300), "so did the hand score");
         assert_eq!(names(&c), vec!["Shoot", "Keepers"], "the destination was registered");
@@ -1239,21 +1239,21 @@ mod tests {
         // the inverse is the move back, and applying it returns the move: the state check of an undo
         let again = c.transaction(|tx| back.apply(tx, &by())).unwrap();
         assert!(again.same_effect(&go), "{again:?} vs {go:?}");
-        assert!(c.photo_exists(A).unwrap() && c.photo_exists(B).unwrap() && !c.photo_exists(a_new).unwrap());
+        assert!(c.photo_exists(&fl(A)).unwrap() && c.photo_exists(&fl(B)).unwrap() && !c.photo_exists(&fl(a_new)).unwrap());
         assert_eq!(flag(&c, A), 1);
         assert_eq!(c.transaction(|tx| tx.score_of(&fl(A))).unwrap(), Some(300));
         assert_eq!(names(&c), vec!["Shoot"], "undo hid the collection the move made");
         // redo
         c.transaction(|tx| again.apply(tx, &by())).unwrap();
         assert_eq!(names(&c), vec!["Shoot", "Keepers"], "redo brought it back");
-        assert!(c.photo_exists(b_new).unwrap());
+        assert!(c.photo_exists(&fl(b_new)).unwrap());
         c.transaction(|tx| back.apply(tx, &by())).unwrap();
 
         // a photo row already at a new path fails the whole move and changes nothing
         c.transaction(|tx| tx.set_flag(b_new, -1, Actor::User, SeqId::next())).unwrap();
         let both = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: None, hide_from: false, guard: vec![] };
         assert!(c.transaction(|tx| both.apply(tx, &by())).is_err(), "a name clash is refused");
-        assert!(c.photo_exists(A).unwrap() && c.photo_exists(B).unwrap() && !c.photo_exists(a_new).unwrap(), "nothing moved");
+        assert!(c.photo_exists(&fl(A)).unwrap() && c.photo_exists(&fl(B)).unwrap() && !c.photo_exists(&fl(a_new)).unwrap(), "nothing moved");
         // a destination that is not there, with no name to register it under, is a conflict; so is a source that is not
         let nowhere = Op::MoveFiles { from: COLL.into(), to: "C:/nowhere".into(), files: vec!["c.cr3".into()], to_name: None, hide_from: false, guard: vec![] };
         assert!(c.transaction(|tx| nowhere.apply(tx, &by())).unwrap_err().downcast_ref::<Conflict>().is_some());

@@ -378,7 +378,7 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, 
         if cancel.is_set() {
             return Err("cancelled".into());
         }
-        if has_edit(path) || !cat.photo_exists(path).unwrap_or(false) {
+        if has_edit(path) || !crate::commands::photo_known(cat, path).unwrap_or(false) {
             crate::auto_pending::skip_path(path); // nothing is coming for it (#995)
             continue;
         }
@@ -457,7 +457,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     };
     let distinct = list.iter().map(|x| storylight_catalog::pathkey::canon(x)).collect::<std::collections::HashSet<_>>().len();
     for path in &list {
-        if !c.cat.photo_exists(path).map_err(|e| e.to_string())? {
+        if !crate::commands::photo_known(c.cat, path).map_err(|e| e.to_string())? {
             return Err(format!("Not applied: {path} is not in the catalog."));
         }
     }
@@ -621,7 +621,7 @@ pub fn strength(c: &Ctx) -> Result<Run, String> {
         if !seen.insert(storylight_catalog::pathkey::canon(path)) {
             continue;
         }
-        if !c.cat.photo_exists(path).map_err(|e| e.to_string())? {
+        if !crate::commands::photo_known(c.cat, path).map_err(|e| e.to_string())? {
             return Err(format!("Not applied: {path} is not in the catalog."));
         }
         let stored = c.cat.develop_get(path).map_err(|e| e.to_string())?.and_then(|(j, _)| serde_json::from_str::<crate::DevelopEdit>(&j).ok());

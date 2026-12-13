@@ -81,7 +81,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         return Err(format!("At most {MAX_PHOTOS} photos in one run; this is {}.", distinct.len()));
     }
     for path in &distinct {
-        if !c.cat.photo_exists(path).map_err(|e| e.to_string())? {
+        if !crate::commands::photo_known(c.cat, path).map_err(|e| e.to_string())? {
             return Err(format!("Not applied: {path} is not in the catalog."));
         }
     }

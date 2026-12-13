@@ -69,6 +69,22 @@ use serde_json::{json, Value};
 use storylight_bus::{timing, Message};
 use storylight_catalog::{Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
+/// Is there a catalog row for this photo's path text? Text that is no place has none (the answer the lookup always gave for an unknown path).
+pub(crate) fn photo_known(cat: &Catalog, text: &str) -> anyhow::Result<bool> {
+    match storylight_ingest::location::File::parse(text) {
+        Ok(file) => cat.photo_exists(&file),
+        Err(_) => Ok(false),
+    }
+}
+
+/// [`photo_known`] inside a transaction.
+pub(crate) fn photo_known_tx(tx: &CatalogTx, text: &str) -> anyhow::Result<bool> {
+    match storylight_ingest::location::File::parse(text) {
+        Ok(file) => tx.photo_exists(&file),
+        Err(_) => Ok(false),
+    }
+}
+
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
     pub cat: &'a Catalog,
@@ -306,7 +322,7 @@ fn check_photo_paths(cat: &Catalog, payload: &Value) -> Result<(), String> {
         }
         // A photo the catalog does not have yet is fine when it is a photo file that exists (the change creates its row, as it always did);
         // a file that is not there, or is not a photo, is refused by name.
-        if !cat.photo_exists(p).map_err(|e| e.to_string())? {
+        if !crate::commands::photo_known(cat, p).map_err(|e| e.to_string())? {
             let file = std::path::Path::new(p);
             if !file.exists() {
                 return Err(format!("{p} does not exist: no photo there, and none in the catalog"));
@@ -1052,9 +1068,9 @@ mod tests {
         // a photo file that exists but the catalog has not met yet is accepted: its row is created, as before
         std::fs::write(d.join("new.cr3"), b"raw").unwrap();
         let fresh = d.join("new.cr3").to_string_lossy().replace('\\', "/");
-        assert!(!cat.photo_exists(&fresh).unwrap());
+        assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&fresh).unwrap()).unwrap());
         assert_eq!(send(flag, json!({"paths": [fresh.clone()], "flag": "reject"})).unwrap()["count"], 1);
-        assert!(cat.photo_exists(&fresh).unwrap(), "the change created its row");
+        assert!(cat.photo_exists(&storylight_ingest::location::File::parse(&fresh).unwrap()).unwrap(), "the change created its row");
     }
 
     #[test]

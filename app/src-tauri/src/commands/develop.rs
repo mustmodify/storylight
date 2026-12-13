@@ -419,7 +419,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
             let settings: Map<String, Value> = match &from {
                 None => settings.clone(),
                 Some(src) => {
-                    if !tx.photo_exists(src)? {
+                    if !crate::commands::photo_known_tx(tx, src)? {
                         anyhow::bail!("Not applied: {src} (the photo to copy from) is not in the catalog.");
                     }
                     let params = tx.develop_params(src)?.unwrap_or_default();
@@ -440,7 +440,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 if !seen.insert(key.clone()) {
                     continue;
                 }
-                if !tx.photo_exists(path)? {
+                if !crate::commands::photo_known_tx(tx, path)? {
                     anyhow::bail!("Not applied: {path} is not in the catalog.");
                 }
                 let row = tx.develop_params(path)?;

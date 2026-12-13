@@ -277,7 +277,7 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
         // writing would create a row for a file that does not exist.
         for path in to_apply.photos() {
             let key = storylight_catalog::canon(path);
-            if !tx.photo_exists(path)? && !stale.contains(&key) {
+            if !crate::commands::photo_known_tx(tx, path)? && !stale.contains(&key) {
                 stale.push(key);
             }
         }
@@ -379,7 +379,7 @@ mod tests {
         c.collection_adopt_files("C:/history-test", "C:/moved", "Moved", &["a.cr3".to_string()]).unwrap();
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
-        assert!(!c.photo_exists(old).unwrap(), "undo must not recreate the old path");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(old).unwrap()).unwrap(), "undo must not recreate the old path");
         assert_eq!(flag_of(&c, new), 0, "the moved photo is the one unflagged");
     }
 
@@ -404,7 +404,7 @@ mod tests {
         .unwrap();
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
-        assert!(!c.photo_exists(path).unwrap(), "undo must not create a row for a photo that is not there");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(path).unwrap()).unwrap(), "undo must not create a row for a photo that is not there");
     }
 
     /// Redo writes a flag, so for a photo that is gone it would create a row (a
@@ -429,7 +429,7 @@ mod tests {
         .unwrap();
         let out = step(&c, LIBRARY, true, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
-        assert!(!c.photo_exists(path).unwrap(), "redo must not create a row for a photo that is not there");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(path).unwrap()).unwrap(), "redo must not create a row for a photo that is not there");
     }
 
     const MOVED: &str = "e:/photography/moved";
@@ -445,7 +445,7 @@ mod tests {
         move_out(&c, "a.cr3");
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
-        assert!(!c.photo_exists(&format!("{COLL}/a.cr3")).unwrap(), "no row at the old path");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(&format!("{COLL}/a.cr3")).unwrap()).unwrap(), "no row at the old path");
     }
 
     #[test]
@@ -456,7 +456,7 @@ mod tests {
         move_out(&c, "b.cr3");
         let out = step(&c, LIBRARY, true, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
-        assert!(!c.photo_exists(&format!("{COLL}/b.cr3")).unwrap(), "no row at the old path");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(&format!("{COLL}/b.cr3")).unwrap()).unwrap(), "no row at the old path");
     }
 
     #[test]
@@ -470,7 +470,7 @@ mod tests {
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
         assert_eq!(flag_of(&c, "C:/history-test/img_1.tiff"), 0, "the tiff's own pick was undone");
-        assert!(!c.photo_exists("C:/moved/img_1.tiff").unwrap(), "the tiff was never moved");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse("C:/moved/img_1.tiff").unwrap()).unwrap(), "the tiff was never moved");
     }
 
     /// #342: an entry that can no longer be undone is dropped, and the entry below

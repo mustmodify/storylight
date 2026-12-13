@@ -837,10 +837,10 @@ impl CatalogTx<'_> {
 
     /// Is there a photo row at `path`? Undo checks it, so that reversing a flag
     /// never creates a row (and a phantom frame) for a photo that is not there.
-    pub fn photo_exists(&self, path: &(impl LocationArg + ?Sized)) -> Result<bool> {
+    pub fn photo_exists(&self, path: &ing::location::File) -> Result<bool> {
         Ok(self
             .tx
-            .query_row("SELECT 1 FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, i64>(0))
+            .query_row("SELECT 1 FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
     }
@@ -4020,10 +4020,10 @@ impl Catalog {
     }
 
     /// Is there a photo row at `path`? (Undo uses it to refuse to create one.)
-    pub fn photo_exists(&self, path: &(impl LocationArg + ?Sized)) -> Result<bool> {
+    pub fn photo_exists(&self, path: &ing::location::File) -> Result<bool> {
         Ok(self
             .reader()
-            .query_row("SELECT 1 FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, i64>(0))
+            .query_row("SELECT 1 FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
     }
@@ -6180,7 +6180,7 @@ mod tests {
         for _ in 0..100 {
             // Reads do not wake it (only the writer's guard does).
             let _ = cat.labels().unwrap();
-            let _ = cat.photo_exists("c:/bench/shoot/img_00001.cr3").unwrap();
+            let _ = cat.photo_exists(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00001.cr3").unwrap()).unwrap();
             // Read in this order: a run follows its wake and a wake follows a note, so each count is read before the one it is held to.
             let (runs, wakes, notes) = (cp.runs(), cp.wakes(), cp.notes());
             assert!(runs - runs0 <= wakes - wakes0, "a checkpoint ran without a wake: {runs0}->{runs} runs, {wakes0}->{wakes} wakes");

@@ -272,7 +272,7 @@ pub fn save(c: &Ctx) -> Result<Run, String> {
         (Some(src), None) => {
             let (params, exists) = c
                 .cat
-                .transaction(|tx| Ok((tx.develop_params(src)?.unwrap_or_default(), tx.photo_exists(src)?)))
+                .transaction(|tx| Ok((tx.develop_params(src)?.unwrap_or_default(), crate::commands::photo_known_tx(tx, src)?)))
                 .map_err(|e| e.to_string())?;
             if !exists {
                 return Err(format!("Not saved: {src} (the photo to save the look of) is not in the catalog."));
@@ -642,7 +642,7 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
             return Err(format!("A dry run covers at most {SYNC_MAX} photos (each takes a couple of seconds to solve); run it on fewer, or apply for real, which runs as a task."));
         }
         for path in &list {
-            if !c.cat.photo_exists(path).map_err(|e| e.to_string())? {
+            if !crate::commands::photo_known(c.cat, path).map_err(|e| e.to_string())? {
                 return Err(format!("Not applied: {path} is not in the catalog."));
             }
         }

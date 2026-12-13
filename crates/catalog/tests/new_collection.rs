@@ -158,23 +158,23 @@ fn a_scan_writer_does_not_recreate_a_row_for_a_file_a_move_took_away() {
     cat.collection_add(&s, "Shoot", "registered").unwrap();
     let old = format!("{s}/a.cr3");
     cat.load_images(&[LoadedImage { path: old.clone(), captured_at: Some(1) }]).unwrap();
-    assert!(cat.photo_exists(&old).unwrap());
+    assert!(cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap());
     // the move: the file goes on disk, then the catalog re-keys the row
     std::fs::rename(src.join("a.cr3"), dst.join("a.cr3")).unwrap();
     cat.collection_adopt_files(&s, &d, "Moved", &files(&["a.cr3"])).unwrap();
-    assert!(!cat.photo_exists(&old).unwrap() && cat.photo_exists(&format!("{d}/a.cr3")).unwrap());
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap() && cat.photo_exists(&storylight_ingest::location::File::parse(&format!("{d}/a.cr3")).unwrap()).unwrap());
     // the scan's writers arrive late, for the path the file was at
     cat.load_images(&[LoadedImage { path: old.clone(), captured_at: Some(2) }]).unwrap();
-    assert!(!cat.photo_exists(&old).unwrap(), "load_images made the row again");
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap(), "load_images made the row again");
     cat.set_exif_rows(&[ExifRow { path: old.clone(), model: Some("R5".into()), exif_json: Some("{}".into()), captured_at: Some(3), width: Some(1), height: Some(1) }]).unwrap();
-    assert!(!cat.photo_exists(&old).unwrap(), "set_exif made the row again");
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap(), "set_exif made the row again");
     cat.set_stats_rows(&[StatsRow { path: old.clone(), stats_json: "{}".into() }]).unwrap();
-    assert!(!cat.photo_exists(&old).unwrap(), "set_stats made the row again");
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap(), "set_stats made the row again");
     cat.set_decode_error(&old, "bad").unwrap();
-    assert!(!cat.photo_exists(&old).unwrap(), "set_decode_error made the row again");
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap(), "set_decode_error made the row again");
     // a file that is there still gets its row, and a path in a folder that is not there keeps the old behaviour
     cat.load_images(&[LoadedImage { path: format!("{s}/b.cr3"), captured_at: Some(2) }]).unwrap();
-    assert!(cat.photo_exists(&format!("{s}/b.cr3")).unwrap(), "a file that is there gets its row");
+    assert!(cat.photo_exists(&storylight_ingest::location::File::parse(&format!("{s}/b.cr3")).unwrap()).unwrap(), "a file that is there gets its row");
     let _ = std::fs::remove_dir_all(&root);
 }
 

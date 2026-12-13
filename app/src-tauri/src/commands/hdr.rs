@@ -1057,7 +1057,7 @@ mod tests {
         assert!(m.dng.exists(), "asking changes nothing");
         assert!(m.c.hdr_mosaic_get("m-hdr-d1").unwrap().is_some(), "asking does not take the mosaic either");
         assert!(stack(&m).iter().any(|f| f == "b-SL-HDR.dng"));
-        assert!(m.c.photo_exists(&pathkey::from_path(&m.dng)).unwrap());
+        assert!(m.c.photo_exists(&storylight_ingest::location::File::parse(&pathkey::from_path(&m.dng)).unwrap()).unwrap());
         assert_eq!(m.c.history_list("library", 10).unwrap().len(), 1);
 
         let declined = history::handle(&m.c, &undo_msg(Some(false)), false).unwrap();
@@ -1071,7 +1071,7 @@ mod tests {
         let in_bin = std::env::temp_dir().join("sl-test-bin").join(format!("{}-b-SL-HDR.dng", std::process::id()));
         assert!(in_bin.is_file(), "it went to the bin (the test's), not out of existence");
         let _ = std::fs::remove_file(&in_bin);
-        assert!(!m.c.photo_exists(&pathkey::from_path(&m.dng)).unwrap(), "its row is gone");
+        assert!(!m.c.photo_exists(&storylight_ingest::location::File::parse(&pathkey::from_path(&m.dng)).unwrap()).unwrap(), "its row is gone");
         assert!(m.c.hdr_mosaic_get("m-hdr-d1").unwrap().is_none(), "and so is its mosaic: the merge is gone, there is nothing to edit");
         assert!(!stack(&m).iter().any(|f| f == "b-SL-HDR.dng"), "and it left the stack");
         let _ = std::fs::remove_dir_all(&m.root);
