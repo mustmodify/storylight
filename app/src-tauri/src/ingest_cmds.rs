@@ -593,6 +593,23 @@ pub const IMPORT_BEGIN: &str = "ingest.import.begin";
 
 const IMPORT_LANE_TURN: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// The tokens of requests whose lane step the row gave up waiting for: when the lane gets to such a step later it does nothing, so an import the page was told
+/// had failed does not write its record and collection afterwards.
+static GAVE_UP: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+static NEXT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn gave_up(token: u64) {
+    GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()).push(token);
+}
+
+/// Whether the step of `token` was given up on (and forget it).
+fn was_given_up(token: u64) -> bool {
+    let mut g = GAVE_UP.lock().unwrap_or_else(|e| e.into_inner());
+    let n = g.len();
+    g.retain(|t| *t != token);
+    g.len() != n
+}
+
 /// What the row asks of the disk before its first byte; the app's own is [`RealDisk`], a test hands in its own.
 pub(crate) trait ImportDisk {
     fn space(&self, dir: &std::path::Path) -> Option<storylight_ingest::diskfree::DiskSpace>;
@@ -641,6 +658,11 @@ pub fn import_run(c: &crate::commands::Ctx) -> Result<crate::commands::Run, Stri
 
 /// Everything before the copy: the checks, the folder, the lane step. Nothing is started, no folder made, no collection added, when a check refuses.
 pub(crate) fn import_prepare(c: &crate::commands::Ctx, disk: &dyn ImportDisk) -> Result<Prepared, String> {
+    import_prepare_within(c, disk, IMPORT_LANE_TURN)
+}
+
+/// [`import_prepare`] with the lane's turn given (a test shortens it).
+pub(crate) fn import_prepare_within(c: &crate::commands::Ctx, disk: &dyn ImportDisk, lane_turn: std::time::Duration) -> Result<Prepared, String> {
     let p = &c.msg.payload;
     let text = |k: &str| p.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
     let flag = |k: &str| p.get(k).and_then(serde_json::Value::as_bool);
@@ -669,8 +691,12 @@ pub(crate) fn import_prepare(c: &crate::commands::Ctx, disk: &dyn ImportDisk) ->
     if !extra_copy {
         disk.make_dir(&dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
     }
-    let step = serde_json::json!({ "key": key, "name": name, "content_hash": content_hash, "dest": dest.to_string_lossy(), "extra_copy": extra_copy, "rename": typed_base, "shots": shots });
-    let reply = c.bus.call(storylight_bus::Message::backend(IMPORT_BEGIN, step), IMPORT_LANE_TURN)?;
+    let token = NEXT_TOKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let step = serde_json::json!({ "token": token, "key": key, "name": name, "content_hash": content_hash, "dest": dest.to_string_lossy(), "extra_copy": extra_copy, "rename": typed_base, "shots": shots });
+    let reply = c.bus.call(storylight_bus::Message::backend(IMPORT_BEGIN, step), lane_turn).map_err(|e| {
+        gave_up(token); // a step still queued on the lane does nothing when it is served
+        e
+    })?;
     let names: Option<Vec<String>> = serde_json::from_value(reply.get("names").cloned().unwrap_or(serde_json::Value::Null)).map_err(|e| format!("names: {e}"))?;
     Ok(Prepared {
         running,
@@ -691,6 +717,9 @@ pub(crate) fn import_prepare(c: &crate::commands::Ctx, disk: &dyn ImportDisk) ->
 /// An extra copy is none of that (it makes no collection and leaves the record alone). Answers `{ names }`.
 pub fn import_begin(cat: &storylight_catalog::Catalog, m: &storylight_bus::Message) -> Result<serde_json::Value, String> {
     let p = &m.payload;
+    if p.get("token").and_then(serde_json::Value::as_u64).is_some_and(was_given_up) {
+        return Err("The import gave up waiting for the library and was not started.".into());
+    }
     let text = |k: &str| p.get(k).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
     let (key, name, content_hash, dest) = (text("key"), text("name"), text("content_hash"), PathBuf::from(text("dest")));
     if p.get("extra_copy").and_then(serde_json::Value::as_bool).unwrap_or(false) {
@@ -2165,6 +2194,25 @@ mod import_row_tests {
         STALL_MS.store(0, Ordering::SeqCst);
         assert!(quick < Duration::from_millis(700), "another row was answered in {quick:?} while the import's disk stalled for 1500 ms");
         assert_eq!(first.join().unwrap().unwrap_err(), "the app is not ready");
+    }
+
+    /// The lane\'s turn ran out: the row says so, and the step, served late, writes nothing.
+    #[test]
+    fn a_lane_step_the_row_gave_up_on_writes_nothing_when_it_is_served_late() {
+        let (bus, cat, _lanes, root) = lanes("gaveup");
+        // a bus nobody serves the step on: the call fails, as a turn that ran out does
+        let dead: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let dest = root.join("Late");
+        let msg = storylight_bus::Message::backend(IMPORT_RUN, json!({ "key": "row|gaveup|1", "name": "Birds", "content_hash": "h", "shots": [], "dest": dest.to_string_lossy() }));
+        let e = import_prepare_within(&crate::commands::Ctx { cat: &cat, msg: &msg, bus: dead }, &RealDisk, Duration::from_millis(50)).err().expect("the step could not be served");
+        assert!(!e.is_empty());
+        let token = GAVE_UP.lock().unwrap().last().copied().expect("the row noted it gave up");
+        // the lane gets to the step later
+        let late = storylight_bus::Message::backend(IMPORT_BEGIN, json!({ "token": token, "key": "row|gaveup|1", "name": "Birds", "content_hash": "h", "dest": dest.to_string_lossy(), "extra_copy": false, "shots": [] }));
+        let e = import_begin(&cat, &late).unwrap_err();
+        assert!(e.contains("gave up"), "{e}");
+        assert!(cat.import_get("row|gaveup|1").unwrap().is_none() && cat.collections_with_ids().unwrap().is_empty(), "nothing was written");
+        let _ = bus;
     }
 
     #[test]
