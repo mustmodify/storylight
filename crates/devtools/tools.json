@@ -1,7 +1,7 @@
 [
   {
     "name": "todo_list",
-    "description": "For the sessions building Storylight. List the repo's todos, the list that replaced TODO.md; ids are the old TODO numbers (#164 etc.). Returns 'id | status | priority | title | section' lines, most urgent first (critical, high, med, low, then unset, shown as '-'); status is derived from claims: open, claimed by <agent> (claim N), done, dropped. Pass id for one todo's full text and its claim history. Pass status 'all' + format 'markdown' to export the whole list as a markdown document. Fast (a local SQLite read).",
+    "description": "For the sessions building Storylight. List the repo's todos, the list that replaced TODO.md; ids are the old TODO numbers (#164 etc.). Returns 'id | status | priority | title | section' lines, most urgent first (critical, high, med, low, then unset, shown as '-'); status is derived from claims: open, claimed by <agent> (claim N), done, dropped. An open todo with merges on main ends its line with 'landed N, last <date>'. Pass id for one todo's full text and its claim history. Pass status 'all' + format 'markdown' to export the whole list as a markdown document. Fast (a local SQLite read).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -11,7 +11,7 @@
         },
         "status": {
           "type": "string",
-          "description": "active (default: open + claimed), open, claimed, done, dropped, or all."
+          "description": "active (default: open + claimed), open, claimed, done, dropped, all, or landed-open (open with at least one merge on main that names it: finished work nobody closed)."
         },
         "query": {
           "type": "string",
@@ -64,7 +64,7 @@
   },
   {
     "name": "todo_set",
-    "description": "For the sessions building Storylight. Edit a todo's text, section or priority, or drop it (drop: true; drop: false restores it). Its status (open/claimed/done) is not set here: it follows its claims (claim_add, claim_set).",
+    "description": "For the sessions building Storylight. Edit a todo's text, section or priority, or drop it (drop: true; drop: false restores it). Its status (open/claimed/done) follows its claims (claim_add, claim_set). The CODE REVIEWER closes a todo at its landing with done: true, agent: \"Code Reviewer\" and landed: <sha>: refused unless the sha is on main and its message names the todo (\"closes #N\"); every active claim on it finishes as done, and a todo nobody claimed is closed too. Pass done alone.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -87,6 +87,18 @@
         "drop": {
           "type": "boolean",
           "description": "true drops the todo (no longer wanted); false restores a dropped one."
+        },
+        "done": {
+          "type": "boolean",
+          "description": "true closes the todo because it landed (the Code Reviewer only, with agent and landed)."
+        },
+        "agent": {
+          "type": "string",
+          "description": "With done: the session closing it, which must be \"Code Reviewer\"."
+        },
+        "landed": {
+          "type": "string",
+          "description": "With done: the sha of the landing on main that finishes the todo; its message must name the todo."
         }
       },
       "required": [

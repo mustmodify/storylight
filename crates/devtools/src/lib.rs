@@ -1345,14 +1345,16 @@ struct TodoRow {
     priority: Option<String>,
 }
 
-fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
+fn list_todo(conn: &Connection, paths: &Paths, args: &Args) -> Result<Value, String> {
     if let Some(id) = args.int("id") {
-        return get_todo(conn, id);
+        return get_todo(conn, paths, id);
     }
     let want = args.text("status").unwrap_or("active").trim().to_ascii_lowercase();
-    if !["active", "open", "claimed", "done", "dropped", "all"].contains(&want.as_str()) {
-        return Err("status must be one of active (open + claimed, the default), open, claimed, done, dropped, all.".into());
+    if !["active", "open", "claimed", "done", "dropped", "all", "landed-open"].contains(&want.as_str()) {
+        return Err("status must be one of active (open + claimed, the default), open, claimed, done, dropped, all, landed-open (open, and merged to main at least once).".into());
     }
+    // What has landed on main, per todo (#1080); a repo with no main says nothing rather than failing the list.
+    let landed = landings(&paths.repo).unwrap_or_default();
     let prio = filter_arg(args.text("priority").unwrap_or(""))?;
     let query = args.text("query").map(|q| q.to_lowercase());
     let markdown = args.text("format").map(|f| f.eq_ignore_ascii_case("markdown")).unwrap_or(false);
@@ -1376,6 +1378,7 @@ fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
         let keep = match want.as_str() {
             "all" => true,
             "active" => kind == "open" || kind == "claimed",
+            "landed-open" => kind == "open" && landed.contains_key(&row.id),
             w => kind == w,
         };
         let matches = query
@@ -1420,11 +1423,12 @@ fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
         return Ok(reply(out));
     }
 
-    let mut out = format!("{total} todo(s), status {want}{}:\n\nid | status | priority | title | section\n",
+    let mut out = format!("{total} todo(s), status {want}{}:\n\nid | status | priority | title | section | landed (open todos only: merges to main that name it)\n",
         query.as_deref().map(|q| format!(", matching '{q}'")).unwrap_or_default());
     for (r, status) in &page {
+        let lag = if status == "open" { landed.get(&r.id).map(|l| format!(" | {}", landed_words(l))).unwrap_or_default() } else { String::new() };
         out.push_str(&format!(
-            "#{} | {status} | {} | {} | {}\n",
+            "#{} | {status} | {} | {} | {}{lag}\n",
             r.id,
             r.priority.as_deref().unwrap_or("-"),
             title(&r.text, 90),
@@ -1438,13 +1442,128 @@ fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
     Ok(reply(out))
 }
 
+// ------------------------------------------------------------- landings (#1080)
+
+/// The session that moves `main`, and so the one that closes a todo by its landing. Names are the sessions' own (as with claims), so this is the process's rule, not a lock.
+const CODE_REVIEWER: &str = "Code Reviewer";
+/// The branch landings are made on.
+const TRUNK: &str = "main";
+
+/// What main says about one todo: how many landings name it, and the date of the latest.
+type Landed = (usize, String);
+
+/// The todo numbers a commit message names: every `#` followed by digits (`#1080` is 1080 and never 108 or 10809).
+fn todo_numbers(message: &str) -> Vec<i64> {
+    let mut out = Vec::new();
+    let b = message.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'#' {
+            let start = i + 1;
+            let mut j = start;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > start {
+                if let Ok(n) = message[start..j].parse::<i64>() {
+                    if !out.contains(&n) {
+                        out.push(n);
+                    }
+                }
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn landed_words(l: &Landed) -> String {
+    format!("landed {}, last {}", l.0, l.1)
+}
+
+/// Landings on main per todo: the first-parent history of `main` (the merges the Code Reviewer made and any direct commit, never a dev's branch commits), each commit
+/// counted once for every todo its message names. Read once per head of main and kept (the list asks on every call): a new landing moves the head and so the key.
+fn landings(repo: &Path) -> Result<std::collections::HashMap<i64, Landed>, String> {
+    type Cache = std::collections::HashMap<PathBuf, (String, std::collections::HashMap<i64, Landed>)>;
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+    let head = git(repo, &["rev-parse", "--verify", "--quiet", TRUNK])?.trim().to_string();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((h, map)) = cache.lock().map_err(|e| e.to_string())?.get(repo) {
+        if *h == head {
+            return Ok(map.clone());
+        }
+    }
+    let log = git(repo, &["log", "--first-parent", TRUNK, "--format=%cs%x1f%B%x1e"])?;
+    let mut map: std::collections::HashMap<i64, Landed> = std::collections::HashMap::new();
+    for rec in log.split('\x1e') {
+        let Some((date, body)) = rec.split_once('\x1f') else { continue };
+        for n in todo_numbers(body) {
+            let e = map.entry(n).or_insert((0, date.trim().to_string())); // newest first: the first date seen is the latest
+            e.0 += 1;
+        }
+    }
+    cache.lock().map_err(|e| e.to_string())?.insert(repo.to_path_buf(), (head, map.clone()));
+    Ok(map)
+}
+
+/// `todo_set {id, done: true, agent: "Code Reviewer", landed: <sha>}` (#1080): the lander closes the todo with the landing. Refused unless the caller is the Code
+/// Reviewer, the sha is on main and its message names the todo. Every active claim on it closes as done; a todo nobody claimed gets a closing claim of its own, so the
+/// status stays what it always was: derived from claims.
+fn close_todo(conn: &Connection, paths: &Paths, args: &Args, id: i64, done: bool) -> Result<Value, String> {
+    if !done {
+        return Err("A done todo stays done (a closed claim is final). If it was closed by mistake, say so in a new todo; to say it is no longer wanted, drop it.".into());
+    }
+    let agent = args.text("agent").map(str::trim).unwrap_or("");
+    if agent != CODE_REVIEWER {
+        return Err(format!("Refused: only the {CODE_REVIEWER} closes a todo by its landing: it is the session that moves main. If you claimed this todo, finish it with claim_set done."));
+    }
+    if ["text", "section", "priority", "drop"].iter().any(|k| args.get(k).is_some()) {
+        return Err("done is passed alone (with agent and landed): it closes the todo and changes nothing else.".into());
+    }
+    let given = args.req("landed", "the sha of the merge on main that finishes this todo")?;
+    let full = git(&paths.repo, &["rev-parse", "--verify", "--quiet", &format!("{given}^{{commit}}")])
+        .map(|s| s.trim().to_string())
+        .map_err(|_| format!("Refused: {given} is not a commit in this repo."))?;
+    let short = &full[..full.len().min(10)];
+    git(&paths.repo, &["merge-base", "--is-ancestor", &full, TRUNK]).map_err(|_| format!("Refused: {short} is not on {TRUNK}. Close the todo after the landing, with the sha of the merge."))?;
+    let message = git(&paths.repo, &["log", "-1", "--format=%B", &full])?;
+    if !todo_numbers(&message).contains(&id) {
+        return Err(format!("Refused: the message of {short} does not name #{id}. Close a todo with a landing that says which todo it is (\"closes #{id}\")."));
+    }
+    if is_dropped(conn, id)? {
+        return Err(format!("Refused: todo #{id} was dropped. Restore it first (todo_set drop:false)."));
+    }
+    if todo_status(conn, id, false)? == "done" {
+        return Ok(reply(format!("Todo #{id} is already done; nothing changed.")));
+    }
+    let t = now();
+    let tx = immediate(conn)?;
+    let closed = tx
+        .execute("UPDATE claims SET state='done', ended_at=?2 WHERE todo_id=?1 AND state='active'", params![id, t])
+        .map_err(|e| e.to_string())?;
+    let finished: i64 = tx
+        .query_row("SELECT COUNT(*) FROM claims WHERE todo_id=?1 AND state='done'", [id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if finished == 0 {
+        tx.execute(
+            "INSERT INTO claims(todo_id, agent, worktree_path, branch, state, created_at, ended_at) VALUES (?1, ?2, '', ?3, 'done', ?4, ?4)",
+            params![id, CODE_REVIEWER, format!("landed {short}"), t],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(reply(format!("Todo #{id} closed by {short}: {closed} active claim(s) finished as done. Status now: done.")))
+}
+
 fn section_note(conn: &Connection, section: &str) -> Result<Option<String>, String> {
     conn.query_row("SELECT note FROM sections WHERE name=?1", [section], |r| r.get(0))
         .optional()
         .map_err(|e| e.to_string())
 }
 
-fn get_todo(conn: &Connection, id: i64) -> Result<Value, String> {
+fn get_todo(conn: &Connection, paths: &Paths, id: i64) -> Result<Value, String> {
     let row: Option<TodoRow> = conn
         .query_row("SELECT id, text, section, dropped_at IS NOT NULL, priority FROM todos WHERE id=?1", [id], |r| {
             Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)?, priority: r.get(4)? })
@@ -1462,6 +1581,11 @@ fn get_todo(conn: &Connection, id: i64) -> Result<Value, String> {
         row.priority.as_deref().unwrap_or("unset"),
         row.text
     );
+    if status == "open" {
+        if let Some(l) = landings(&paths.repo).unwrap_or_default().get(&id) {
+            out.push_str(&format!("\nOn main: {} (git log --first-parent main, '#{id}'). If it is finished, the Code Reviewer closes it: todo_set {{id, done, agent, landed}}.\n", landed_words(l)));
+        }
+    }
     if let Some(note) = section_note(conn, &row.section)? {
         out.push_str(&format!("\nThe section's note:\n{note}\n"));
     }
@@ -1492,7 +1616,7 @@ fn get_todo(conn: &Connection, id: i64) -> Result<Value, String> {
     Ok(reply(out))
 }
 
-fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
+fn update_todo(conn: &Connection, paths: &Paths, args: &Args) -> Result<Value, String> {
     let id = args.int("id").ok_or("id is required: the todo's number (todo_list).")?;
     let exists: bool = conn
         .query_row("SELECT COUNT(*) FROM todos WHERE id=?1", [id], |r| r.get::<_, i64>(0))
@@ -1500,6 +1624,9 @@ fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
         > 0;
     if !exists {
         return Err(format!("No todo #{id}. Use todo_list."));
+    }
+    if let Some(done) = args.bool("done") {
+        return close_todo(conn, paths, args, id, done);
     }
     let text = args.text("text").map(str::trim);
     let section = args.text("section").map(str::trim);
@@ -2648,8 +2775,8 @@ pub fn call_at(paths: &Paths, default_max_builds: u32, name: &str, args: Option<
     }
     match name {
         "todo_add" => add_todo(&conn, args.text("text").unwrap_or(""), args.text("section").unwrap_or(""), args.text("priority")),
-        "todo_list" => list_todo(&conn, &args),
-        "todo_set" => update_todo(&conn, &args),
+        "todo_list" => list_todo(&conn, paths, &args),
+        "todo_set" => update_todo(&conn, paths, &args),
         "claim_add" => create_claim(&conn, paths, &args),
         "claim_set" => update_claim(&conn, &args),
         "claim_list" => list_claim(&conn, &args),
@@ -5124,5 +5251,112 @@ mod tests {
         let none = std::env::temp_dir().join(format!("sl-no-store-{}", std::process::id())).join("never.db");
         assert!(build_runs(&none, 0, i64::MAX).is_empty());
         assert!(!none.exists(), "reading never creates the store");
+    }
+
+    // ---- #1080: the landing closes the todo; a todo that has landed says so -----------------------------------------------------------------------------------
+
+    /// A commit on main with this message; its sha.
+    fn land(w: &World, message: &str) -> String {
+        sh(&w.repo, &["commit", "--allow-empty", "-q", "-m", message]);
+        head_of(&w.repo, "main")
+    }
+
+    fn head_of(repo: &Path, rev: &str) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(repo).args(["rev-parse", rev]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn day_of(repo: &Path, rev: &str) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(repo).args(["log", "-1", "--format=%cs", rev]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A commit that is NOT on main (a dev's branch), naming the todo; main is checked out again afterwards.
+    fn commit_off_main(w: &World, message: &str) -> String {
+        sh(&w.repo, &["checkout", "-q", "-b", "side"]);
+        sh(&w.repo, &["commit", "--allow-empty", "-q", "-m", message]);
+        let sha = head_of(&w.repo, "HEAD");
+        sh(&w.repo, &["checkout", "-q", "main"]);
+        sha
+    }
+
+    #[test]
+    fn the_code_reviewer_closes_a_todo_with_a_landing_on_main_that_names_it_and_its_claims_close_with_it() {
+        let w = World::new("close1080");
+        let id = w.new_todo("A thing that lands");
+        let wt = w.worktree("alpha");
+        let c = claim_id(&w.ok("claim_add", json!({"todo_id": id, "agent": "a1", "worktree_path": wt, "branch": "wt/alpha"})));
+        let sha = land(&w, &format!("Merge abc: #{id} the last slice (closes #{id})"));
+        let said = w.ok("todo_set", json!({"id": id, "done": true, "agent": "Code Reviewer", "landed": sha}));
+        assert!(said.contains("done"), "{said}");
+        assert_eq!(status_of(&w, id), "done");
+        assert!(!w.ok("claim_list", json!({})).contains(&format!("| #{id} ")), "the dev's active claim was closed with it");
+        assert!(w.ok("claim_list", json!({"state": "done"})).contains(&format!("{c} | #{id} ")), "as done, not released");
+        // a second close is harmless
+        assert!(w.ok("todo_set", json!({"id": id, "done": true, "agent": "Code Reviewer", "landed": sha})).contains("already done"));
+    }
+
+    #[test]
+    fn a_todo_nobody_claimed_closes_too_and_says_what_closed_it() {
+        let w = World::new("close1080b");
+        let id = w.new_todo("Landed without a claim");
+        let sha = land(&w, &format!("Merge def: #{id} done"));
+        w.ok("todo_set", json!({"id": id, "done": true, "agent": "Code Reviewer", "landed": &sha[..10]}));
+        assert_eq!(status_of(&w, id), "done");
+        let t = w.ok("todo_list", json!({"id": id}));
+        assert!(t.contains("Code Reviewer") && t.contains(&format!("landed {}", &sha[..10])), "the claims say who closed it and with what: {t}");
+    }
+
+    #[test]
+    fn a_close_is_refused_for_a_sha_off_main_one_that_does_not_name_the_todo_a_missing_sha_and_any_other_agent() {
+        let w = World::new("close1080c");
+        let id = w.new_todo("Not landed yet");
+        let other = w.new_todo("Another todo");
+        let off = commit_off_main(&w, &format!("wip #{id}"));
+        w.refused("todo_set", json!({"id": id, "done": true, "agent": "Code Reviewer", "landed": off}), "not on main");
+        let unrelated = land(&w, &format!("Merge: #{other} something else, and #{id}0 is another number"));
+        w.refused("todo_set", json!({"id": id, "done": true, "agent": "Code Reviewer", "landed": unrelated}), "does not name");
+        let good = land(&w, &format!("Merge: #{id} landed"));
+        w.refused("todo_set", json!({"id": id, "done": true, "agent": "Dev-2", "landed": good}), "only the Code Reviewer");
+        w.refused("todo_set", json!({"id": id, "done": true, "agent": "Code Reviewer"}), "landed is required");
+        w.refused("todo_set", json!({"id": id, "done": true, "agent": "Code Reviewer", "landed": "deadbeef"}), "not a commit");
+        w.refused("todo_set", json!({"id": id, "done": false, "agent": "Code Reviewer", "landed": good}), "stays done");
+        w.refused("todo_set", json!({"id": id, "done": true, "drop": true, "agent": "Code Reviewer", "landed": good}), "alone");
+        assert_eq!(status_of(&w, id), "open", "every refusal changed nothing");
+        w.ok("todo_set", json!({"id": id, "done": true, "agent": "Code Reviewer", "landed": good}));
+        assert_eq!(status_of(&w, id), "done");
+    }
+
+    #[test]
+    fn an_open_todo_says_how_many_times_it_landed_and_when_and_the_list_has_a_landed_open_filter() {
+        let w = World::new("landed1080");
+        let landed = w.new_todo("Landed, still open");
+        let claimed = w.new_todo("Landed, claimed");
+        let never = w.new_todo("Never landed");
+        let closed = w.new_todo("Landed and closed");
+        let wt = w.worktree("beta");
+        w.ok("claim_add", json!({"todo_id": claimed, "agent": "a1", "worktree_path": wt, "branch": "wt/beta"}));
+        land(&w, &format!("Merge: #{landed} first slice"));
+        land(&w, &format!("Merge: #{claimed} slice"));
+        let last = land(&w, &format!("Merge: #{landed} and #{closed} second slice"));
+        land(&w, &format!("Merge: #{landed}0 is a different todo"));
+        commit_off_main(&w, &format!("a branch commit naming #{never}, not a landing"));
+        w.ok("todo_set", json!({"id": closed, "done": true, "agent": "Code Reviewer", "landed": last}));
+        let day = day_of(&w.repo, &last);
+        let line = |t: &str, id: i64| t.lines().find(|l| l.starts_with(&format!("#{id} |"))).unwrap_or("").to_string();
+        let all = w.ok("todo_list", json!({}));
+        assert!(line(&all, landed).contains(&format!("landed 2, last {day}")), "{}", line(&all, landed));
+        assert!(!line(&all, never).contains("landed"), "{}", line(&all, never));
+        assert!(!line(&all, claimed).contains("landed"), "a claimed todo is being worked on: no lag to show ({})", line(&all, claimed));
+        let only = w.ok("todo_list", json!({"status": "landed-open"}));
+        assert!(only.contains(&format!("#{landed} |")), "{only}");
+        for not in [claimed, never, closed] {
+            assert!(!only.contains(&format!("#{not} |")), "#{not} is not landed-open: {only}");
+        }
+        assert!(w.ok("todo_list", json!({"id": landed})).contains(&format!("landed 2, last {day}")), "the one-todo view says it too");
+        // a new landing is counted at once (the cache is by main's head)
+        land(&w, &format!("Merge: #{landed} third"));
+        assert!(line(&w.ok("todo_list", json!({})), landed).contains("landed 3"), "{}", line(&w.ok("todo_list", json!({})), landed));
+        w.refused("todo_list", json!({"status": "nonsense"}), "landed-open");
     }
 }
