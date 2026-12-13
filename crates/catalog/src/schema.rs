@@ -1372,10 +1372,15 @@ fn v19_caption(tx: &Transaction) -> Result<()> {
 fn v37_keep_flag(tx: &Transaction) -> Result<()> {
     let sql: String = tx.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='photos'", [], |r| r.get(0))?;
     const OLD: &str = "flag IN (-1,0,1)";
-    if !sql.contains(OLD) {
-        // Already allows more (a catalog built from this version's text): nothing to rebuild.
+    const NEW: &str = "flag IN (-1,0,1,2)";
+    if sql.contains(NEW) {
+        // Built from this version's text already: nothing to rebuild.
         return Ok(());
     }
+    // Any other spelling is not guessed at: stamping 37 over a CHECK that still refuses a Keep would fail later, at a flag press.
+    anyhow::ensure!(sql.contains(OLD), "the photos table does not have the flag check v37 expects; its text is: {sql}");
+    // Rows that already point at a photo that is gone (an older build ran with keys off) are not this step's to fix or to fail on.
+    let orphans_before: i64 = tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
     let mut objects: Vec<String> = Vec::new();
     {
         let mut st = tx.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='photos' AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type DESC, rowid")?;
@@ -1390,16 +1395,21 @@ fn v37_keep_flag(tx: &Transaction) -> Result<()> {
     };
     let open = sql.find('(').ok_or_else(|| anyhow::anyhow!("the photos table text has no column list"))?;
     let rows_before: i64 = tx.query_row("SELECT count(*) FROM photos", [], |r| r.get(0))?;
-    tx.execute_batch(&format!("CREATE TABLE photos_new {}", sql[open..].replacen(OLD, "flag IN (-1,0,1,2)", 1)))?;
+    tx.execute_batch(&format!("CREATE TABLE photos_new {}", sql[open..].replacen(OLD, NEW, 1)))?;
     let list = columns.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
     tx.execute_batch(&format!("INSERT INTO photos_new({list}) SELECT {list} FROM photos;"))?;
     let rows_after: i64 = tx.query_row("SELECT count(*) FROM photos_new", [], |r| r.get(0))?;
     anyhow::ensure!(rows_before == rows_after, "the photos rebuild copied {rows_after} of {rows_before} rows");
+    // The new table is renamed onto the old name AFTER the old one is dropped (the order SQLite documents): the tables that say
+    // `REFERENCES photos` keep that text and resolve again once the name exists. The other order would rewrite them to the old table.
     tx.execute_batch("DROP TABLE photos; ALTER TABLE photos_new RENAME TO photos;")?;
+    // The order of these is irrelevant: no index or trigger of photos names another.
     for o in &objects {
         tx.execute_batch(o)?;
     }
-    let broken: i64 = tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
-    anyhow::ensure!(broken == 0, "the photos rebuild left {broken} rows pointing at a photo that is gone");
+    let now: String = tx.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='photos'", [], |r| r.get(0))?;
+    anyhow::ensure!(now.contains(NEW), "the photos rebuild did not take: {now}");
+    let orphans_after: i64 = tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+    anyhow::ensure!(orphans_after <= orphans_before, "the photos rebuild left {} more rows pointing at a photo that is gone", orphans_after - orphans_before);
     Ok(())
 }

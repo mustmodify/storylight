@@ -68,9 +68,36 @@ fn a_v36_catalog_opens_with_every_photo_raster_trigger_and_index_kept() {
     // the stored words: 2 is allowed, 3 is not, and a delete still cascades to the raster
     conn.execute("UPDATE photos SET flag=2 WHERE id=3", []).unwrap();
     assert!(conn.execute("UPDATE photos SET flag=3 WHERE id=3", []).is_err(), "only -1, 0, 1 and 2 are flags");
+    // the search index still finds a photo by its name and its caption, and an edit of the caption still reaches it (photos_fts_au is back)
+    let hits = |q: &str| -> i64 { conn.query_row("SELECT count(*) FROM photos_fts WHERE photos_fts MATCH ?1", [q], |r| r.get(0)).unwrap() };
+    assert_eq!(hits("\"c.cr3\""), 1, "found by filename after the rebuild");
+    conn.execute("UPDATE photos SET caption='a heron at dawn' WHERE id=3", []).unwrap();
+    assert_eq!(hits("heron"), 1, "the update trigger fires on the new table");
+    conn.execute("INSERT INTO photos_fts(photos_fts) VALUES('integrity-check')", []).unwrap();
     conn.execute("DELETE FROM photos WHERE id=2", []).unwrap();
     let rasters: i64 = conn.query_row("SELECT count(*) FROM mask_rasters", [], |r| r.get(0)).unwrap();
     assert_eq!(rasters, 0, "the cascade still works on the new table");
+}
+
+/// The second open is a no-op, and a catalog that already has a row pointing at a photo that is gone still migrates (the orphan stays: the step
+/// neither fixes nor fails on what was there before it).
+#[test]
+fn an_old_orphan_does_not_fail_the_step_and_a_second_open_changes_nothing() {
+    let db = v36_catalog("keep-orphan");
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        conn.execute("INSERT INTO mask_rasters(id, photo_id, w, h, alpha) VALUES('orphan', 999, 1, 1, x'00')", []).unwrap();
+    }
+    drop(Catalog::open_at(&db, None).unwrap());
+    let objects = |db: &std::path::Path| photos_objects(&Connection::open(db).unwrap());
+    let after_first = objects(&db);
+    drop(Catalog::open_at(&db, None).unwrap());
+    assert_eq!(objects(&db), after_first, "the second open leaves the table as it was");
+    let conn = Connection::open(&db).unwrap();
+    let kept: i64 = conn.query_row("SELECT count(*) FROM mask_rasters WHERE id='orphan'", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 1, "the old orphan is still there");
+    assert_eq!(version_of(&db), schema::CURRENT_VERSION);
 }
 
 #[test]
@@ -113,4 +140,56 @@ fn the_rebuild_time_at_many_photos() {
     println!("KEEPTIME rows={rows} file={} MB migrate(backup+rebuild)={:?}", size / 1_000_000, t.elapsed());
     let n: i64 = conn.query_row("SELECT count(*) FROM photos", [], |r| r.get(0)).unwrap();
     assert_eq!(n, rows);
+}
+
+/// A rehearsal of v37 on a COPY of a real catalog (`STORYLIGHT_KEEP_COPY` names the copy; it is migrated in place, so never the live file):
+/// the photo count, every table's row count before and after, integrity, foreign keys and the time. Run by hand.
+#[test]
+#[ignore = "a rehearsal on a copy of a real catalog: run by hand with STORYLIGHT_KEEP_COPY"]
+fn rehearse_the_rebuild_on_a_copy() {
+    let Ok(path) = std::env::var("STORYLIGHT_KEEP_COPY") else { panic!("STORYLIGHT_KEEP_COPY is not set") };
+    let db = std::path::PathBuf::from(path);
+    let counts = |conn: &Connection| -> Vec<(String, i64)> {
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%\\_fts\\_%' ESCAPE '\\' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        names.into_iter().filter_map(|n| conn.query_row(&format!("SELECT count(*) FROM \"{n}\""), [], |r| r.get::<_, i64>(0)).ok().map(|c| (n, c))).collect()
+    };
+    let mut conn = Connection::open(&db).unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    let before = counts(&conn);
+    let objects_before = photos_objects(&conn);
+    let orphans_before: i64 = conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+    let flags_before: Vec<(i64, i64)> = conn.prepare("SELECT flag, count(*) FROM photos GROUP BY flag ORDER BY flag").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+    // the backup the ladder takes first is a VACUUM INTO of the whole file: time one on its own, to tell it from the rebuild
+    let side = db.with_extension("vacuum-timing");
+    let _ = std::fs::remove_file(&side);
+    let t = std::time::Instant::now();
+    conn.execute("VACUUM INTO ?1", [side.to_string_lossy().as_ref()]).unwrap();
+    let backup_alone = t.elapsed();
+    let _ = std::fs::remove_file(&side);
+    let t = std::time::Instant::now();
+    schema::migrate(&mut conn, &db).unwrap();
+    let took = t.elapsed();
+    println!("REHEARSAL a VACUUM INTO of the same file alone: {backup_alone:?}");
+    let after = counts(&conn);
+    let keys_on: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    let orphans_after: i64 = conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    let flags_after: Vec<(i64, i64)> = conn.prepare("SELECT flag, count(*) FROM photos GROUP BY flag ORDER BY flag").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+    println!("REHEARSAL photos={} migrate(backup+rebuild)={took:?} keys_on_after={keys_on} orphans {orphans_before}->{orphans_after} integrity={integrity}", before.iter().find(|c| c.0 == "photos").map_or(0, |c| c.1));
+    println!("REHEARSAL flags before {flags_before:?} after {flags_after:?}");
+    println!("REHEARSAL tables equal: {} ({} tables); photos objects equal: {}", before == after, before.len(), photos_objects(&conn) == objects_before);
+    for (b, a) in before.iter().zip(after.iter()) {
+        if b != a {
+            println!("REHEARSAL DIFF {b:?} -> {a:?}");
+        }
+    }
+    assert_eq!(before, after);
+    assert_eq!(integrity, "ok");
+    assert!(orphans_after <= orphans_before);
 }
