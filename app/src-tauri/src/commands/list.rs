@@ -90,6 +90,11 @@ const MASK_SKY_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"mask":{"type":"string","description":"The id of the Sky mask in the photo's edit (develop_get)."},"mode":{"type":"string","enum":["clear","whole"],"description":"clear: the sky with the clouds weaker; whole: everything above the land, clouds and haze at full strength."},"precise":{"type":"boolean","description":"true: closed-form matting edges (slow the first time, a stored swap after); false: the ordinary ones."}},"required":["collection_id","filename","mask"],"additionalProperties":false}"#,
 };
 
+const OVERFLOW_AGENT: Agent = Agent {
+    about: "Read the folders listed in Settings > Organize > Folders (the read-in-place ones and the other writable ones, not the folder imports go into: library_sync_run reads that one) into the catalog: each folder under them that holds photos becomes a collection (its photos are read when it is opened; nothing is decoded). The same command as the Read now button. Give `path` to read one listed folder (a path that is not listed is refused, and the reply lists the ones that are), or none to read every listed folder. It runs as a task (progress in the Tasks panel, cancellable with task_cancel) and says what was new when it ends; a folder whose drive is not there is skipped and reported as offline. Run it again and it adds only what is new. Folders marked Sensitive are registered as Sensitive and are never described.",
+    params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read; none: every listed folder."}},"additionalProperties":false}"#,
+};
+
 const REMOVE_AGENT: Agent = Agent {
     about: "Remove spots from a photo: dust, a blemish, a wire, a stray object. Give circles and brush strokes; each is filled by the removal model from the picture around it (a model on this computer; it is a download, models_download_run with id remove). The spots are stored in the photo's edit (one undo step per call, history_undo takes them off) and the fill is drawn when the photo is open in the app, a few seconds after it opens or the list changes; it is made once at the working picture's resolution and matched to the photo's own noise, so it looks like the rest at 100 % and in an export. Positions are fractions of the picture as it is shown upright and uncropped: x of its width, y of its height (0,0 top left); a circle's r and a brush's size are fractions of its long edge (0.01 is one hundredth of it). Nothing is written to Lightroom: the spots live in Storylight's edit only. Changes the user's edit - use it only when they asked. Weak case: a spot inside a clipped highlight is filled from the flat plateau around it, so it cannot bring back detail that is not there.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"spots":{"type":"array","items":{"type":"object"},"description":"Circles {kind:'circle', cx, cy, r, feather?} and brush strokes {kind:'brush', points:[[x,y],..], size, feather?} (at most 64 spots, 512 points a stroke, r or size at most 0.5). feather 0 to 100 softens the paste edge (default 20)."},"mode":{"type":"string","enum":["add","set"],"description":"add (default): the spots go last in the list; set: they are the whole list (an empty list takes every spot away)."}},"required":["collection_id","filename","spots"]}"#,
@@ -933,7 +938,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(SYNC_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
-    // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. No MCP tool: no agent starts it.
+    // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. An agent starts it with library_overflow_run (#1078), the same row.
     CommandSpec {
         id: "library.overflow.run",
         label: "Read a folder",
@@ -941,7 +946,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read (a read-in-place one); none: every one."}}}"#,
         enabled: overflow::enabled,
         run: overflow::run,
-        mcp: None,
+        mcp: Some(OVERFLOW_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {

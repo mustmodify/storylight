@@ -3428,6 +3428,18 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 reply.get("task").and_then(Value::as_u64).unwrap_or(0)
             )))
         }
+        "library.overflow.run" => {
+            // #1078 (JW 331): the page's Read now row, run for an agent; a path that is not a listed folder is refused by the row, with the list
+            let mut payload = json!({ "actor": Actor::Assistant });
+            if let Some(p) = text("path") {
+                payload["path"] = json!(p);
+            }
+            let reply = bus_request("library.overflow.run", payload)?;
+            Ok(text_reply(format!(
+                "Started reading the listed folders (task {}, shown in the Tasks panel, cancellable with task_cancel). The collections it finds are added and it says what was new when it ends.",
+                reply.get("task").and_then(Value::as_u64).unwrap_or(0)
+            )))
+        }
         "models.list" => {
             let reply = bus_request(crate::commands::models::LIST, json!({}))?;
             serde_json::to_string_pretty(&reply).map(text_reply).map_err(|e| e.to_string())
@@ -5313,6 +5325,15 @@ mod tests {
         let (text, is_err) = call(&ctx, "develop_mask_sky_set", json!({"collection_id": "x", "filename": "a.cr3", "mode": "whole"}));
         assert!(is_err && text.contains("mask is required"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1078 (JW 331): reading a listed folder into the catalog is the page's row `library.overflow.run` AND an agent tool: listed, with the folder it takes.
+    #[test]
+    fn reading_a_listed_folder_is_an_agent_tool_that_is_the_pages_row() {
+        let tools = listed_tools();
+        let t = tools.as_array().unwrap().iter().find(|t| t["name"] == "library_overflow_run").expect("library_overflow_run is offered");
+        assert!(t["inputSchema"]["properties"].get("path").is_some(), "path is a parameter");
+        assert!(t["inputSchema"]["required"].as_array().map_or(true, |r| r.is_empty()), "no folder named reads every listed one");
     }
 
     /// #861 (the LOW clause): develop_set's description tells Claude that a mask's group, precise, sky_mode and rasters fields are read-only for it: it keeps

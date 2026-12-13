@@ -120,6 +120,16 @@ pub fn report_text(r: &Report) -> String {
     format!("{}{}", parts.join("; "), if r.cancelled { " (stopped)" } else { "" })
 }
 
+/// The refusal for a path that is not a listed folder: it names the folders that are (what the person sees in Settings, and what an agent is told).
+fn listed_folders_refusal(settings: &Settings) -> String {
+    let listed: Vec<&str> = settings.library_more.iter().chain(settings.overflow.iter()).map(|o| o.path.trim()).filter(|p| !p.is_empty()).collect();
+    if listed.is_empty() {
+        "That folder is not in the list".into()
+    } else {
+        format!("That folder is not in the list. The folders that are: {}", listed.join("; "))
+    }
+}
+
 pub fn enabled(ctx: &Ctx) -> Result<(), String> {
     if RUNNING.load(Ordering::SeqCst) {
         return Err("A folder is already being read".into());
@@ -129,7 +139,7 @@ pub fn enabled(ctx: &Ctx) -> Result<(), String> {
         // one folder: it has to be a listed folder other than the one imports go into, which is read by Synchronize
         let k = storylight_ingest::pathkey::canon(p.trim());
         if !settings.library_more.iter().chain(settings.overflow.iter()).any(|o| storylight_ingest::pathkey::canon(o.path.trim()) == k) {
-            return Err(if storylight_ingest::pathkey::canon(settings.library_root.trim()) == k { "This folder is read by Synchronize".into() } else { "That folder is not in the list".into() });
+            return Err(if storylight_ingest::pathkey::canon(settings.library_root.trim()) == k { "This folder is read by Synchronize".into() } else { listed_folders_refusal(&settings) });
         }
         return Ok(());
     }
@@ -198,6 +208,22 @@ mod tests {
 
     fn last(p: &str) -> String {
         p.rsplit('/').next().unwrap().to_string()
+    }
+
+    /// #1078: an agent runs the page's row, so a path that is not a listed folder is refused by the row, with the folders that are listed (what the person sees too); a listed one is let through.
+    #[test]
+    fn a_path_that_is_not_a_listed_folder_is_refused_and_the_refusal_lists_the_folders() {
+        let (_base, cat, lib, m) = setup("refuse");
+        cat.save_settings(&settings(&lib, &m)).unwrap();
+        let listed = cat.settings().overflow[0].path.clone();
+        let bus = storylight_bus::Bus::new();
+        let ask = |path: &str| {
+            let msg = storylight_bus::Message::backend(READ, json!({ "path": path }));
+            enabled(&Ctx { cat: &cat, msg: &msg, bus: &bus })
+        };
+        let err = ask("Z:/nowhere").unwrap_err();
+        assert!(err.contains("not in the list") && err.contains(&listed), "{err}");
+        assert!(ask(&listed).is_ok(), "a listed folder is let through");
     }
 
     fn settings(lib: &Path, m: &Path) -> Settings {

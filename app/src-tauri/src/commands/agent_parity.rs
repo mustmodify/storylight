@@ -43,7 +43,6 @@ const NOT_OFFERED_YET: &[&str] = &[
     "library.verify.remove",
     "dev.settings.set",
     "describe.words.set",
-    "library.overflow.run",
     "hdr.output.render",
     "hdr.region.set",
     "ingest.event.merge.run",
@@ -204,7 +203,7 @@ fn every_row_that_changes_the_library_is_offered_to_agents_or_is_named() {
     for (id, why) in PERSON_ONLY {
         assert!(!why.is_empty() && !NOT_OFFERED_YET.contains(id), "{id}");
     }
-    assert_eq!(NOT_OFFERED_YET.len(), 23, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
+    assert_eq!(NOT_OFFERED_YET.len(), 22, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
 }
 
 #[test]
