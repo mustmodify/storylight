@@ -65,7 +65,9 @@
   // The element's own box is left out: it is the line that changed.
   const around = (el) => {
     const p = el.parentElement;
-    const box = (n) => { const b = n.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); };
+    // Positions are measured from the parent's top left, so a pane that has scrolled or settled by a pixel between two readings is not a move (the flake in #973's check).
+    const o = p.getBoundingClientRect();
+    const box = (n) => { const b = n.getBoundingClientRect(); return [b.left - o.left, b.top - o.top, b.width, b.height].map(Math.round).join(","); };
     return [box(p), ...[...p.children].filter((c) => c !== el).map(box), ...(p.parentElement ? [...p.parentElement.children].filter((c) => c !== p).map(box) : [])].join("|");
   };
   const inView = (el, fn) => {
