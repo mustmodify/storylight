@@ -1006,8 +1006,8 @@ function expandStack(g0, stackEl, keep) {
   slog(`open stack: ${title} (${g.count} frames)`);
   setWindowTitle(openCollection.name, title); // the stack is part of where you are (#586)
   $("library-crumbs").innerHTML =
-    `<button id="crumb-catalog">Library</button><span>›</span>` +
-    `<button id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
+    `<button class="crumb" id="crumb-catalog">Library</button><span>›</span>` +
+    `<button class="crumb" id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
     `<span>${esc(title)}</span>`;
   $("crumb-catalog").onclick = () => { closeLoupe(); renderLibraryRoot(); };
   $("crumb-coll").onclick = () => closeLoupeByUser();
