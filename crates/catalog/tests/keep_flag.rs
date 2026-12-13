@@ -237,3 +237,32 @@ fn rehearse_the_rebuild_on_a_copy() {
     assert_eq!(integrity, "ok");
     assert!(orphans_after <= orphans_before);
 }
+
+/// A catalog walked up from the first versions has no CHECK on `photos.flag` at all (only a table made from the later full text has one), so it already takes a 2:
+/// v37 has nothing to rebuild and must stamp 37, not stop (Dev-1 found the schema ladder tests failing on this after merging #1073).
+#[test]
+fn a_photos_table_with_no_flag_check_opens_at_37_untouched_and_takes_a_keep() {
+    let db = v36_catalog("keep-no-check");
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA writable_schema=ON;").unwrap();
+        let n = conn.execute("UPDATE sqlite_master SET sql = replace(sql, ' CHECK (flag IN (-1,0,1))', '') WHERE type='table' AND name='photos'", []).unwrap();
+        assert_eq!(n, 1);
+        conn.execute_batch("PRAGMA writable_schema=OFF;").unwrap();
+    }
+    let before = {
+        let conn = Connection::open(&db).unwrap();
+        let sql: String = conn.query_row("SELECT sql FROM sqlite_master WHERE name='photos'", [], |r| r.get(0)).unwrap();
+        assert!(!sql.contains("flag IN ("), "the fixture has no flag CHECK: {sql}");
+        (sql, photos_objects(&conn))
+    };
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
+    drop(cat);
+    assert_eq!(version_of(&db), schema::CURRENT_VERSION);
+    let conn = Connection::open(&db).unwrap();
+    let sql: String = conn.query_row("SELECT sql FROM sqlite_master WHERE name='photos'", [], |r| r.get(0)).unwrap();
+    assert_eq!((sql, photos_objects(&conn)), before, "the table is not rebuilt: its text, triggers and indexes are as they were");
+    conn.execute("UPDATE photos SET flag=2 WHERE id=3", []).unwrap();
+    let n: i64 = conn.query_row("SELECT count(*) FROM photos", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 3);
+}
