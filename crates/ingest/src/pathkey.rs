@@ -218,7 +218,7 @@ mod tests {
             Err(_) => Vec::new(),
         };
         if paths.is_empty() {
-            paths = (0..300).map(|i| format!(r"E:\Photos\2024\Shoot {i}\IMG_{i:04}.CR3")).collect();
+            paths = (0..300).map(|i| format!(r"D:\Shoots\2024\Set {i}\IMG_{i:04}.CR3")).collect();
         }
         let rounds = 200;
         let time = |f: &dyn Fn(&str) -> String| {
