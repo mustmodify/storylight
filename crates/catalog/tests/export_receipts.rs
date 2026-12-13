@@ -16,7 +16,7 @@ fn by() -> By {
 }
 
 fn receipt(photo: &str, location: &str, task: u64) -> ExportReceipt {
-    ExportReceipt { photo: photo.into(), destination: "local".into(), location: location.into(), bytes: 1234, fingerprint: "00000000deadbeef".into(), at_ms: 1_700_000_000_000 + task as i64, task }
+    ExportReceipt { photo: photo.into(), destination: "local".into(), location: location.into(), bytes: 1234, fingerprint: "00000000deadbeef".into(), at_ms: 1_700_000_000_000 + task as i64, task, ..Default::default() }
 }
 
 #[test]
@@ -132,4 +132,31 @@ fn a_v36_catalog_opening_to_38_makes_one_pre_v38_backup_and_none_pre_v37() {
     assert_eq!((pre(38), pre(37)), (1, 0), "one pre-v38 backup, none pre-v37: {:?}", made.iter().map(|b| b.why).collect::<Vec<_>>());
     assert_eq!(made.len(), 1, "no other pre-migration backup");
     let _ = before;
+}
+
+/// #1066: a receipt carries the settings the export ran with, the quality steps that ran and the time each stage took: the estimate learns from them.
+/// The newest come back first, and a row with no size is not one to learn from.
+#[test]
+fn a_receipt_carries_its_settings_steps_and_stage_times_and_the_newest_come_back_first() {
+    let (cat, _) = Catalog::open_at(&tmp("receipts-settings"), None).unwrap();
+    let mut rows = Vec::new();
+    for i in 0..4u64 {
+        let mut r = receipt("e:/p/a.cr3", &format!("d:/out/a{i}.jpg"), i + 1);
+        (r.long_edge, r.mp_milli, r.steps, r.render_ms, r.write_ms) = (Some(2048), 45_000, "full_size_draw".to_string(), 2300 + i as u32, 40);
+        rows.push(r);
+    }
+    let mut unsized_ = receipt("e:/p/b.cr3", "d:/out/b.jpg", 9);
+    unsized_.mp_milli = 0; // an old row, from before settings were kept
+    rows.push(unsized_);
+    cat.transaction(|tx| tx.export_receipts_add(&rows)).unwrap();
+    let back = cat.export_receipts_of("e:/p/a.cr3").unwrap();
+    assert_eq!(back[0].long_edge, Some(2048));
+    assert_eq!((back[0].mp_milli, back[0].steps.as_str(), back[0].render_ms, back[0].write_ms), (45_000, "full_size_draw", 2300, 40));
+    let recent = cat.export_receipts_recent(3).unwrap();
+    assert_eq!(recent.len(), 3, "as many as asked for");
+    assert_eq!(recent.iter().map(|r| r.render_ms).collect::<Vec<_>>(), [2303, 2302, 2301], "newest first, and the unsized old row is left out");
+    // an old step's JSON, from before the settings, still reads
+    let old = r#"{"photo":"x","destination":"local","location":"y","bytes":1,"fingerprint":"00","at_ms":2,"task":3}"#;
+    let r: ExportReceipt = serde_json::from_str(old).expect("an old receipt reads");
+    assert_eq!((r.long_edge, r.mp_milli, r.steps.as_str(), r.render_ms, r.write_ms), (None, 0, "", 0, 0));
 }

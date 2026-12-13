@@ -1580,6 +1580,10 @@ pub fn export_photo(
 
 /// One photo, rendered and encoded, with the name it wants: step 1 of an export (render), before any destination is involved (#1071).
 pub struct Rendered {
+    /// What the export ran with (#1066), for its receipt: the steps that ran, the frame's megapixels (thousandths), and the milliseconds drawing took.
+    pub steps: Vec<&'static str>,
+    pub mp_milli: u32,
+    pub render_ms: u32,
     pub jpeg: Vec<u8>,
     pub stem: String,
     pub width: u32,
@@ -1589,9 +1593,13 @@ pub struct Rendered {
 
 pub fn render_export(cat: &Catalog, src: &str, quality: u8, long_edge: Option<u32>, high_quality: bool, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Rendered, Failure> {
     // an export may MAKE the Trained denoise result when the cache has none (a sheet or a tool's render only uses one that is there)
+    let t = std::time::Instant::now();
+    let facts = crate::export_quality::facts_of(cat, src);
+    let steps = crate::export_quality::steps_run(crate::export_quality::STEPS, high_quality, &facts, long_edge);
     let Developed { image, meta } = develop_photo_edit(cat, src, long_edge, cancel, progress, None, None, crate::deep_export::Use::Make, high_quality)?;
     let jpeg = encode_jpeg(&image.rgb, image.w, image.h, quality, &meta).map_err(|e| failed(format!("{e:#}")))?;
-    Ok(Rendered { jpeg, stem: file_stem_as_stored(src), width: image.w, height: image.h, tiles: image.times.tiles })
+    let render_ms = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
+    Ok(Rendered { steps, mp_milli: (facts.megapixels * 1000.0).round() as u32, render_ms, jpeg, stem: file_stem_as_stored(src), width: image.w, height: image.h, tiles: image.times.tiles })
 }
 
 /// The picture an export makes (what [`export_photo`] draws, before it is encoded), with the Trained denoise made if the edit says so: for the
@@ -1705,8 +1713,13 @@ pub fn name_clashes(dir: &Path, paths: &[String]) -> usize {
 }
 
 /// What the catalog keeps of a receipt.
-fn receipt_row(r: &storylight_export::Receipt, task: u64) -> storylight_catalog::receipts::ExportReceipt {
+fn receipt_row(r: &storylight_export::Receipt, task: u64, long_edge: Option<u32>, ran: &Ran) -> storylight_catalog::receipts::ExportReceipt {
     storylight_catalog::receipts::ExportReceipt {
+        long_edge,
+        mp_milli: ran.mp_milli,
+        steps: ran.steps.join(","),
+        render_ms: ran.render_ms,
+        write_ms: ran.write_ms,
         photo: r.photo.clone(),
         destination: r.destination.to_string(),
         location: r.location.key(),
@@ -1717,11 +1730,22 @@ fn receipt_row(r: &storylight_export::Receipt, task: u64) -> storylight_catalog:
     }
 }
 
+/// What one photo of an export ran with and how long each stage took (#1066): the part of its receipt that is not the destination's.
+#[derive(Clone, Debug, Default)]
+struct Ran {
+    steps: Vec<&'static str>,
+    mp_milli: u32,
+    render_ms: u32,
+    write_ms: u32,
+}
+
 /// An export's way to this computer's folder: the batch, and the staging area the rendered files wait in.
 struct LocalExport {
     batch: Option<Box<dyn storylight_export::Batch>>,
     staging: storylight_export::Staging,
     receipts: Vec<storylight_export::Receipt>,
+    /// One per receipt, in the same order.
+    ran: Vec<Ran>,
 }
 
 /// Where staged files wait: the app's own temporary area, never a folder of the person's.
@@ -1739,12 +1763,14 @@ fn open_local_export(dest_dir: &Path, task: u64) -> Result<LocalExport, String> 
     let folder = storylight_export::Folder::parse(&dest_dir.to_string_lossy()).map_err(|e| e.to_string())?;
     let batch = storylight_export::local::Local::new(&folder).start().map_err(|e| e.to_string())?;
     let staging = storylight_export::Staging::new(&root, task).map_err(|e| e.to_string())?;
-    Ok(LocalExport { batch: Some(batch), staging, receipts: Vec::new() })
+    Ok(LocalExport { batch: Some(batch), staging, receipts: Vec::new(), ran: Vec::new() })
 }
 
 impl LocalExport {
     /// Stage one rendered photo and send it; the name it got in the folder.
     fn send(&mut self, src: &str, r: Rendered) -> Result<String, Failure> {
+        let t = std::time::Instant::now();
+        let ran = Ran { steps: r.steps.clone(), mp_milli: r.mp_milli, render_ms: r.render_ms, write_ms: 0 };
         let staged = self.staging.stage("jpg", "image/jpeg", &r.jpeg).map_err(|e| failed(e))?;
         drop(r.jpeg);
         let item = storylight_export::Item { photo: src.to_string(), stem: r.stem };
@@ -1753,6 +1779,7 @@ impl LocalExport {
         let receipt = sent.map_err(|e| failed(e))?;
         let name = receipt.location.name().to_string();
         self.receipts.push(receipt);
+        self.ran.push(Ran { write_ms: t.elapsed().as_millis().min(u32::MAX as u128) as u32, ..ran });
         Ok(name)
     }
 
@@ -1857,7 +1884,7 @@ pub fn start_export_with(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<
         });
         sent.end(cancel.is_set());
         let n = written.len();
-        let receipts: Vec<storylight_catalog::receipts::ExportReceipt> = sent.receipts.iter().map(|r| receipt_row(r, task)).collect();
+        let receipts: Vec<storylight_catalog::receipts::ExportReceipt> = sent.receipts.iter().zip(sent.ran.iter()).map(|(r, ran)| receipt_row(r, task, long_edge, ran)).collect();
         // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too. The receipts go with it (one undo
         // takes both); a person's export has no step, so its receipts are written alone. A receipt that cannot be written never fails the export.
         let unrecorded = actor == storylight_catalog::Actor::Assistant

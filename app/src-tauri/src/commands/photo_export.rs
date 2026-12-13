@@ -196,7 +196,7 @@ mod tests {
         let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let a = d.join("a.jpg");
         std::fs::write(&a, b"one").unwrap();
-        let rec = storylight_catalog::receipts::ExportReceipt { photo: "e:/p/a.cr3".into(), destination: "local".into(), location: "d:/out/a.jpg".into(), bytes: 3, fingerprint: "00000000deadbeef".into(), at_ms: 5, task: 11 };
+        let rec = storylight_catalog::receipts::ExportReceipt { photo: "e:/p/a.cr3".into(), destination: "local".into(), location: "d:/out/a.jpg".into(), bytes: 3, fingerprint: "00000000deadbeef".into(), at_ms: 5, task: 11, ..Default::default() };
         record_with(&cat, 11, &[a], vec![rec.clone()]).unwrap();
         assert_eq!(cat.export_receipts_of("e:/p/a.cr3").unwrap(), vec![rec.clone()], "written with the step");
         let undo = crate::commands::history::step(&cat, history::LIBRARY, false, Actor::Assistant).unwrap();

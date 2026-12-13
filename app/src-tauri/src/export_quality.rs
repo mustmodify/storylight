@@ -135,6 +135,36 @@ impl Learned {
     }
 }
 
+/// The facts about one photo the steps ask for: whether it is a raw, its size at full size (the catalog's, display-oriented) and its megapixels (a
+/// frame the catalog has no size for yet counts as [`crate::export_room::FALLBACK_DIMS`]).
+pub fn facts_of(cat: &storylight_catalog::Catalog, src: &str) -> Facts {
+    let raw = crate::decodes_as_raw(std::path::Path::new(src));
+    let dims = cat.dims_of(&[src.to_string()]).ok().and_then(|m| m.values().next().copied());
+    let (w, h) = dims.unwrap_or(crate::export_room::FALLBACK_DIMS);
+    Facts { raw, frame_long: dims.map(|(w, h)| w.max(h)), megapixels: w as f64 * h as f64 / 1e6 }
+}
+
+/// The ids of the steps that ran for one photo: those that apply to it when the person chose High quality, else none.
+pub fn steps_run(steps: &[Step], on: bool, photo: &Facts, long_edge: Option<u32>) -> Vec<&'static str> {
+    if !on {
+        return Vec::new();
+    }
+    steps.iter().filter(|s| (s.applies)(photo, long_edge)).map(|s| s.id).collect()
+}
+
+impl Past {
+    /// What a receipt teaches the model, when it says how big its photo was and how long it took.
+    pub fn of(r: &storylight_catalog::receipts::ExportReceipt) -> Option<Past> {
+        let (mp, ms) = (r.mp_milli as f64 / 1000.0, (r.render_ms as f64 + r.write_ms as f64) / 1000.0);
+        if mp <= 0.0 || ms <= 0.0 {
+            return None;
+        }
+        let mut steps: Vec<String> = r.steps.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+        steps.sort();
+        Some(Past { steps, band: band(r.long_edge).to_string(), seconds_per_mp: ms / mp })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +251,21 @@ mod tests {
         // a step set with no history falls back to the starting values
         let off = seconds(STEPS, &photos, Some(2048), false, Some(rate));
         assert!((off - 5.0).abs() < 1e-9, "no history for the plain export: the starting 0.5 s each: {off}");
+    }
+
+    /// A receipt says what ran: the steps that apply, only with High quality on; and a past receipt teaches the model what it took per megapixel.
+    #[test]
+    fn a_receipt_records_the_steps_that_ran_and_teaches_the_model_its_cost() {
+        let r = raw(45.0, Some(8192));
+        assert_eq!(steps_run(STEPS, true, &r, Some(2048)), [FULL_SIZE_DRAW]);
+        assert!(steps_run(STEPS, false, &r, Some(2048)).is_empty(), "off: none ran");
+        assert!(steps_run(STEPS, true, &r, Some(6000)).is_empty(), "on, but it does not apply at 6000 px: none ran");
+        assert!(steps_run(STEPS, true, &jpeg(10.0), Some(2048)).is_empty(), "on, a JPEG: none ran");
+        let rec = storylight_catalog::receipts::ExportReceipt { long_edge: Some(2048), mp_milli: 45_000, steps: FULL_SIZE_DRAW.into(), render_ms: 2400, write_ms: 100, ..Default::default() };
+        let p = Past::of(&rec).expect("a receipt with a size and a time");
+        assert_eq!((p.steps.as_slice(), p.band.as_str()), (&[FULL_SIZE_DRAW.to_string()][..], "fit"));
+        assert!((p.seconds_per_mp - 2.5 / 45.0).abs() < 1e-9, "{}", p.seconds_per_mp);
+        assert!(Past::of(&storylight_catalog::receipts::ExportReceipt::default()).is_none(), "an old row with no size teaches nothing");
     }
 
     #[test]

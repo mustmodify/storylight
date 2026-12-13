@@ -1281,7 +1281,8 @@ fn v36_collection_statuses(tx: &Transaction) -> Result<()> {
 /// v38 — export receipts (#1071): `export_receipts`, one row per file an export made: the photo, where it went, how big, its fingerprint, when, and the
 /// export task (what an undo of that export takes away together). A new empty table and its index: no existing table or row is touched, nothing is
 /// copied or rewritten, so it cannot lose picture data and takes the same few milliseconds on any catalog. `UNIQUE(task, location)` makes a redo's
-/// second insert a no-op.
+/// second insert a no-op. It also keeps what the export ran with and how long it took (#1066): the long edge, the source's size, the quality steps
+/// that ran and the stage times, the input of the time estimate.
 fn v38_export_receipts(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE export_receipts (
@@ -1293,6 +1294,11 @@ fn v38_export_receipts(tx: &Transaction) -> Result<()> {
              fingerprint TEXT NOT NULL,
              at_ms       INTEGER NOT NULL,
              task        INTEGER NOT NULL,
+             long_edge   INTEGER,
+             mp_milli    INTEGER NOT NULL DEFAULT 0,
+             steps       TEXT NOT NULL DEFAULT '',
+             render_ms   INTEGER NOT NULL DEFAULT 0,
+             write_ms    INTEGER NOT NULL DEFAULT 0,
              UNIQUE (task, location)
          );
          CREATE INDEX export_receipts_photo ON export_receipts(photo);",
