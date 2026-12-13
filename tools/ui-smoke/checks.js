@@ -220,7 +220,25 @@
       JSON.stringify(labels) === JSON.stringify(["Info", "Color", "Shape", "Light", "Detail", "Masks", "Remove", "Other"]),
       labels.join(",")
     );
-    ok("every group has a dot", nav.querySelectorAll(".tab-dot").length === 8);
+    // #1083: an icon above the label on every group, no dot, four across and two rows
+    ok("#1083: every group has an svg icon before its label, and no dot", [...nav.children].every((b) => b.firstElementChild && b.firstElementChild.tagName.toLowerCase() === "svg" && !b.querySelector(".tab-dot")) && nav.querySelectorAll(".tab-dot").length === 0);
+    ok("...each button is a choice button with ONE class attribute", [...nav.children].every((b) => b.classList.contains("choice") && b.getAttributeNames().filter((n) => n === "class").length === 1));
+    const tpl = getComputedStyle(nav).gridTemplateColumns;
+    const cols = /^repeat\((\d+),/.exec(tpl) ? Number(/^repeat\((\d+),/.exec(tpl)[1]) : tpl.split(" ").filter(Boolean).length;
+    ok("#1083: the nav is four columns across", cols === 4, `${cols} columns (${tpl})`);
+    // laid out in a probe of the panel's width (the real nav is in a hidden panel here): four across, two rows, no taller than the old block
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;left:-9999px;top:0;width:256px";
+    probe.innerHTML = `<nav class="dev-tabs">${nav.innerHTML}</nav>`;
+    document.body.appendChild(probe);
+    const pn = probe.firstElementChild, pr = pn.getBoundingClientRect();
+    const lefts = new Set([...pn.children].map((b) => Math.round(b.getBoundingClientRect().left)));
+    const tops = new Set([...pn.children].map((b) => Math.round(b.getBoundingClientRect().top)));
+    const wide = [...pn.children].filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent.trim());
+    probe.remove();
+    ok("#1083: laid out at the panel's width it is four across and two rows, no taller than today's block (about 89 px), no label cut off", lefts.size === 4 && tops.size === 2 && pr.height > 80 && pr.height <= 90 && wide.length === 0, `${lefts.size} across, ${tops.size} rows, ${pr.height} px, cut: ${wide}`);
+    const root = getComputedStyle(document.documentElement);
+    ok("#1083: the shared choice variables are defined", ["--choice-active-bg", "--choice-active-text", "--choice-changed-bar"].every((v) => root.getPropertyValue(v).trim() !== ""));
   });
 
   // --- switching groups -------------------------------------------------
@@ -4971,32 +4989,59 @@
     ok("...the epoch when it has none", thumbSrc("C:/v/b.CR3").endsWith("&v=333"), thumbSrc("C:/v/b.CR3"));
   });
 
-  // --- the dots ---------------------------------------------------------
+  // --- the groups' states: current ("active") and changed (#1083, docs/design/ui-conventions.md) ----------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults
-    updateTabDots();
-    const dot = (id) => document.querySelector(`[data-tab="${id}"] .tab-dot`);
-    ok("no dots filled at defaults", ![...document.querySelectorAll(".tab-dot")].some((d) => d.classList.contains("on")));
+    setDevelopTab("light");
+    updateTabStates();
+    const tab = (id) => document.querySelector(`[data-tab="${id}"]`);
+    const changed = (id) => tab(id).classList.contains("changed");
+    const bar = (id) => { const sh = getComputedStyle(tab(id)).boxShadow; return /inset/.test(sh) && /\b3px\b/.test(sh) && /217, 164, 65/.test(sh); };
+    ok("no group has the bar at defaults", ![...document.querySelectorAll("#dev-tabs [data-tab]")].some((b) => b.classList.contains("changed")) && !bar("light"));
 
     developState.exposure = 0.5;
-    updateTabDots();
-    ok("changing Exposure fills Light's dot", dot("light").classList.contains("on"));
-    ok("...and only Light's", !dot("color").classList.contains("on") && !dot("other").classList.contains("on"));
+    updateTabStates();
+    ok("changing Exposure gives Light the bar (computed: a 3 px inset accent shadow)", changed("light") && bar("light"));
+    ok("...and only Light", !changed("color") && !changed("other") && !bar("color"));
 
     developState.exposure = 0;
-    updateTabDots();
-    ok("returning it to the default empties the dot again", !dot("light").classList.contains("on"));
+    updateTabStates();
+    ok("returning it to the default takes the bar away again", !changed("light") && !bar("light"));
 
     // The non-slider geometry has to count too, or a crop leaves Shape blank.
     developState.crop_left = 0.2;
-    updateTabDots();
-    ok("a crop fills Shape's dot (non-slider state counts)", dot("shape").classList.contains("on"));
+    updateTabStates();
+    ok("a crop gives Shape the bar (non-slider state counts)", changed("shape"));
     developState.crop_left = 0;
     developState.rotate_quarters = 1;
-    updateTabDots();
-    ok("a quarter-turn fills Shape's dot", dot("shape").classList.contains("on"));
+    updateTabStates();
+    ok("a quarter-turn gives Shape the bar", changed("shape"));
     developState.rotate_quarters = 0;
-    updateTabDots();
+    updateTabStates();
+    ok("Info never has the bar", !changed("info"));
+    developState.masks = [{ kind: "luminance" }];
+    developState.removals = [{ x: 0.5, y: 0.5 }];
+    updateTabStates();
+    ok("a mask gives Masks the bar, and a removal gives Remove the bar", changed("masks") && changed("remove"));
+    developState.masks = [];
+    developState.removals = [];
+    updateTabStates();
+    ok("...and taking them out takes the bars away", !changed("masks") && !changed("remove"));
+
+    // the current group: the dark gold mix, no other tab's
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;visibility:hidden;background:var(--choice-active-bg)";
+    document.body.appendChild(probe);
+    const want = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const bg = (id) => getComputedStyle(tab(id)).backgroundColor;
+    ok("the current group's background is the dark gold mix (--choice-active-bg), and no other group's is", bg("light") === want && ["info", "color", "shape", "detail", "masks", "remove", "other"].every((id) => bg(id) !== want), `${bg("light")} vs ${want}`);
+    ok("...its text is the light gold and its weight 500", getComputedStyle(tab("light")).color === "rgb(240, 217, 166)" && getComputedStyle(tab("light")).fontWeight === "500");
+    developState.exposure = 0.5;
+    updateTabStates();
+    ok("the current group with changes shows both the fill and the bar", bg("light") === want && bar("light"));
+    developState.exposure = 0;
+    updateTabStates();
   });
 
   // --- Before (the per-group bypass) ------------------------------------
