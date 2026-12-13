@@ -369,6 +369,24 @@
       paintTrained.info = { ...paintTrained.info, state: "ready" };
       paintTrained();
       ok("...then 'Done'", line() === "Done" && box().checked);
+      { // #1067: Amount sits under the checkbox, only while it is ticked
+        const row = () => document.querySelector('.dev-trained [data-k="trained_denoise_amount"]');
+        const sl = () => document.querySelector('[data-slider="trained_denoise_amount"]');
+        ok("#1067: the Amount slider is shown under the ticked checkbox, labelled Amount, at 50 when the edit has none", !!row() && !row().hidden && /Amount/.test(row().textContent) && row().querySelector("output").textContent === "50");
+        developState.trained_denoise = false;
+        paintTrained();
+        ok("#1067: ...and hidden while the box is not ticked", row().hidden === true && getComputedStyle(row()).display === "none");
+        developState.trained_denoise = true;
+        paintTrained();
+        const n0 = window.__SL_CALLS.length;
+        sl().value = valueToPos(DEVELOP_SECTIONS.flatMap((x) => x.rows).find((r) => r.k === "trained_denoise_amount"), 20);
+        sl().dispatchEvent(new Event("input", { bubbles: true }));
+        ok("#1067: moving it sets the photo's Amount and shows it", developState.trained_denoise_amount === 20 && row().querySelector("output").textContent === "20", String(developState.trained_denoise_amount));
+        sl().dispatchEvent(new Event("change", { bubbles: true }));
+        ok("#1067: ...and the release ends the drag's one undo step, as for every slider (the step comes from the slider path, nothing new)", typeof dragUndoSnapshot !== "undefined" && dragUndoSnapshot === null);
+        ok("#1067: the Amount is no row of the Noise reduction list (only under the checkbox)", document.querySelectorAll('[data-slider="trained_denoise_amount"]').length === 1);
+        void n0;
+      }
       ok("an undo that puts the switch back to off is noticed (the screen goes back to the original)", (() => {
         const n0 = window.__SL_CALLS.length;
         developState.trained_denoise = false;

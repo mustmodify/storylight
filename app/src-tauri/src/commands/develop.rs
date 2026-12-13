@@ -81,6 +81,7 @@ pub fn as_shown(params: &str, is_raw: bool) -> (Map<String, Value>, Map<String, 
         m.insert("sharpen_radius".into(), json!(edit.sharpen_radius.unwrap_or(1.0)));
         m.insert("noise_color".into(), json!(crate::noise_color_for(&edit, is_raw)));
         m.insert("grading_blending".into(), json!(edit.grading_blending.unwrap_or(50.0)));
+        m.insert("trained_denoise_amount".into(), json!(edit.trained_denoise_amount.unwrap_or(50.0)));
         m
     };
     let shown = shown_of(&stored);
@@ -113,6 +114,8 @@ fn in_effect(mut e: crate::DevelopEdit, is_raw: bool) -> Value {
     if e.lens_correction == Some(true) {
         e.lens_correction = None;
     }
+    // Amount (#1067) means something only while Trained denoise is on, and unset is 50
+    e.trained_denoise_amount = e.trained_denoise.then(|| e.trained_denoise_amount.unwrap_or(50.0));
     if e.vignette_amount == 0.0 {
         (e.vignette_midpoint, e.vignette_feather, e.vignette_roundness) = (0.0, 0.0, 0.0);
     }
@@ -183,7 +186,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     // made again on each target. A target of another shape is given none (see `set`'s `spots_from`).
     ("remove", "Remove spots", &["removals"]),
     // Trained denoise (#933): off unless ticked, like the crop: it costs minutes of the graphics card and disk, so it is never a surprise.
-    ("trained_denoise", "Trained denoise", &["trained_denoise"]),
+    ("trained_denoise", "Trained denoise", &["trained_denoise", "trained_denoise_amount"]),
 ];
 
 /// The groups a paste carries when none are named.
@@ -210,7 +213,7 @@ pub fn range_of(key: &str) -> Option<(f64, f64)> {
         "exposure" => (-5.0, 5.0),
         "sharpen_amount" => (0.0, 150.0),
         "sharpen_radius" => (0.5, 3.0),
-        "sharpen_masking" | "noise_luminance" | "noise_color" | "vignette_midpoint" | "vignette_feather" => (0.0, 100.0),
+        "sharpen_masking" | "noise_luminance" | "noise_color" | "vignette_midpoint" | "vignette_feather" | "trained_denoise_amount" => (0.0, 100.0),
         "straighten" => (-45.0, 45.0),
         // The colour mixer and colour grading carry Lightroom's own numbers (#79): a wheel's hue is an angle.
         k if k.starts_with("hsl_") => (-100.0, 100.0),
@@ -282,6 +285,7 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
         "sharpen_amount" => crate::sharpen_amount_for(&edit, is_raw) as f64,
         "noise_color" => crate::noise_color_for(&edit, is_raw) as f64,
         "sharpen_radius" => edit.sharpen_radius.unwrap_or(1.0) as f64,
+        "trained_denoise_amount" => edit.trained_denoise_amount.unwrap_or(50.0) as f64,
         "grading_blending" => edit.grading_blending.unwrap_or(50.0) as f64,
         _ => normalize(stored).get(key).and_then(Value::as_f64).unwrap_or(0.0),
     }
@@ -1131,7 +1135,23 @@ mod colour_mixer_tests {
         for g in ["light", "colour", "hsl", "grading", "detail", "effects", "geometry", "masks"] {
             assert!(!group_keys(&[g.to_string()]).unwrap().contains(&"trained_denoise"), "{g} does not carry it");
         }
-        assert_eq!(group_keys(&["trained_denoise".to_string()]).unwrap(), vec!["trained_denoise"]);
+        assert_eq!(group_keys(&["trained_denoise".to_string()]).unwrap(), vec!["trained_denoise", "trained_denoise_amount"], "Amount goes with the switch, and only with it");
+        for g in ["light", "colour", "hsl", "grading", "detail", "effects", "geometry", "masks"] {
+            assert!(!group_keys(&[g.to_string()]).unwrap().contains(&"trained_denoise_amount"), "{g} does not carry Amount either");
+        }
+        // Amount (#1067): 0 to 100, unset reads as 50, a number only, and it means nothing while the switch is off
+        assert_eq!(range_of("trained_denoise_amount"), Some((0.0, 100.0)));
+        assert_eq!(current_number(&json!({}), "trained_denoise_amount", true), 50.0);
+        assert_eq!(current_number(&json!({ "trained_denoise_amount": 20 }), "trained_denoise_amount", true), 20.0);
+        assert_eq!(as_shown("{}", true).0.get("trained_denoise_amount"), Some(&json!(50.0)));
+        let mut amount = Map::new();
+        amount.insert("trained_denoise_amount".into(), json!(30));
+        assert!(check_settings(&amount).is_ok());
+        amount.insert("trained_denoise_amount".into(), json!("lots"));
+        assert!(check_settings(&amount).unwrap_err().contains("trained_denoise_amount"));
+        assert!(!is_edited(r#"{"trained_denoise":false,"trained_denoise_amount":80}"#, true), "an Amount with the switch off changes no picture");
+        assert!(!is_edited(r#"{"trained_denoise_amount":50}"#, true));
+        assert!(is_edited(r#"{"trained_denoise":true,"trained_denoise_amount":80}"#, true));
         let mut ok = Map::new();
         ok.insert("trained_denoise".into(), json!(true));
         assert!(check_settings(&ok).is_ok());

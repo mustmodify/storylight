@@ -88,6 +88,8 @@ const NOT_IN_CRS = {
   encrisp: "ours alone",
   removals: "Lightroom cannot redo our fill, so the spots are not written as RetouchAreas (#913, docs/design/remove.md)",
   trained_denoise: "Lightroom has no such setting: the switch rides in our own storylight:Params blob and the catalog, and a read never clears it (#933)",
+  trained_denoise_amount: "Lightroom has no such setting: it rides with the switch in our own storylight:Params blob and the catalog (#1067)",
+
   curve_highlights: "the parametric curve is not mapped",
   curve_lights: "the parametric curve is not mapped",
   curve_darks: "the parametric curve is not mapped",
