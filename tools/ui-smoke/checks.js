@@ -13382,7 +13382,7 @@
           host.innerHTML = rowHtml(row("exposure"));
           paintNeedsFirst(host);
           const c = host.querySelector(".control");
-          ok("(#1079) a slider moved while the camera preview is on screen is dimmed and says it applies when the photo opens", c.classList.contains("needs-first") && /Applies when the photo opens/.test(c.querySelector(".needs-hint").textContent), c.outerHTML);
+          ok("(#1079) a slider moved while the camera preview is on screen is dimmed and says it applies when the photo opens", c.classList.contains("needs-first") && /Applies once the photo finishes loading/.test(c.querySelector(".needs-hint").textContent), c.outerHTML);
           developPictureReady = true;
           paintNeedsFirst(host);
           ok("...and says nothing once the photo has opened", !c.classList.contains("needs-first") && c.querySelector(".needs-hint").textContent === "");

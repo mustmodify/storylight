@@ -2321,7 +2321,7 @@ function paintNeedsFirst(root = document.getElementById("develop-controls")) {
   if (!root) return;
   root.querySelectorAll(".control[data-k]").forEach((c) => {
     const row = waiting ? rows.find((r) => r.k === c.dataset.k) : null;
-    const why = needsFirst(c.dataset.k) || (row && developState[row.k] != null && developState[row.k] !== row.def ? "Applies when the photo opens" : null);
+    const why = needsFirst(c.dataset.k) || (row && developState[row.k] != null && developState[row.k] !== row.def ? "Applies once the photo finishes loading" : null);
     c.classList.toggle("needs-first", !!why);
     const hint = c.querySelector(".needs-hint");
     if (hint) hint.textContent = why || "";
