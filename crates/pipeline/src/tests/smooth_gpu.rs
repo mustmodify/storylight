@@ -160,3 +160,22 @@ fn smooth_flattens_creases_and_leaves_the_rest_alone() {
     let (fall_off, fall_on) = (mean(&a, 8, 40) - mean(&a, 215, 247), mean(&b, 8, 40) - mean(&b, 215, 247));
     assert!((fall_on - fall_off).abs() < 6.0 && fall_on > 10.0, "the falloff stays: {fall_off} -> {fall_on}");
 }
+
+/// #1079: Smooth's field is built from the picture after white balance (smooth.wgsl), so a Temp or Tint move must build it again; it used to keep the
+/// field made at the old white balance until a mask or the exposure changed.
+#[test]
+fn the_smooth_field_is_built_again_when_temp_or_tint_move() {
+    let Some(mut vp) = viewport(floor, vec![floor_mask(1.0)]) else {
+        super::no_gpu("GPU adapter");
+        return;
+    };
+    let mut keys = vec![];
+    for (temp, tint) in [(0.0, 0.0), (0.6, 0.0), (0.6, -0.5)] {
+        vp.params.temp = temp;
+        vp.params.tint = tint;
+        vp.export_rgb8(SIDE, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+        keys.push(vp.smooth_key.expect("the field was built"));
+    }
+    assert_ne!(keys[0], keys[1], "Temp changes the field's key");
+    assert_ne!(keys[1], keys[2], "Tint changes the field's key");
+}
