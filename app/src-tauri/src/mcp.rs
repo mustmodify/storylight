@@ -3505,6 +3505,26 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Started making the {group} mask of {file} (task {task}, shown in the Tasks panel; a few seconds). The model runs once and its selection is stored with the edit; when it finishes the mask is added to the photo's masks as ONE undoable step in the library history (history_undo, no scope). Check develop_get for the new mask (it adjusts nothing yet: set its local sliders with develop_set `masks`). If the photo is open in Develop it updates by itself."
             )))
         }
+        "develop.mask.sky.set" => {
+            // #1074/#1076: the page's row, run for an agent: the same command, its choices by the photo's collection and filename
+            let mask = text("mask").ok_or("mask is required: the id of the Sky mask in the photo's edit (see develop_get).")?;
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let file = text("filename").ok_or("filename is required: the photo whose Sky mask to change (see frame_list).")?;
+            let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
+            let mut payload = json!({ "path": source.to_string_lossy(), "mask": mask, "actor": Actor::Assistant });
+            if let Some(m) = text("mode") {
+                payload["mode"] = json!(m);
+            }
+            if let Some(p) = args.and_then(|a| a.get("precise")).and_then(Value::as_bool) {
+                payload["precise"] = json!(p);
+            }
+            let reply = bus_request(crate::commands::mask::SKY, payload)?;
+            if reply.get("unchanged").and_then(Value::as_bool) == Some(true) {
+                return Ok(text_reply(format!("Nothing to change: the Sky mask {mask} of {file} already has those choices.")));
+            }
+            let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(format!("Started changing the Sky mask {mask} of {file} (task {task}, shown in the Tasks panel). When it finishes it is ONE undo step of the photo's edit (history_undo).")))
+        }
         "develop.remove.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = text("filename").ok_or("filename is required: the photo to remove spots from (see frame_list).")?;
@@ -5275,6 +5295,24 @@ mod tests {
         assert!(!text.contains("\"password\""), "no tool has a password argument");
         assert!(!text.contains("collection_lock") && !text.contains("collection_unlock") && !text.contains("collection.privacy"), "nothing sets or removes Locked, Archived or Sensitive");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1074 (#1076, JW 327): the sky mask's choices are the person's row `develop.mask.sky.set` AND an agent tool, one command: the tool is listed with the mask it changes, and a call
+    /// without the mask is refused by the tool's own words before anything runs.
+    #[test]
+    fn the_sky_masks_choices_are_an_agent_tool_that_is_the_pages_row() {
+        let tools = listed_tools();
+        let t = tools.as_array().unwrap().iter().find(|t| t["name"] == "develop_mask_sky_set").expect("develop_mask_sky_set is offered");
+        for k in ["collection_id", "filename", "mask", "mode", "precise"] {
+            assert!(t["inputSchema"]["properties"].get(k).is_some(), "{k} is a parameter");
+        }
+        let dir = std::env::temp_dir().join(format!("sl-mcp-sky-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
+        let (text, is_err) = call(&ctx, "develop_mask_sky_set", json!({"collection_id": "x", "filename": "a.cr3", "mode": "whole"}));
+        assert!(is_err && text.contains("mask is required"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #861 (the LOW clause): develop_set's description tells Claude that a mask's group, precise, sky_mode and rasters fields are read-only for it: it keeps

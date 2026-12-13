@@ -38,7 +38,6 @@ const NOT_OFFERED_YET: &[&str] = &[
     "collection.statuses.set",
     "auto.runs.remove",
     "develop.auto.strength.set",
-    "develop.mask.sky.set",
     "develop.mask.flatten.run",
     "catalog.damage.close",
     "library.verify.remove",
@@ -126,7 +125,7 @@ fn every_row_that_changes_the_library_is_offered_to_agents_or_is_named() {
     for (id, why) in PERSON_ONLY {
         assert!(!why.is_empty() && !NOT_OFFERED_YET.contains(id), "{id}");
     }
-    assert_eq!(NOT_OFFERED_YET.len(), 24, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
+    assert_eq!(NOT_OFFERED_YET.len(), 23, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
 }
 
 #[test]
