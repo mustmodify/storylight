@@ -19,8 +19,8 @@ fn record(destination: &str) -> ImportRecord {
 fn shoot() -> Catalog {
     let (cat, _) = Catalog::open_at(&tmpdir("relink-import").join("catalog.slcat"), None).unwrap();
     cat.collection_add(OLD, "Shoot", "registered").unwrap();
-    cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, Actor::User, SeqId::next()).unwrap();
-    cat.set_flag(r"E:\Photos\Shoot\sub\b.cr3", -1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\sub\b.cr3").unwrap(), -1, Actor::User, SeqId::next()).unwrap();
     cat.develop_set(r"E:\Photos\Shoot\a.cr3", "{\"exposure\":1.0}").unwrap();
     cat.collection_set_cover(OLD, Some("e:/photos/shoot/a.cr3")).unwrap();
     cat.record_recent("collection", OLD, 20).unwrap();
@@ -57,7 +57,7 @@ fn a_folder_that_is_already_a_collection_is_refused_and_nothing_moves() {
 #[test]
 fn rows_already_under_the_new_folder_refuse_the_relink() {
     let cat = shoot();
-    cat.set_flag(r"F:\Archive\Shoot\a.cr3", 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"F:\Archive\Shoot\a.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     let e = cat.relink_import(KEY, NEW).unwrap_err().to_string();
     assert!(e.contains("already"), "{e}");
     untouched(&cat);

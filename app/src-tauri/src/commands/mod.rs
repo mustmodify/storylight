@@ -887,7 +887,7 @@ mod tests {
         let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
-            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         }
         let spec = find("photo.caption.set").unwrap();
         let send = |caption: Value| {
@@ -924,7 +924,7 @@ mod tests {
         let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
-            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         }
         let measure = || {
             let dark = storylight_library::ImageStats { luma_mean: 40.0, luma_std: 30.0, chroma_mean: 0.2, ..Default::default() };
@@ -983,7 +983,7 @@ mod tests {
         let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
-            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         }
         let spec = find("photo.label.set").unwrap();
         let send = |label: Value| {

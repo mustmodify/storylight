@@ -1278,7 +1278,7 @@ mod verify_tests {
     fn a_bad_copy_is_marked_on_its_photo() {
         let (cat, dir) = catalog("mark-bad");
         for name in ["IMG_0001.CR3", "IMG_0002.CR3"] {
-            cat.set_flag(&format!("{DEST}/{name}"), 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(&format!("{DEST}/{name}")).unwrap(), 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         }
         let out = outcome(&["IMG_0001.CR3", "IMG_0002.CR3"], 0, &[], false);
         let (_, job) = finish_import(&cat, KEY, "hash".into(), &out, false, true, WHEN.into()).unwrap();
@@ -1295,7 +1295,7 @@ mod verify_tests {
     fn a_clean_recopy_of_the_same_card_file_clears_the_bad_copys_mark_and_says_so() {
         let (cat, dir) = catalog("recopy");
         for name in ["IMG_0001.CR3", "IMG_0001-2.CR3", "colors-7.CR3", "colors-7-2.CR3", "IMG_0005.CR3", "IMG_0005-2.CR3"] {
-            cat.set_flag(&format!("{DEST}/{name}"), 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(&format!("{DEST}/{name}")).unwrap(), 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         }
         let written = record(DEST, WHEN);
         cat.import_put(KEY, &written).unwrap();
@@ -1788,7 +1788,7 @@ mod prepare_tests {
             batcher.borrow_mut().landed(landed.clone(), Instant::now());
             if first {
                 // The user picks the first photo while the others are still copying.
-                cat.set_flag(&landed.path, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+                cat.set_flag(&storylight_ingest::location::File::parse(&landed.path).unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
                 flagged = Some(landed.path);
             }
         })

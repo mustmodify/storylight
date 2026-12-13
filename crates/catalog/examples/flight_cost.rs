@@ -25,7 +25,7 @@ fn main() {
     let press = |round: usize| {
         let t = Instant::now();
         for (i, p) in paths.iter().enumerate() {
-            cat.set_flag(p, ((i + round) % 3) as i8 - 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), ((i + round) % 3) as i8 - 1, Actor::User, SeqId::next()).unwrap();
         }
         t.elapsed().as_secs_f64() * 1000.0
     };

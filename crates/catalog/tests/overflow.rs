@@ -80,7 +80,7 @@ fn an_overflow_photos_flags_never_write_a_sidecar_and_stay_dirty_while_the_libra
     put(&lib.join("s"), "l.CR3");
     put(&m.join("t"), "o.CR3");
     for p in [lib.join("s").join("l.CR3"), m.join("t").join("o.CR3")] {
-        cat.set_flag(&p.to_string_lossy(), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&p.to_string_lossy()).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     }
     let n = storylight_catalog::writer::drain_shared(&cat, None, &Quiet);
     assert_eq!(n, 1, "one sidecar written: the library's");

@@ -482,7 +482,7 @@ mod tests {
         set(&c, "m1", &[A], 1);
         set(&c, "m2", &[A], -1);
         // Changed behind the history's back, so m2's state check fails on undo.
-        c.transaction(|tx| tx.set_flag(A, 1, Actor::User, SeqId::next())).unwrap();
+        c.transaction(|tx| tx.set_flag(&storylight_ingest::location::File::parse(A).unwrap(), 1, Actor::User, SeqId::next())).unwrap();
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "m2 no longer matches the photo: {out:?}");
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
@@ -561,7 +561,7 @@ mod tests {
         set(&c, "m1", &[A], 1);
         step(&c, LIBRARY, false, Actor::User).unwrap();
         c.transaction(|tx| {
-            tx.set_flag(A, -1, Actor::Import, SeqId::next())?;
+            tx.set_flag(&storylight_ingest::location::File::parse(A).unwrap(), -1, Actor::Import, SeqId::next())?;
             tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(A), flag::FIELD, "sidecar")
         })
         .unwrap();
@@ -1014,7 +1014,7 @@ mod tests {
         set(&c, "m1", &[A, B], 1);
         // Something outside the history (a sidecar seed) changes A.
         c.transaction(|tx| {
-            tx.set_flag(A, -1, Actor::Import, SeqId::next())?;
+            tx.set_flag(&storylight_ingest::location::File::parse(A).unwrap(), -1, Actor::Import, SeqId::next())?;
             tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(A), flag::FIELD, "sidecar")
         })
         .unwrap();

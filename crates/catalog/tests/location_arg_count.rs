@@ -3,7 +3,7 @@
 //! The number may only go down: each slice that moves callers to a concrete `&File` / `&Folder` flips those functions in the same sha and lowers PINNED;
 //! A4 pins it at 0 and deletes the trait. A rise means a new function was written against the bridge: give it the concrete type instead.
 
-const PINNED: usize = 5; // 27 before #1070 A2d S1 and S2 (16 fns flipped to &File; clear_last_change stays: last_change keys are not always photos, see the todo)
+const PINNED: usize = 4; // 27 before #1070 A2d S1 and S2 (16 fns flipped to &File; clear_last_change stays: last_change keys are not always photos, see the todo)
 
 fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {

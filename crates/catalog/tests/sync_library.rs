@@ -63,7 +63,7 @@ fn again_reports_nothing_new_and_leaves_a_flag_alone() {
     let cat = catalog();
     sync(&cat, &root);
     let one = root.join("2026/a/1.cr3").to_string_lossy().to_string();
-    cat.set_flag(&one, 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&one).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     let r = sync(&cat, &root);
     assert_eq!((r.new_folders, r.new_photos, r.missing_folders, r.missing_photos), (0, 0, 0, 0), "{r:?}");
     assert_eq!(cat.flags_under(&root.join("2026/a").to_string_lossy()).unwrap().len(), 1, "the pick is still there");

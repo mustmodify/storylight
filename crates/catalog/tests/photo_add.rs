@@ -45,7 +45,7 @@ fn adding_again_changes_nothing_and_keeps_a_flag_set_meanwhile() {
     let cat = seeded("again");
     cat.photo_add(&rows(&[("IMG_0001.CR3", 1000)])).unwrap();
     // The user picks the photo while the import is still running.
-    cat.set_flag("e:/photography/2026/zoo/img_0001.cr3", 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse("e:/photography/2026/zoo/img_0001.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     cat.photo_add(&rows(&[("IMG_0001.CR3", 1000), ("IMG_0002.CR3", 1010)])).unwrap();
     assert_eq!(cat.images_of(COLL).unwrap().len(), 2, "one row per photo");
     assert_eq!(cat.photo_flag_label("e:/photography/2026/zoo/img_0001.cr3").unwrap().0, 1, "the flag survived");

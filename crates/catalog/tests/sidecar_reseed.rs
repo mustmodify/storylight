@@ -71,7 +71,7 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     std::fs::write(&media, b"raw").unwrap();
     let key = media.to_string_lossy().into_owned();
 
-    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     cat.develop_set(&key, r#"{"exposure":0.5}"#).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(60)); // the drain comes later than the edit
     drain(&cat, &media);
@@ -125,7 +125,7 @@ fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
     let canon = storylight_catalog::canon(&key);
     let caption = |cat: &Catalog| cat.transaction(|tx| tx.caption_of(&storylight_ingest::location::File::parse(&canon).unwrap())).unwrap();
 
-    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     cat.transaction(|tx| tx.set_caption(&canon, Some("misty morning"))).unwrap();
     assert!(cat.sidecar_dirty().unwrap().iter().any(|p| storylight_catalog::canon(p) == canon), "a caption marks the sidecar dirty");
     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -177,7 +177,7 @@ fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
     std::thread::sleep(std::time::Duration::from_millis(60));
     // ...then a catalog row NEWER than it, with no caption (so the reseed would never take it in), and a
     // flag change waiting to be drained.
-    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0), "the newer row wins: nothing is seeded");
     assert_eq!(cat.transaction(|tx| tx.caption_of(&storylight_ingest::location::File::parse(&canon).unwrap())).unwrap(), None);
     drain(&cat, &media);
@@ -212,12 +212,12 @@ fn a_change_landing_during_the_drains_read_is_never_marked_clean() {
     let key = media.to_string_lossy().into_owned();
     let canon = storylight_catalog::canon(&key);
 
-    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20)); // distinct edited_at stamps (they are milliseconds)
     let (state, stamps) = cat
         .sidecar_state_hooked(&key, || {
             // the user rejects the photo while the drain is between its two reads
-            cat.set_flag(&key, -1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), -1, Actor::User, SeqId::next()).unwrap();
         })
         .unwrap();
     xmp::write_sidecar(&media, &state).unwrap();

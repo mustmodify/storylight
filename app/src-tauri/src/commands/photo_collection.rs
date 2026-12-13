@@ -393,8 +393,8 @@ mod tests {
             cat.collection_add(&path, &storylight_ingest::pathkey::display_name(&path), "registered").unwrap();
         }
         let key = |dir: &Path, f: &str| pathkey::canon(&dir.join(f).to_string_lossy());
-        cat.set_flag(&key(&a, "IMG_1.CR3"), 1, Actor::User, SeqId::next()).unwrap();
-        cat.set_flag(&key(&a, "IMG_2.CR3"), -1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&key(&a, "IMG_1.CR3")).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&key(&a, "IMG_2.CR3")).unwrap(), -1, Actor::User, SeqId::next()).unwrap();
         (Root(d), cat, a, b)
     }
 

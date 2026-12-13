@@ -989,7 +989,7 @@ mod tests {
         let dng = dir.join("b-SL-HDR.dng");
         std::fs::write(&dng, b"a merged picture").unwrap();
         // The row the collection scan would have made for it.
-        c.set_flag(&pathkey::from_path(&dng), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        c.set_flag(&storylight_ingest::location::File::parse(&pathkey::from_path(&dng)).unwrap(), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
         let req = Request {
             collection: coll.clone(),
             bracket: "a.cr3".into(),
@@ -1125,7 +1125,7 @@ mod tests {
 
             // What the job leaves when it succeeds: the file, its row (the scan's), maybe the scan's grouping.
             std::fs::write(&m.dng, b"a merged picture, again").unwrap();
-            m.c.set_flag(&pathkey::from_path(&m.dng), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
+            m.c.set_flag(&storylight_ingest::location::File::parse(&pathkey::from_path(&m.dng)).unwrap(), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
             if scan_grouped_it {
                 let uuid = m.c.stacks_of(&coll).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).unwrap().uuid;
                 let mut images = stack(&m);

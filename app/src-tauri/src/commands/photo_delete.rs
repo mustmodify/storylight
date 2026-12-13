@@ -333,7 +333,7 @@ mod tests {
 
     fn put(cat: &Catalog, shoot: &Path, name: &str, bytes: &[u8]) {
         std::fs::write(shoot.join(name), bytes).unwrap();
-        cat.set_flag(&pathkey::canon(&shoot.join(name).to_string_lossy()), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&pathkey::canon(&shoot.join(name).to_string_lossy())).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     }
 
     fn flagged(cat: &Catalog, shoot: &Path) -> usize {

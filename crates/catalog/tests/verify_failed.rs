@@ -19,9 +19,9 @@ fn the_schema_has_the_verify_failed_column() {
 fn a_failed_copy_is_remembered_listed_and_dismissed() {
     let cat = catalog();
     cat.collection_add(r"E:\Photos\Shoot", "Shoot", "import").unwrap();
-    cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, Actor::User, SeqId::next()).unwrap();
-    cat.set_flag(r"E:\Photos\Shoot\b.cr3", 0, Actor::User, SeqId::next()).unwrap();
-    cat.set_flag(r"E:\Photos\Other\c.cr3", 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\b.cr3").unwrap(), 0, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photos\Other\c.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     assert!(cat.verify_failed_all().unwrap().is_empty());
 
     let n = cat
@@ -46,7 +46,7 @@ fn a_failed_copy_is_remembered_listed_and_dismissed() {
 #[test]
 fn marking_a_copy_is_not_an_edit() {
     let cat = catalog();
-    cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     let before = cat.photo_edited_at(r"E:\Photos\Shoot\a.cr3").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(30));
     cat.set_verify_failed(&[("E:/Photos/Shoot/a.cr3".into(), "differs".into())]).unwrap();
@@ -59,7 +59,7 @@ fn marking_a_copy_is_not_an_edit() {
 #[test]
 fn a_changed_file_forgets_the_mark() {
     let cat = catalog();
-    cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     let path = "e:/photos/shoot/a.cr3";
     cat.set_mtimes(&[(path.into(), 100)]).unwrap();
     cat.set_verify_failed(&[(path.into(), "differs".into())]).unwrap();
@@ -72,7 +72,7 @@ fn a_changed_file_forgets_the_mark() {
 #[test]
 fn a_replaced_copys_mark_is_cleared_by_the_same_card_file_only() {
     let cat = catalog();
-    cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     cat.set_verify_failed(&[("E:/Photos/Shoot/a.cr3".into(), "differs".into())]).unwrap();
     assert_eq!(cat.set_verify_sources(&[("E:/Photos/Shoot/a.cr3".into(), "100CANON/a.cr3\t10\th1".into())]).unwrap(), 1);
     assert!(cat.replace_verify_failed("E:/Photos/Shoot", "101CANON/a.cr3\t10\th2").unwrap().is_empty(), "another card file");

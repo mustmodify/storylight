@@ -559,9 +559,9 @@ impl CatalogTx<'_> {
     /// sequences are in-memory (§5). The seam exists so the completion/attribution
     /// layer and the `photo.flag.set` bus event can name them without another signature
     /// change; today the caller is what forwards them onto the bus.
-    pub fn set_flag(&self, path: &(impl LocationArg + ?Sized), flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
+    pub fn set_flag(&self, path: &ing::location::File, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
         let _ = (actor, seq); // origin carried for the event/completion layer; see doc
-        let key = path.arg_key();
+        let key = path.key();
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -3061,7 +3061,7 @@ impl Catalog {
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.
     /// `actor`/`seq` are the mutation origin (see [`CatalogTx::set_flag`]).
-    pub fn set_flag(&self, path: &str, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
+    pub fn set_flag(&self, path: &ing::location::File, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
         self.transaction(|tx| tx.set_flag(path, flag, actor, seq))
     }
 
@@ -6107,7 +6107,7 @@ mod tests {
         grow_the_log(&cat, 1000);
         eventually("the thread is inside its checkpoint", || cat.checkpointer.is_paused());
         // a write while it is stuck: its wake is pending, and counts only when the checkpoint ends
-        cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00001.cr3").unwrap(), 1, super::Actor::User, super::SeqId::next()).unwrap();
         let let_go = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let helper = {
             let (cat, let_go) = (cat.clone(), let_go.clone());
@@ -6300,7 +6300,7 @@ mod tests {
         let presser = {
             let cat = cat.clone();
             std::thread::spawn(move || {
-                let r = cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next());
+                let r = cat.set_flag(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00001.cr3").unwrap(), 1, super::Actor::User, super::SeqId::next());
                 let _ = done.send(r.is_ok());
             })
         };
@@ -6329,7 +6329,7 @@ mod tests {
             })
         };
         std::thread::sleep(std::time::Duration::from_millis(15));
-        cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00001.cr3").unwrap(), 1, super::Actor::User, super::SeqId::next()).unwrap();
         let finished_first = done.load(std::sync::atomic::Ordering::SeqCst);
         writer.join().unwrap();
         assert!(!finished_first, "the press waited for the whole write instead of getting in between its chunks");

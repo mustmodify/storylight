@@ -137,7 +137,7 @@ mod tests {
         assert!(send(ADD, json!({ "path": d.join("nowhere").to_string_lossy() })).is_err(), "not a folder");
 
         // a flag on a photo of the collection survives a remove
-        cat.set_flag(&format!("{path}/a.cr3"), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&format!("{path}/a.cr3")).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         send(RENAME, json!({ "path": path, "name": "Elk Falls 2026" })).unwrap();
         assert_eq!(names(), vec!["Elk Falls 2026"]);
         assert!(send(RENAME, json!({ "path": path, "name": "  " })).is_err());

@@ -22,7 +22,7 @@ fn seeded(name: &str) -> Catalog {
     let (cat, _) = Catalog::open_at(&tmp(name), None).unwrap();
     cat.collection_add(SRC, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(SRC, &[NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) }]).unwrap();
-    cat.set_flag(&format!("{SRC}/a.cr3"), 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&format!("{SRC}/a.cr3")).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     cat.develop_set(&format!("{SRC}/a.cr3"), r#"{"exposure":0.5}"#).unwrap();
     cat.record_recent("photo", &format!("{SRC}/a.cr3"), 20).unwrap();
     cat
@@ -59,7 +59,7 @@ fn adopting_files_leaves_the_rest_of_the_source_and_groups_the_new_folder_fresh(
 fn adopting_is_all_or_nothing() {
     let cat = seeded("atomic");
     // The destination already has a photo row under a moved name.
-    cat.set_flag(&format!("{DST}/a.cr3"), -1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&format!("{DST}/a.cr3")).unwrap(), -1, Actor::User, SeqId::next()).unwrap();
     let r = cat.collection_adopt_files(SRC, DST, "Moved", &files(&["b.cr3", "a.cr3"]));
     assert!(r.is_err(), "a clash must fail the whole move");
     assert_eq!(cat.photo_flag_label(&format!("{SRC}/a.cr3")).unwrap().0, 1, "the source is untouched");
@@ -218,7 +218,7 @@ fn measure_a_thousand_frame_move() {
     let path = |n: &str| format!("{SRC}/{n}");
     cat.transaction(|tx| {
         for n in &names {
-            tx.set_flag(&path(n), 1, Actor::User, SeqId::next())?;
+            tx.set_flag(&storylight_ingest::location::File::parse(&path(n)).unwrap(), 1, Actor::User, SeqId::next())?;
         }
         let all = |on: i32| names.iter().map(|n| format!(r#"{{"op":"set_flag","path":"{}","flag":{on}}}"#, path(n))).collect::<Vec<_>>().join(",");
         tx.history_push(&NewHistory {

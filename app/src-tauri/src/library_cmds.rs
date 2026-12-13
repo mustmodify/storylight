@@ -3402,7 +3402,7 @@ mod new_collection_tests {
             &[NewDraftStack { name: None, files: ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"].map(String::from).to_vec() }],
         )
         .unwrap();
-        cat.set_flag(&src.join("IMG_0001.CR3").to_string_lossy(), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&src.join("IMG_0001.CR3").to_string_lossy()).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         cat.develop_set(&src.join("IMG_0001.CR3").to_string_lossy(), r#"{"exposure":0.5}"#).unwrap();
         std::fs::create_dir_all(&dest).unwrap();
         (TempRoot(root), cat, src, dest)
@@ -3644,7 +3644,7 @@ mod new_collection_tests {
     fn a_failed_catalog_step_undoes_the_copies_and_leaves_the_source_whole() {
         let (_root, cat, src, dest) = setup("fails");
         // A photo row already at one of the new paths makes the catalog step fail.
-        cat.set_flag(&dest.join("IMG_0002.CR3").to_string_lossy(), -1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&dest.join("IMG_0002.CR3").to_string_lossy()).unwrap(), -1, Actor::User, SeqId::next()).unwrap();
         let r = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user());
         assert!(r.is_err(), "the clash must fail the move");
         assert!(names(&dest).is_empty(), "verified copies and sidecars were removed: {:?}", names(&dest));
@@ -3953,7 +3953,7 @@ mod seed_fact_tests {
         let dir = shoot.to_string_lossy().into_owned();
         open_stacks(&cat, &dir).unwrap(); // the first paint
         // the user rejects one photo before the seed has run
-        cat.set_flag(&a.to_string_lossy(), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&a.to_string_lossy()).unwrap(), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         seed_sidecars(&cat, &dir);
         let flags = cat.flags_under(&dir).unwrap();
         let flag_of = |p: &std::path::Path| flags.get(&storylight_catalog::canon(&p.to_string_lossy())).copied();
@@ -4584,7 +4584,7 @@ mod home_mix_tests {
         cat.0.set_collection_privacy(&dirs[1], true, false).unwrap(); // the next Archived
         // reject every photo of a third but one
         for f in 1..8 {
-            cat.0.set_flag(&format!("{}/p{f:02}.jpg", dirs[2]), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+            cat.0.set_flag(&storylight_ingest::location::File::parse(&format!("{}/p{f:02}.jpg", dirs[2])).unwrap(), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         }
         for seed in 0..6 {
             let d = home_data_now(&cat, seed);
@@ -4646,7 +4646,7 @@ mod home_mix_tests {
     #[test]
     fn a_collections_picks_come_before_its_other_photos() {
         let (cat, root, dirs) = world("picks", 1, 10);
-        cat.0.set_flag(&format!("{}/p07.jpg", dirs[0]), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        cat.0.set_flag(&storylight_ingest::location::File::parse(&format!("{}/p07.jpg", dirs[0])).unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         for seed in 0..5 {
             let d = home_data_now(&cat, seed);
             assert!(d.recent_photos[0].path.ends_with("p07.jpg"), "seed {seed}: {:?}", d.recent_photos.first().map(|p| &p.path));

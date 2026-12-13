@@ -331,7 +331,7 @@ impl Op {
                 if before == *flag {
                     return Ok(Op::none());
                 }
-                tx.set_flag(path, *flag, by.actor, by.seq)?;
+                tx.set_flag(&place(path)?, *flag, by.actor, by.seq)?;
                 Ok(Op::SetFlag { path: path.clone(), flag: before })
             }
             Op::SetLabel { path, slot } => {
@@ -971,7 +971,7 @@ mod tests {
         c.collection_add(COLL, "Shoot", "registered").unwrap();
         c.transaction(|tx| {
             for p in [A, B, C] {
-                tx.set_flag(p, 0, Actor::User, SeqId::next())?;
+                tx.set_flag(&fl(p), 0, Actor::User, SeqId::next())?;
             }
             Ok(())
         })
@@ -1198,7 +1198,7 @@ mod tests {
     fn a_no_op_returns_an_empty_batch() {
         let c = with_stacks("noop");
         c.transaction(|tx| {
-            tx.set_flag(A, 1, Actor::User, SeqId::next())?;
+            tx.set_flag(&fl(A), 1, Actor::User, SeqId::next())?;
             let inv = Op::SetFlag { path: A.into(), flag: 1 }.apply(tx, &by())?;
             assert!(inv.is_empty(), "a flag already set changes nothing: {inv:?}");
             assert_eq!(inv, Op::none());
@@ -1219,7 +1219,7 @@ mod tests {
         let (dest, a_new, b_new) = ("C:/keepers", "c:/keepers/a.cr3", "c:/keepers/b.cr3");
         c.transaction(|tx| {
             for p in [A, B, C] {
-                tx.set_flag(p, 1, Actor::User, SeqId::next())?;
+                tx.set_flag(&fl(p), 1, Actor::User, SeqId::next())?;
             }
             Op::SetScore { path: A.into(), score: Some(300) }.apply(tx, &by())?;
             Ok(())
@@ -1250,7 +1250,7 @@ mod tests {
         c.transaction(|tx| back.apply(tx, &by())).unwrap();
 
         // a photo row already at a new path fails the whole move and changes nothing
-        c.transaction(|tx| tx.set_flag(b_new, -1, Actor::User, SeqId::next())).unwrap();
+        c.transaction(|tx| tx.set_flag(&fl(b_new), -1, Actor::User, SeqId::next())).unwrap();
         let both = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: None, hide_from: false, guard: vec![] };
         assert!(c.transaction(|tx| both.apply(tx, &by())).is_err(), "a name clash is refused");
         assert!(c.photo_exists(&fl(A)).unwrap() && c.photo_exists(&fl(B)).unwrap() && !c.photo_exists(&fl(a_new)).unwrap(), "nothing moved");
@@ -1269,7 +1269,7 @@ mod tests {
     #[test]
     fn apply_recorded_keeps_only_what_changed() {
         let c = with_stacks("recorded");
-        c.transaction(|tx| tx.set_flag(A, 1, Actor::User, SeqId::next())).unwrap();
+        c.transaction(|tx| tx.set_flag(&fl(A), 1, Actor::User, SeqId::next())).unwrap();
         let op = Op::batch(vec![
             Op::SetFlag { path: A.into(), flag: 1 }, // already a pick
             Op::SetFlag { path: B.into(), flag: 1 },
@@ -1415,7 +1415,7 @@ mod tests {
             c.collection_add(COLL, "Shoot", "registered").unwrap();
             c.transaction(|tx| {
                 for p in [A, B] {
-                    tx.set_flag(p, 0, Actor::User, SeqId::next())?;
+                    tx.set_flag(&fl(p), 0, Actor::User, SeqId::next())?;
                 }
                 Ok(())
             })
@@ -1516,7 +1516,7 @@ mod tests {
         // the same path is registered again by hand (an explicit import clears the exclusion first)
         c.transaction(|tx| {
             tx.tx.execute("DELETE FROM excluded WHERE path=?1", [C])?;
-            tx.set_flag(C, 0, Actor::User, SeqId::next())?;
+            tx.set_flag(&fl(C), 0, Actor::User, SeqId::next())?;
             Ok(())
         })
         .unwrap();
@@ -1564,13 +1564,13 @@ mod tests {
         assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0);
         assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", "c:/shoot/f.cr3"), 1, "place_loose adds the others");
         // a flag written on the path (how a sidecar's pick reaches the catalog) does NOT bring it back; only an explicit creation does
-        c.transaction(|tx| tx.set_flag(C, 1, Actor::User, SeqId::next())).unwrap();
+        c.transaction(|tx| tx.set_flag(&fl(C), 1, Actor::User, SeqId::next())).unwrap();
         assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0, "a flag on it leaves it removed");
         // an HDR merge registering its new output clears the exclusion first, then flags/stacks it
         let coll = c.transaction(|tx| tx.collection_row(COLL)).unwrap();
         c.transaction(|tx| {
             tx.clear_exclusion(coll, "c.cr3")?;
-            tx.set_flag(C, 1, Actor::User, SeqId::next())
+            tx.set_flag(&fl(C), 1, Actor::User, SeqId::next())
         })
         .unwrap();
         assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 1, "after clear_exclusion the file registers");

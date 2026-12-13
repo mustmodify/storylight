@@ -179,7 +179,7 @@ mod tests {
         let p = ing::pathkey::canon_keep_case(&dir.to_string_lossy());
         cat.collection_add(&p, &ing::pathkey::display_name(&p), "registered").unwrap();
         for f in files {
-            cat.set_flag(&format!("{p}/{f}"), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(&format!("{p}/{f}")).unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         }
         p
     }
