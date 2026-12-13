@@ -1241,6 +1241,8 @@ pub const OFF_LANE: &[&str] = &[
     // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
+    // #1025: Auto on up to 3 photos reads them (a second or more) on its own thread and sends the lane one apply step
+    "develop.auto.run", "develop.look.run", "develop.vibe.run",
     // the Import screen's choices (#1048 4d): they scan the card or check a folder, so they run off the lane and send it the write as one step
     "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
     // the export: the folder and room checks read the disk (#1048 4c)

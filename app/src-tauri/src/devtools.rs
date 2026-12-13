@@ -1,5 +1,5 @@
-//! Dev mode in the app: the settings (kept in the catalog's `meta`, shown in
-//! Settings > Advanced) and the `<dev>` tab's read of the dev store. The store
+//! Dev mode in the app: the settings (`dev_mode` and `repo` kept in the catalog's `meta`; `max_builds` and `worktree_root` ONLY in the dev store, #1062;
+//! all four shown in Settings > Advanced) and the `<dev>` tab's read of the dev store. The store
 //! and the dev tools themselves are `crates/devtools` (`storylight-devtools`).
 //! The tools are NOT served from here: they are the standalone server
 //! `storylight-dev-mcp`, which works while the app is closed (docs/design/dev-mcp.md).
@@ -17,11 +17,13 @@ const META_KEY: &str = "dev_settings";
 /// The stored settings: the defaults when none were ever saved, an ERROR when the row cannot be read or parsed. Reading a failure as
 /// "the defaults" made `dev_settings_get` unable to fail, so the Settings screen's guard (an unread form is not saved over the stored
 /// settings) never fired and a save after one failed read wiped the repo, worktree folder and build places (DVT-18).
+/// The catalog's row holds `dev_mode` and `repo` only (#1062): `max_builds` and `worktree_root` are the store's (see `storylight_devtools::view`), so a row
+/// saved by an older build, which still has them, is read with those two ignored.
 pub fn settings(cat: &Catalog) -> Result<DevSettings, String> {
     match cat.meta_get(META_KEY).map_err(|e| format!("the developer settings could not be read: {e}"))? {
         None => Ok(DevSettings::default().normalised()),
         Some(j) => serde_json::from_str::<DevSettings>(&j)
-            .map(|s| s.normalised())
+            .map(|s| DevSettings { max_builds: DevSettings::default().max_builds, worktree_root: String::new(), ..s }.normalised())
             .map_err(|e| format!("the stored developer settings could not be read: {e}")),
     }
 }
@@ -37,7 +39,9 @@ pub fn save_settings(cat: &Catalog, s: &DevSettings) -> Result<(), String> {
 
 /// The catalog write of a save: the settings row. One write, for the command lane (`dev.settings.write`).
 pub fn save_catalog_half(cat: &Catalog, s: &DevSettings) -> Result<(), String> {
-    let j = serde_json::to_string(&s.normalised()).map_err(|e| e.to_string())?;
+    let s = s.normalised();
+    // only what the app needs to find the store: the other two settings are the store's alone (#1062)
+    let j = serde_json::to_string(&serde_json::json!({ "dev_mode": s.dev_mode, "repo": s.repo })).map_err(|e| e.to_string())?;
     cat.meta_set(META_KEY, &j).map_err(|e| e.to_string())
 }
 
@@ -155,11 +159,48 @@ mod tests {
         w.set(true, 9);
         let s = settings(&w.ctx.catalog).unwrap();
         assert!(s.dev_mode);
-        assert_eq!(s.max_builds, storylight_devtools::MAX_BUILDS_CAP, "never more than the cap, however high it is asked");
+        assert_eq!(view(&w.ctx.catalog).unwrap().settings.max_builds, storylight_devtools::MAX_BUILDS_CAP, "never more than the cap, however high it is asked (the screen reads the store)");
         assert!(s.repo.ends_with("repo"), "{}", s.repo);
         w.set(false, 0);
         assert!(!settings(&w.ctx.catalog).unwrap().dev_mode);
-        assert_eq!(settings(&w.ctx.catalog).unwrap().max_builds, 1, "at least one build place");
+        assert_eq!(view(&w.ctx.catalog).unwrap().settings.max_builds, 1, "at least one build place");
+    }
+
+    /// #1062: max_builds and worktree_root have ONE home, the dev store. What Settings shows is the store's, and a save changes the store's, which is what the
+    /// build lease reads. (JW's Settings showed 2 while the store said 3, after a test wrote the store: incident 4152.)
+    #[test]
+    fn settings_shows_the_stores_build_places_and_the_catalog_keeps_no_copy() {
+        let w = Scratch::new("one-home");
+        w.set(true, 2);
+        // the store gets another value behind the app's back (what a test's write did): the screen shows the store's
+        let repo = w.root.join("repo").to_string_lossy().into_owned();
+        storylight_devtools::save_store_settings(&DevSettings { dev_mode: true, repo: repo.clone(), max_builds: 3, worktree_root: w.root.join("wt").to_string_lossy().into_owned() }).unwrap();
+        assert_eq!(view(&w.ctx.catalog).unwrap().settings.max_builds, 3, "a store value of 3 shows 3 in Settings");
+        let leases = |w: &Scratch| storylight_devtools::call(&settings(&w.ctx.catalog).unwrap(), "build_lease_list", None).unwrap().to_string();
+        assert!(leases(&w).contains("of 3 place"), "and the lease list agrees: {}", leases(&w));
+        // saving 2 from the field changes what the lease list reports
+        w.set(true, 2);
+        assert_eq!(view(&w.ctx.catalog).unwrap().settings.max_builds, 2);
+        assert!(leases(&w).contains("of 2 place"), "{}", leases(&w));
+        // the catalog's row has no copy of either
+        let row: Value = serde_json::from_str(&w.ctx.catalog.meta_get(META_KEY).unwrap().unwrap()).unwrap();
+        assert!(row.get("max_builds").is_none() && row.get("worktree_root").is_none() && row["dev_mode"] == json!(true), "{row}");
+        // a row an older build saved, with both, is read with both ignored: the store's value shows
+        w.ctx.catalog.meta_set(META_KEY, &json!({ "dev_mode": true, "repo": repo, "max_builds": 1, "worktree_root": "C:/old/place" }).to_string()).unwrap();
+        let s = settings(&w.ctx.catalog).unwrap();
+        assert!(s.dev_mode && s.worktree_root.is_empty(), "the old worktree_root is ignored: {s:?}");
+        let v = view(&w.ctx.catalog).unwrap().settings;
+        assert_eq!(v.max_builds, 2, "the old max_builds is ignored: the store's shows");
+        assert_eq!(v.worktree_root, w.root.join("wt").to_string_lossy(), "and so is the old worktree_root");
+    }
+
+    /// #1062 / #1053: reading the settings through the new path never reaches the real dev store under a test: with no repo named, the view refuses it.
+    #[test]
+    fn reading_the_settings_under_a_test_still_refuses_the_real_store() {
+        let w = Scratch::new("refuse-real");
+        let v = view(&w.ctx.catalog).unwrap(); // nothing saved: no repo named
+        assert!(v.paths.is_none() && v.problem.as_deref().is_some_and(|p| p.contains("real dev store")), "{:?}", v.problem);
+        assert_eq!(v.settings.max_builds, 1, "the defaults, not a value read from anywhere");
     }
 
     /// DVT-18: no row is the defaults; a row that cannot be parsed is an error, so the Settings screen leaves its form unsaved instead of

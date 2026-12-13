@@ -3003,6 +3003,7 @@
 
       const a0 = sentTo("develop.vibe.run").length;
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/a.cr3", "E:/x/c.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]); // its reply has not come (a sync check): it counts as ended, or the photos stay held (#1025)
       const ap = sentTo("develop.vibe.run").slice(a0);
       ok("Apply is ONE request for all the photos (one step in the history), each once", ap.length === 1 && ap[0].args.payload.name === "Warm" && JSON.stringify(ap[0].args.payload.paths) === '["E:/x/a.cr3","E:/x/b.cr3","E:/x/c.cr3"]', JSON.stringify(ap));
       applyVibe("Warm", []);
@@ -3021,6 +3022,7 @@
       ok("the Strength slider shows its value", document.getElementById("vibe-strength-val").textContent === "40%");
       const s0 = sentTo("develop.vibe.run").length;
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3"]);
       const sp = sentTo("develop.vibe.run").slice(s0)[0];
       ok("...and the apply sends that strength", sp && sp.args.payload.strength === 40 && sp.args.payload.pooled === undefined, JSON.stringify(sp));
       const pooled = document.getElementById("vibe-pooled");
@@ -3028,6 +3030,8 @@
       pooled.dispatchEvent(new Event("change", { bubbles: true }));
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
       applyVibe("Warm", ["E:/x/a.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3"]);
       const pp = sentTo("develop.vibe.run").slice(s0 + 1);
       ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
 
@@ -11276,6 +11280,24 @@
       const light = boxes.filter((e) => { const l = lum(getComputedStyle(e).backgroundColor); return l !== null && l > panelLum(e) + 0.02; });
       ok("#1065: the page asks for dark controls (color-scheme: dark on the root)", getComputedStyle(document.documentElement).colorScheme.includes("dark"), getComputedStyle(document.documentElement).colorScheme);
       ok("...no input, textarea or select in the page is lighter than the panel it sits on", boxes.length > 20 && light.length === 0, `${boxes.length} boxes; light: ` + light.map((e) => `${e.tagName.toLowerCase()}#${e.id || ""}.${e.className}[${e.type || ""}]=${getComputedStyle(e).backgroundColor}`).join(" | "));
+    }
+
+    // --- #1062 (Tech Lead 4318): a Settings save takes the page's copy from the backend's reply, and the library and read-only folders still show ------------------
+    {
+      const savedReply = window.__SL_BUS_REPLY, savedSettings = settings, savedScreen = SL.getState().view.screen;
+      try {
+        showView("settings");
+        const stored = { ...settings, folders: [{ path: "E:/Photography", name: "Photography", read_only: false }, { path: "R:/old", name: "old", read_only: true }], import_destination: "E:/Photography/Imports", export_recent: ["E:/out"], gap_secs: 3600 };
+        window.__SL_BUS_REPLY = { ...(savedReply || {}), "ingest.settings.set": stored };
+        $("unlock-minutes").value = "12";
+        await saveSettings();
+        ok("#1062: after a save the page's settings are the backend's reply: its recent export folders are there", Array.isArray(settings.export_recent) && settings.export_recent[0] === "E:/out", JSON.stringify(settings.export_recent));
+        ok("...and the library folder and the read-only places still show (derived as before)", settings.library_root === "E:/Photography" && settings.overflow.length === 1 && settings.overflow[0].path === "R:/old" && settings.folders.length === 2, JSON.stringify([settings.library_root, settings.overflow, settings.folders && settings.folders.length]));
+      } finally {
+        window.__SL_BUS_REPLY = savedReply;
+        SL.dispatch({ type: "fact/settings.loaded", settings: savedSettings });
+        if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
+      }
     }
 
     // --- #1061 (JW 12-14; docs/design/settings-pass.md): sub-settings indented under their parent, short inputs inline, nothing faded, the text 30% larger --------------
@@ -20279,6 +20301,63 @@
       setDevelopTab(wasTab);
       currentDevelopPath = wasPath;
       toggleScreen("develop", wasDevelop);
+    }
+  }
+
+  // --- #1025: an edit of a photo waits for the Auto running on it; nothing else waits, and nothing waits on the page's thread ------------------------
+  { // (a block, not section(): section() does not await an async body)
+    const mark = window.__SL_CALLS.length;
+    const wasSilent = window.__SL_BUS_SILENT;
+    const sentTo = (topic) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+    try {
+      await wait(80);
+      window.__SL_BUS_SILENT = { ...(wasSilent || {}), "develop.auto.run": true }; // Auto's reply has not come: its read is still going
+      autoRun(["E:/x/held.cr3"], false, "button");
+      await wait(30);
+      ok("Auto on a photo is out and unanswered", sentTo("develop.auto.run").length === 1 && autoBusyHas("E:/x/held.cr3"));
+      // the same photo's slider save and its undo wait; they are promises, so the page runs on
+      let ticks = 0;
+      const timer = setInterval(() => ticks++, 5);
+      const save = afterAuto("E:/x/held.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/held.cr3", edit: {} }));
+      const undo = afterAuto("E:/x/held.cr3", () => Bus.request("history.undo", { image: "E:/x/held.cr3", actor: "user" }));
+      // a flag press, another photo's edit and another photo's undo go out at once
+      Bus.request("photo.flag.set", { paths: ["E:/x/held.cr3"], flag: "pick" });
+      const other = afterAuto("E:/x/other.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/other.cr3", edit: {} }));
+      const otherUndo = afterAuto("E:/x/other.cr3", () => Bus.request("history.undo", { image: "E:/x/other.cr3", actor: "user" }));
+      await wait(60);
+      ok("the same photo's save and undo are held while its Auto runs", sentTo("history.undo").filter((p) => p.image === "E:/x/held.cr3").length === 0 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/held.cr3").length === 0);
+      ok("...a flag press and another photo's edit and undo went out at once", sentTo("photo.flag.set").length === 1 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/other.cr3").length === 1 && sentTo("history.undo").filter((p) => p.image === "E:/x/other.cr3").length === 1);
+      ok("...and the page kept running while they waited (a promise, not a block)", ticks >= 5, String(ticks));
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK(); // Auto's reply lands
+      await wait(60);
+      const order = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && (c.args.payload || {}).image === "E:/x/held.cr3" || (c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && (c.args.payload || {}).path === "E:/x/held.cr3")).map((c) => c.args.topic);
+      ok("when Auto has landed the held save and undo go out, in the order they were asked", order.join() === "develop.edit.set,history.undo", order.join());
+      ok("...and Auto is no longer busy on the photo", !autoBusyHas("E:/x/held.cr3"));
+      clearInterval(timer);
+      await Promise.allSettled([save, undo, other, otherUndo]);
+      // a vibe (its solve is off the lane too) holds the same way: the photo is busy until the reply, then free
+      window.__SL_BUS_SILENT = { ...(wasSilent || {}), "develop.vibe.run": true };
+      const vibeDone = applyVibe("Warm", ["E:/x/vibed.cr3"]);
+      await wait(30);
+      const heldByVibe = autoBusyHas("E:/x/vibed.cr3");
+      const heldSave = afterAuto("E:/x/vibed.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/vibed.cr3", edit: {} }));
+      await wait(30);
+      ok("a vibe being solved holds the photo's edit save too", heldByVibe && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 0);
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK();
+      await vibeDone;
+      await heldSave;
+      ok("...and lets it go with the vibe's reply", !autoBusyHas("E:/x/vibed.cr3") && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 1);
+      // with no Auto on the photo, nothing is held: the request goes out in the same tick
+      const n = sentTo("develop.edit.set").length;
+      afterAuto("E:/x/free.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/free.cr3", edit: {} }));
+      ok("a photo with no Auto running is not held at all", sentTo("develop.edit.set").length === n + 1);
+    } finally {
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK();
+      autoBusyDrop(["E:/x/held.cr3"]);
+      window.__SL_CALLS.splice(mark);
     }
   }
 

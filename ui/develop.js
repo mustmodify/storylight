@@ -975,7 +975,7 @@ async function changeTrained(on) {
   clearTimeout(saveTimer);
   saveTimer = null;
   try {
-    await trackWrite(path, Bus.request("develop.edit.set", { path, edit: { ...developState } }));
+    await trackWrite(path, afterAuto(path, () => Bus.request("develop.edit.set", { path, edit: { ...developState } })));
     if (path !== currentDevelopPath) return;
     await setProfile(developState.profile ?? null, true);
   } catch (e) {
@@ -2658,7 +2658,7 @@ function saveDevelop() {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     if (!developEditLoaded || path !== currentDevelopPath) return;
-    trackWrite(path, Bus.request("develop.edit.set", { path, edit: { ...developState } })).catch((e) =>
+    trackWrite(path, afterAuto(path, () => Bus.request("develop.edit.set", { path, edit: { ...developState } }))).catch((e) =>
       slog(`develop.edit.set failed: ${e}`, "warn")
     );
   }, 400);
@@ -2678,7 +2678,11 @@ function flushDevelopSave() {
   clearTimeout(saveTimer);
   saveTimer = null;
   if (currentDevelopPath && developEditLoaded) {
-    trackWrite(currentDevelopPath, Bus.request("develop.edit.set", { path: currentDevelopPath, edit: { ...developState } })).catch(() => {});
+    {
+      const at = currentDevelopPath;
+      const edit = { ...developState };
+      trackWrite(at, afterAuto(at, () => Bus.request("develop.edit.set", { path: at, edit }))).catch(() => {});
+    }
   }
 }
 
@@ -2782,7 +2786,7 @@ function sendGesture() {
   }
   const payload = { path: historyPath, before: gestureBefore, after: { ...developState }, actor: "user" };
   gestureBefore = null;
-  trackWrite(historyPath, Bus.request("develop.set", payload)).catch((e) => slog(`develop history failed: ${e}`, "warn"));
+  trackWrite(historyPath, afterAuto(historyPath, () => Bus.request("develop.set", payload))).catch((e) => slog(`develop history failed: ${e}`, "warn"));
 }
 
 /// Called from resetDevelop when a photo opens: the outgoing photo's pending
@@ -2811,7 +2815,8 @@ async function stepDevelopHistory(redo) {
   flushDevelopSave(); // so the catalog holds exactly what is on screen
   const verb = redo ? "redo" : "undo";
   try {
-    const r = await Bus.request(redo ? "history.redo" : "history.undo", { image: currentDevelopPath, actor: "user" });
+    const at = currentDevelopPath;
+    const r = await afterAuto(at, () => Bus.request(redo ? "history.redo" : "history.undo", { image: at, actor: "user" }));
     if (r.status === "applied") slog(`${verb}: ${r.label}`);
     else if (r.status === "conflict") slog(`can't ${verb} "${r.label}": changed since, so it was dropped`, "warn");
     else slog(`nothing to ${verb} on this photo`);
