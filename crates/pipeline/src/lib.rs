@@ -32,6 +32,8 @@ pub mod rcd;
 pub mod smooth;
 mod cancel;
 pub mod rawread;
+#[cfg(test)]
+mod wb_measure; // #1069 step 1: a scratch measurement, not for landing
 
 pub use cancel::{CancelFlag, Cancelled};
 /// The texture format an offscreen viewport draws into (`Viewport::new_offscreen`).

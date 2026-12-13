@@ -159,7 +159,7 @@ const CCT_D65: f32 = 6504.0;
 /// `HashMap` order is not deterministic, so picking the tungsten matrix at
 /// random would give a wildly blue-shifted rendering on some runs and not
 /// others — the worst kind of bug to chase.
-fn matrix_for(raw: &RawImage, illu: Illuminant) -> Option<[[f32; 3]; 4]> {
+pub(crate) fn matrix_for(raw: &RawImage, illu: Illuminant) -> Option<[[f32; 3]; 4]> {
     let flat = raw.color_matrix.get(&illu)?;
     if flat.len() < 9 || !flat.iter().all(|v| v.is_finite()) {
         return None;
@@ -174,7 +174,7 @@ fn matrix_for(raw: &RawImage, illu: Illuminant) -> Option<[[f32; 3]; 4]> {
 }
 
 /// Blend two matrices. `t` = 0 gives tungsten, 1 gives daylight.
-fn blend(a: [[f32; 3]; 4], d: [[f32; 3]; 4], t: f32) -> [[f32; 3]; 4] {
+pub(crate) fn blend(a: [[f32; 3]; 4], d: [[f32; 3]; 4], t: f32) -> [[f32; 3]; 4] {
     let t = t.clamp(0.0, 1.0);
     let mut out = [[0.0f32; 3]; 4];
     for i in 0..4 {
@@ -191,7 +191,7 @@ fn blend(a: [[f32; 3]; 4], d: [[f32; 3]; 4], t: f32) -> [[f32; 3]; 4] {
 /// in kelvin, because that is what the DNG specification says and because
 /// mireds are roughly perceptually uniform — the difference between 2000 K and
 /// 3000 K is a far bigger visual step than between 6000 K and 7000 K.
-fn weight_for_cct(cct: f32) -> f32 {
+pub(crate) fn weight_for_cct(cct: f32) -> f32 {
     let mired = |k: f32| 1.0e6 / k.max(1.0);
     let (a, d) = (mired(CCT_A), mired(CCT_D65));
     ((a - mired(cct)) / (a - d)).clamp(0.0, 1.0)
@@ -200,7 +200,7 @@ fn weight_for_cct(cct: f32) -> f32 {
 /// McCamy's approximation of correlated colour temperature from chromaticity.
 /// Good to a few kelvin across the range cameras care about, and a great deal
 /// simpler than the exact Planckian-locus search.
-fn cct_from_xy(x: f32, y: f32) -> f32 {
+pub(crate) fn cct_from_xy(x: f32, y: f32) -> f32 {
     let denom = 0.1858 - y;
     if denom.abs() < 1e-6 {
         return CCT_D65;
@@ -212,7 +212,7 @@ fn cct_from_xy(x: f32, y: f32) -> f32 {
 /// The camera-space colour of the scene's neutral, from the as-shot white
 /// balance. The gains are what *make* a neutral neutral, so their reciprocal
 /// is what a neutral actually measured.
-fn as_shot_neutral(raw: &RawImage) -> [f32; 3] {
+pub(crate) fn as_shot_neutral(raw: &RawImage) -> [f32; 3] {
     neutral_from_coeffs(raw.wb_coeffs)
 }
 
