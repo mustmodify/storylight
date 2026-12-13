@@ -126,8 +126,8 @@ const VIBE_LIST_AGENT: Agent = Agent {
 };
 
 const FLAG_AGENT: Agent = Agent {
-    about: "Set, or clear, the pick/reject flag on frames of one collection - the P/X/U cull, from an assistant. Pass `flag`: 'pick', 'reject', or null (also 'clear') to remove the flag. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+    about: "Set, or clear, the pick/keep/reject flag on frames of one collection - the P/K/X/U cull, from an assistant. Pass `flag`: 'pick', 'keep', 'reject', or null (also 'clear') to make the frame undecided again. Lightroom has no Keep: it sees a kept frame as unflagged. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'keep', 'reject', or null (also 'clear'/'undecided') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 
 const STACK_AGENT: Agent = Agent {
@@ -237,8 +237,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Set flag",
         bindings: &[
             Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":"pick"}"# },
+            Binding { action: "keep", label: "Keep", keys: &["k"], params: r#"{"flag":"keep"}"# },
             Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":"reject"}"# },
-            Binding { action: "unflag", label: "Unflag", keys: &["u"], params: r#"{"flag":null}"# },
+            Binding { action: "unflag", label: "Clear flag", keys: &["u"], params: r#"{"flag":null}"# },
         ],
         params: FLAG_PARAMS,
         enabled: always,

@@ -4806,7 +4806,7 @@ impl Catalog {
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     let coll = Self::collection_for_photo(&tx, &key);
-                    let flag = read.flag.map(|f| f.clamp(-1, 1)).unwrap_or(0);
+                    let flag = read.flag.map(|f| f.clamp(-1, 2)).unwrap_or(0);
                     let slot: Option<u8> = match &read.label {
                         Some(name) => match tx
                             .query_row("SELECT slot FROM labels WHERE name=?1", [name], |r| r.get(0))

@@ -1142,12 +1142,13 @@ impl SectionPresenter for Library {
     fn present(&self, f: &FrameFacts) -> Body {
         let flag = match f.stored.flag {
             1 => "pick",
+            2 => "keep",
             -1 => "reject",
-            _ => "unflagged",
+            _ => "undecided",
         };
         body(
             vec![
-                text_row("flag", "Flag", Some(flag.to_string()), None, "Your pick or reject."),
+                text_row("flag", "Flag", Some(flag.to_string()), None, "Your pick, keep or reject."),
                 text_row("label", "Colour label", Some(f.stored.label.clone().unwrap_or_else(|| "none".into())), None, "The name of the colour label."),
                 text_row(
                     "decode_error",

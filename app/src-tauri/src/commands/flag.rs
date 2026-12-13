@@ -1,6 +1,6 @@
-//! `photo.flag.set` — set or clear the pick/reject flag on photos.
+//! `photo.flag.set` — set or clear the pick/keep/reject flag on photos.
 //!
-//! Request payload: `{ "paths": [..], "flag": "pick" | "reject" | null, "actor"?: "user" |
+//! Request payload: `{ "paths": [..], "flag": "pick" | "keep" | "reject" | null, "actor"?: "user" |
 //! "assistant", "seq"?: "<guid>" }`. The reply lists what actually changed.
 //! Every flag change, whatever caused it (this request, an undo, a redo),
 //! publishes [`CHANGED`] so any screen showing those photos repaints.
@@ -21,14 +21,15 @@ pub const FIELD: &str = storylight_catalog::ops::FLAG;
 /// One photo's flag change. `path` is canonical (the UI's flag-map key).
 pub use storylight_catalog::FlagChange as Change;
 
-/// The request's `flag`: `"pick"`, `"reject"`, or `null` to clear. Nothing else:
+/// The request's `flag`: `"pick"`, `"keep"`, `"reject"`, or `null` to clear (the photo is undecided again). Nothing else:
 /// a missing or misspelt flag is an error, never a silent clear.
 pub fn flag_of_word(v: Option<&Value>) -> Result<i8, String> {
     match v {
         Some(Value::String(s)) if s == "pick" => Ok(1),
+        Some(Value::String(s)) if s == "keep" => Ok(2),
         Some(Value::String(s)) if s == "reject" => Ok(-1),
         Some(Value::Null) => Ok(0),
-        _ => Err("flag is required: \"pick\", \"reject\" or null (clear)".into()),
+        _ => Err("flag is required: \"pick\", \"keep\", \"reject\" or null (clear)".into()),
     }
 }
 
@@ -36,6 +37,7 @@ pub fn flag_of_word(v: Option<&Value>) -> Result<i8, String> {
 pub fn word_of_flag(f: i8) -> Value {
     match f {
         1 => json!("pick"),
+        2 => json!("keep"),
         -1 => json!("reject"),
         _ => Value::Null,
     }
@@ -157,6 +159,9 @@ mod tests {
     #[test]
     fn the_flag_is_pick_reject_or_null_and_nothing_else() {
         assert_eq!(flag_of_word(Some(&json!("pick"))), Ok(1));
+        assert_eq!(flag_of_word(Some(&json!("keep"))), Ok(2), "JW's middle flag, in his word");
+        assert_eq!(word_of_flag(2), json!("keep"));
+        assert_eq!(word_of_flag(0), Value::Null, "undecided is no flag");
         assert_eq!(flag_of_word(Some(&json!("reject"))), Ok(-1));
         assert_eq!(flag_of_word(Some(&Value::Null)), Ok(0));
         for bad in [json!(1), json!(-1), json!(0), json!("clear"), json!("Pick"), json!("")] {
