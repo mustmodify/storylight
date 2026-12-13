@@ -2072,6 +2072,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 
+    /// #1071 step (i): what `start_export` makes today, pinned on main's code BEFORE the export moves onto the `export` crate, so "no visible change" is a
+    /// test and not a promise. Three photos in one export (two different pictures that share the file name `IMG_0001.jpg`, and one that is not there), then
+    /// the same two at a long edge of 600 into a second folder, then the first again into the first folder (a name already taken). Pinned: the file
+    /// names written (the second picture of a name gets `-2`, the third `-3`, nothing is overwritten), the bytes of each (fingerprint), the status the
+    /// Export screen reads (written, problems, done, cancelled), and that nothing else is left in the destination.
+    #[test]
+    fn start_export_makes_these_names_and_these_bytes() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let f = fixture("pin1071");
+        let cat = std::sync::Arc::new(f.cat);
+        let make = |sub: &str, seed: u8| -> String {
+            let d = f.dir.join(sub);
+            std::fs::create_dir_all(&d).unwrap();
+            let img = image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb([(x / 5) as u8 ^ seed, (y / 4) as u8, 90u8.wrapping_add(seed)]));
+            let p = d.join("IMG_0001.jpg");
+            img.save(&p).unwrap();
+            storylight_ingest::pathkey::canon(&p.to_string_lossy())
+        };
+        let (a, b) = (make("a", 0), make("b", 40));
+        let gone = storylight_ingest::pathkey::canon(&f.dir.join("c").join("IMG_0002.jpg").to_string_lossy());
+        let run = |paths: Vec<String>, dest: &Path, long_edge: Option<u32>| -> ExportStatus {
+            let task = start_export(cat.clone(), paths, Some(&dest.to_string_lossy()), long_edge, storylight_catalog::Actor::User).expect("started");
+            for _ in 0..600 {
+                if let Some(s) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|s| s.task == task && s.done) {
+                    // the task's own end (its line) is written just after `done`: let the worker finish before the folder is read
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    return s;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            panic!("the export did not finish in 60 s");
+        };
+        let listing = |dir: &Path| -> Vec<(String, u64)> {
+            let mut v: Vec<(String, u64)> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()).map(|e| (e.file_name().to_string_lossy().into_owned(), fingerprint(&std::fs::read(e.path()).unwrap()))).collect();
+            v.sort();
+            v
+        };
+        let base = |p: &String| Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+        let one = run(vec![a.clone(), gone.clone(), b.clone()], &f.dest, None);
+        let second = f.dir.join("dest2");
+        let small = run(vec![a.clone(), b.clone()], &second, Some(600));
+        let again = run(vec![a.clone()], &f.dest, None);
+        let (l1, l2) = (listing(&f.dest), listing(&second));
+        eprintln!("PIN1071 one written={:?} problems={} cancelled={} files={l1:x?}", one.written.iter().map(base).collect::<Vec<_>>(), one.problems.len(), one.cancelled);
+        eprintln!("PIN1071 small written={:?} files={l2:x?}", small.written.iter().map(base).collect::<Vec<_>>());
+        eprintln!("PIN1071 again written={:?}", again.written.iter().map(base).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&f.dir);
+        let names = |l: &[(String, u64)]| l.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(one.written.iter().map(base).collect::<Vec<_>>(), ["IMG_0001.jpg", "IMG_0001-2.jpg"]);
+        assert_eq!((one.problems.len(), one.problems[0].0.as_str(), one.total, one.done, one.cancelled), (1, gone.as_str(), 3, true, false));
+        assert_eq!(small.written.iter().map(base).collect::<Vec<_>>(), ["IMG_0001.jpg", "IMG_0001-2.jpg"]);
+        assert_eq!(again.written.iter().map(base).collect::<Vec<_>>(), ["IMG_0001-3.jpg"]);
+        assert_eq!(names(&l1), ["IMG_0001-2.jpg", "IMG_0001-3.jpg", "IMG_0001.jpg"], "nothing else is in the folder");
+        assert_eq!(names(&l2), ["IMG_0001-2.jpg", "IMG_0001.jpg"]);
+        // the bytes, recorded by running this test on main's code (2d09a5cc): the moved export must write these very files
+        assert_eq!(l1.iter().map(|(_, h)| *h).collect::<Vec<_>>(), [0xbfa3e98ea6dfed82, 0x572bca23e00e35dd, 0x572bca23e00e35dd], "the original-size files");
+        assert_eq!(l2.iter().map(|(_, h)| *h).collect::<Vec<_>>(), [0xfe989b28b3941158, 0xb5481899f9021223], "the 600 px files");
+        assert_eq!(l1[2].1, l1[1].1, "the third file is the first picture again, byte for byte");
+        assert_ne!(l1[0].1, l1[2].1, "the second picture is a different file");
+    }
+
     /// FNV-1a over the bytes: a stable fingerprint for the pins below (no dependency; the same on every machine).
     fn fingerprint(bytes: &[u8]) -> u64 {
         bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
