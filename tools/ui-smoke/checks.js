@@ -8849,6 +8849,46 @@
       results.push({ name: "Export (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the High quality choice on the Export screen (#1066) ---
+    try {
+      const screenWas = SL.getState().view.screen;
+      const stateWas = { lists: exportScreen.lists, source: exportScreen.source, size: exportScreen.size, dir: exportScreen.dir, run: exportScreen.run, status: exportScreen.status, quality: exportScreen.quality };
+      Object.assign(exportScreen, { lists: { selected: [], shortlist: ["E:/x/A.cr2", "E:/x/B.cr2"], picks: [], unrejected: [] }, source: "shortlist", size: "small", dir: "E:/out/c", run: null, status: null, quality: null });
+      showView("export");
+      renderExport();
+      { // #1066: the High quality checkbox is there ONLY when it applies; the estimated time is always there
+        const tick = () => new Promise((r) => setTimeout(r, 30));
+        const was = window.__SL_READS.photo_export_estimate_get, wasHq = exportScreen.hq;
+        window.__SL_READS.photo_export_estimate_get = { high_quality_applies: false, help: null, estimate: "about 5 seconds", seconds: 5, seconds_off: 5, seconds_on: 5, remembered: false };
+        exportCheckEstimate();
+        await tick();
+        ok("#1066: no High quality box when no step applies (a JPEG, or the original size)", !!$("export-hq") && $("export-hq").hidden && !$("export-hq-box"));
+        ok("#1066: the estimated time shows even then", /Estimated time: about 5 seconds/.test($("export-time").textContent) && !$("export-time").hidden);
+        window.__SL_READS.photo_export_estimate_get = { high_quality_applies: true, help: "High quality: removes colour fringes along edges; adds about 2 minutes", estimate: "about 3 minutes", seconds: 180, seconds_off: 60, seconds_on: 180, remembered: false };
+        exportScreen.hq = false;
+        exportCheckEstimate();
+        await tick();
+        ok("#1066: the box shows when a step applies, unchecked the first time, with the help line", !!$("export-hq-box") && !$("export-hq-box").checked && /removes colour fringes along edges; adds about 2 minutes/.test($("export-hq").textContent));
+        const asked = () => window.__SL_CALLS.filter((c) => c.cmd === "photo_export_estimate_get").slice(-1)[0];
+        $("export-hq-box").checked = true;
+        $("export-hq-box").dispatchEvent(new Event("change"));
+        await tick();
+        ok("#1066: ticking the box keeps the choice and asks for the time again with it", exportScreen.hq === true && !!asked() && asked().args.highQuality === true);
+        const run0 = window.__SL_CALLS.filter((c) => c.cmd === "photo_export_run").length;
+        await exportStart();
+        const r = window.__SL_CALLS.filter((c) => c.cmd === "photo_export_run").slice(run0)[0];
+        ok("#1066: the run carries high_quality while the box applies", !!r && r.args.highQuality === true, JSON.stringify(r && r.args));
+        clearInterval(exportScreen.poll);
+        exportScreen.run = null; exportScreen.status = null; exportScreen.hq = wasHq;
+        window.__SL_READS.photo_export_estimate_get = was;
+        renderExport();
+      }
+      Object.assign(exportScreen, stateWas);
+      showView(screenWas);
+    } catch (e) {
+      results.push({ name: "Export High quality (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- XMP-18: a key combination is not the bare key's binding ---------------------
     try {
       ok("a bare P is the pick key", keyAction({ key: "p" }) === "pick");

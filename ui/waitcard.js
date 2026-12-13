@@ -79,6 +79,7 @@ const { WaitCard, waitCardClock } = (() => {
     "models.list": "read",
     "photo.caption.get": "read",
     "photo.export.clashes.get": "read",
+    "photo.export.estimate.get": "read",
     "photo.pending.list": "read",
     "photo.removed.list": "read",
     "photo.tags.list": "read",

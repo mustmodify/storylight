@@ -333,6 +333,7 @@ window.__SL_CANNED = CANNED;
 const READS = {
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
   photo_export_run: 7, // #954: the export task's id
+  photo_export_estimate_get: { high_quality_applies: false, help: null, estimate: "about 5 seconds", seconds: 5, seconds_off: 5, seconds_on: 5, remembered: false }, // #1066: a check sets __SL_READS.photo_export_estimate_get
   ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null }, // the card delete is a row now (#1048 step 6)
   export_name_clashes: 0, // #954: how many of the export's names are already in the folder
   frames_tags: {}, // the palette's tag search
@@ -351,7 +352,8 @@ const BUS_READS = {
   "develop.edit.get": ["develop_peek", (p) => ({ path: p.path }), (v) => ({ edit: v })],
   "photo.shot.get": ["photo_shot_info", (p) => ({ path: p.path }), (v) => ({ rows: v })],
   "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
-  "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge }), (v) => ({ task: v })],
+  "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge, highQuality: p.high_quality }), (v) => ({ task: v })],
+  "photo.export.estimate.get": ["photo_export_estimate_get", (p) => ({ paths: p.paths, longEdge: p.long_edge, highQuality: p.high_quality }), (v) => v],
   "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
   "ingest.card.delete.run": ["ingest_delete_from_card", (p) => ({ key: p.key, shots: p.shots, partial: p.partial }), (v) => v],
   "ingest.event.merge.run": ["ingest_merge", (p) => ({ root: p.root, volumeId: p.volume_id, keys: p.keys }), (v) => ({ groups: v, step: window.__SL_MERGE_STEP === undefined ? 41 : window.__SL_MERGE_STEP })], // step: the history step the merge recorded (null: none)
