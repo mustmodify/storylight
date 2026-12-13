@@ -123,7 +123,7 @@ fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
     std::fs::write(&media, b"raw").unwrap();
     let key = media.to_string_lossy().into_owned();
     let canon = storylight_catalog::canon(&key);
-    let caption = |cat: &Catalog| cat.transaction(|tx| tx.caption_of(&canon)).unwrap();
+    let caption = |cat: &Catalog| cat.transaction(|tx| tx.caption_of(&storylight_ingest::location::File::parse(&canon).unwrap())).unwrap();
 
     cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
     cat.transaction(|tx| tx.set_caption(&canon, Some("misty morning"))).unwrap();
@@ -179,7 +179,7 @@ fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
     // flag change waiting to be drained.
     cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
     assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0), "the newer row wins: nothing is seeded");
-    assert_eq!(cat.transaction(|tx| tx.caption_of(&canon)).unwrap(), None);
+    assert_eq!(cat.transaction(|tx| tx.caption_of(&storylight_ingest::location::File::parse(&canon).unwrap())).unwrap(), None);
     drain(&cat, &media);
     let after = xmp::read_sidecar(&media).unwrap();
     assert_eq!(after.caption.as_deref(), Some("typed in Lightroom"), "the drain left the Lightroom caption alone");

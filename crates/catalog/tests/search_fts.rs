@@ -84,7 +84,7 @@ fn a_caption_a_rename_and_a_delete_are_searchable_at_once_without_a_rebuild() {
     cat.collection_rename(LISBON, "Paris in the spring").unwrap();
     assert!(names(&cat, "paris").iter().any(|(k, _)| *k == SearchKind::Collection), "the new name");
     assert!(!finds_lisbon(&cat, "lisbon"), "not the old one");
-    cat.photo_forget(&photo).unwrap();
+    cat.photo_forget(&storylight_ingest::location::File::parse(&photo).unwrap()).unwrap();
     assert!(names(&cat, "5811").is_empty(), "a photo that was forgotten is not found");
 }
 

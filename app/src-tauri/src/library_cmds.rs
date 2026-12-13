@@ -3323,7 +3323,8 @@ mod stacking_marker_tests {
 /// What the catalog holds about one photo, in the shape the analysis report
 /// wants. A path with no catalog row gives the empty record.
 pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib::presenter::Stored {
-    let Ok(Some(rec)) = cat.photo_record(path) else { return Default::default() };
+    let Some(file) = storylight_ingest::location::File::parse(path).ok() else { return Default::default() }; // text that is no place is no photo row
+    let Ok(Some(rec)) = cat.photo_record(&file) else { return Default::default() };
     lib::presenter::Stored {
         flag: rec.flag,
         label: rec.label,
@@ -3338,7 +3339,7 @@ pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib
 /// One photo's hand corrections of its tags (#691), in the shape [`lib::tags::FrameTags::corrected`] takes. A catalog read
 /// that fails is no corrections (the tags are then the analysis's own).
 pub(crate) fn tag_corrections_of(cat: &storylight_catalog::Catalog, path: &str) -> lib::tags::TagCorrections {
-    corrections_from(cat.tag_edits_of(path).unwrap_or_default())
+    corrections_from(storylight_ingest::location::File::parse(path).ok().and_then(|f| cat.tag_edits_of(&f).ok()).unwrap_or_default())
 }
 
 /// The corrections among a photo's stored edits.

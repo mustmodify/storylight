@@ -30,7 +30,8 @@ fn texts(c: &Ctx, key: &str) -> Vec<String> {
 
 /// A photo's caption, or none.
 pub fn caption_of(cat: &Catalog, path: &str) -> Result<Option<String>, String> {
-    cat.transaction(|tx| tx.caption_of(path)).map_err(|e| e.to_string())
+    let Ok(file) = storylight_ingest::location::File::parse(path) else { return Ok(None) }; // text that is no place has no caption
+    cat.transaction(|tx| tx.caption_of(&file)).map_err(|e| e.to_string())
 }
 
 pub fn caption_get(c: &Ctx) -> Result<Run, String> {
@@ -41,7 +42,7 @@ pub fn caption_get(c: &Ctx) -> Result<Run, String> {
 pub fn tags_of(cat: &Catalog, paths: &[String]) -> HashMap<String, Vec<String>> {
     let mut out = HashMap::new();
     for p in paths {
-        let (exif, stats) = cat.photo_record(p).ok().flatten().map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
+        let (exif, stats) = storylight_ingest::location::File::parse(p).ok().and_then(|f| cat.photo_record(&f).ok().flatten()).map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
         let corrections = crate::library_cmds::tag_corrections_of(cat, p);
         let tags = storylight_library::tags::FrameTags::stored(p, exif.as_deref(), stats.as_deref(), &corrections).all();
         if !tags.is_empty() {

@@ -220,7 +220,7 @@ pub fn treat_with(cat: &storylight_catalog::Catalog, path: &str, sliders: &Map<S
     let made = make(&shots, Some((&labels.0, labels.1, labels.2)), &boxes, region_ms);
     let id = made.raster.id();
     if store {
-        let row = cat.photo_id_of(path).map_err(|e| e.to_string())?.ok_or_else(|| format!("{path} is no longer in the catalog"))?;
+        let row = storylight_ingest::location::File::parse(path).ok().map(|f| cat.photo_id_of(&f)).transpose().map_err(|e| e.to_string())?.flatten().ok_or_else(|| format!("{path} is no longer in the catalog"))?;
         cat.mask_raster_put(&id, row, made.raster.w, made.raster.h, &made.raster.alpha, &made.raster.source).map_err(|e| e.to_string())?;
     }
     let masks = merge_masks(&existing, mask_value(&id, strength))?;

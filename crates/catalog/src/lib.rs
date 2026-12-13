@@ -675,10 +675,10 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
-    pub fn caption_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<String>> {
+    pub fn caption_of(&self, path: &ing::location::File) -> Result<Option<String>> {
         Ok(self
             .tx
-            .query_row("SELECT caption FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, Option<String>>(0))
+            .query_row("SELECT caption FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten()
             .filter(|c| !c.is_empty()))
@@ -775,10 +775,10 @@ impl CatalogTx<'_> {
     }
 
     /// A photo's hand score (#710), in hundredths, if it has one.
-    pub fn score_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<u16>> {
+    pub fn score_of(&self, path: &ing::location::File) -> Result<Option<u16>> {
         Ok(self
             .tx
-            .query_row("SELECT score FROM score_edits WHERE path=?1", params![path.arg_key()], |r| r.get::<_, i64>(0))
+            .query_row("SELECT score FROM score_edits WHERE path=?1", params![path.key()], |r| r.get::<_, i64>(0))
             .optional()?
             .map(|s| s as u16))
     }
@@ -798,10 +798,10 @@ impl CatalogTx<'_> {
     }
 
     /// The hand correction of `tag` on one photo (#691), if there is one.
-    pub fn tag_edit_of(&self, path: &(impl LocationArg + ?Sized), tag: &str) -> Result<Option<TagEdit>> {
+    pub fn tag_edit_of(&self, path: &ing::location::File, tag: &str) -> Result<Option<TagEdit>> {
         Ok(self
             .tx
-            .query_row("SELECT edit FROM tag_edits WHERE path=?1 AND tag=?2", params![path.arg_key(), tag], |r| r.get::<_, String>(0))
+            .query_row("SELECT edit FROM tag_edits WHERE path=?1 AND tag=?2", params![path.key(), tag], |r| r.get::<_, String>(0))
             .optional()?
             .and_then(|e| TagEdit::parse(&e)))
     }
@@ -2729,8 +2729,8 @@ impl Catalog {
     }
 
     /// Dismiss a photo's failed-copy mark.
-    pub fn clear_verify_failed(&self, path: &(impl LocationArg + ?Sized)) -> Result<()> {
-        self.writer().execute("UPDATE photos SET verify_failed=NULL, verify_source=NULL WHERE path=?1", [path.arg_key()])?;
+    pub fn clear_verify_failed(&self, path: &ing::location::File) -> Result<()> {
+        self.writer().execute("UPDATE photos SET verify_failed=NULL, verify_source=NULL WHERE path=?1", [path.key()])?;
         Ok(())
     }
 
@@ -2844,11 +2844,11 @@ impl Catalog {
     }
 
     /// One photo's hand corrections of its tags (#691), by tag.
-    pub fn tag_edits_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<BTreeMap<String, TagEdit>> {
+    pub fn tag_edits_of(&self, path: &ing::location::File) -> Result<BTreeMap<String, TagEdit>> {
         let conn = self.reader();
         let mut st = conn.prepare("SELECT tag, edit FROM tag_edits WHERE path=?1")?;
         let mut out = BTreeMap::new();
-        for row in st.query_map([path.arg_key()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        for row in st.query_map([path.key()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (t, e) = row?;
             if let Some(e) = TagEdit::parse(&e) {
                 out.insert(t, e);
@@ -3108,10 +3108,10 @@ impl Catalog {
     }
 
     /// The photo row's id at `path` (what rows that belong to a photo, like its mask rasters, point at).
-    pub fn photo_id_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<i64>> {
+    pub fn photo_id_of(&self, path: &ing::location::File) -> Result<Option<i64>> {
         Ok(self
             .reader()
-            .query_row("SELECT id FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, i64>(0))
+            .query_row("SELECT id FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, i64>(0))
             .optional()?)
     }
 
@@ -3996,8 +3996,8 @@ impl Catalog {
     /// collection's cover cleared if it was this file. Develop edits and history
     /// keyed by the path are left as they are. A path the catalog does not know is
     /// not an error.
-    pub fn photo_forget(&self, path: &(impl LocationArg + ?Sized)) -> Result<()> {
-        let key = path.arg_key();
+    pub fn photo_forget(&self, path: &ing::location::File) -> Result<()> {
+        let key = path.key();
         let mut conn = self.writer();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
         let row: Option<(i64, i64, String)> = tx
@@ -4558,14 +4558,14 @@ impl Catalog {
     /// What the catalog holds about one photo besides its edits: the flag, the
     /// colour label's name, the capture time, the stored camera-facts blob and
     /// any decode error. `None` for a path the catalog has no row for.
-    pub fn photo_record(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<PhotoRecord>> {
+    pub fn photo_record(&self, path: &ing::location::File) -> Result<Option<PhotoRecord>> {
         Ok(self
             .reader()
             .query_row(
                 "SELECT p.flag, l.name, p.captured_at, p.exif, p.decode_error, p.stats
                  FROM photos p LEFT JOIN labels l ON l.slot = p.label_slot
                  WHERE p.path = ?1",
-                [path.arg_key()],
+                [path.key()],
                 |r| {
                     Ok(PhotoRecord {
                         flag: r.get(0)?,
@@ -6253,7 +6253,7 @@ mod tests {
         r.expect("stack_detach_files waited for the lock");
         waited(took);
 
-        let (r, took) = while_the_write_lock_is_held(&dir, || cat.photo_forget("c:/bench/shoot/img_00003.cr3"));
+        let (r, took) = while_the_write_lock_is_held(&dir, || cat.photo_forget(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00003.cr3").unwrap()));
         r.expect("photo_forget waited for the lock");
         waited(took);
         let _ = std::fs::remove_dir_all(&dir);

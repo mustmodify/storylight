@@ -167,7 +167,7 @@ fn treat(cat: &storylight_catalog::Catalog, path: &str, strength: f64) -> Result
     merge_masks(&existing, Value::Null).map_err(|e| format!("{MASK_NAME} was left off it: {e}"))?;
     let made = storylight_library::ai_mask::make_backdrop(path)?;
     let id = made.raster.id();
-    let row = cat.photo_id_of(path).map_err(|e| e.to_string())?.ok_or_else(|| "it is no longer in the catalog".to_string())?;
+    let row = storylight_ingest::location::File::parse(path).ok().map(|f| cat.photo_id_of(&f)).transpose().map_err(|e| e.to_string())?.flatten().ok_or_else(|| "it is no longer in the catalog".to_string())?;
     cat.mask_raster_put(&id, row, made.raster.w, made.raster.h, &made.raster.alpha, &made.raster.source).map_err(|e| e.to_string())?;
     // the masks as they are NOW: the user may have changed them while the models ran
     let now = mask::masks_of(cat, path)?;

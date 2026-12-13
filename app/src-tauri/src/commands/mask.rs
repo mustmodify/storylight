@@ -128,7 +128,7 @@ pub(crate) fn flatten_plan(cat: &storylight_catalog::Catalog, path: &str, masks:
     let long = storylight_library::ai_mask::RASTER_LONG;
     let (w, h) = if aspect >= 1.0 { (long, ((long as f32 / aspect).round() as u32).max(1)) } else { (((long as f32 * aspect).round() as u32).max(1), long) };
     let alpha = storylight_pipeline::masks::selection_grid(&pm, at, &rasters, aspect, w, h).ok_or_else(|| format!("Not flattened: {name} could not be drawn."))?;
-    let row = cat.photo_id_of(path).map_err(|e| e.to_string())?.ok_or_else(|| format!("Not flattened: {path} is not in the catalog."))?;
+    let row = storylight_ingest::location::File::parse(path).ok().map(|f| cat.photo_id_of(&f)).transpose().map_err(|e| e.to_string())?.flatten().ok_or_else(|| format!("Not flattened: {path} is not in the catalog."))?;
     let raster = storylight_library::ai_mask::AiRaster { w, h, alpha, source: format!("flatten of {name} {w}x{h}") };
     let rid = raster.id();
     let mut out = masks.to_vec();
@@ -210,7 +210,7 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
         let made = storylight_library::ai_mask::make(&path, &job_group).map_err(anyhow::Error::msg)?;
         tasks::progress(task, 2);
         let id = made.id();
-        let row = cat.photo_id_of(&path)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
+        let row = cat.photo_id_of(&storylight_ingest::location::File::parse(&path)?)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
         cat.mask_raster_put(&id, row, made.w, made.h, &made.alpha, &made.source)?;
         // The masks as they are NOW: the user may have changed them while the model ran.
         let mut masks = masks_of(cat, &path).map_err(anyhow::Error::msg)?;
@@ -391,7 +391,7 @@ pub fn sky(c: &Ctx) -> Result<Run, String> {
             SkyPlan::Make { whole, precise } => {
                 let made = storylight_library::ai_mask::make_sky(&path, *whole, *precise, &mut |done| tasks::progress(task, done)).map_err(anyhow::Error::msg)?;
                 let rid = made.id();
-                let row = cat.photo_id_of(&path)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
+                let row = cat.photo_id_of(&storylight_ingest::location::File::parse(&path)?)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
                 cat.mask_raster_put(&rid, row, made.w, made.h, &made.alpha, &made.source)?;
                 rid
             }

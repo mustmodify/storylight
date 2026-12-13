@@ -666,7 +666,7 @@ pub fn recycle_output(cat: &Catalog, by: &str) -> Option<(PathBuf, bool)> {
             return Some((file, false));
         }
     }
-    if let Err(e) = cat.photo_forget(&pathkey::from_path(&file)) {
+    if let Err(e) = storylight_ingest::location::File::parse(&pathkey::from_path(&file)).map_err(anyhow::Error::from).and_then(|f| cat.photo_forget(&f)) {
         crate::applog::warn("proc", &format!("hdr merge undo: could not forget {} ({e})", file.display()));
     }
     // its mosaic goes with it (redo makes the merge, and so the mosaic, again)

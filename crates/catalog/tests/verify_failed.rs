@@ -38,7 +38,7 @@ fn a_failed_copy_is_remembered_listed_and_dismissed() {
     assert!(cat.verify_failed_under(r"E:\Photos\Other").unwrap().is_empty(), "scoped to the collection");
     assert_eq!(cat.verify_failed_all().unwrap().len(), 1);
 
-    cat.clear_verify_failed(r"E:\Photos\Shoot\a.cr3").unwrap();
+    cat.clear_verify_failed(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap()).unwrap();
     assert!(cat.verify_failed_all().unwrap().is_empty(), "Dismiss clears it");
 }
 
@@ -51,7 +51,7 @@ fn marking_a_copy_is_not_an_edit() {
     std::thread::sleep(std::time::Duration::from_millis(30));
     cat.set_verify_failed(&[("E:/Photos/Shoot/a.cr3".into(), "differs".into())]).unwrap();
     assert_eq!(cat.photo_edited_at(r"E:\Photos\Shoot\a.cr3").unwrap(), before);
-    cat.clear_verify_failed(r"E:\Photos\Shoot\a.cr3").unwrap();
+    cat.clear_verify_failed(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap()).unwrap();
     assert_eq!(cat.photo_edited_at(r"E:\Photos\Shoot\a.cr3").unwrap(), before);
 }
 

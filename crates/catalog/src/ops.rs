@@ -377,7 +377,8 @@ impl Op {
                 Ok(Op::SetLabelName { slot: *slot, name: before })
             }
             Op::SetCaption { path, caption } => {
-                let before = tx.caption_of(path)?;
+                let file = place(path)?;
+                let before = tx.caption_of(&file)?;
                 if before == *caption {
                     return Ok(Op::none());
                 }
@@ -426,19 +427,21 @@ impl Op {
             }
             Op::SetScore { path, score } => {
                 anyhow::ensure!(score.map_or(true, |s| s <= MAX_HAND_SCORE), "a score is 0 to {}.{:02}", MAX_HAND_SCORE / 100, MAX_HAND_SCORE % 100);
-                let before = tx.score_of(path)?;
+                let file = place(path)?;
+                let before = tx.score_of(&file)?;
                 if before == *score {
                     return Ok(Op::none());
                 }
-                tx.set_score(&place(path)?, *score)?;
+                tx.set_score(&file, *score)?;
                 Ok(Op::SetScore { path: path.clone(), score: before })
             }
             Op::SetTag { path, tag, edit } => {
-                let before = tx.tag_edit_of(path, tag)?;
+                let file = place(path)?;
+                let before = tx.tag_edit_of(&file, tag)?;
                 if before == *edit {
                     return Ok(Op::none());
                 }
-                tx.set_tag_edit(&place(path)?, tag, *edit)?;
+                tx.set_tag_edit(&file, tag, *edit)?;
                 Ok(Op::SetTag { path: path.clone(), tag: tag.clone(), edit: before })
             }
             Op::SetName { scope, key, name, stack } => {
@@ -965,6 +968,10 @@ fn stack_set(p: &[StackSnap]) -> BTreeSet<(&str, Option<&str>, bool, BTreeSet<&s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fl(text: &str) -> storylight_ingest::location::File {
+        storylight_ingest::location::File::parse(text).unwrap()
+    }
     use crate::Catalog;
 
     fn cat(tag: &str) -> Catalog {
@@ -1088,15 +1095,15 @@ mod tests {
         let c = with_stacks("caption");
         let set = |text: Option<&str>| Op::SetCaption { path: A.into(), caption: text.map(str::to_string) };
         c.transaction(|tx| {
-            assert_eq!(tx.caption_of(A)?, None);
+            assert_eq!(tx.caption_of(&fl(A))?, None);
             let inv = set(Some("misty morning")).apply(tx, &by())?;
-            assert_eq!(tx.caption_of(A)?.as_deref(), Some("misty morning"));
+            assert_eq!(tx.caption_of(&fl(A))?.as_deref(), Some("misty morning"));
             assert_eq!(inv, set(None), "the inverse is the caption it replaced");
             assert!(set(Some("misty morning")).apply(tx, &by())?.is_empty(), "the same caption is no change");
             let facts = set(Some("misty morning")).facts(&inv, tx)?;
             assert_eq!(facts, vec![Fact::Caption { path: A.into(), caption: Some("misty morning".into()) }]);
             inv.apply(tx, &by())?;
-            assert_eq!(tx.caption_of(A)?, None, "undone");
+            assert_eq!(tx.caption_of(&fl(A))?, None, "undone");
             Ok(())
         })
         .unwrap();
@@ -1157,21 +1164,21 @@ mod tests {
         let c = with_stacks("hand-score");
         let set = |score: Option<u16>| Op::SetScore { path: A.into(), score };
         c.transaction(|tx| {
-            assert_eq!(tx.score_of(A)?, None);
+            assert_eq!(tx.score_of(&fl(A))?, None);
             let inv = set(Some(124)).apply(tx, &by())?;
-            assert_eq!(tx.score_of(A)?, Some(124));
+            assert_eq!(tx.score_of(&fl(A))?, Some(124));
             assert_eq!(inv, set(None), "the inverse is the measured score back");
             assert!(set(Some(124)).apply(tx, &by())?.is_empty(), "the same score is no change");
             let again = set(Some(300)).apply(tx, &by())?;
             assert_eq!(again, set(Some(124)), "a new score remembers the one it replaced");
             assert_eq!(set(Some(0)).apply(tx, &by())?, set(Some(300)), "0 is a score, not 'none'");
-            assert_eq!(tx.score_of(A)?, Some(0));
+            assert_eq!(tx.score_of(&fl(A))?, Some(0));
             set(Some(300)).apply(tx, &by())?;
             again.apply(tx, &by())?;
             inv.apply(tx, &by())?;
-            assert_eq!(tx.score_of(A)?, None, "undone");
+            assert_eq!(tx.score_of(&fl(A))?, None, "undone");
             assert!(set(Some(MAX_HAND_SCORE + 1)).apply(tx, &by()).is_err(), "above the scale is refused");
-            assert_eq!(tx.score_of(A)?, None, "and changed nothing");
+            assert_eq!(tx.score_of(&fl(A))?, None, "and changed nothing");
             Ok(())
         })
         .unwrap();
@@ -1188,19 +1195,19 @@ mod tests {
         let c = with_stacks("tag-edit");
         let set = |tag: &str, edit: Option<TagEdit>| Op::SetTag { path: A.into(), tag: tag.into(), edit };
         c.transaction(|tx| {
-            assert_eq!(tx.tag_edit_of(A, "bird")?, None);
+            assert_eq!(tx.tag_edit_of(&fl(A), "bird")?, None);
             let inv = set("bird", Some(TagEdit::Add)).apply(tx, &by())?;
-            assert_eq!(tx.tag_edit_of(A, "bird")?, Some(TagEdit::Add));
+            assert_eq!(tx.tag_edit_of(&fl(A), "bird")?, Some(TagEdit::Add));
             assert_eq!(inv, set("bird", None), "the inverse is the correction it replaced");
             assert!(set("bird", Some(TagEdit::Add)).apply(tx, &by())?.is_empty(), "the same correction is no change");
             let flip = set("bird", Some(TagEdit::Remove)).apply(tx, &by())?;
             assert_eq!(flip, set("bird", Some(TagEdit::Add)), "a removal replaces an addition and remembers it");
-            assert_eq!(tx.tag_edit_of(A, "bear")?, None, "other tags are their own state");
+            assert_eq!(tx.tag_edit_of(&fl(A), "bear")?, None, "other tags are their own state");
             let facts = set("bird", Some(TagEdit::Remove)).facts(&flip, tx)?;
             assert_eq!(facts, vec![Fact::Tag { path: A.into(), tag: "bird".into(), edit: Some(TagEdit::Remove) }]);
             flip.apply(tx, &by())?;
             inv.apply(tx, &by())?;
-            assert_eq!(tx.tag_edit_of(A, "bird")?, None, "undone");
+            assert_eq!(tx.tag_edit_of(&fl(A), "bird")?, None, "undone");
             Ok(())
         })
         .unwrap();
@@ -1251,7 +1258,7 @@ mod tests {
         assert!(!c.photo_exists(A).unwrap() && !c.photo_exists(B).unwrap(), "the rows left the old paths");
         assert!(c.photo_exists(C).unwrap() && c.photo_exists(a_new).unwrap() && c.photo_exists(b_new).unwrap());
         assert_eq!(flag(&c, a_new), 1, "the flag came along");
-        assert_eq!(c.transaction(|tx| tx.score_of(a_new)).unwrap(), Some(300), "so did the hand score");
+        assert_eq!(c.transaction(|tx| tx.score_of(&fl(a_new))).unwrap(), Some(300), "so did the hand score");
         assert_eq!(names(&c), vec!["Shoot", "Keepers"], "the destination was registered");
 
         // the inverse is the move back, and applying it returns the move: the state check of an undo
@@ -1259,7 +1266,7 @@ mod tests {
         assert!(again.same_effect(&go), "{again:?} vs {go:?}");
         assert!(c.photo_exists(A).unwrap() && c.photo_exists(B).unwrap() && !c.photo_exists(a_new).unwrap());
         assert_eq!(flag(&c, A), 1);
-        assert_eq!(c.transaction(|tx| tx.score_of(A)).unwrap(), Some(300));
+        assert_eq!(c.transaction(|tx| tx.score_of(&fl(A))).unwrap(), Some(300));
         assert_eq!(names(&c), vec!["Shoot"], "undo hid the collection the move made");
         // redo
         c.transaction(|tx| again.apply(tx, &by())).unwrap();

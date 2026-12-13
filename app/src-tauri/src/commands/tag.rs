@@ -93,7 +93,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         if !seen.insert(key.clone()) {
             continue;
         }
-        let (exif, stats) = c.cat.photo_record(&key).ok().flatten().map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
+        let (exif, stats) = storylight_ingest::location::File::parse(&key).ok().and_then(|f| c.cat.photo_record(&f).ok().flatten()).map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
         let derived = FrameTags::stored(&key, exif.as_deref(), stats.as_deref(), &Default::default()).all();
         for (tags, add, remove) in [(&w.add, true, false), (&w.remove, false, true), (&w.clear, false, false)] {
             for tag in tags {
@@ -107,7 +107,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             .iter()
             .filter_map(|op| match op {
                 Op::SetTag { path, tag, edit } => {
-                    let now = c.cat.tag_edits_of(path).ok().and_then(|m| m.get(tag).copied());
+                    let now = storylight_ingest::location::File::parse(path).ok().and_then(|f| c.cat.tag_edits_of(&f).ok()).and_then(|m| m.get(tag).copied());
                     (now != *edit).then(|| json!({ "path": path, "tag": tag, "edit": edit.map(TagEdit::as_str) }))
                 }
                 _ => None,
@@ -201,7 +201,7 @@ mod tests {
         let r = crate::commands::execute(spec, &cat, storylight_bus::bus(), &m).unwrap();
         assert_eq!((r["dry_run"].clone(), r["count"].clone()), (json!(true), json!(1)));
         assert_eq!(r["changes"][0]["tag"], "bird");
-        assert!(cat.tag_edits_of(a).unwrap().is_empty() && steps(&cat) == before, "a dry run writes nothing and records no step");
+        assert!(cat.tag_edits_of(&storylight_ingest::location::File::parse(a).unwrap()).unwrap().is_empty() && steps(&cat) == before, "a dry run writes nothing and records no step");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -878,7 +878,7 @@ mod tests {
             let m = Message::backend("photo.caption.set", json!({"paths": [a, b], "caption": caption}));
             execute(spec, &cat, storylight_bus::bus(), &m)
         };
-        let caption = |p: &str| cat.transaction(|tx| tx.caption_of(p)).unwrap();
+        let caption = |p: &str| cat.transaction(|tx| tx.caption_of(&storylight_ingest::location::File::parse(p).unwrap())).unwrap();
         let steps = |c: &Catalog| c.history_list("library", 20).unwrap().len();
         let before = steps(&cat);
         assert_eq!(send(json!("misty morning")).unwrap()["count"], 2);
@@ -916,7 +916,7 @@ mod tests {
         };
         measure();
         let tags_of = |p: &str| {
-            let stats = cat.photo_record(p).unwrap().and_then(|r| r.stats_json);
+            let stats = cat.photo_record(&storylight_ingest::location::File::parse(p).unwrap()).unwrap().and_then(|r| r.stats_json);
             let c = crate::library_cmds::tag_corrections_of(&cat, p);
             storylight_library::tags::FrameTags::stored(p, None, stats.as_deref(), &c)
         };
@@ -935,7 +935,7 @@ mod tests {
         assert_eq!(send(json!({"add": ["bird"]})).unwrap()["count"], 0, "the same tag again changes nothing");
         assert_eq!(send(json!({"add": ["underexposed"]})).unwrap()["count"], 1, "b lacks it, a has it: only b changes");
         assert_eq!(steps(&cat), before + 2, "adding what a photo already has records nothing for that photo");
-        assert_eq!(cat.tag_edits_of(a).unwrap().get("underexposed"), None, "the analysis's own tag is not stored as an addition");
+        assert_eq!(cat.tag_edits_of(&storylight_ingest::location::File::parse(a).unwrap()).unwrap().get("underexposed"), None, "the analysis's own tag is not stored as an addition");
 
         assert_eq!(send(json!({"remove": ["underexposed"]})).unwrap()["count"], 2);
         assert_eq!(tags_of(a).removed, ["underexposed"]);
