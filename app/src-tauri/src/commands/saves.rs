@@ -120,6 +120,9 @@ mod tests {
 
     #[test]
     fn the_damage_note_row_runs_and_a_word_list_is_refused_without_the_text_model() {
+        // This test is about the text model being ABSENT, so it says so (FPA 4175: it used to take whichever branch the machine's models folder gave, and
+        // reported "ok" for the other); the same switch, and the same way, as the photo_search words test in mcp.rs.
+        storylight_library::describe::hide_models_for_tests(true);
         let (bus, _cat, _rx) = lanes("damage");
         // the word list is a file in the app's local data: a test never writes the real one
         let root = std::env::temp_dir().join(format!("sl-saves-words-{}", std::process::id()));
@@ -127,10 +130,8 @@ mod tests {
         let _cache = storylight_ingest::localdata::redirect_local_data(&root);
         bus.call(Message::backend(CATALOG_DAMAGE_DISMISS, json!({})), WAIT).unwrap();
         let one = json!({ "words": [{ "word": "fog", "cut": 4.0, "phrases": [] }] });
-        match bus.call(Message::backend(DESCRIBE_WORDS_SET, one), WAIT) {
-            Ok(saved) => assert_eq!(saved[0]["word"], "fog", "{saved}"), // the text model is installed here: the list is kept, in the redirected folder
-            Err(e) => assert!(e.contains("text side is not installed"), "{e}"),
-        }
+        let refused = bus.call(Message::backend(DESCRIBE_WORDS_SET, one), WAIT).err().expect("refused: the text model is hidden");
+        assert!(refused.contains("text side is not installed"), "{refused}");
         let e = bus.call(Message::backend(DESCRIBE_WORDS_SET, json!({ "words": "nope" })), WAIT).err().expect("refused");
         assert!(!e.is_empty());
     }
