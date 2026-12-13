@@ -1694,6 +1694,19 @@ pub fn name_clashes(dir: &Path, paths: &[String]) -> usize {
     n
 }
 
+/// What the catalog keeps of a receipt.
+fn receipt_row(r: &storylight_export::Receipt, task: u64) -> storylight_catalog::receipts::ExportReceipt {
+    storylight_catalog::receipts::ExportReceipt {
+        photo: r.photo.clone(),
+        destination: r.destination.to_string(),
+        location: r.location.key(),
+        bytes: r.bytes,
+        fingerprint: format!("{:016x}", r.fingerprint),
+        at_ms: r.at_ms,
+        task,
+    }
+}
+
 /// An export's way to this computer's folder: the batch, and the staging area the rendered files wait in.
 struct LocalExport {
     batch: Option<Box<dyn storylight_export::Batch>>,
@@ -1829,10 +1842,17 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
         });
         sent.end(cancel.is_set());
         let n = written.len();
-        // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too.
+        let receipts: Vec<storylight_catalog::receipts::ExportReceipt> = sent.receipts.iter().map(|r| receipt_row(r, task)).collect();
+        // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too. The receipts go with it (one undo
+        // takes both); a person's export has no step, so its receipts are written alone. A receipt that cannot be written never fails the export.
         let unrecorded = actor == storylight_catalog::Actor::Assistant
             && n > 0
-            && crate::commands::photo_export::record(&cat, task, &written.iter().map(PathBuf::from).collect::<Vec<_>>()).is_err();
+            && crate::commands::photo_export::record_with(&cat, task, &written.iter().map(PathBuf::from).collect::<Vec<_>>(), receipts.clone()).is_err();
+        if actor != storylight_catalog::Actor::Assistant {
+            if let Err(e) = crate::commands::photo_export::record_receipts(&cat, task, &receipts) {
+                crate::applog::warn("export", &format!("could not write the export's receipts: {e}"));
+            }
+        }
         if unrecorded {
             active.finish(&format!("{n} exported, but the step could not be recorded, so history_undo cannot remove them"));
         } else if cancel.is_set() && n == 0 {

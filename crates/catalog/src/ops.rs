@@ -185,7 +185,7 @@ pub enum Op {
     /// Files Claude exported (#55): `files` (`name` is the full path; size and time as written) are on disk (`present`), or an
     /// undo has sent them to the Recycle Bin. The catalog holds nothing about them, so applying changes nothing and returns the
     /// same record with `present` flipped; the app checks the files before the history steps and moves them after.
-    SetExported { files: Vec<FileGuard>, present: bool },
+    SetExported { files: Vec<FileGuard>, present: bool, #[serde(default)] receipts: Vec<crate::receipts::ExportReceipt> },
     /// Several changes, applied in order; the inverse undoes them in reverse.
     Batch { ops: Vec<Op> },
 }
@@ -554,7 +554,15 @@ impl Op {
                 tx.develop_write(path, &serde_json::to_string(&current)?)?;
                 Ok(Op::SetDevelop { path: path.clone(), keys: before })
             }
-            Op::SetExported { files, present } => Ok(Op::SetExported { files: files.clone(), present: !present }),
+            Op::SetExported { files, present, receipts } => {
+                // the files are the app's to check and move; the receipts are the catalog's: back with a redo, away with an undo
+                if *present {
+                    tx.export_receipts_add(receipts)?;
+                } else {
+                    tx.export_receipts_remove(receipts)?;
+                }
+                Ok(Op::SetExported { files: files.clone(), present: !present, receipts: receipts.clone() })
+            }
             Op::MoveFiles { from, to, files, to_name, hide_from, guard } => {
                 if files.is_empty() {
                     return Ok(Op::none());
@@ -785,7 +793,7 @@ impl Op {
             (Op::RestoreFiles { collection: a, removed: f }, Op::RestoreFiles { collection: b, removed: g }) => {
                 pathkey::canon(a) == pathkey::canon(b) && as_set(&f.files()) == as_set(&g.files())
             }
-            (Op::SetExported { files: f, present: a }, Op::SetExported { files: g, present: b }) => {
+            (Op::SetExported { files: f, present: a, .. }, Op::SetExported { files: g, present: b, .. }) => {
                 a == b && f.iter().map(|x| pathkey::canon(&x.name)).collect::<BTreeSet<_>>() == g.iter().map(|x| pathkey::canon(&x.name)).collect::<BTreeSet<_>>()
             }
             (Op::SetTag { path: p, tag: t, edit: e }, Op::SetTag { path: q, tag: u, edit: f }) => {

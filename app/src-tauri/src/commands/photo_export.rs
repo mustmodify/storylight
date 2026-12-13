@@ -73,18 +73,43 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
 
 /// Record the export that task `task` made of `files` as one library history step.
 pub fn record(cat: &Catalog, task: u64, files: &[PathBuf]) -> Result<(), String> {
+    record_with(cat, task, files, Vec::new())
+}
+
+/// [`record`], with the export's receipts (#1071): they are written in the same transaction and ride in the step, so one undo takes the files and the
+/// receipts away and a redo puts the receipts back.
+pub fn record_with(cat: &Catalog, task: u64, files: &[PathBuf], receipts: Vec<storylight_catalog::receipts::ExportReceipt>) -> Result<(), String> {
     let guards: Vec<FileGuard> = files.iter().filter_map(|f| guard_of(f)).collect();
     if guards.is_empty() {
         return Err("no exported file is there to record".into());
     }
     let msg_id = format!("export-{task}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
     let label = format!("Claude: Export {} photo(s)", guards.len());
-    let (forward, inverse) = (Op::SetExported { files: guards.clone(), present: true }, Op::SetExported { files: guards, present: false });
-    super::record_change(cat, TOPIC, &msg_id, history::LIBRARY, Actor::Assistant, |_tx| Ok(((), Some(super::Recorded { forward, inverse, label }))))
+    let (forward, inverse) = (
+        Op::SetExported { files: guards.clone(), present: true, receipts: receipts.clone() },
+        Op::SetExported { files: guards, present: false, receipts: receipts.clone() },
+    );
+    super::record_change(cat, TOPIC, &msg_id, history::LIBRARY, Actor::Assistant, |tx| {
+        tx.export_receipts_add(&receipts)?;
+        Ok(((), Some(super::Recorded { forward, inverse, label })))
+    })
     .map_err(|e| {
         crate::applog::warn("export", &format!("could not record the export for undo: {e}"));
         e.to_string()
     })
+}
+
+/// A person's export leaves receipts and no history step (their exports are not history): the receipts only, through `change.rs`.
+pub fn record_receipts(cat: &Catalog, task: u64, receipts: &[storylight_catalog::receipts::ExportReceipt]) -> Result<(), String> {
+    if receipts.is_empty() {
+        return Ok(());
+    }
+    let msg_id = format!("export-receipts-{task}");
+    super::record_change(cat, TOPIC, &msg_id, history::LIBRARY, Actor::User, |tx| {
+        tx.export_receipts_add(receipts)?;
+        Ok(((), None))
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// The disk half of undoing (or redoing) an export entry, before the history steps: on undo, the files that are there and

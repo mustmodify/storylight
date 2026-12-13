@@ -141,6 +141,7 @@ fn the_starter_label_names_become_colour_words_and_a_renamed_one_stays() {
              DROP TRIGGER photos_fts_ai; DROP TRIGGER photos_fts_ad; DROP TRIGGER photos_fts_au;
              DROP TABLE collections_fts; DROP TABLE stacks_fts; DROP TABLE photos_fts; DROP TABLE search_gen;
              ALTER TABLE photos DROP COLUMN tags;
+             DROP TABLE export_receipts;
              UPDATE meta SET value='20' WHERE key='schema_version';",
         )
         .unwrap();

@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 36;
+pub const CURRENT_VERSION: i64 = 37;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -137,6 +137,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         34 => v34_excluded(tx),
         35 => v35_auto_runs(tx),
         36 => v36_collection_statuses(tx),
+        37 => v37_export_receipts(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1258,6 +1259,28 @@ fn v36_collection_statuses(tx: &Transaction) -> Result<()> {
          );
          INSERT INTO collection_statuses(position, name, color) VALUES (0, 'Unprocessed', 'orange'), (1, 'To post', 'blue'), (2, 'Done and posted', 'green');
          ALTER TABLE collections ADD COLUMN status_id INTEGER;",
+    )?;
+    Ok(())
+}
+
+/// v37 — export receipts (#1071): `export_receipts`, one row per file an export made: the photo, where it went, how big, its fingerprint, when, and the
+/// export task (what an undo of that export takes away together). A new empty table and its index: no existing table or row is touched, nothing is
+/// copied or rewritten, so it cannot lose picture data and takes the same few milliseconds on any catalog. `UNIQUE(task, location)` makes a redo's
+/// second insert a no-op.
+fn v37_export_receipts(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE export_receipts (
+             id          INTEGER PRIMARY KEY,
+             photo       TEXT NOT NULL,
+             destination TEXT NOT NULL,
+             location    TEXT NOT NULL,
+             bytes       INTEGER NOT NULL,
+             fingerprint TEXT NOT NULL,
+             at_ms       INTEGER NOT NULL,
+             task        INTEGER NOT NULL,
+             UNIQUE (task, location)
+         );
+         CREATE INDEX export_receipts_photo ON export_receipts(photo);",
     )?;
     Ok(())
 }
