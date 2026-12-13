@@ -2335,6 +2335,8 @@ pub struct ExportTimes {
     pub readback_ms: f64,
     /// The slowest tile, draw plus readback.
     pub slowest_tile_ms: f64,
+    /// Shrinking the whole picture to the size asked for, after the tiles (set by the caller that does it; 0 when none was done).
+    pub shrink_ms: f64,
 }
 
 /// Pixels of context an export tile draws beyond its own edges. None are needed: the
@@ -3606,7 +3608,7 @@ impl Viewport {
         let readback_ms = t_read.elapsed().as_secs_f64() * 1e3;
         self.panes.clear();
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
+        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms, ..Default::default() };
         Ok(ExportImage { w, h, rgb, times })
     }
 
@@ -3682,7 +3684,7 @@ impl Viewport {
         let pixels = self.read_offscreen()?;
         let readback_ms = t_read.elapsed().as_secs_f64() * 1e3;
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
+        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms, ..Default::default() };
         Ok(ExportImage { w, h, rgb, times })
     }
 
