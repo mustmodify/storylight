@@ -599,7 +599,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands");
         let reaches = |module: &str| -> bool {
             let src = std::fs::read_to_string(dir.join(format!("{module}.rs"))).unwrap_or_else(|e| panic!("{module}.rs: {e}"));
-            let code = src.split("#[cfg(test)]").next().unwrap();
+            let code = src.split("\n#[cfg(test)]").next().unwrap(); // the module-level test mod: a #[cfg(test)] item inside the code (an indented one) is code
             DIRTIES.iter().any(|d| code.contains(d))
         };
         let modules: Vec<String> = std::fs::read_to_string(dir.join("mod.rs"))
