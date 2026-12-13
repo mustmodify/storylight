@@ -551,6 +551,89 @@ fn split_ext(name: &str) -> Option<(&str, &str)> {
     if i == 0 || i + 1 == name.len() { None } else { Some((&name[..i], &name[i + 1..])) }
 }
 
+/// **Temporary: removed in #1070 A4.** A place a catalog function is given, in any of the forms callers hold today (`&str`, `String`, `&Path`,
+/// `&PathBuf`, a `Cow`) or the typed ones ([`File`], [`Folder`]): the bridge that lets the catalog take a [`File`] before every caller has one. A4
+/// makes each of those functions take a concrete `&File` or `&Folder` and deletes this trait; a count test in the catalog pins how many functions
+/// still take it, and the number may only go down.
+pub trait LocationArg {
+    /// The catalog key (what [`crate::pathkey::canon`] gives for the same place).
+    fn arg_key(&self) -> String;
+    /// The same, case kept ([`crate::pathkey::canon_keep_case`]).
+    fn arg_keep_case(&self) -> String;
+}
+
+impl LocationArg for str {
+    fn arg_key(&self) -> String {
+        crate::pathkey::canon(self)
+    }
+    fn arg_keep_case(&self) -> String {
+        crate::pathkey::canon_keep_case(self)
+    }
+}
+
+impl LocationArg for String {
+    fn arg_key(&self) -> String {
+        crate::pathkey::canon(self)
+    }
+    fn arg_keep_case(&self) -> String {
+        crate::pathkey::canon_keep_case(self)
+    }
+}
+
+impl LocationArg for std::borrow::Cow<'_, str> {
+    fn arg_key(&self) -> String {
+        crate::pathkey::canon(self)
+    }
+    fn arg_keep_case(&self) -> String {
+        crate::pathkey::canon_keep_case(self)
+    }
+}
+
+impl LocationArg for std::path::Path {
+    fn arg_key(&self) -> String {
+        crate::pathkey::key_from_path(self)
+    }
+    fn arg_keep_case(&self) -> String {
+        crate::pathkey::from_path(self)
+    }
+}
+
+impl LocationArg for std::path::PathBuf {
+    fn arg_key(&self) -> String {
+        crate::pathkey::key_from_path(self)
+    }
+    fn arg_keep_case(&self) -> String {
+        crate::pathkey::from_path(self)
+    }
+}
+
+impl LocationArg for File {
+    fn arg_key(&self) -> String {
+        self.key()
+    }
+    fn arg_keep_case(&self) -> String {
+        self.key_keep_case()
+    }
+}
+
+impl LocationArg for Folder {
+    fn arg_key(&self) -> String {
+        self.key()
+    }
+    fn arg_keep_case(&self) -> String {
+        self.key_keep_case()
+    }
+}
+
+impl<T: LocationArg + ?Sized> LocationArg for &T {
+    fn arg_key(&self) -> String {
+        (**self).arg_key()
+    }
+    fn arg_keep_case(&self) -> String {
+        (**self).arg_keep_case()
+    }
+}
+
 /// MIME types for the files Storylight handles (an extension table, case-blind). Anything else is `None`: say so with
 /// [`File::with_kind`] rather than guess.
 pub fn kind_of_extension(ext: &str) -> Option<&'static str> {
@@ -604,6 +687,22 @@ fn windows_place(text: &str) -> Option<Folder> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_form_a_caller_holds_gives_the_key_canon_gives() {
+        use std::path::{Path, PathBuf};
+        let s = r"D:\Shoots\A\IMG_0001.CR3";
+        let want = crate::pathkey::canon(s);
+        assert_eq!(s.arg_key(), want);
+        assert_eq!(String::from(s).arg_key(), want);
+        assert_eq!(std::borrow::Cow::Borrowed(s).arg_key(), want);
+        assert_eq!(Path::new(s).arg_key(), want);
+        assert_eq!(PathBuf::from(s).arg_key(), want);
+        assert_eq!(File::parse(s).unwrap().arg_key(), want);
+        assert_eq!((&&s).arg_key(), want);
+        assert_eq!(Folder::parse(r"D:\Shoots\A\").unwrap().arg_key(), crate::pathkey::canon(r"D:\Shoots\A"));
+        assert_eq!(s.arg_keep_case(), crate::pathkey::canon_keep_case(s));
+    }
+
     #[test]
     fn template_parts_split_on_either_separator() {
         assert_eq!(parts(r"{yyyy}\{name}/x").collect::<Vec<_>>(), ["{yyyy}", "{name}", "x"]);
