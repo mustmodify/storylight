@@ -3979,6 +3979,33 @@ mod same_name_tests {
         fs::remove_dir_all(&dest).ok();
     }
 
+    /// Hard rule 1 (AGENTS): an import only reads the card. Whatever the import does (a copy, a same-named file already at the destination, a re-run that
+    /// skips, verified or not), each card file is still where it was, byte for byte, and its modified time is unchanged.
+    #[test]
+    fn an_import_leaves_every_card_file_where_it_was_byte_for_byte() {
+        for verify in [true, false] {
+            let src = scratch("cardsafe-src");
+            let dest = scratch("cardsafe-dest");
+            fs::write(dest.join("IMG_0001.CR3"), b"already here, other photo").unwrap();
+            let shots = vec![shot(&src, "100CANON/IMG_0001.CR3", b"card one"), shot(&src, "101CANON/IMG_0002.CR3", b"card two!")];
+            let before: Vec<(String, Vec<u8>, std::time::SystemTime)> =
+                shots.iter().map(|s| (s.path.clone(), fs::read(&s.path).unwrap(), fs::metadata(&s.path).unwrap().modified().unwrap())).collect();
+            let first = import_group("k", &shots, &dest, verify, |_| {}, || {}).unwrap();
+            let again = import_group("k", &shots, &dest, verify, |_| {}, || {}).unwrap();
+            assert_eq!(first.copied, 2, "verify={verify}");
+            assert_eq!(again.copied, 0, "the re-run copies nothing new");
+            assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"already here, other photo", "the same-named file at the destination is never overwritten");
+            for (path, bytes, mtime) in &before {
+                assert!(Path::new(path).is_file(), "{path} is still on the card");
+                assert_eq!(&fs::read(path).unwrap(), bytes, "{path} unchanged");
+                assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), *mtime, "{path} not touched");
+            }
+            assert_eq!(fs::read_dir(&src).unwrap().count(), 2, "nothing was added to the card");
+            fs::remove_dir_all(&src).ok();
+            fs::remove_dir_all(&dest).ok();
+        }
+    }
+
     /// Two files of one name in one import (100CANON and 101CANON) both land.
     #[test]
     fn two_cards_folders_with_one_name_both_land() {
