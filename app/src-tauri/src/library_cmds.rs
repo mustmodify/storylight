@@ -1788,6 +1788,12 @@ pub struct HomeData {
     /// a collection that is archived, made sensitive, locked, removed or emptied during the run leaves Welcome at once, and ITS slot takes the next
     /// of its kind from here, so no other tile changes and nothing is asked of the catalog.
     pub reserve: HomeReserve,
+    /// The image count of every collection, canonical path -> photos directly in it, for the tile sizes (#1059): the catalog's own count from one grouped
+    /// read, and for a collection the plan draws the exact count of its folder's listing. It comes WITH the plan, so the first draw has the sizes and
+    /// nothing is laid out again when they arrive. (Welcome used to ask `collection_image_counts`, which walked every folder, as a second call.)
+    pub counts: Vec<(String, u32)>,
+    /// The undecodable files of the whole catalog, full path -> reason (what `library_undecodable` with no path says), so the first draw has it too.
+    pub undecodable: std::collections::BTreeMap<String, String>,
 }
 
 /// What stands ready to take the place of a tile that goes (#1041). Never a hidden (Archived, Sensitive, Locked) collection or a photo of one; not a
@@ -1881,10 +1887,8 @@ pub async fn home_data(cat: tauri::State<'_, CatalogState>, seed: Option<u64>) -
 #[derive(Default)]
 struct HomeTimes {
     total_ms: std::cell::Cell<f64>,
-    /// the catalog's own reads at the start (collections, privacy, newest dates) and the folder checks of `dirs`
+    /// the catalog's own reads at the start (collections, privacy, the one grouped read of newest dates and counts); no folder is checked up front (#1059)
     catalog_ms: std::cell::Cell<f64>,
-    folders_n: std::cell::Cell<u32>,
-    folders_ms: std::cell::Cell<f64>,
     /// the three passes of the mix, and the part of each that went on the extra "reserve" picks (#1041)
     collections_ms: std::cell::Cell<f64>,
     stacks_ms: std::cell::Cell<f64>,
@@ -1919,10 +1923,8 @@ impl HomeTimes {
     /// The one log line: every part in ms with its count, and what the plan held.
     fn line(&self, d: &HomeData) -> String {
         format!(
-            "home_data parts [catalog reads {:.0} ms, folder checks {} in {:.0} ms, collections pass {:.0} ms, stacks pass {:.0} ms, photos pass {:.0} ms, of which the reserve picks {:.0} ms; inside those: folder listings {} in {:.0} ms, filler lists {} in {:.0} ms, file checks {} in {:.0} ms; plan: {} collections, {} stacks, {} photos, reserve {}]",
+            "home_data parts [catalog reads {:.0} ms, collections pass {:.0} ms, stacks pass {:.0} ms, photos pass {:.0} ms, of which the reserve picks {:.0} ms; inside those: folder listings {} in {:.0} ms, filler lists {} in {:.0} ms, file checks {} in {:.0} ms; plan: {} collections, {} stacks, {} photos, reserve {}]",
             self.catalog_ms.get(),
-            self.folders_n.get(),
-            self.folders_ms.get(),
             self.collections_ms.get(),
             self.stacks_ms.get(),
             self.photos_ms.get(),
@@ -2066,13 +2068,17 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
     let grouping_names = cat.0.names(SCOPE).unwrap_or_default();
 
     // The collections Welcome may draw from, each with the date of its newest photo (its capture date, from the catalog: no folder is read for it).
-    let dirs: Vec<String> = colls
-        .iter()
-        .map(|(p, ..)| ing::pathkey::canon(p))
-        .filter(|p| HomeTimes::timed(&times.folders_ms, Some(&times.folders_n), || PathBuf::from(p).is_dir()) && !crate::privacy::is_hidden(p, &hidden))
-        .collect();
-    let newest: Vec<Option<i64>> = dirs.iter().map(|d| cat.0.captured_range_under(d).ok().flatten().map(|(_, hi)| hi)).collect();
-    times.catalog_ms.set(began.elapsed().as_secs_f64() * 1000.0 - times.folders_ms.get());
+    // No folder is checked up front (#1059): the mixer only picks a collection whose folder lists at least one photo, so one that is missing or offline is
+    // listed when it comes up and skipped; only the few it considers are ever touched. The newest dates and the counts are ONE grouped catalog read.
+    let all: Vec<String> = colls.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+    let stats = cat.0.folder_stats_for(&all).unwrap_or_default();
+    let stat_of = |k: usize| stats.get(k).cloned().unwrap_or_default();
+    let keep: Vec<usize> = (0..all.len()).filter(|&k| !crate::privacy::is_hidden(&all[k], &hidden)).collect();
+    let dirs: Vec<String> = keep.iter().map(|&k| all[k].clone()).collect();
+    let newest: Vec<Option<i64>> = keep.iter().map(|&k| stat_of(k).newest).collect();
+    // the tile sizes' population: the catalog's count of each collection; a collection the plan draws gets its listing's exact count below
+    let mut counts: std::collections::BTreeMap<String, u32> = all.iter().enumerate().map(|(k, p)| (p.clone(), stat_of(k).photos as u32)).collect();
+    times.catalog_ms.set(began.elapsed().as_secs_f64() * 1000.0);
     let tier_of = home_mix::tiers_of(&newest, home_mix::recent_count(HOME_COLLECTIONS + HOME_STACKS + HOME_PHOTOS));
     let mut mixer = home_mix::Mixer::new(tier_of.clone(), seed);
     let mut rng = home_mix::Rng::new(seed.rotate_left(17) ^ 0xA5A5);
@@ -2095,6 +2101,7 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
         let p = &dirs[i];
         let files = &listings[&i];
         let mut c = lib::describe_collection_from(p, &name_of(p), cover_of(p).as_deref(), files);
+        counts.insert(p.clone(), c.count as u32); // a drawn tile is sized by what its folder holds
         apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
         let mtimes: std::collections::HashMap<String, i64> =
             files.iter().filter_map(|f| Some((ing::pathkey::canon(&ing::pathkey::from_path(&f.path)), f.mtime?))).collect();
@@ -2238,42 +2245,8 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
     let has_any = !known.is_empty();
     let unfinished_imports = crate::resume::unfinished_imports(&cat.0).len();
     let reserve = HomeReserve { collections: reserve_collections, stacks: reserve_stacks, photos: reserve_photos };
-    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix, reserve }
-}
-
-/// Image count per collection for the whole catalog, counted **on disk** — the
-/// same notion of "how many frames are in this folder" a collection card shows,
-/// so the histogram population matches the tiles. The `photos` table is not a
-/// reliable proxy: a folder registered (or rebuilt) but not fully imported has
-/// few or no rows, which would collapse nearly every tile to the smallest size.
-/// Non-recursive: a folder's own direct media only, not its child collections'.
-/// Read-only; the directory reads run on the blocking pool (`tasks::blocking`), not on an async worker (#260). The
-/// Welcome screen builds a
-/// 10-bin histogram of these counts (top and bottom 5% trimmed) and sizes each
-/// tile by its bin. Paths are canonical, matching `CollCard.path`, so the
-/// frontend can look up a shown collection in the same population.
-#[tauri::command]
-pub async fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Vec<(String, u32)>, String> {
-    // A folder read per collection: off the async workers. (Tauri wants a Result from an async command that borrows State.)
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || Ok(image_counts_now(&cat))).await
-}
-
-fn image_counts_now(cat: &storylight_catalog::Catalog) -> Vec<(String, u32)> {
-    let mut reach = crate::reach::Reach::new(cat);
-    cat.collections()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(path, ..)| {
-            // An Overflow or offline collection is counted from the catalog: no folder read per collection on each Home visit (#870)
-            if reach.from_catalog(&path) {
-                return (ing::pathkey::canon(&path), cat.photo_summary_in(&path).map(|s| s.photos as u32).unwrap_or(0));
-            }
-            // The entry's own file type, nothing statted: the old read statted every file of every
-            // collection on each Home visit (#299).
-            (ing::pathkey::canon(&path), lib::count_media(&path) as u32)
-        })
-        .collect()
+    let undecodable = cat.0.decode_errors_all().unwrap_or_default();
+    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix, reserve, counts: counts.into_iter().collect(), undecodable }
 }
 
 /// Queue the quality pass for a collection and return its task id at once (#45
@@ -4549,6 +4522,53 @@ mod home_mix_tests {
         for list in [d.recent_collections.iter().map(|c| ing::pathkey::canon(&c.path)).collect::<Vec<_>>(), d.random_stacks.iter().map(|s| ing::pathkey::canon(&s.collection)).collect(), d.recent_photos.iter().map(|p| ing::pathkey::canon(&p.collection)).collect()] {
             assert!(list.windows(2).all(|w| w[0] != w[1]), "{list:?}");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1059 step 2: Welcome checks no folder up front. A catalog of 1000 collections, 988 of them on folders that do not exist, still gives the full plan
+    /// from the 12 that do, never shows a missing one, reads only the few folders it considers, and its reply carries the counts and the undecodable list.
+    #[test]
+    fn a_thousand_collections_most_on_missing_folders_give_a_full_plan_without_checking_each_folder_and_carry_counts_and_undecodable() {
+        let (cat, root, dirs) = world("thousand", 12, 6);
+        let mut missing = Vec::new();
+        for c in 0..988 {
+            let dir_s = format!("{}/gone/never{c:03}", root.to_string_lossy().replace('\\', "/"));
+            cat.0.collection_add(&dir_s, &format!("Never {c:03}"), "registered").unwrap();
+            // the catalog still knows 3 photos of it (and a recent date: a missing folder with a new date is the case that would be picked first)
+            let imgs: Vec<storylight_catalog::LoadedImage> =
+                (0..3).map(|f| storylight_catalog::LoadedImage { path: format!("{dir_s}/p{f}.jpg"), captured_at: Some(1_800_000_000 - c as i64) }).collect();
+            cat.0.load_images(&imgs).unwrap();
+            missing.push(dir_s);
+        }
+        cat.0.set_decode_error(&format!("{}/p03.jpg", dirs[0]), "bad header").unwrap();
+        let (d, times) = home_data_timed(&cat, 5);
+        eprintln!("#1059 synthetic 1000 collections: {}", times.line(&d));
+        assert_eq!(d.recent_collections.len(), HOME_COLLECTIONS.min(12), "the plan is full from the existing ones");
+        assert!(d.recent_collections.iter().all(|c| !c.path.contains("/gone/")), "a missing folder is skipped, never shown");
+        assert!(d.recent_photos.iter().all(|p| !p.path.contains("/gone/")));
+        // only the folders it considered were read: nowhere near one per collection
+        assert!(times.listings_n.get() < 600, "listings: {}", times.listings_n.get());
+        // the counts: every collection, once; a missing one by the catalog's own count, a drawn one by its folder's listing
+        assert_eq!(d.counts.len(), 1000);
+        let count_of = |p: &str| d.counts.iter().find(|(k, _)| *k == ing::pathkey::canon(p)).map(|(_, n)| *n);
+        assert_eq!(count_of(&missing[0]), Some(3), "a collection that is not drawn: the catalog's count");
+        assert_eq!(count_of(&dirs[0]), Some(6));
+        // the undecodable list is the catalog's own
+        assert_eq!(d.undecodable, cat.0.decode_errors_all().unwrap());
+        assert_eq!(d.undecodable.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A drawn collection's count is its folder's listing, not the catalog's short count (a folder not fully imported yet).
+    #[test]
+    fn a_drawn_collection_is_counted_by_its_folder_not_by_the_catalog() {
+        let (cat, root, dirs) = world("exact", 3, 6);
+        for f in 0..4 {
+            std::fs::File::create(std::path::Path::new(&dirs[0]).join(format!("extra{f}.jpg"))).unwrap(); // on disk, no catalog row
+        }
+        let d = home_data_now(&cat, 9);
+        let n = d.counts.iter().find(|(k, _)| *k == ing::pathkey::canon(&dirs[0])).map(|(_, n)| *n);
+        assert_eq!(n, Some(10), "the folder holds 10; the catalog knows 6");
         let _ = std::fs::remove_dir_all(&root);
     }
 

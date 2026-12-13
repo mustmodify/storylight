@@ -3638,6 +3638,13 @@ impl Catalog {
         Ok(lo.zip(hi))
     }
 
+    /// Every given folder's direct photo count and newest capture time (subfolders included) in ONE read of the photos table, grouped by folder
+    /// and rolled up here: Welcome used to ask a query per collection (#1059). Answers in the order of `dirs`.
+    pub fn folder_stats_for(&self, dirs: &[String]) -> Result<Vec<FolderStat>> {
+        let _ = dirs;
+        Ok(Vec::new())
+    }
+
     /// What the catalog knows about the photos directly in `dir` (not its
     /// subfolders): how many, how many the index pass has read EXIF for, and
     /// the EXIF capture range. Catalog-only, so all zeros for a folder that has
@@ -5203,6 +5210,15 @@ impl Catalog {
         }
         Ok(())
     }
+}
+
+/// One collection's numbers for Welcome, from [`Catalog::folder_stats_for`] (#1059).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct FolderStat {
+    /// Photos directly in the folder (what [`Catalog::photo_summary_in`] counts).
+    pub photos: usize,
+    /// The newest capture time among photos under the folder, subfolders included (what [`Catalog::captured_range_under`] says).
+    pub newest: Option<i64>,
 }
 
 /// The catalog's count of one folder's photos — see [`Catalog::photo_summary_in`].

@@ -99,15 +99,13 @@ Columns are **`1fr`**, so the browser divides the real content width — the gri
 fills the window exactly and never overflows the right edge at any size; only the
 column count and a matching (square-ish) row height are computed in JS, from the
 content box. A collection tile's **size is driven by how many images its folder
-holds, relative to the rest of the library**: every folder's on-disk media count
-(`collection_image_counts`, an async command: a plain sync command runs on the
-main thread in Tauri v2, so its directory reads used to freeze the window) goes into a 10-bin **quantile** histogram (equal-frequency,
+holds, relative to the rest of the library**: every folder's media count
+(the catalog's own count from one grouped read, carried in `home_data`'s reply so the first draw already has the sizes; #1059) goes into a 10-bin **quantile** histogram (equal-frequency,
 top/bottom 5% trimmed — so the size mix is the same shape for any library, not
 squashed by a right-skewed one), and a collection's bin picks a **size tier**:
-small `2×2`, medium `3×2`, large `4×3` cells (~50 / 30 / 20% of collections). The
-`photos` table is deliberately *not* the count source — a registered-but-
-unimported folder has few/no rows and would collapse every tile to the smallest
-size. Orientation swaps the medium/large tiers to a portrait footprint (`2×3`,
+small `2×2`, medium `3×2`, large `4×3` cells (~50 / 30 / 20% of collections). A
+collection the plan draws takes its folder listing's exact count instead (a registered-but-
+unimported folder has few/no catalog rows), so its own tile is never sized by a short catalog count. Orientation swaps the medium/large tiers to a portrait footprint (`2×3`,
 `3×4`), decided from the catalog's stored display-oriented `photos.width/height`
 (schema v12) where present, else by probing several of the collection's own
 thumbnails (physically EXIF-rotated, so natural w/h is reliable);

@@ -513,8 +513,8 @@
   def("import.selected.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { selected: sameList(v.import.selected, keys) ? v.import.selected : keys.slice() }) }), d));
   def("fact/settings.loaded", (v, d, { settings }) => same(v, with_(d, { settings: settings || null })));
   def("settings.section.set", (v, d, { section }) => same(with_(v, { settings: with_(v.settings, { section }) }), d));
-  def("fact/home.loaded", (v, d, { home }) => same(v, with_(d, { home: with_(d.home, { data: home || null }) })));
-  def("fact/home.counts.loaded", (v, d, { rows }) => same(v, with_(d, { home: with_(d.home, { counts: rows || [] }) })));
+  // the plan carries the image counts of every collection (#1059): plan and counts are one fact, so Home is drawn once, with its sizes
+  def("fact/home.loaded", (v, d, { home }) => same(v, with_(d, { home: with_(d.home, { data: home || null, counts: home && home.counts ? home.counts : d.home.counts }) })));
   def("fact/stacks.cached", (v, d, { collection, stacks }) => same(v, with_(d, { cache: with_(d.cache, { [keyOf(collection)]: stacks }) })));
   def("fact/stacks.dropped", (v, d, { collection }) => {
     const k = keyOf(collection);

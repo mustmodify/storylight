@@ -193,8 +193,7 @@ const CANNED = {
   library_crops: {}, // #880: the edits that change a photo's shape, [l, t, r, b, quarter turns] by path; a check sets __SL_CANNED.library_crops
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search
   home_gone: [],
-  home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, versions: {} },
-  collection_image_counts: [],
+  home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, versions: {}, counts: [], undecodable: {} },
   library_undecodable: {},
   ingest_skipped: [],
   ingest_importing: [],
