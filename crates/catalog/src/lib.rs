@@ -5635,14 +5635,14 @@ mod tests {
             (trim(storylight_ingest::pathkey::canon(old)), trim(storylight_ingest::pathkey::canon(new_kept)), trim(new_kept.replace('\\', "/")))
         }
         let mut pairs: Vec<(String, String)> = [
-            (r"E:\Photos\Shoot", r"M:\Archive\Shoot"),
-            (r"E:\Photos\Shoot\", r"M:\Archive\Shoot\"),
-            ("e:/photos/shoot/", "M:/Archive/Shoot"),
-            (r"E:\", r"M:\"),
-            ("E:/", "M:/"),
-            (r"\\server\share\Photos", r"\\other\share\Photos"),
-            ("/home/n/Photos", "/mnt/n/Photos/"),
-            (r"E:\Photos\Ünï\Café", r"E:\Photos\Ünï\Café2"),
+            (r"D:\Shoots\A", r"F:\Archive\A"),
+            (r"D:\Shoots\A\", r"F:\Archive\A\"),
+            ("d:/shoots/a/", "F:/Archive/A"),
+            (r"D:\", r"F:\"),
+            ("D:/", "F:/"),
+            (r"\\server\share\Shoots", r"\\other\share\Shoots"),
+            ("/home/n/Shoots", "/mnt/n/Shoots/"),
+            (r"D:\Shoots\Ünï\Café", r"D:\Shoots\Ünï\Café2"),
         ]
         .iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
