@@ -1392,12 +1392,53 @@ fn v19_caption(tx: &Transaction) -> Result<()> {
 /// and indexes the old one had put back from their own stored text (read from `sqlite_master`, so none written later is forgotten). The
 /// caller has foreign keys OFF for this step (mask rasters hang off a photo by a cascade and a DROP would take them); the rows are counted
 /// and the keys checked before it commits, and any difference undoes the step. No value changes: every stored 0 already means undecided.
+/// Does this table text have a CHECK whose own brackets name `flag` (a column or table CHECK on the flag)? A CHECK on another column does not count.
+fn check_names_flag(sql: &str) -> bool {
+    let upper = sql.to_ascii_uppercase();
+    let mut from = 0;
+    while let Some(i) = upper[from..].find("CHECK") {
+        let start = from + i + "CHECK".len();
+        from = start;
+        let rest = &sql[start..];
+        let Some(open) = rest.find('(') else { continue };
+        if !rest[..open].trim().is_empty() {
+            continue;
+        }
+        let mut depth = 0;
+        let mut end = rest.len();
+        for (k, c) in rest[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + k;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if rest[open..end].to_ascii_lowercase().contains("flag") {
+            return true;
+        }
+    }
+    false
+}
+
 fn v37_keep_flag(tx: &Transaction) -> Result<()> {
     let sql: String = tx.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='photos'", [], |r| r.get(0))?;
     const OLD: &str = "flag IN (-1,0,1)";
     const NEW: &str = "flag IN (-1,0,1,2)";
-    if sql.contains(NEW) {
+    // (compared without spaces and case, so a table made from a spelling like "flag IN (-1, 0, 1, 2)" is the new text too)
+    let squeezed: String = sql.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    if sql.contains(NEW) || squeezed.contains("flagin(-1,0,1,2)") {
         // Built from this version's text already: nothing to rebuild.
+        return Ok(());
+    }
+    // A photos table walked up from the first versions never had a CHECK on the flag (only a table made from the later full text has one): it already takes a 2,
+    // so there is nothing to rebuild. "Has a CHECK on the flag" is: some CHECK( whose own text, up to its closing bracket, names flag.
+    if !check_names_flag(&sql) {
         return Ok(());
     }
     // Any other spelling is not guessed at: stamping 37 over a CHECK that still refuses a Keep would fail later, at a flag press.
@@ -1435,4 +1476,18 @@ fn v37_keep_flag(tx: &Transaction) -> Result<()> {
     let orphans_after: i64 = tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
     anyhow::ensure!(orphans_after <= orphans_before, "the photos rebuild left {} more rows pointing at a photo that is gone", orphans_after - orphans_before);
     Ok(())
+}
+
+#[cfg(test)]
+mod v37_tests {
+    use super::check_names_flag;
+
+    #[test]
+    fn a_check_on_the_flag_is_found_and_one_on_another_column_or_none_is_not() {
+        assert!(check_names_flag("CREATE TABLE photos (id INTEGER, flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1,0,1)), x TEXT)"));
+        assert!(check_names_flag("CREATE TABLE photos (id INTEGER, flag INTEGER, check(flag in (-1, 0, 1, 2)))"));
+        assert!(!check_names_flag("CREATE TABLE photos (id INTEGER, flag INTEGER NOT NULL DEFAULT 0, x TEXT)"));
+        assert!(!check_names_flag("CREATE TABLE photos (id INTEGER, flag INTEGER NOT NULL DEFAULT 0, w INTEGER CHECK (w > 0))"), "a CHECK on another column");
+        assert!(!check_names_flag("CREATE TABLE photos (flag INTEGER, checked INTEGER)"), "a word that only starts like CHECK");
+    }
 }
