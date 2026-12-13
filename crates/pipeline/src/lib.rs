@@ -10465,6 +10465,86 @@ mod tests {
         assert!(shares[0] > shares[1], "and Malvar-He-Cutler leaves more ({:.2}%), so the test sees the rim at all", shares[0] * 100.0);
     }
 
+    /// #1067 bench (ignored, GPU): what the trained-denoise working image costs on the GPU and what the display pass takes, on a 45 MP frame.
+    /// Prints: the wgpu allocator's total allocated bytes after the photo is open, after the denoised picture is in (Amount as set), and after
+    /// a 100 % window is made; and the fastest of 5 display passes in each state.
+    struct BenchSource {
+        base: (u32, u32),
+    }
+    impl BenchSource {
+        fn texels(&self, w: u32, h: u32) -> std::sync::Arc<Vec<u16>> {
+            let t = [f16b(0.2), f16b(0.1), f16b(0.05), 0x3c00];
+            std::sync::Arc::new((0..w as usize * h as usize).flat_map(|_| t).collect())
+        }
+    }
+    impl crate::deep::DeepSource for BenchSource {
+        fn window(&self, rect: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            Some(self.texels(rect[2], rect[3]))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            Some((self.base.0, self.base.1, self.texels(self.base.0, self.base.1)))
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_1067_gpu_allocation_and_display_pass() {
+        let Some(mut vp) = test_viewport(1600, 1000) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        let alloc = |vp: &Viewport| vp.device.generate_allocator_report().map_or((0, 0), |r| (r.total_allocated_bytes, r.total_reserved_bytes));
+        let mb = |b: u64| b as f64 / 1048576.0;
+        let fastest = |vp: &mut Viewport| (0..5).map(|_| { let t = Instant::now(); drawn(vp); t.elapsed() }).min().unwrap();
+        vp.load_decoded(&synthetic_raw_wh(8192, 5464)).expect("load");
+        vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.4, 0.4, 0.2, 0.18], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
+        for _ in 0..3 {
+            drawn(&mut vp);
+        }
+        let (w, h) = {
+            let i = vp.image.as_ref().expect("loaded");
+            (i.width, i.height)
+        };
+        let (a0, r0) = alloc(&vp);
+        let t0 = fastest(&mut vp);
+        eprintln!("BENCH open, no denoise:        allocated {:8.1} MB, reserved {:8.1} MB, display pass {:?} (working image {w}x{h})", mb(a0), mb(r0), t0);
+        vp.set_deep_source(Some(std::sync::Arc::new(BenchSource { base: (w, h) })));
+        let t = Instant::now();
+        for _ in 0..4000 {
+            drawn(&mut vp);
+            if vp.deep_settled() {
+                break;
+            }
+        }
+        assert!(vp.deep_settled(), "the denoised picture did not finish");
+        let settle = t.elapsed();
+        for _ in 0..3 {
+            drawn(&mut vp);
+        }
+        let (a1, r1) = alloc(&vp);
+        let t1 = fastest(&mut vp);
+        eprintln!("BENCH denoised, window made:   allocated {:8.1} MB, reserved {:8.1} MB, display pass {:?} (settled in {:?})", mb(a1), mb(r1), t1, settle);
+        eprintln!("BENCH denoised minus open:     {:+8.1} MB allocated, {:+8.1} MB reserved", mb(a1) - mb(a0), mb(r1) - mb(r0));
+        // Amount 50: the working image mixes again in place, and the window is made again from the sensor with the plain demosaic's camera RGB
+        vp.params.deep_amount = 0.5;
+        let t = Instant::now();
+        for _ in 0..4000 {
+            drawn(&mut vp);
+            if vp.deep_settled() {
+                break;
+            }
+        }
+        assert!(vp.deep_settled(), "Amount 50 did not settle");
+        let remix = t.elapsed();
+        for _ in 0..3 {
+            drawn(&mut vp);
+        }
+        let (a2, r2) = alloc(&vp);
+        let t2 = fastest(&mut vp);
+        eprintln!("BENCH Amount 50, window mixed: allocated {:8.1} MB, reserved {:8.1} MB, display pass {:?} (Amount 100 -> 50 settled in {:?})", mb(a2), mb(r2), t2, remix);
+        eprintln!("BENCH Amount 50 minus open:    {:+8.1} MB allocated, {:+8.1} MB reserved", mb(a2) - mb(a0), mb(r2) - mb(r0));
+    }
+
     /// The mean display luma (levels of 255) of the columns `from..to` (fractions of the width) of an export.
     fn band_level(img: &ExportImage, from: f32, to: f32) -> f32 {
         let (x0, x1) = ((from * img.w as f32) as u32, (to * img.w as f32) as u32);
