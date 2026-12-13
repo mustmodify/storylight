@@ -796,6 +796,7 @@ window.addEventListener(
     else if (act === "keep") fullViewFlag(2);
     else if (act === "reject") fullViewFlag(-1);
     else if (act === "unflag") fullViewFlag(0);
+    else if (act === "keepNext") { fullViewFlag(2); fullViewStep(1); }
     else if (act === "pickNext") { fullViewFlag(1); fullViewStep(1); }
     else if (act === "rejectNext") { fullViewFlag(-1); fullViewStep(1); }
     else if (labelWordOf(act)) fullViewLabel(labelWordOf(act));

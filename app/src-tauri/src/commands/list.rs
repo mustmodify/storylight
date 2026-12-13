@@ -237,7 +237,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Set flag",
         bindings: &[
             Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":"pick"}"# },
-            Binding { action: "keep", label: "Keep", keys: &[], params: r#"{"flag":"keep"}"# }, // the key waits for JW (store 370): K is "pick and next" today
+            Binding { action: "keep", label: "Keep", keys: &[], params: r#"{"flag":"keep"}"# }, // JW (store 370): K is "Keep and next" (the UI action keepNext); Keep alone has no key
             Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":"reject"}"# },
             Binding { action: "unflag", label: "Clear flag", keys: &["u"], params: r#"{"flag":null}"# },
         ],

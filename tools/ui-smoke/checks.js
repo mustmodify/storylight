@@ -1897,11 +1897,11 @@
       const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       const flag = (n) => flagMap[`e:/x/pn-${n}.cr3`];
       const at = (n) => { focusFile = `${n}.cr3`; frameSelection = new Set([focusFile]); };
-      ok("K and N are bound, and have names in the keymap editor", KEYMAP.pickNext.includes("k") && KEYMAP.rejectNext.includes("n") && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
+      ok("K and N are bound, and have names in the keymap editor", KEYMAP.keepNext.includes("k") && KEYMAP.pickNext.length === 0 && KEYMAP.rejectNext.includes("n") && /Keep and next/.test(KEYMAP_LABELS.keepNext) && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
 
       at("a");
       press("k");
-      ok("K picks the photo and moves to the next one", flag("a") === 1 && focusFile === "b.cr3", `${flag("a")} ${focusFile}`);
+      ok("K keeps the photo (flag 2) and moves to the next one (#1073)", flag("a") === 2 && focusFile === "b.cr3", `${flag("a")} ${focusFile}`);
       press("n");
       ok("N rejects it and moves on", flag("b") === -1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
       press("p");
@@ -1917,7 +1917,7 @@
       press("n");
       ok("at the last photo N flags it and stays", flag("d") === -1 && focusFile === "d.cr3");
       press("k");
-      ok("...and K too", flag("d") === 1 && focusFile === "d.cr3");
+      ok("...and K too", flag("d") === 2 && focusFile === "d.cr3");
 
       at("a");
       frameSelection = new Set(["a.cr3", "b.cr3"]);
@@ -1930,12 +1930,12 @@
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       fullViewOpen(frames[0].path, g);
       press("k");
-      ok("in full-view K picks the photo and shows the next", flag("a") === 1 && fullView.frames[fullView.index].filename === "b.cr3");
+      ok("in full-view K keeps the photo and shows the next", flag("a") === 2 && fullView.frames[fullView.index].filename === "b.cr3");
       press("n");
       ok("...N rejects it and shows the next", flag("b") === -1 && fullView.frames[fullView.index].filename === "c.cr3");
       fullViewStep(1);
       press("k");
-      ok("...at the last photo it flags and stays", flag("d") === 1 && fullView.frames[fullView.index].filename === "d.cr3");
+      ok("...at the last photo it flags and stays", flag("d") === 2 && fullView.frames[fullView.index].filename === "d.cr3");
       fullViewClose(false);
 
       // Preview-view follows the cursor.
@@ -1943,7 +1943,7 @@
       at("a");
       previewViewOpen(frames[0].path, g);
       press("k");
-      ok("preview-view follows K to the next photo", flag("a") === 1 && previewView && previewView.path === frames[1].path, previewView && previewView.path);
+      ok("preview-view follows K to the next photo", flag("a") === 2 && previewView && previewView.path === frames[1].path, previewView && previewView.path);
       previewViewClose();
     } finally {
       toggleScreen("library", wasLib);

@@ -382,7 +382,7 @@ function loadBrackets(dir, still) {
 // Values are matched case-insensitively against KeyboardEvent.key.
 const KEYMAP = {
   pick: ["p"],
-  // Keep has no key yet: it waits for JW (#1073, store 370), K is "Pick and next" today.
+  // JW (#1073, store 370): "get rid of the other K": K is Keep and move on (keepNext); Keep alone has no key.
   keep: [],
   reject: ["x"],
   unflag: ["u"],
@@ -402,7 +402,8 @@ const KEYMAP = {
   score2: ["2"],
   score3: ["3"],
   score4: ["4"],
-  pickNext: ["k"],
+  keepNext: ["k"],
+  pickNext: [], // no default key since #1073; still an action in Settings > Keyboard
   rejectNext: ["n"],
   next: ["ArrowRight", "ArrowDown"],
   prev: ["ArrowLeft", "ArrowUp"],
@@ -533,6 +534,7 @@ const KEYMAP_LABELS = {
   score2: "Score 2",
   score3: "Score 3",
   score4: "Score 4",
+  keepNext: "Keep and next",
   pickNext: "Pick and next",
   rejectNext: "Reject and next",
   next: "Next frame",
@@ -596,7 +598,7 @@ const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b
 let keymapCapture = null; // what is listening for a keypress: "act" (the first key of act), "act#2" (its third), "act#+" (a new one)
 
 /// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
-const CULLING_ACTIONS = ["pick", "keep", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4", "shortlist"];
+const CULLING_ACTIONS = ["pick", "keep", "reject", "unflag", "keepNext", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4", "shortlist"];
 
 /// Paint every keymap editor on the screen (Culling's and Keyboard's): one keymap, both live.
 function renderKeymapEditor() {

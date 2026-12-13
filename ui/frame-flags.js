@@ -305,7 +305,7 @@ const advanceOnFlag = () => !!(typeof settings !== "undefined" && settings && se
 /// spells the mnemonic, (N)ope and (K)eep.
 function advanceHelpText() {
   const key = (act) => keyLabel((KEYMAP[act] || [""])[0] || "");
-  const [n, k] = [key("rejectNext"), key("pickNext")];
+  const [n, k] = [key("rejectNext"), key("keepNext")];
   const word = (letter, rest) => (letter === rest[0].toUpperCase() ? `(${letter})${rest.slice(1)}` : `${letter} (${rest})`);
   return `Alternately, you can use ${word(n, "Nope")} or ${word(k, "Keep")} to flag and move on.`;
 }
@@ -748,6 +748,7 @@ window.addEventListener("keydown", (e) => {
   else if (act === "unlabel") { e.preventDefault(); sendLabel(drawerLabelPaths(), null); }
   else if (act === "shortlist") { e.preventDefault(); applyShortlist(); }
   else if (scoreValueOf(act) != null) { e.preventDefault(); drawerScoreKey(act); }
+  else if (act === "keepNext") { e.preventDefault(); applyFlag(2, true); }
   else if (act === "pickNext") { e.preventDefault(); applyFlag(1, true); }
   else if (act === "rejectNext") { e.preventDefault(); applyFlag(-1, true); }
   else if (act === "edit") { e.preventDefault(); editFocused(); }
