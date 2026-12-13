@@ -402,21 +402,23 @@ window.__TAURI__ = {
       }
       if (cmd === "bus_request" && args && args.id) {
         const t = args.topic;
-        if ((window.__SL_BUS_SILENT || {})[t]) STUCK.add({ topic: t, id: args.id, shape: (v) => v }); // left unanswered on purpose; __SL_SETTLE_STUCK answers it
-        if (!(window.__SL_BUS_SILENT || {})[t]) {
+        // the page's save of a whole edit (develop.set with step:false) is held, failed or answered under its own key, apart from the gestures (#1074)
+        const k = t === "develop.set" && args.payload && args.payload.step === false ? "develop.set#save" : t;
+        if ((window.__SL_BUS_SILENT || {})[k]) STUCK.add({ topic: t, id: args.id, shape: (v) => v }); // left unanswered on purpose; __SL_SETTLE_STUCK answers it
+        if (!(window.__SL_BUS_SILENT || {})[k]) {
           // __SL_BUS_FAIL_NEXT[topic] = "why" fails only the next request of
           // that topic, then clears itself (an earlier request failing while a
           // later one is accepted).
-          let err = (window.__SL_BUS_FAIL || {})[t];
-          if (window.__SL_BUS_FAIL_NEXT && window.__SL_BUS_FAIL_NEXT[t]) {
-            err = window.__SL_BUS_FAIL_NEXT[t];
-            delete window.__SL_BUS_FAIL_NEXT[t];
+          let err = (window.__SL_BUS_FAIL || {})[k];
+          if (window.__SL_BUS_FAIL_NEXT && window.__SL_BUS_FAIL_NEXT[k]) {
+            err = window.__SL_BUS_FAIL_NEXT[k];
+            delete window.__SL_BUS_FAIL_NEXT[k];
           }
           setTimeout(() =>
             window.__SL_EMIT("bus://message", {
               topic: `${t}/${err ? "failed" : "done"}`,
               reply_to: args.id,
-              payload: err ? { error: err } : (window.__SL_BUS_REPLY || {})[t] ?? (window.__SL_BUS_DEFAULT || {})[t] ?? null,
+              payload: err ? { error: err } : (window.__SL_BUS_REPLY || {})[k] ?? (window.__SL_BUS_DEFAULT || {})[k] ?? null,
               origin: "backend",
             })
           );

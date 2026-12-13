@@ -391,7 +391,7 @@
         const n0 = window.__SL_CALLS.length;
         developState.trained_denoise = false;
         syncTrained();
-        return changeTrained.on === false && window.__SL_CALLS.slice(n0).some((c) => c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && c.args.payload.edit.trained_denoise === false);
+        return changeTrained.on === false && window.__SL_CALLS.slice(n0).some((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false && c.args.payload.after.trained_denoise === false);
       })());
     } finally {
       window.__SL_CALLS.splice(mark);
@@ -5574,17 +5574,17 @@
   // "requests settle on their reply message".
   const sent = (topic) =>
     window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
-  // The Develop edit saves (`develop.edit.set`), shaped like the `develop_save`
+  // The Develop edit saves (`develop.set` with `step: false`), shaped like the `develop_save`
   // call they replaced: { args: { path, edit } }.
-  const devSaves = () => sent("develop.edit.set").map((c) => ({ args: c.args.payload, id: c.args.id }));
+  const devSaves = () => window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => ({ args: { ...c.args.payload, edit: c.args.payload.after }, id: c.args.id }));
   // Hold the saves' replies, as a writer that is still busy, and later let them land.
   const holdSaves = () => {
-    window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.edit.set": true };
+    window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.set#save": true };
   };
   const landSaves = () => {
-    delete window.__SL_BUS_SILENT["develop.edit.set"];
+    delete window.__SL_BUS_SILENT["develop.set#save"];
     devSaves().forEach((c) =>
-      window.__SL_EMIT("bus://message", { topic: "develop.edit.set/done", reply_to: c.id, payload: null, origin: "backend" })
+      window.__SL_EMIT("bus://message", { topic: "develop.set/done", reply_to: c.id, payload: null, origin: "backend" })
     );
   };
 
@@ -14700,7 +14700,7 @@
       saveDevelop();
       sendGesture();
       await wait(450);
-      ok("no develop.edit.set for a photo whose edit has not loaded", devSaves().filter((c) => c.args.path === pathB).length === nSave, JSON.stringify(devSaves().filter((c) => c.args.path === pathB).slice(nSave)));
+      ok("no develop.set save for a photo whose edit has not loaded", devSaves().filter((c) => c.args.path === pathB).length === nSave, JSON.stringify(devSaves().filter((c) => c.args.path === pathB).slice(nSave)));
       ok("no develop.set for a photo whose edit has not loaded",
         window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === pathB).length === nSet);
       reply({ ...real, edit: { exposure: 0.7, crop_left: 0.2 } });
@@ -14803,7 +14803,7 @@
         // by every save, which is how the spots were wiped. A new field fails here until the page carries it.
         const sentKeys = savedZ ? Object.keys(savedZ.args.edit) : [];
         const missingKeys = window.__SL_DEVELOP_EDIT_KEYS.filter((k) => !sentKeys.includes(k));
-        ok("the page's develop.edit.set carries every field of the Rust DevelopEdit [" + missingKeys.join(",") + "]", window.__SL_DEVELOP_EDIT_KEYS.length > 50 && window.__SL_DEVELOP_EDIT_KEYS.includes("removals") && missingKeys.length === 0, "missing: " + missingKeys.join(", "));
+        ok("the page's develop.set save carries every field of the Rust DevelopEdit [" + missingKeys.join(",") + "]", window.__SL_DEVELOP_EDIT_KEYS.length > 50 && window.__SL_DEVELOP_EDIT_KEYS.includes("removals") && missingKeys.length === 0, "missing: " + missingKeys.join(", "));
         const renderedZ = calls("set_params").slice(nSet).pop();
         ok("...and the render carries them (the fills job is not told there are none)", !!renderedZ && renderedZ.args.edit.removals.length === 3, JSON.stringify(renderedZ && renderedZ.args.edit.removals));
         // Reset of the sliders (the Shape group's, the only one that clears non-slider keys) leaves the spots, as it leaves the masks.
@@ -14941,7 +14941,7 @@
       results.push({ name: "step A-B-A during a save (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
-      delete window.__SL_BUS_SILENT["develop.edit.set"];
+      delete window.__SL_BUS_SILENT["develop.set#save"];
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
@@ -14992,7 +14992,7 @@
       results.push({ name: "old edit in the open reply (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
-      delete window.__SL_BUS_SILENT["develop.edit.set"];
+      delete window.__SL_BUS_SILENT["develop.set#save"];
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
@@ -16292,12 +16292,12 @@
         currentDevelopPath = "E:/x/closing.cr3";
         developEditLoaded = true;
         developState.exposure = 0.7;
-        const n0 = sentTo("develop.edit.set").length;
+        const n0 = window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).length;
         const c0 = window.__SL_CALLS.filter((c) => c.cmd === "close_ready").length;
         saveDevelop(); // a slider released: the save waits out its 400 ms
-        ok("the edit is waiting out its debounce", sentTo("develop.edit.set").length === n0);
+        ok("the edit is waiting out its debounce", window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).length === n0);
         window.__SL_EMIT("app://closing", {});
-        ok("the shell asking to close sends the pending save at once", sentTo("develop.edit.set").length === n0 + 1 && sentTo("develop.edit.set").slice(-1)[0].args.payload.edit.exposure === 0.7);
+        ok("the shell asking to close sends the pending save at once", window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).length === n0 + 1 && window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).slice(-1)[0].args.payload.after.exposure === 0.7);
         await wait(60);
         ok("...and then says it is ready for the close", window.__SL_CALLS.filter((c) => c.cmd === "close_ready").length === c0 + 1);
         // with nothing pending it answers just the same, at once
@@ -20415,21 +20415,21 @@
       // the same photo's slider save and its undo wait; they are promises, so the page runs on
       let ticks = 0;
       const timer = setInterval(() => ticks++, 5);
-      const save = afterAuto("E:/x/held.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/held.cr3", edit: {} }));
+      const save = afterAuto("E:/x/held.cr3", () => Bus.request("develop.set", { path: "E:/x/held.cr3", after: {}, step: false, actor: "user" }));
       const undo = afterAuto("E:/x/held.cr3", () => Bus.request("history.undo", { image: "E:/x/held.cr3", actor: "user" }));
       // a flag press, another photo's edit and another photo's undo go out at once
       Bus.request("photo.flag.set", { paths: ["E:/x/held.cr3"], flag: "pick" });
-      const other = afterAuto("E:/x/other.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/other.cr3", edit: {} }));
+      const other = afterAuto("E:/x/other.cr3", () => Bus.request("develop.set", { path: "E:/x/other.cr3", after: {}, step: false, actor: "user" }));
       const otherUndo = afterAuto("E:/x/other.cr3", () => Bus.request("history.undo", { image: "E:/x/other.cr3", actor: "user" }));
       await wait(60);
-      ok("the same photo's save and undo are held while its Auto runs", sentTo("history.undo").filter((p) => p.image === "E:/x/held.cr3").length === 0 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/held.cr3").length === 0);
-      ok("...a flag press and another photo's edit and undo went out at once", sentTo("photo.flag.set").length === 1 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/other.cr3").length === 1 && sentTo("history.undo").filter((p) => p.image === "E:/x/other.cr3").length === 1);
+      ok("the same photo's save and undo are held while its Auto runs", sentTo("history.undo").filter((p) => p.image === "E:/x/held.cr3").length === 0 && window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).filter((p) => p.path === "E:/x/held.cr3").length === 0);
+      ok("...a flag press and another photo's edit and undo went out at once", sentTo("photo.flag.set").length === 1 && window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).filter((p) => p.path === "E:/x/other.cr3").length === 1 && sentTo("history.undo").filter((p) => p.image === "E:/x/other.cr3").length === 1);
       ok("...and the page kept running while they waited (a promise, not a block)", ticks >= 5, String(ticks));
       window.__SL_BUS_SILENT = wasSilent;
       window.__SL_SETTLE_STUCK(); // Auto's reply lands
       await wait(60);
-      const order = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && (c.args.payload || {}).image === "E:/x/held.cr3" || (c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && (c.args.payload || {}).path === "E:/x/held.cr3")).map((c) => c.args.topic);
-      ok("when Auto has landed the held save and undo go out, in the order they were asked", order.join() === "develop.edit.set,history.undo", order.join());
+      const order = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && (c.args.payload || {}).image === "E:/x/held.cr3" || (c.cmd === "bus_request" && c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false && (c.args.payload || {}).path === "E:/x/held.cr3")).map((c) => (c.args.payload.step === false ? "save" : c.args.topic));
+      ok("when Auto has landed the held save and undo go out, in the order they were asked", order.join() === "save,history.undo", order.join());
       ok("...and Auto is no longer busy on the photo", !autoBusyHas("E:/x/held.cr3"));
       clearInterval(timer);
       await Promise.allSettled([save, undo, other, otherUndo]);
@@ -20438,18 +20438,18 @@
       const vibeDone = applyVibe("Warm", ["E:/x/vibed.cr3"]);
       await wait(30);
       const heldByVibe = autoBusyHas("E:/x/vibed.cr3");
-      const heldSave = afterAuto("E:/x/vibed.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/vibed.cr3", edit: {} }));
+      const heldSave = afterAuto("E:/x/vibed.cr3", () => Bus.request("develop.set", { path: "E:/x/vibed.cr3", after: {}, step: false, actor: "user" }));
       await wait(30);
-      ok("a vibe being solved holds the photo's edit save too", heldByVibe && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 0);
+      ok("a vibe being solved holds the photo's edit save too", heldByVibe && window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).filter((p) => p.path === "E:/x/vibed.cr3").length === 0);
       window.__SL_BUS_SILENT = wasSilent;
       window.__SL_SETTLE_STUCK();
       await vibeDone;
       await heldSave;
-      ok("...and lets it go with the vibe's reply", !autoBusyHas("E:/x/vibed.cr3") && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 1);
+      ok("...and lets it go with the vibe's reply", !autoBusyHas("E:/x/vibed.cr3") && window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).filter((p) => p.path === "E:/x/vibed.cr3").length === 1);
       // with no Auto on the photo, nothing is held: the request goes out in the same tick
-      const n = sentTo("develop.edit.set").length;
-      afterAuto("E:/x/free.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/free.cr3", edit: {} }));
-      ok("a photo with no Auto running is not held at all", sentTo("develop.edit.set").length === n + 1);
+      const n = window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).length;
+      afterAuto("E:/x/free.cr3", () => Bus.request("develop.set", { path: "E:/x/free.cr3", after: {}, step: false, actor: "user" }));
+      ok("a photo with no Auto running is not held at all", window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).length === n + 1);
     } finally {
       window.__SL_BUS_SILENT = wasSilent;
       window.__SL_SETTLE_STUCK();

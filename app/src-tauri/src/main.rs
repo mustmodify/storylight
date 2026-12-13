@@ -1950,7 +1950,7 @@ async fn histogram(app: tauri::AppHandle, why: Option<String>, sampled: Option<b
     Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
 }
 
-// Saving a develop edit (`develop.edit.set`), the UI's log lines (`ui.log.add`),
+// Saving a develop edit (`develop.set` with `step: false`), the UI's log lines (`ui.log.add`),
 // the key bindings, the UI's location and the recent lists are requests now:
 // @app/src-tauri/src/ui_writes.rs.
 

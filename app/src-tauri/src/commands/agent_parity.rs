@@ -51,7 +51,6 @@ const NOT_OFFERED_YET: &[&str] = &[
     "ingest.event.split.run",
     "ingest.event.edits.reset",
     "ingest.event.folder.set",
-    "develop.edit.set",
     "keymap.set",
     "ingest.settings.set",
     "ingest.name.set",
@@ -83,6 +82,22 @@ fn has_a_button(c: &CommandSpec, page: &str) -> bool {
     page.contains(&format!("\"{}\"", c.id)) || page.contains(&format!("'{}'", c.id)) || c.bindings.iter().any(|b| !b.keys.is_empty())
 }
 
+/// #1074 (JW 327: "The sliders and the MCP tools to do the same thing should use the same command"): one command per action. Each pair here WAS two rows, a page-only
+/// one and the row an agent has; the first is gone and the page sends the survivor. (`page_only_id`, `surviving_id`). A new pair is added with its removal, never a
+/// duplicate kept: the old id may not be a row, may not be sent by the page, and the survivor is offered to agents.
+const ONE_COMMAND_PER_ACTION: &[(&str, &str)] = &[("develop.edit.set", "develop.set")];
+
+#[test]
+fn a_removed_duplicate_is_not_a_row_and_the_page_does_not_send_it_and_its_survivor_is_offered_to_agents() {
+    let page = page_source();
+    for (gone, survivor) in ONE_COMMAND_PER_ACTION {
+        assert!(COMMANDS.iter().all(|c| c.id != *gone), "{gone} is a row again: the action is {survivor}\x27s");
+        assert!(!page.contains(&format!("\"{gone}\"")) && !page.contains(&format!("'{gone}'")), "the page sends {gone}: send {survivor}");
+        let c = COMMANDS.iter().find(|c| c.id == *survivor).unwrap_or_else(|| panic!("{survivor} is not a row"));
+        assert!(c.mcp.is_some(), "{survivor} is the agents\x27 command for the action");
+    }
+}
+
 #[test]
 fn every_row_that_changes_the_library_has_a_button_or_is_named_agent_specific() {
     let page = page_source();
@@ -111,7 +126,7 @@ fn every_row_that_changes_the_library_is_offered_to_agents_or_is_named() {
     for (id, why) in PERSON_ONLY {
         assert!(!why.is_empty() && !NOT_OFFERED_YET.contains(id), "{id}");
     }
-    assert_eq!(NOT_OFFERED_YET.len(), 25, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
+    assert_eq!(NOT_OFFERED_YET.len(), 24, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
 }
 
 #[test]

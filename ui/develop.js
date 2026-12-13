@@ -983,7 +983,7 @@ async function changeTrained(on) {
   clearTimeout(saveTimer);
   saveTimer = null;
   try {
-    await trackWrite(path, afterAuto(path, () => Bus.request("develop.edit.set", { path, edit: { ...developState } })));
+    await trackWrite(path, afterAuto(path, () => saveEdit(path, { ...developState })));
     if (path !== currentDevelopPath) return;
     await setProfile(developState.profile ?? null, true);
   } catch (e) {
@@ -2670,8 +2670,8 @@ function saveDevelop() {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     if (!developEditLoaded || path !== currentDevelopPath) return;
-    trackWrite(path, afterAuto(path, () => Bus.request("develop.edit.set", { path, edit: { ...developState } }))).catch((e) =>
-      slog(`develop.edit.set failed: ${e}`, "warn")
+    trackWrite(path, afterAuto(path, () => saveEdit(path, { ...developState }))).catch((e) =>
+      slog(`develop.set (save) failed: ${e}`, "warn")
     );
   }, 400);
 }
@@ -2693,7 +2693,7 @@ function flushDevelopSave() {
     {
       const at = currentDevelopPath;
       const edit = { ...developState };
-      trackWrite(at, afterAuto(at, () => Bus.request("develop.edit.set", { path: at, edit }))).catch(() => {});
+      trackWrite(at, afterAuto(at, () => saveEdit(at, edit))).catch(() => {});
     }
   }
 }
@@ -2785,6 +2785,12 @@ let historyPath = null; // the photo whose gesture is being recorded
 let gestureBefore = null; // the state before the gesture not yet sent
 // loose: a timer or a request token: bookkeeping for one async job, not state
 let gestureTimer = null;
+
+/// The page's save of the whole edit while the sliders move (#1074): the ONE develop.set command, `step: false` (no undo step; the gesture's own develop.set,
+/// at the drag's end, is the step). `develop.saved` comes back as the fact that it was stored.
+function saveEdit(path, edit) {
+  return Bus.request("develop.set", { path, after: edit, step: false, actor: "user" });
+}
 
 /// Send the pending gesture, if any, as a develop.set request — now. The after
 /// state is the state as it stands, so this must run before anything replaces

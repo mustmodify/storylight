@@ -783,17 +783,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
-        id: crate::ui_writes::DEVELOP_EDIT_SET,
-        label: "Save the Develop edit",
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"edit":{"type":"object","description":"The photo's whole Develop edit, as the sliders hold it."}},"required":["path","edit"]}"#,
-        enabled: always,
-        // the page's debounced save of the sliders: the whole edit, no history step (the gesture's own step is develop.set's), answered by the fact develop.saved
-        run: |c| crate::ui_writes::develop_edit_set(c.cat, c.msg).map(Run::Done),
-        mcp: None,
-        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not },
-    },
-    CommandSpec {
         id: crate::ui_writes::KEYMAP_SET,
         label: "Save the key bindings",
         bindings: &[],
@@ -1274,7 +1263,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // seconds. It sends the lane its two quick steps (stack::RESET_BEGIN and
     // RESET_FINISH, which are not commands) and runs the scan on its own thread.
     let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| !OFF_LANE.contains(id)).collect();
-    // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
+    // `develop.set` carries both the gesture and the page's debounced save (`step: false`, #1074): one row, so the two are served
     // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
     // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
     ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, super::saves::DESCRIBE_WORDS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE, super::photo_export::REMEMBER]);

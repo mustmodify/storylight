@@ -3,7 +3,7 @@
 //!
 //! JW (2026-08-23): one history per image for Develop, kept across restarts
 //! (this absorbs TODO #81). The UI still saves live during a drag with the
-//! debounced `develop.edit.set` request, served on this command's own lane, in the order sent (not a history step; #1048);
+//! debounced `develop.set` request with `step: false`, served on this command's own lane, in the order sent (not a history step; #1048);
 //! at the end of each gesture it sends this request
 //! with the state before and after. The receiver writes the "after" edit and
 //! records **only the settings that gesture changed**. Undo puts back just
@@ -598,10 +598,21 @@ fn label_many(keys: &[String], n: usize, actor: Actor) -> String {
 
 pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path is required")?;
-    let before = edit_from(&msg.payload, "before", true)?;
     let after = edit_from(&msg.payload, "after", false)?;
     let actor = super::actor_of(&msg.payload);
+    // `step: false` (#1074): the page's save of the whole edit mid-drag. It is stored like any develop.set and writes no history step (the gesture's own
+    // develop.set, at the drag's end, is the one undo step), then says it was saved (`develop.saved`: the render refresh, the deep-denoise worker).
+    // Only the page may send it: an agent's edit is always a step.
+    let step = msg.payload.get("step").and_then(Value::as_bool).unwrap_or(true);
+    if !step && matches!(actor, Actor::Assistant) {
+        return Err("step: false is the Develop screen's own save; an edit made by an agent is always one undo step.".into());
+    }
+    let before = if step { edit_from(&msg.payload, "before", true)? } else { after.clone() };
     let keys = set(cat, &msg.id, path, &before, &after, actor).map_err(|e| e.to_string())?;
+    if !step {
+        let denoise = serde_json::from_value::<crate::DevelopEdit>(Value::Object(after.clone())).map(|e| e.trained_denoise).unwrap_or_default();
+        crate::bus_bridge::publish("develop.saved", json!({ "path": path, "trained_denoise": denoise }));
+    }
     // #935: an edit Claude made repaints the photo if it is open in Develop (the screen's own saves show themselves, so they say nothing)
     if matches!(actor, Actor::Assistant) && !keys.is_empty() {
         publish_changed(path, &after);
@@ -1008,7 +1019,7 @@ mod tests {
     }
 
     /// #1048 step 1 (FPA's hypothesis, measured): the gesture's end (`develop.set`, before 0.0 after 0.5) waits behind a slow row; the next drag's save
-    /// (`develop.edit.set`, 0.9) is sent after it. Sent in that order, they are stored in that order: the newest edit is the stored one. (On two lanes
+    /// (`develop.set` with `step: false`, 0.9) is sent after it. Sent in that order, they are stored in that order: the newest edit is the stored one. (On two lanes
     /// the save went through at once and the older gesture then replaced it: stored 0.5.)
     #[test]
     fn a_busy_command_lane_cannot_put_an_older_edit_over_a_newer_save() {
@@ -1019,7 +1030,7 @@ mod tests {
         bus.request(Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"}))).unwrap();
                 bus.request(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "before": {"exposure": 0.0}, "after": {"exposure": 0.5}}))).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(80));
-        bus.request(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.9}}))).unwrap();
+        bus.request(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.9}, "step": false}))).unwrap();
         writer.join().unwrap();
         assert_eq!(bus.wait_idle(std::time::Duration::from_secs(10)), 0);
         let stored = exposure_stored(&cat);
@@ -1039,17 +1050,57 @@ mod tests {
         cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
         // idle lane: the save's own round trip
         let t = std::time::Instant::now();
-        bus.call(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.2}})), std::time::Duration::from_secs(10)).unwrap();
+        bus.call(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.2}, "step": false})), std::time::Duration::from_secs(10)).unwrap();
         let idle_ms = t.elapsed().as_millis();
         // busy lane: a slow row ahead, then the save, then the app quits
         let writer = hold_writer(&cat, 600);
-        bus.request(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.7}}))).unwrap();
+        bus.request(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.7}, "step": false}))).unwrap();
         let t = std::time::Instant::now();
         assert_eq!(bus.wait_idle(std::time::Duration::from_secs(5)), 0, "the exit's wait ended with the save still queued");
         let busy_ms = t.elapsed().as_millis();
         writer.join().unwrap();
         assert!((exposure_stored(&cat) - 0.7).abs() < 1e-6, "the queued save was not written");
         eprintln!("#1048 save delay: idle lane {idle_ms} ms; behind a 600 ms slow row, written {busy_ms} ms after it was sent");
+    }
+
+    /// #1074: the page's debounced save and the agent's `develop_set` are ONE command. `develop.set` with `step: false` and the whole edit as `after` stores that edit
+    /// and writes no history step (the gesture's own `develop.set` is the step).
+    #[test]
+    fn develop_set_without_a_step_stores_the_whole_edit_and_records_no_history() {
+        let (bus, cat, _lanes) = both_lanes("nostep");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
+        bus.call(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.9}, "step": false})), std::time::Duration::from_secs(10)).unwrap();
+        assert!((exposure_stored(&cat) - 0.9).abs() < 1e-6, "the whole edit was stored");
+        // through the struct: a field it does not know is dropped
+        bus.call(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.5, "nonsense": 1}, "step": false})), std::time::Duration::from_secs(10)).unwrap();
+        let stored: Value = serde_json::from_str(&cat.develop_get("c:/shoot/a.cr3").unwrap().unwrap().0).unwrap();
+        assert!(stored.get("nonsense").is_none(), "{stored}");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.9}"#).unwrap();
+        assert!(cat.history_list("image:c:/shoot/a.cr3", 10).unwrap().is_empty(), "a save with step false is no history step");
+        // the same message without `step: false` and without a `before` is a step, as it is for an agent
+        bus.call(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.4}})), std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(cat.history_list("image:c:/shoot/a.cr3", 10).unwrap().len(), 1);
+    }
+
+    /// #1074 (Tech Lead 4498): `step: false` is the page's mid-drag save only; an agent is refused it (its edit is always a step), and nothing is stored.
+    #[test]
+    fn an_agent_is_refused_a_develop_set_without_a_step() {
+        let (bus, cat, _lanes) = both_lanes("agentnostep");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
+        let r = bus.call(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.9}, "step": false, "actor": "assistant"})), std::time::Duration::from_secs(10));
+        assert!(r.is_err(), "an agent saved without a history step");
+        assert!((exposure_stored(&cat) - 0.0).abs() < 1e-6);
+    }
+
+    /// #1074: the one command holds the page's save to the limits the agent is held to.
+    #[test]
+    fn a_save_with_too_many_masks_is_refused_like_any_develop_set() {
+        let (bus, cat, _lanes) = both_lanes("masklimit");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
+        let masks: Vec<Value> = (0..=storylight_pipeline::masks::MAX_MASKS).map(|i| json!({"id": format!("m{i}"), "name": format!("M{i}"), "components": []})).collect();
+        let r = bus.call(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.9, "masks": masks}, "step": false})), std::time::Duration::from_secs(10));
+        assert!(r.is_err(), "a save with {} masks was accepted", storylight_pipeline::masks::MAX_MASKS + 1);
+        assert!((exposure_stored(&cat) - 0.0).abs() < 1e-6, "nothing was stored");
     }
 
     /// #1050: a free-space read that hangs (a network drive that went away) holds up the Export screen's line, never JW's Develop saves: the room check is
@@ -1063,7 +1114,7 @@ mod tests {
         });
         std::thread::sleep(std::time::Duration::from_millis(100)); // the read is under way
         let t = std::time::Instant::now();
-        bus.call(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.4}})), std::time::Duration::from_secs(10)).unwrap();
+        bus.call(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "after": {"exposure": 0.4}, "step": false})), std::time::Duration::from_secs(10)).unwrap();
         let ms = t.elapsed().as_millis();
         assert!(ms < 500, "the save took {ms} ms while a free-space read hung");
         assert!((exposure_stored(&cat) - 0.4).abs() < 1e-6, "the save was stored");
