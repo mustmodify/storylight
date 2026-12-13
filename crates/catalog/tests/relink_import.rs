@@ -4,7 +4,7 @@
 mod common;
 use common::tmpdir;
 
-use storylight_catalog::{Actor, Catalog, SeqId};
+use storylight_catalog::{Actor, Catalog, ChangeKey, SeqId};
 use storylight_ingest::ImportRecord;
 
 const OLD: &str = r"E:\Photos\Shoot";
@@ -68,7 +68,7 @@ fn rows_already_under_the_new_folder_refuse_the_relink() {
 fn a_relink_moves_everything_that_names_the_folder_and_keeps_the_edit_stamps() {
     let cat = shoot();
     let before = cat.photo_edited_at(r"E:\Photos\Shoot\a.cr3").unwrap();
-    let change_before = cat.transaction(|tx| tx.last_change("e:/photos/shoot/a.cr3", "flag")).unwrap();
+    let change_before = cat.transaction(|tx| tx.last_change(&storylight_catalog::ChangeKey::photo_text("e:/photos/shoot/a.cr3"), "flag")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(30));
 
     cat.relink_import(KEY, NEW).unwrap();
@@ -83,7 +83,7 @@ fn a_relink_moves_everything_that_names_the_folder_and_keeps_the_edit_stamps() {
     let c = colls.iter().find(|c| same_folder(&c.0, NEW)).expect("the collection moved");
     assert_eq!(c.3.as_deref().map(str::to_lowercase), Some("f:/archive/shoot/a.cr3".into()), "the cover follows");
     assert_eq!(cat.recents("collection", 10).unwrap().iter().map(|p| p.to_lowercase()).collect::<Vec<_>>(), vec![NEW.replace('\\', "/").to_lowercase()], "the collection's own recent row follows");
-    assert_eq!(cat.transaction(|tx| tx.last_change("f:/archive/shoot/a.cr3", "flag")).unwrap(), change_before, "the last change of a flag follows");
+    assert_eq!(cat.transaction(|tx| tx.last_change(&storylight_catalog::ChangeKey::photo_text("f:/archive/shoot/a.cr3"), "flag")).unwrap(), change_before, "the last change of a flag follows");
     assert_eq!(cat.photo_edited_at(r"F:\Archive\Shoot\a.cr3").unwrap(), before, "a move is not an edit: a sidecar written before it still looks current");
 }
 
@@ -92,7 +92,7 @@ fn a_relink_moves_everything_that_names_the_folder_and_keeps_the_edit_stamps() {
 /// at the old path; a name stayed under the key of a folder that was gone.
 #[test]
 fn a_relink_re_roots_the_history_the_grouping_names_and_the_last_change_keys() {
-    use storylight_catalog::ops::{cover_key, name_key, order_key, COVER, FLAG, NAME, ORDER};
+    use storylight_catalog::ops::{COVER, FLAG, NAME, ORDER};
     use storylight_catalog::{NewHistory, Op, PrevMsg};
     let cat = shoot();
     cat.set_name("grouping", "e:/photos/shoot|a.cr3", Some("Sunset")).unwrap();
@@ -100,7 +100,7 @@ fn a_relink_re_roots_the_history_the_grouping_names_and_the_last_change_keys() {
     let unflag = Op::SetFlag { path: "e:/photos/shoot/a.cr3".into(), flag: 0 };
     let cover = Op::SetCover { collection: OLD.replace('\\', "/"), cover: Some("e:/photos/shoot/a.cr3".into()) };
     let named = Op::SetName { scope: "grouping".into(), key: "e:/photos/shoot|a.cr3".into(), name: Some("Sunset".into()), stack: None };
-    let prev = |key: String, field: &str| vec![PrevMsg { key, field: field.into(), msg: Some("m0".into()) }];
+    let prev = |key: ChangeKey, field: &str| vec![PrevMsg { key, field: field.into(), msg: Some("m0".into()) }];
     let push = |scope: &str, msg: &str, op: &Op, inverse: &Op, prev: Vec<PrevMsg>| {
         cat.transaction(|tx| {
             tx.history_push(&NewHistory {
@@ -117,14 +117,14 @@ fn a_relink_re_roots_the_history_the_grouping_names_and_the_last_change_keys() {
         })
         .unwrap();
     };
-    push("library", "m-flag", &flag, &unflag, prev("e:/photos/shoot/a.cr3".into(), FLAG));
-    push("library", "m-cover", &cover, &cover, prev(cover_key(OLD), COVER));
-    push("library", "m-name", &named, &named, prev(name_key("e:/photos/shoot|a.cr3"), NAME));
+    push("library", "m-flag", &flag, &unflag, prev(ChangeKey::photo_text("e:/photos/shoot/a.cr3"), FLAG));
+    push("library", "m-cover", &cover, &cover, prev(ChangeKey::cover(OLD), COVER));
+    push("library", "m-name", &named, &named, prev(ChangeKey::name("e:/photos/shoot|a.cr3"), NAME));
     push("image:e:/photos/shoot/a.cr3", "m-dev", &flag, &unflag, vec![]);
     cat.transaction(|tx| {
-        tx.set_last_change(&order_key(OLD), ORDER, "m-ord")?;
-        tx.set_last_change(&name_key("e:/photos/shoot|a.cr3"), NAME, "m-name")?;
-        tx.set_last_change(&cover_key(OLD), COVER, "m-cover")?;
+        tx.set_last_change(&ChangeKey::order(OLD), ORDER, "m-ord")?;
+        tx.set_last_change(&ChangeKey::name("e:/photos/shoot|a.cr3"), NAME, "m-name")?;
+        tx.set_last_change(&ChangeKey::cover(OLD), COVER, "m-cover")?;
         Ok(())
     })
     .unwrap();
@@ -134,7 +134,7 @@ fn a_relink_re_roots_the_history_the_grouping_names_and_the_last_change_keys() {
     let top = |scope: &str| cat.transaction(|tx| tx.history_undo_next(scope)).unwrap().expect("the entry is still there");
     let moved = top("library"); // the newest library entry: the name
     assert_eq!(moved.op, Op::SetName { scope: "grouping".into(), key: "f:/archive/shoot|a.cr3".into(), name: Some("Sunset".into()), stack: None }, "the name's key in the history");
-    assert_eq!(moved.prev[0].key, name_key("f:/archive/shoot|a.cr3"));
+    assert_eq!(moved.prev[0].key, ChangeKey::name("f:/archive/shoot|a.cr3"));
     let all = cat.history_list("library", 10).unwrap();
     let flag_entry = all.iter().find(|e| e.msg_id == "m-flag").unwrap();
     assert_eq!(flag_entry.op, Op::SetFlag { path: "f:/archive/shoot/a.cr3".into(), flag: 1 }, "a flag's path in the history");
@@ -146,9 +146,9 @@ fn a_relink_re_roots_the_history_the_grouping_names_and_the_last_change_keys() {
     // the grouping's name and the last-change marks
     assert_eq!(cat.names("grouping").unwrap().get("f:/archive/shoot|a.cr3").map(String::as_str), Some("Sunset"), "the name follows its folder");
     assert_eq!(cat.names("grouping").unwrap().get("e:/photos/shoot|a.cr3").cloned(), None, "nothing under the old key");
-    let change = |k: String, f: &str| cat.transaction(|tx| tx.last_change(&k, f)).unwrap();
-    assert_eq!(change(order_key(NEW), ORDER).as_deref(), Some("m-ord"), "the order's last change");
-    assert_eq!(change(cover_key(NEW), COVER).as_deref(), Some("m-cover"), "the cover's");
-    assert_eq!(change(name_key("f:/archive/shoot|a.cr3"), NAME).as_deref(), Some("m-name"), "the name's");
-    assert_eq!(change(order_key(OLD), ORDER), None, "nothing under the old order key");
+    let change = |k: ChangeKey, f: &str| cat.transaction(|tx| tx.last_change(&k, f)).unwrap();
+    assert_eq!(change(ChangeKey::order(NEW), ORDER).as_deref(), Some("m-ord"), "the order's last change");
+    assert_eq!(change(ChangeKey::cover(NEW), COVER).as_deref(), Some("m-cover"), "the cover's");
+    assert_eq!(change(ChangeKey::name("f:/archive/shoot|a.cr3"), NAME).as_deref(), Some("m-name"), "the name's");
+    assert_eq!(change(ChangeKey::order(OLD), ORDER), None, "nothing under the old order key");
 }

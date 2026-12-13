@@ -84,7 +84,7 @@ fn adopting_rekeys_the_undo_bookkeeping() {
     let old = format!("{SRC}/a.cr3");
     let new = format!("{DST}/a.cr3");
     cat.transaction(|tx| {
-        tx.set_last_change(&old, "flag", "m1")?;
+        tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(&old), "flag", "m1")?;
         tx.history_push(&NewHistory {
             scope: "library".into(),
             msg_id: "m1".into(),
@@ -112,8 +112,8 @@ fn adopting_rekeys_the_undo_bookkeeping() {
     cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
 
     cat.transaction(|tx| {
-        assert_eq!(tx.last_change(&new, "flag")?.as_deref(), Some("m1"), "the conflict check follows the photo");
-        assert_eq!(tx.last_change(&old, "flag")?, None);
+        assert_eq!(tx.last_change(&storylight_catalog::ChangeKey::photo_text(&new), "flag")?.as_deref(), Some("m1"), "the conflict check follows the photo");
+        assert_eq!(tx.last_change(&storylight_catalog::ChangeKey::photo_text(&old), "flag")?, None);
         Ok(())
     })
     .unwrap();
@@ -121,7 +121,7 @@ fn adopting_rekeys_the_undo_bookkeeping() {
     let (op, inverse) = (serde_json::to_string(&lib[0].op).unwrap(), serde_json::to_string(&lib[0].inverse).unwrap());
     assert!(op.contains(&new) && !op.contains(&old), "{op}");
     assert!(inverse.contains(&new) && !inverse.contains(&old), "{inverse}");
-    assert_eq!(lib[0].prev[0].key, new, "the entry's own record of what it touched follows the photo");
+    assert_eq!(lib[0].prev[0].key.as_str(), new, "the entry's own record of what it touched follows the photo");
     assert_eq!(cat.history_list(&format!("image:{new}"), 10).unwrap().len(), 1, "Develop history moved scope");
     assert!(cat.history_list(&format!("image:{old}"), 10).unwrap().is_empty());
 }

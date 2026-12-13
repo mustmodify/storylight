@@ -270,7 +270,7 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
             let now = tx.last_change(&p.key, &p.field)?;
             let want = if redo { p.msg.as_deref() } else { Some(e.msg_id.as_str()) };
             if now.as_deref() != want {
-                stale.push(p.key.clone());
+                stale.push(p.key.to_string());
             }
         }
         // A photo that is no longer there (moved, removed) cannot be flagged:
@@ -295,14 +295,14 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                     // stays on top and blocks every older step (#377).
                     Err(err) => {
                         crate::applog::warn("history", &format!("history entry {} ({}) cannot be applied: {err:#}; dropping it", e.id, e.label));
-                        dropped(to_apply.targets().into_iter().map(|(k, _)| k).collect())
+                        dropped(to_apply.targets().into_iter().map(|(k, _)| k.to_string()).collect())
                     }
                 })
             }
         };
         // The state check: what the Op replaced must be what this entry left.
         if !back.same_effect(expected) {
-            return Err(dropped(expected.targets().into_iter().map(|(k, _)| k).collect()));
+            return Err(dropped(expected.targets().into_iter().map(|(k, _)| k.to_string()).collect()));
         }
         let facts = to_apply.facts(&back, tx)?;
         for p in &e.prev {
@@ -388,7 +388,7 @@ mod tests {
         let c = cat("gone");
         let path = "c:/history-test/never-a-row.cr3";
         c.transaction(|tx| {
-            tx.set_last_change(path, flag::FIELD, "m1")?;
+            tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(path), flag::FIELD, "m1")?;
             tx.history_push(&storylight_catalog::NewHistory {
                 scope: LIBRARY.into(),
                 msg_id: "m1".into(),
@@ -562,7 +562,7 @@ mod tests {
         step(&c, LIBRARY, false, Actor::User).unwrap();
         c.transaction(|tx| {
             tx.set_flag(A, -1, Actor::Import, SeqId::next())?;
-            tx.set_last_change(A, flag::FIELD, "sidecar")
+            tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(A), flag::FIELD, "sidecar")
         })
         .unwrap();
         assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Conflict { .. }));
@@ -1015,7 +1015,7 @@ mod tests {
         // Something outside the history (a sidecar seed) changes A.
         c.transaction(|tx| {
             tx.set_flag(A, -1, Actor::Import, SeqId::next())?;
-            tx.set_last_change(A, flag::FIELD, "sidecar")
+            tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(A), flag::FIELD, "sidecar")
         })
         .unwrap();
         match step(&c, LIBRARY, false, Actor::User).unwrap() {

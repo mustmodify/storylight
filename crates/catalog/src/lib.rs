@@ -63,6 +63,7 @@ fn lens_snapshot(existing: Option<&str>, new_json: &str, setting: bool, carry: b
     serde_json::to_string(&Value::Object(new)).unwrap_or_else(|_| new_json.to_string())
 }
 pub use sync::SyncReport;
+pub mod change_key;
 pub mod ops;
 mod remove;
 pub use remove::{Removed, RemovedListed, RemovedPhoto, RemovedRow};
@@ -70,6 +71,7 @@ pub mod timing;
 pub mod writer;
 pub mod xmp;
 
+pub use change_key::ChangeKey;
 pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit, MAX_HAND_SCORE};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
@@ -853,23 +855,23 @@ impl CatalogTx<'_> {
 
     /// Record that message `msg_id` is the last thing to change `field`
     /// (`"flag"`, later `"develop"`) on this photo — the undo conflict check.
-    pub fn set_last_change(&self, path: &(impl LocationArg + ?Sized), field: &str, msg_id: &str) -> Result<()> {
+    pub fn set_last_change(&self, key: &ChangeKey, field: &str, msg_id: &str) -> Result<()> {
         self.tx.execute(
             "INSERT INTO last_change(path, field, msg_id) VALUES(?1, ?2, ?3)
              ON CONFLICT(path, field) DO UPDATE SET msg_id=excluded.msg_id",
-            params![path.arg_key(), field, msg_id],
+            params![key.as_str(), field, msg_id],
         )?;
         Ok(())
     }
 
     /// The id of the last message that changed `field` on this photo, if any
     /// message did since the history began (a sidecar or import write clears it).
-    pub fn last_change(&self, path: &(impl LocationArg + ?Sized), field: &str) -> Result<Option<String>> {
+    pub fn last_change(&self, key: &ChangeKey, field: &str) -> Result<Option<String>> {
         Ok(self
             .tx
             .query_row(
                 "SELECT msg_id FROM last_change WHERE path=?1 AND field=?2",
-                params![path.arg_key(), field],
+                params![key.as_str(), field],
                 |r| r.get(0),
             )
             .optional()?)
@@ -919,10 +921,10 @@ impl CatalogTx<'_> {
 
     /// Forget which message last changed `field` on this photo — an undo back to
     /// before any recorded change.
-    pub fn clear_last_change(&self, path: &(impl LocationArg + ?Sized), field: &str) -> Result<()> {
+    pub fn clear_last_change(&self, key: &ChangeKey, field: &str) -> Result<()> {
         self.tx.execute(
             "DELETE FROM last_change WHERE path=?1 AND field=?2",
-            params![path.arg_key(), field],
+            params![key.as_str(), field],
         )?;
         Ok(())
     }

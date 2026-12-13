@@ -24,7 +24,7 @@ fn place(path: &str) -> Result<storylight_ingest::location::File> {
     storylight_ingest::location::File::parse(path).map_err(|e| anyhow::anyhow!("{path}: {e}"))
 }
 
-use crate::{pathkey, Actor, CatalogTx, Element, StackSnap, SeqId};
+use crate::{pathkey, Actor, ChangeKey, CatalogTx, Element, StackSnap, SeqId};
 
 /// The `last_change` fields the undo conflict check runs under.
 pub const FLAG: &str = "flag";
@@ -47,31 +47,6 @@ pub const LABEL: &str = "label";
 pub const LABELNAME: &str = "labelname";
 pub const DEVELOP: &str = "develop";
 pub const HDR: &str = "hdr";
-
-/// The `last_change` key of a stack (`stack:<uuid>`).
-pub fn stack_key(uuid: &str) -> String {
-    format!("stack:{uuid}")
-}
-
-/// The `last_change` key of a collection's order.
-pub fn order_key(collection: &str) -> String {
-    format!("order:{}", pathkey::canon(collection))
-}
-
-/// The `last_change` key of a grouping's name (`name:<grouping key>`).
-pub fn name_key(grouping_key: &str) -> String {
-    format!("name:{grouping_key}")
-}
-
-/// The `last_change` key of a collection's cover.
-pub fn cover_key(collection: &str) -> String {
-    format!("cover:{}", pathkey::canon(collection))
-}
-
-/// The `last_change` key of an HDR merge's mosaic (`hdr:<merge>`).
-pub fn hdr_key(merge: &str) -> String {
-    format!("hdr:{merge}")
-}
 
 /// A stack's own name, set alongside the grouping's name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,7 +280,7 @@ pub enum Fact {
 /// The message id a target had before a change, so an undo can put it back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrevMsg {
-    pub key: String,
+    pub key: ChangeKey,
     pub field: String,
     pub msg: Option<String>,
 }
@@ -466,7 +441,7 @@ impl Op {
             Op::SetHdrRegions { merge, regions } => {
                 // A merge with no mosaic (undone and deleted, or never made) cannot be edited: that is a conflict.
                 let Some(before) = tx.hdr_regions_of(merge)? else {
-                    return Err(Conflict { paths: vec![hdr_key(merge)] }.into());
+                    return Err(Conflict { paths: vec![ChangeKey::hdr(merge).to_string()] }.into());
                 };
                 if before == *regions {
                     return Ok(Op::none());
@@ -695,39 +670,39 @@ impl Op {
     /// The `(key, field)` pairs JW's `last_change` check runs on: the photo
     /// path for flags and develop, `stack:<uuid>`, `name:<key>`, `order:<coll>`,
     /// `cover:<coll>`. A Batch is the union.
-    pub fn targets(&self) -> Vec<(String, &'static str)> {
-        let mut out: Vec<(String, &'static str)> = Vec::new();
-        let mut add = |t: (String, &'static str)| {
+    pub fn targets(&self) -> Vec<(ChangeKey, &'static str)> {
+        let mut out: Vec<(ChangeKey, &'static str)> = Vec::new();
+        let mut add = |t: (ChangeKey, &'static str)| {
             if !out.contains(&t) {
                 out.push(t);
             }
         };
         for op in self.flat() {
             match op {
-                Op::SetFlag { path, .. } => add((path.clone(), FLAG)),
-                Op::SetCaption { path, .. } => add((path.clone(), CAPTION)),
-                Op::SetTag { path, .. } => add((path.clone(), TAGS)),
-                Op::SetScore { path, .. } => add((path.clone(), SCORE)),
-                Op::SetShortlist { path, .. } => add((path.clone(), SHORTLIST)),
+                Op::SetFlag { path, .. } => add((ChangeKey::photo_text(path), FLAG)),
+                Op::SetCaption { path, .. } => add((ChangeKey::photo_text(path), CAPTION)),
+                Op::SetTag { path, .. } => add((ChangeKey::photo_text(path), TAGS)),
+                Op::SetScore { path, .. } => add((ChangeKey::photo_text(path), SCORE)),
+                Op::SetShortlist { path, .. } => add((ChangeKey::photo_text(path), SHORTLIST)),
                 Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } => {
-                    add((pathkey::canon(path), COLLECTION))
+                    add((ChangeKey::collection(path), COLLECTION))
                 }
-                Op::SetLabel { path, .. } => add((path.clone(), LABEL)),
-                Op::SetLabelName { slot, .. } => add((format!("labelname:{slot}"), LABELNAME)),
-                Op::SetName { key, .. } => add((name_key(key), NAME)),
-                Op::SetCollectionPrivacy { path, .. } => add((pathkey::canon(path), PRIVACY)),
-                Op::SetCollectionStatus { path, .. } => add((pathkey::canon(path), STATUS)),
-                Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
-                Op::SetHdrRegions { merge, .. } => add((hdr_key(merge), HDR)),
+                Op::SetLabel { path, .. } => add((ChangeKey::photo_text(path), LABEL)),
+                Op::SetLabelName { slot, .. } => add((ChangeKey::label_name(*slot), LABELNAME)),
+                Op::SetName { key, .. } => add((ChangeKey::name(key), NAME)),
+                Op::SetCollectionPrivacy { path, .. } => add((ChangeKey::collection(path), PRIVACY)),
+                Op::SetCollectionStatus { path, .. } => add((ChangeKey::collection(path), STATUS)),
+                Op::SetCover { collection, .. } => add((ChangeKey::cover(collection), COVER)),
+                Op::SetHdrRegions { merge, .. } => add((ChangeKey::hdr(merge), HDR)),
                 Op::SetStacks { stacks, remove, .. } => {
                     let mut uuids: Vec<&String> = stacks.iter().map(|p| &p.uuid).chain(remove).collect();
                     uuids.sort();
                     for u in uuids {
-                        add((stack_key(u), STACK));
+                        add((ChangeKey::stack(u), STACK));
                     }
                 }
-                Op::SetOrder { collection, .. } => add((order_key(collection), ORDER)),
-                Op::SetDevelop { path, .. } => add((path.clone(), DEVELOP)),
+                Op::SetOrder { collection, .. } => add((ChangeKey::order(collection), ORDER)),
+                Op::SetDevelop { path, .. } => add((ChangeKey::photo_text(path), DEVELOP)),
                 // Not tracked by `last_change`: the photos' rows follow the move, and the app checks the files.
                 Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetHeld { .. } | Op::SetExported { .. } | Op::SetEventEdits { .. } | Op::Batch { .. } => {}
             }
@@ -1109,7 +1084,7 @@ mod tests {
         .unwrap();
         assert_eq!(set(Some("x")).photos(), vec![A], "it must not create a phantom frame");
         assert!(set(Some("x")).same_effect(&set(Some("x"))) && !set(Some("x")).same_effect(&set(Some("y"))));
-        assert_eq!(set(None).targets(), vec![(A.to_string(), CAPTION)]);
+        assert_eq!(set(None).targets(), vec![(ChangeKey::photo_text(A), CAPTION)]);
     }
 
     /// #55: adding, renaming and removing a collection each round-trip through their inverse, undo gives back exactly what
@@ -1154,7 +1129,7 @@ mod tests {
         assert!(!c.collections_with_ids().unwrap().iter().any(|x| x.1 == "e:/photos/new-shoot"));
         let op = Op::RenameCollection { path: P.into(), name: "A".into() };
         assert!(op.photos().is_empty(), "a collection op names no photo");
-        assert_eq!(op.targets(), vec![(P.to_string(), COLLECTION)]);
+        assert_eq!(op.targets(), vec![(ChangeKey::collection(P), COLLECTION)]);
     }
 
     /// #710: a hand score goes on, round-trips through its inverse, is a no-op when unchanged, needs its photo, and is
@@ -1183,7 +1158,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(set(Some(100)).photos(), vec![A], "it must not create a phantom frame");
-        assert_eq!(set(Some(100)).targets(), vec![(A.to_string(), SCORE)]);
+        assert_eq!(set(Some(100)).targets(), vec![(ChangeKey::photo_text(A), SCORE)]);
         assert!(!set(Some(100)).same_effect(&set(Some(200))));
         assert!(set(Some(100)).same_effect(&set(Some(100))));
     }
@@ -1216,7 +1191,7 @@ mod tests {
         let two = Op::batch(vec![set("a", Some(TagEdit::Add)), set("b", Some(TagEdit::Add))]);
         let two_rev = Op::batch(vec![set("b", Some(TagEdit::Add)), set("a", Some(TagEdit::Add))]);
         assert!(two.same_effect(&two_rev), "two tags on one photo compare whatever the order");
-        assert_eq!(two.targets(), vec![(A.to_string(), TAGS)], "one last_change field per photo: tags");
+        assert_eq!(two.targets(), vec![(ChangeKey::photo_text(A), TAGS)], "one last_change field per photo: tags");
     }
 
     #[test]
@@ -1302,7 +1277,7 @@ mod tests {
         let (forward, inverse) = c.transaction(|tx| op.apply_recorded(tx, &by())).unwrap();
         assert_eq!(forward, Op::Batch { ops: vec![Op::SetFlag { path: B.into(), flag: 1 }] });
         assert_eq!(inverse, Op::Batch { ops: vec![Op::SetFlag { path: B.into(), flag: 0 }] });
-        assert_eq!(forward.targets(), vec![(B.to_string(), "flag")], "only the changed photo is stamped");
+        assert_eq!(forward.targets(), vec![(ChangeKey::photo_text(B), "flag")], "only the changed photo is stamped");
         // Nothing changed: nothing to record.
         let (f, i) = c.transaction(|tx| op.apply_recorded(tx, &by())).unwrap();
         assert!(f.is_empty() && i.is_empty());
@@ -1332,25 +1307,25 @@ mod tests {
     /// silently stop old history entries from guarding anything.
     #[test]
     fn targets_cover_every_key_the_old_arms_checked() {
-        assert_eq!(Op::SetFlag { path: A.into(), flag: 1 }.targets(), vec![(A.to_string(), "flag")]);
+        assert_eq!(Op::SetFlag { path: A.into(), flag: 1 }.targets(), vec![(ChangeKey::photo_text(A), "flag")]);
         assert_eq!(
             Op::SetName { scope: "grouping".into(), key: "c:/shoot|a.cr3".into(), name: None, stack: None }.targets(),
-            vec![("name:c:/shoot|a.cr3".to_string(), "name")]
+            vec![(ChangeKey::name("c:/shoot|a.cr3"), "name")]
         );
         assert_eq!(
             Op::SetCover { collection: r"C:\Shoot\".into(), cover: None }.targets(),
-            vec![("cover:c:/shoot".to_string(), "cover")]
+            vec![(ChangeKey::cover(r"C:\Shoot\"), "cover")]
         );
         assert_eq!(
             Op::SetOrder { collection: "C:/Shoot".into(), positions: vec![] }.targets(),
-            vec![("order:c:/shoot".to_string(), "order")]
+            vec![(ChangeKey::order("C:/Shoot"), "order")]
         );
-        assert_eq!(Op::SetDevelop { path: A.into(), keys: Map::new() }.targets(), vec![(A.to_string(), "develop")]);
+        assert_eq!(Op::SetDevelop { path: A.into(), keys: Map::new() }.targets(), vec![(ChangeKey::photo_text(A), "develop")]);
         let snap = |u: &str| StackSnap { uuid: u.into(), name: None, draft: false, files: vec![] };
         assert_eq!(
             Op::SetStacks { collection: COLL.into(), stacks: vec![snap("b"), snap("a")], remove: vec!["c".into(), "a".into()], ungroup: vec![] }
                 .targets(),
-            vec![("stack:a".to_string(), "stack"), ("stack:b".to_string(), "stack"), ("stack:c".to_string(), "stack")]
+            vec![(ChangeKey::stack("a"), "stack"), (ChangeKey::stack("b"), "stack"), (ChangeKey::stack("c"), "stack")]
         );
         let batch = Op::batch(vec![Op::SetFlag { path: A.into(), flag: 1 }, Op::SetFlag { path: A.into(), flag: 0 }, Op::SetFlag { path: B.into(), flag: 1 }]);
         assert_eq!(batch.targets().len(), 2, "a Batch is the union, each target once");

@@ -14,7 +14,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn last_change(cat: &Catalog, key: &str) -> Option<String> {
     let key = storylight_catalog::canon(key);
-    cat.transaction(|tx| tx.last_change(&key, "flag")).unwrap()
+    cat.transaction(|tx| tx.last_change(&storylight_catalog::ChangeKey::photo_text(&key), "flag")).unwrap()
 }
 
 /// The drain: write the photo's sidecar from the catalog, then mark it clean.
