@@ -1,0 +1,16 @@
+[package]
+name = "storylight-export"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# Exports and where they go (#1071, docs/design/files-and-folders.md Part B). The destination interface, the batch, the receipt and the staging area,
+# plus one module per destination behind a Cargo feature. It renders nothing (the app's renderer makes the bytes) and knows no catalog (the app turns a
+# receipt into a catalog row): its only Storylight dependency is the location types of `ingest`.
+[features]
+default = ["local"]
+# This computer: a folder on a disk.
+local = []
+
+[dependencies]
+storylight-ingest = { path = "../ingest" }
