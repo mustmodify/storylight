@@ -2219,6 +2219,16 @@ mod tests {
         let small = run(vec![a.clone(), b.clone()], &second, Some(600));
         let again = run(vec![a.clone()], &f.dest, None);
         let (l1, l2) = (listing(&f.dest), listing(&second));
+        // #1071: a receipt for every file made (a person's export: receipts, no history step), where it went, how big, its fingerprint
+        let key_of = |dir: &Path, name: &str| storylight_ingest::location::File::parse(&dir.join(name).to_string_lossy()).unwrap().key();
+        let mine = cat.export_receipts_of(&a).unwrap();
+        assert_eq!(mine.iter().map(|r| r.location.clone()).collect::<Vec<_>>(), [key_of(&f.dest, "IMG_0001.jpg"), key_of(&second, "IMG_0001.jpg"), key_of(&f.dest, "IMG_0001-3.jpg")], "photo a: three exports, three receipts");
+        assert!(mine.iter().all(|r| r.destination == "local" && r.task != 0 && r.bytes > 0 && r.at_ms > 0));
+        assert_eq!(mine[0].fingerprint, format!("{:016x}", l1[2].1), "the receipt's fingerprint is the file's");
+        assert_eq!(mine[0].bytes, std::fs::metadata(f.dest.join("IMG_0001.jpg")).unwrap().len());
+        assert_eq!(cat.export_receipts_of(&b).unwrap().len(), 2, "photo b: two");
+        assert!(cat.export_receipts_of(&gone).unwrap().is_empty(), "the photo that was not there has none");
+        assert_eq!(cat.history_list(crate::commands::history::LIBRARY, 10).unwrap().len(), 0, "a person's export is not history");
         eprintln!("PIN1071 one written={:?} problems={} cancelled={} files={l1:x?}", one.written.iter().map(base).collect::<Vec<_>>(), one.problems.len(), one.cancelled);
         eprintln!("PIN1071 small written={:?} files={l2:x?}", small.written.iter().map(base).collect::<Vec<_>>());
         eprintln!("PIN1071 again written={:?}", again.written.iter().map(base).collect::<Vec<_>>());
