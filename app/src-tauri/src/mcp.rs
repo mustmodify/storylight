@@ -5319,6 +5319,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&dir.join("t.slcat"), None).unwrap().0);
         cat.photo_add(&[("c:/shoot/nostep1074.cr3".into(), 1)]).unwrap();
         cat.develop_set("c:/shoot/nostep1074.cr3", r#"{"exposure":0.0}"#).unwrap();
+        let _turn = crate::commands::GLOBAL_BUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let _lanes = crate::commands::init_on(storylight_bus::bus(), cat.clone());
         let e = command_run(Some(&json!({"id": "develop.set", "params": {"path": "c:/shoot/nostep1074.cr3", "after": {"exposure": 0.9}, "step": false, "actor": "user"}}))).unwrap_err();
         assert!(e.contains("step: false"), "{e}");

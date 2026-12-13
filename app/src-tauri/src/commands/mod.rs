@@ -78,6 +78,10 @@ pub struct Ctx<'a> {
     pub bus: &'a storylight_bus::Bus,
 }
 
+/// Test only: the tests that register the command lanes on the process-wide bus take turns (a topic takes one receiver, and the lanes drop with their test).
+#[cfg(test)]
+pub(crate) static GLOBAL_BUS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The catalog handles the command lane serves, by address: a row that starts background work needs the `Arc` (a job outlives the call) and its `Ctx` holds
 /// only a reference. [`init_on`] records its catalog here; a catalog nobody recorded has none (a test that runs a row by hand).
 static ARCS: std::sync::Mutex<Vec<(usize, std::sync::Arc<Catalog>)>> = std::sync::Mutex::new(Vec::new());
