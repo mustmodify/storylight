@@ -36,7 +36,11 @@ const PORTRAIT_MODEL: &str = "efficientvit_seg_b1_ade20k_768x512.onnx";
 /// (Sky, plants, water, ground, building, person) ships with the app; a build without it says so here instead of
 /// making an empty mask.
 pub fn availability(group: &str) -> Result<(), String> {
-    availability_in(group, &crate::subjects::model_dirs())
+    let answer = availability_in(group, &crate::subjects::model_dirs());
+    if answer.is_err() {
+        crate::subjects::missing_model("a model the mask needs");
+    }
+    answer
 }
 
 /// [`availability`] over the folders `dirs`.

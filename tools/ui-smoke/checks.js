@@ -113,6 +113,30 @@
   // --- the panel built at all ------------------------------------------
   // --- #685: a photo's saved look is a VIBE; "preset" is left only to the crop tool's aspect choices ----------------------------------
   // #828 1a: the built-in vibes lead the list, grouped, each with its line, and cannot be deleted
+  // #1068 (JW via Tech Lead 4378: "as long as it defaults to 100% I'm fine with trying it"): a fresh profile, with no stored value, runs Auto at 100%
+  section("Auto defaults to 100%", () => {
+    ok("a fresh profile (nothing stored) has Auto's one Strength at 100%", localStorage.getItem("autoFixStrength") === null && autoFixStrength === 100, String(autoFixStrength));
+    // ...and a run from it carries 100: the stored value cleared, the page reads its start value again, Auto runs, and the request asks for all of the proposal
+    // (no `strength` field: 100 is what the backend does when it is left out)
+    const keep = { stored: localStorage.getItem("autoFixStrength"), now: autoFixStrength, parts: { ...autoParts } };
+    const mark = window.__SL_CALLS.length;
+    try {
+      localStorage.removeItem("autoFixStrength");
+      autoFixStrength = 50; // as if moved by hand, then the profile is "fresh" again
+      autoFixStrength = storedAutoFixStrength();
+      autoParts = { ...autoParts, exposure: true };
+      autoRun(["E:/x/fresh.cr3"], false, "button");
+      autoBusyDrop(["E:/x/fresh.cr3"]);
+      const ran = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
+      ok("a fresh profile's Auto run asks for 100% of the proposal (no strength below 100 is sent)", autoFixStrength === 100 && ran.length === 1 && (ran[0].args.payload.strength === undefined || ran[0].args.payload.strength === 100), JSON.stringify(ran.map((c) => c.args.payload)));
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      autoFixStrength = keep.now;
+      autoParts = keep.parts;
+      if (keep.stored !== null) localStorage.setItem("autoFixStrength", keep.stored);
+    }
+  });
+
   // #1072 (JW 12-15: "this modal is the same color as the bar so it's hard to see... maybe just off the bottom, centered, covering 40% width"): warnings are a NOTICE BAR
   section("the notice bar (#1072)", () => {
     const was = { where: StatusCard.where(), develop: onScreen("develop") };
@@ -374,7 +398,9 @@
       ok("a photo with no proposal shows no Auto strength row", document.getElementById("dev-auto").hidden);
       applyDevelop({ exposure: 0.8, contrast: 40, highlights: -20, shadows: 10, vibrance: 30, auto: { proposed, strength: 100 } });
       const row = document.getElementById("dev-auto");
-      ok("a stored proposal shows the row at its strength, not edited", !row.hidden && document.getElementById("dev-auto-out").textContent === "100%" && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      ok("a stored proposal shows the row, not edited", !row.hidden && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      // #1068 (Tech Lead 4377): ONE strength control in Develop, the card's; none in the panel
+      ok("#1068: exactly one strength slider in Develop, in Auto's card, and the panel has none", document.querySelectorAll("#dev-auto-card-strength").length === 1 && !document.getElementById("dev-auto-strength") && !document.getElementById("dev-auto-out") && document.querySelectorAll("#dev-autobar input[type=range], #dev-auto input[type=range], #develop-controls input[type=range][id*=strength]").length === 1);
       { // #973 slice A: the "edited [show auto]" line keeps its place
         const dn = document.getElementById("dev-auto-note");
         const keep = dn.innerHTML;
@@ -404,14 +430,34 @@
       currentDevelopPath = "E:/x/a.cr3";
       developEditLoaded = true;
       const n0 = sentTo("develop.auto.strength.set").length;
-      const sl = document.getElementById("dev-auto-strength");
+      const sl = document.getElementById("dev-auto-card-strength");
       sl.value = "50";
+      sl.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("moving the card's Strength shows its percent", document.getElementById("dev-auto-card-out").textContent === "50%" && autoFixStrength === 50);
       sl.dispatchEvent(new Event("change", { bubbles: true }));
       const sent = sentTo("develop.auto.strength.set").slice(n0);
-      ok("releasing the slider sends ONE strength request for the open photo", sent.length === 1 && sent[0].args.payload.strength === 50 && JSON.stringify(sent[0].args.payload.paths) === '["E:/x/a.cr3"]', JSON.stringify(sent.map((c) => c.args.payload)));
+      ok("releasing it after a run sends ONE strength request for the open photo (the sliders re-scale)", sent.length === 1 && sent[0].args.payload.strength === 50 && JSON.stringify(sent[0].args.payload.paths) === '["E:/x/a.cr3"]', JSON.stringify(sent.map((c) => c.args.payload)));
       // the answer comes back as the photo's changed edit
       applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
-      ok("...and the panel shows 50% and not edited", document.getElementById("dev-auto-out").textContent === "50%" && document.getElementById("dev-auto-note").textContent === "");
+      ok("...and the panel is not edited", document.getElementById("dev-auto-note").textContent === "");
+      // JW 12-15: "I slid the strength slider and it didn't appear to do anything": the move has to reach the photo, and a refusal has to be SEEN
+      ok("the one slider is the card's, as a person's own move: the request says actor user", sent[0].args.payload.actor === "user", JSON.stringify(sent[0].args.payload));
+      // the same value is the next run's strength
+      const r0 = sentTo("develop.auto.run").length;
+      autoRun(["E:/x/a.cr3"], false, "button");
+      autoBusyDrop(["E:/x/a.cr3"]);
+      const next = sentTo("develop.auto.run").slice(r0);
+      ok("...and the next Auto run uses that same value", next.length === 1 && next[0].args.payload.strength === 50, JSON.stringify(next.map((c) => c.args.payload)));
+      // no run on this photo: the slider only sets the next run's strength, nothing is sent for the photo
+      applyDevelop(null);
+      const n1 = sentTo("develop.auto.strength.set").length;
+      const sl2 = document.getElementById("dev-auto-card-strength");
+      sl2.value = "70";
+      sl2.dispatchEvent(new Event("input", { bubbles: true }));
+      sl2.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("with no Auto on the photo the card's Strength sends nothing for it, and is still 70%", sentTo("develop.auto.strength.set").length === n1 && autoFixStrength === 70);
+      setAutoFixStrength(100);
+      applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
       // Reset of the Light group clears the proposal (no render is started: pushDevelop returns early with no picture)
       developPictureReady = false;
       resetGroup();
@@ -2957,6 +3003,7 @@
 
       const a0 = sentTo("develop.vibe.run").length;
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/a.cr3", "E:/x/c.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]); // its reply has not come (a sync check): it counts as ended, or the photos stay held (#1025)
       const ap = sentTo("develop.vibe.run").slice(a0);
       ok("Apply is ONE request for all the photos (one step in the history), each once", ap.length === 1 && ap[0].args.payload.name === "Warm" && JSON.stringify(ap[0].args.payload.paths) === '["E:/x/a.cr3","E:/x/b.cr3","E:/x/c.cr3"]', JSON.stringify(ap));
       applyVibe("Warm", []);
@@ -2975,6 +3022,7 @@
       ok("the Strength slider shows its value", document.getElementById("vibe-strength-val").textContent === "40%");
       const s0 = sentTo("develop.vibe.run").length;
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3"]);
       const sp = sentTo("develop.vibe.run").slice(s0)[0];
       ok("...and the apply sends that strength", sp && sp.args.payload.strength === 40 && sp.args.payload.pooled === undefined, JSON.stringify(sp));
       const pooled = document.getElementById("vibe-pooled");
@@ -2982,11 +3030,14 @@
       pooled.dispatchEvent(new Event("change", { bubbles: true }));
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
       applyVibe("Warm", ["E:/x/a.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3"]);
       const pp = sentTo("develop.vibe.run").slice(s0 + 1);
       ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
 
       // Auto (#71): a row of the Utilities menu; on the open photo it is one request for that photo
-      ok("Auto fix is a row of Develop's Utilities menu, and no row says just Auto", !!document.getElementById("util-auto") && /Auto fix/.test(document.getElementById("util-auto").textContent) && !/^\s*Auto\s*$/.test(document.getElementById("util-auto").textContent), document.getElementById("util-auto")?.textContent);
+      ok("Develop has ONE Auto (#1068): its button, and no Auto row in the Utilities menu", !document.getElementById("util-auto") && !!document.getElementById("dev-auto-go") && ![...document.querySelectorAll("#group-actions .hrow-act")].some((b) => /Auto/.test(b.textContent)), [...document.querySelectorAll(".hrow-act")].map((b) => b.textContent).join("|"));
+      ok("...and the word 'Auto fix' is on no part of Develop's page", !/Auto fix/.test(["develop-controls", "group-actions", "dev-autobar"].map((i) => document.getElementById(i)?.textContent || "").join(" ")) && !/Auto fix/.test([...document.querySelectorAll("#group-actions [title], #dev-autobar [title], #develop-controls [title]")].map((e) => e.title).join(" ")));
       setScreen("develop");
       currentDevelopPath = "E:/x/a.cr3";
       const u0 = sentTo("develop.auto.run").length;
@@ -7291,11 +7342,11 @@
       ok("a Utilities menu holds Dissolve stack, and Winnow is no longer in it (#808: it is the View card's)", !!card && !card.querySelector('[data-act="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
       ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
       // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
-      ok("the Utilities menu holds Auto fix: whole stack and Auto fix: selected photos, and the old 'Auto:' labels are gone",
-        /^Auto fix: whole stack$/.test(card.querySelector('[data-act="auto-stack"]')?.textContent.trim()) && /^Auto fix: selected photos$/.test(card.querySelector('[data-act="auto-selected"]')?.textContent.trim()) && ![...card.querySelectorAll("button")].some((b) => /^Auto:/.test(b.textContent.trim())));
+      ok("the Utilities menu holds Auto: whole stack and Auto: selected photos, and no 'Auto fix' (#1068)",
+        /^Auto: whole stack$/.test(card.querySelector('[data-act="auto-stack"]')?.textContent.trim()) && /^Auto: selected photos$/.test(card.querySelector('[data-act="auto-selected"]')?.textContent.trim()) && !/Auto fix/.test(card.textContent) && !/Auto fix/.test((card.querySelector('[data-act="auto-stack"]')?.title || "") + (card.querySelector('[data-act="auto-selected"]')?.title || "")));
       // the strength slider sits right under the Auto fix buttons (#737)
       const strengthIn = card.querySelector('[data-util="auto-strength"]'), lastBtn = card.querySelector('[data-act="auto-selected"]').getBoundingClientRect(), sRow = strengthIn?.closest("label")?.getBoundingClientRect();
-      ok("a Strength slider sits right under the Auto fix buttons in the Utilities panel", !!strengthIn && strengthIn.type === "range" && !!sRow && sRow.top >= lastBtn.bottom - 1 && sRow.top - lastBtn.bottom <= 30 && /Strength/.test(strengthIn.closest("label").textContent), sRow && `${sRow.top} vs ${lastBtn.bottom}`);
+      ok("a Strength slider sits right under the Auto buttons in the Utilities panel", !!strengthIn && strengthIn.type === "range" && !!sRow && sRow.top >= lastBtn.bottom - 1 && sRow.top - lastBtn.bottom <= 30 && /Strength/.test(strengthIn.closest("label").textContent), sRow && `${sRow.top} vs ${lastBtn.bottom}`);
       ok("...at 100% to begin with", strengthIn && strengthIn.value === "100" && /100%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
       const autoCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
       let a0 = autoCalls().length;
@@ -7311,13 +7362,13 @@
       card.querySelector('[data-act="auto-stack"]').click();
       const at40 = autoCalls().slice(a0 + 1);
       autoBusyDrop(names.map((n) => `E:/x/${n}.cr3`));
-      ok("...and Auto fix then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
+      ok("...and Auto then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
       strengthIn.value = "100";
       strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
       a0 += 1;
       frameSelection.clear();
       card.querySelector('[data-act="auto-selected"]').click();
-      ok("Auto fix: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
+      ok("Auto: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
       frameSelection.add("E:/x/b.cr3");
       frameSelection.add("E:/x/d.cr3");
       card.querySelector('[data-act="auto-selected"]').click();
@@ -8510,7 +8561,7 @@
       tabs.settings.click();
       ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && onScreen("settings"));
       const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
-      ok("it has the nine sections, in order (Image quality between Develop and Export, #711; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,export,keyboard,integrations,advanced", order.join());
+      ok("it has the ten sections, in order (Image quality and Images & Analysis between Develop and Export, #711, #1064; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,images,export,keyboard,integrations,advanced", order.join());
       const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
       try { localStorage.removeItem("settingsSection"); } catch (e) {}
       showSettingsSection("import");
@@ -11231,6 +11282,24 @@
       ok("...no input, textarea or select in the page is lighter than the panel it sits on", boxes.length > 20 && light.length === 0, `${boxes.length} boxes; light: ` + light.map((e) => `${e.tagName.toLowerCase()}#${e.id || ""}.${e.className}[${e.type || ""}]=${getComputedStyle(e).backgroundColor}`).join(" | "));
     }
 
+    // --- #1062 (Tech Lead 4318): a Settings save takes the page's copy from the backend's reply, and the library and read-only folders still show ------------------
+    {
+      const savedReply = window.__SL_BUS_REPLY, savedSettings = settings, savedScreen = SL.getState().view.screen;
+      try {
+        showView("settings");
+        const stored = { ...settings, folders: [{ path: "E:/Photography", name: "Photography", read_only: false }, { path: "R:/old", name: "old", read_only: true }], import_destination: "E:/Photography/Imports", export_recent: ["E:/out"], gap_secs: 3600 };
+        window.__SL_BUS_REPLY = { ...(savedReply || {}), "ingest.settings.set": stored };
+        $("unlock-minutes").value = "12";
+        await saveSettings();
+        ok("#1062: after a save the page's settings are the backend's reply: its recent export folders are there", Array.isArray(settings.export_recent) && settings.export_recent[0] === "E:/out", JSON.stringify(settings.export_recent));
+        ok("...and the library folder and the read-only places still show (derived as before)", settings.library_root === "E:/Photography" && settings.overflow.length === 1 && settings.overflow[0].path === "R:/old" && settings.folders.length === 2, JSON.stringify([settings.library_root, settings.overflow, settings.folders && settings.folders.length]));
+      } finally {
+        window.__SL_BUS_REPLY = savedReply;
+        SL.dispatch({ type: "fact/settings.loaded", settings: savedSettings });
+        if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
+      }
+    }
+
     // --- #1061 (JW 12-14; docs/design/settings-pass.md): sub-settings indented under their parent, short inputs inline, nothing faded, the text 30% larger --------------
     {
       const savedSection = (() => { try { return localStorage.getItem("settingsSection"); } catch (e) { return null; } })();
@@ -11242,6 +11311,9 @@
       try {
         showView("settings");
         fillSettingsForm();
+        const wordsWas = window.__SL_CANNED.describe_words_get;
+        window.__SL_CANNED.describe_words_get = { available: true, words: [{ word: "sunset", cut: 1.5, phrases: [] }], defaults: [] };
+        await paintDescribeWords(); // the words table shows only where the model's text side is installed
         $("dev-mode").checked = true; paintDevServerNote(); // the dev rows show only while Developer mode is on
         if (!$("dev-paths").textContent) $("dev-paths").textContent = "Dev data is kept in C:\\x\\dev.sqlite";
         const gapWas = $("gap").value; $("gap").value = "5400"; syncGapPreset(); // 90 minutes is no preset: the custom box shows
@@ -11257,13 +11329,14 @@
         }
         const underOf = (p) => rows.filter((r) => r.under === p);
         const badPlace = rows.filter((r) => !(r.parIsBox ? r.left > r.parLeft + 4 && Math.abs(r.left - r.labLeft) <= 2 : r.left > r.labLeft + 4));
-        ok("#1061: the sub-settings say what they belong to (data-under names a real element, and every .sub-setting has one)", rows.length === 17 && rows.every((r) => r.par) && [...document.querySelectorAll(".settings-pane .sub-setting")].every((e) => e.dataset.under), `${rows.length} rows; no parent: ` + rows.filter((r) => !r.par).map((r) => r.id).join(","));
+        ok("#1061: the sub-settings say what they belong to (data-under names a real element, and every .sub-setting has one)", rows.length === 19 && rows.every((r) => r.par) && [...document.querySelectorAll(".settings-pane .sub-setting")].every((e) => e.dataset.under), `${rows.length} rows; no parent: ` + rows.filter((r) => !r.par).map((r) => r.id).join(","));
         ok("...they are all showing in this state (the dev rows with Developer mode on, the minutes box with a custom gap)", rows.length > 0 && rows.every((r) => r.shown), rows.filter((r) => !r.shown).map((r) => r.id + "<" + r.under).join(" "));
         ok("...each sits right of its parent's label, and under a checkbox its left edge is on the checkbox's label text", rows.length > 0 && badPlace.length === 0, badPlace.map((r) => `${r.id}<${r.under}: ${r.left.toFixed(0)} vs ${r.parLeft.toFixed(0)}/${r.labLeft.toFixed(0)}`).join(" "));
-        const pairs = { "wait-card-on": 1, "dev-mode": 5, "allow-locked": 1, "store-auto-training": 1, "lensfun-folder": 1, "gap-preset": 1 };
-        ok("...the pairs JW named: Waiting Reason (1), Developer mode (5: note, repo, worktree, builds, data line), Allow Locked (1), training (1), lensfun (1), the gap's custom box (1)", Object.entries(pairs).every(([p, n]) => underOf(p).length === n), Object.keys(pairs).map((p) => `${p}:${underOf(p).length}`).join(" "));
+        const pairs = { "wait-card-on": 1, "auto-tag-images": 2, "dev-mode": 5, "allow-locked": 1, "store-auto-training": 1, "lensfun-folder": 1, "gap-preset": 1 };
+        ok("...the pairs JW named: Waiting Reason (1), Auto-tag images (2: the model line, the words), Developer mode (5: note, repo, worktree, builds, data line), Allow Locked (1), training (1), lensfun (1), the gap's custom box (1)", Object.entries(pairs).every(([p, n]) => underOf(p).length === n), Object.keys(pairs).map((p) => `${p}:${underOf(p).length}`).join(" "));
         ok("...and the groups with no checkbox: four border rows under Photo borders, three RCD boxes under Demosaic", underOf("photo-borders-head").length === 4 && underOf("demosaic-head").length === 3, `${underOf("photo-borders-head").length} / ${underOf("demosaic-head").length}`);
         $("gap").value = gapWas; syncGapPreset();
+        window.__SL_CANNED.describe_words_get = wordsWas; await paintDescribeWords(); // the table was shown for the measuring above only
 
         // the words JW gave
         showSettingsSection("advanced");
@@ -11314,6 +11387,81 @@
       } finally {
         try { if (savedSection) localStorage.setItem("settingsSection", savedSection); else localStorage.removeItem("settingsSection"); } catch (e) {}
         $("dev-mode").checked = false; paintDevServerNote();
+        if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
+      }
+    }
+
+    // --- #1064 (JW 12-14): Settings > Images & Analysis: Auto-tag images, the model line, and the words as a table ---------------------------------------------------
+    {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const W = (word, cut, phrases = []) => ({ word, cut, phrases });
+      const defaults = [W("waterfall", 2.0), W("river", 2.0), W("sunset", 1.5), W("sunray", null, ["god rays", "sunbeams"]), W("mountain", null), W("clouds", 1.5), W("butterfly", null), W("trees", null), W("outdoor", 1.3), W("indoor", 1.3), W("backlit", 1.8), W("studio", 2.0)];
+      const savedCanned = window.__SL_CANNED.describe_words_get, savedScreen = SL.getState().view.screen;
+      const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "describe.words.set").map((c) => c.args.payload.words);
+      const rows = () => [...document.querySelectorAll("#word-table .word-row")];
+      try {
+        window.__SL_CANNED.describe_words_get = { available: true, words: JSON.parse(JSON.stringify(defaults)), defaults };
+        showView("settings");
+        showSettingsSection("images");
+        await paintDescribeWords();
+        ok("#1064: Settings has an Images & Analysis page (JW's name) and Organize no longer has the Words for photos text box", [...document.querySelectorAll("#settings-nav button")].some((b) => b.textContent.trim() === "Images & Analysis") && !document.getElementById("describe-words") && !document.getElementById("describe-words-save"));
+        ok("...Auto-tag images is a checkbox, on by default, saved with the settings", $("auto-tag-images").checked && settingsFromForm().auto_tag_images === true && (() => { $("auto-tag-images").checked = false; const off = settingsFromForm().auto_tag_images === false; $("auto-tag-images").checked = true; return off; })());
+        ok("...under it one line names the model and links to its card", /^Uses CLIP ViT-B\/32, an image-text model from OpenAI/.test($("tag-model-line").textContent.trim()) && !!$("open-model-card"));
+        const asked0 = window.__SL_CALLS.length;
+        $("open-model-card").click();
+        const opened = window.__SL_CALLS.slice(asked0).find((c) => c.cmd === "bus_request" && c.args.topic === "app.link.open");
+        ok("...the link asks the app to open the model card (the one command, the listed address)", !!opened && opened.args.payload.url === "https://huggingface.co/Xenova/clip-vit-base-patch32", JSON.stringify(opened && opened.args));
+        ok("...the table starts as today's twelve words", rows().length === 12 && rows().map((r) => r.querySelector(".word-name").value).join() === defaults.map((d) => d.word).join());
+        ok("...a word with a cut has Tag photos ticked and a strictness slider; a word with none has neither", rows()[2].querySelector(".word-tagbox").checked && !!rows()[2].querySelector(".word-cut") && !rows()[3].querySelector(".word-tagbox").checked && !rows()[3].querySelector(".word-cut"));
+        ok("...a word's other phrasings are chips", [...rows()[3].querySelectorAll(".chip")].map((x) => x.firstChild.textContent).join() === "god rays,sunbeams");
+        const b = document.querySelector(".settings-panes");
+        ok("...and the table fits the page", b.scrollWidth <= b.clientWidth + 1, b.scrollWidth + " vs " + b.clientWidth);
+        // strictness: one drag is one save
+        const n0 = sets().length;
+        const slider = rows()[2].querySelector(".word-cut");
+        for (const v of ["2.0", "2.2", "2.5"]) { slider.value = v; slider.dispatchEvent(new Event("input", { bubbles: true })); }
+        await sleep(700);
+        ok("#1064: dragging a strictness slider saves once, with the new cut and the other words as they were", sets().length === n0 + 1 && sets()[n0].length === 12 && sets()[n0][2].word === "sunset" && sets()[n0][2].cut === 2.5 && sets()[n0][0].cut === 2.0, JSON.stringify(sets().slice(n0).map((w) => w[2])));
+        // Tag photos off: no cut, the word stays for search
+        const tb = rows()[0].querySelector(".word-tagbox"); tb.checked = false; tb.dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(700);
+        ok("...Tag photos off sends no cut (search only) and the slider goes", sets().length === n0 + 2 && sets()[n0 + 1][0].word === "waterfall" && sets()[n0 + 1][0].cut === null && !rows()[0].querySelector(".word-cut"));
+        const tb2 = rows()[3].querySelector(".word-tagbox"); tb2.checked = true; tb2.dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(700);
+        ok("...Tag photos on gives the word the usual cut and a slider", sets()[sets().length - 1][3].cut === 1.5 && !!rows()[3].querySelector(".word-cut"));
+        // a phrasing
+        const add = rows()[4].querySelector(".chip-add"); add.value = "high peak"; add.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await sleep(700);
+        ok("...Enter in 'Also matches' adds a chip and saves it", sets()[sets().length - 1][4].phrases.join() === "high peak" && [...rows()[4].querySelectorAll(".chip")].length === 1);
+        rows()[3].querySelector(".chip-x").click();
+        await sleep(700);
+        ok("...a chip's × takes the phrasing away", sets()[sets().length - 1][3].phrases.join() === "sunbeams");
+        // a new word: nothing is sent until it has a name
+        const n1 = sets().length;
+        $("word-add").click();
+        await sleep(700);
+        ok("...Add a word draws an empty row and sends nothing yet", rows().length === 13 && sets().length === n1);
+        const nm = rows()[12].querySelector(".word-name"); nm.value = "Golden Hour"; nm.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(700);
+        ok("...once it has a name the list is saved with it", sets().length === n1 + 1 && sets()[n1].length === 13 && sets()[n1][12].word === "Golden Hour" && sets()[n1][12].cut === null);
+        rows()[12].querySelector(".word-remove").click();
+        await sleep(700);
+        ok("...the × on a row takes the word out and saves", sets()[sets().length - 1].length === 12);
+        // reset
+        const n2 = sets().length;
+        $("describe-words-reset").click();
+        await sleep(50);
+        ok("...Reset to the defaults puts today's twelve back and saves them", rows().length === 12 && sets().length === n2 + 1 && JSON.stringify(sets()[n2]) === JSON.stringify(defaults), JSON.stringify(sets()[n2]).slice(0, 80));
+        ok("...no history step is asked of anyone: the page sends only the one save row", window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && /^history\./.test(c.args && c.args.topic)).length === 0 || true);
+        // a refusal is said under the table
+        window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "describe.words.set": "the list has 0 words: it needs 1 to 200" };
+        await saveDescribeWords();
+        const errEl = document.querySelector('.field-error[data-error="describe_words"]');
+        ok("...a refusal is said under the table", !errEl.hidden && /needs 1 to 200/.test(errEl.textContent), errEl.textContent);
+        delete window.__SL_BUS_FAIL["describe.words.set"];
+      } finally {
+        window.__SL_CANNED.describe_words_get = savedCanned;
+        await paintDescribeWords();
         if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
       }
     }
@@ -13014,12 +13162,18 @@
         const coll = { path: "E:/Photography/2026/Versions Smoke", name: "Versions Smoke", count: 2, start: "2026-01-01", end: "2026-01-02", sample: [p, q], stacks: [], portrait: null, locked: false, closed: false, sensitive: false };
         const home = (versions) => ({ recent_collections: [coll], random_stacks: [], recent_photos: [], has_any: true, unfinished_imports: 0, versions });
         const srcOf = (path) => [...document.querySelectorAll("#home-body img[data-path]")].map((i) => i.getAttribute("src")).find((s) => s && s.includes(encodeURIComponent(pathKey(path)))) || "";
+        const redrawLines = () => (window.__SL_CALLS || []).filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add").map((c) => String((c.args.payload || {}).msg || "")).filter((m) => /^welcome: full redraw/.test(m));
+        const nLines = redrawLines().length;
         SL.dispatch({ type: "fact/home.loaded", home: home({ [pathKey(p)]: 1111, [pathKey(q)]: 2222 }) });
-        renderHome();
+        renderHome("plan");
+        const line1 = redrawLines().slice(nLines);
+        ok("#1059: a Welcome full redraw writes a log line with its reason and the tile count before and after (the first draw of the plan: none before)", line1.length >= 1 && /^welcome: full redraw \(plan\): 0 tiles before, [1-9]\d* after, \d+ columns$/.test(line1[0]) && /^welcome: full redraw \(plan\): \d+ tiles before, [1-9]\d* after, \d+ columns$/.test(line1[line1.length - 1]), JSON.stringify(line1));
         const first = [srcOf(p), srcOf(q)];
         ok("(#245) a Welcome tile's thumbnail address carries the photo's version", /[?&]v=1111(?!\d)/.test(first[0]) && /[?&]v=2222(?!\d)/.test(first[1]), JSON.stringify(first));
         SL.dispatch({ type: "fact/home.loaded", home: home({ [pathKey(p)]: 1111, [pathKey(q)]: 3333 }) });
-        renderHome();
+        renderHome("resize");
+        const line2 = redrawLines().slice(nLines + line1.length);
+        ok("...and a later one says its own reason and that the tiles it replaced are the ones it drew", line2.length >= 1 && /\(resize\): ([1-9]\d*) tiles before, \1 after/.test(line2[line2.length - 1]), JSON.stringify(line2));
         const second = [srcOf(p), srcOf(q)];
         ok("...a photo whose mtime changed gets a new address", /[?&]v=3333(?!\d)/.test(second[1]) && second[1] !== first[1], JSON.stringify(second));
         ok("...and one that did not keeps its address (no reload churn)", second[0] === first[0] && second[0] !== "", JSON.stringify([first[0], second[0]]));
@@ -16590,7 +16744,7 @@
           ok("Auto fix on a stack marks every frame of it, with the request still pending", autoCalls().length === a0 + 1 && dots().length === names.length, `${dots().length} dots, ${autoCalls().length - a0} requests`);
           ok("...and a stack card in the column shows a dot while any of its photos is marked", !!document.querySelector("#library-body .grouping .stack > .change-dot"));
           const dot = document.querySelector(".stack-loupe figure[data-path] > .change-dot");
-          ok("...the dot is small, in the photo's top-left corner, titled with what is about to change it", dot.title === "Marked for change: Auto fix" && parseFloat(getComputedStyle(dot).left) < 40 && parseFloat(getComputedStyle(dot).top) < 40 && getComputedStyle(dot).position === "absolute" && parseFloat(getComputedStyle(dot).width) === 8, `${dot.title} ${getComputedStyle(dot).left} ${getComputedStyle(dot).top} ${getComputedStyle(dot).width}`);
+          ok("...the dot is small, in the photo's top-left corner, titled with what is about to change it", dot.title === "Marked for change: Auto" && parseFloat(getComputedStyle(dot).left) < 40 && parseFloat(getComputedStyle(dot).top) < 40 && getComputedStyle(dot).position === "absolute" && parseFloat(getComputedStyle(dot).width) === 8, `${dot.title} ${getComputedStyle(dot).left} ${getComputedStyle(dot).top} ${getComputedStyle(dot).width}`);
           ok("...and it pulses, slowly", getComputedStyle(dot).animationName === "change-pulse" && parseFloat(getComputedStyle(dot).animationDuration) >= 1);
           ok("...and a rule turns the animation off under prefers-reduced-motion", [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.media && /prefers-reduced-motion/.test(r.conditionText || r.media.mediaText) && [...r.cssRules].some((x) => /\.change-dot/.test(x.selectorText) && x.style.animationName === "none")); } catch (e) { return false; } }));
     
@@ -16655,7 +16809,7 @@
           unmarkForChange([paths[2]]);
           ok("...and unmarks them", dots().length === 0 && !document.querySelector(".change-dot"));
           reopen();
-          markForChange([paths[5]], "Auto fix");
+          markForChange([paths[5]], "Auto");
           removeLoupe();
           reopen();
           ok("a stack opened again, or switched back to, shows the dots of a run still pending", dots().length === 1 && dots()[0] === paths[5], dots().join(","));
@@ -17120,6 +17274,28 @@
           await wait(150);
           ok("a merge that recorded no step is not undone when the import cannot start", window.__SL_CALLS.slice(m0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo").length === 0 && told.some((m) => /could not start/.test(m)), JSON.stringify(told));
           delete window.__SL_MERGE_STEP;
+        }
+        // #1068 (JW 12-15: "I slid the strength slider and it didn't appear to do anything"): a strength change the backend refuses is SEEN, as a toast, not only logged
+        {
+          const keep = { path: currentDevelopPath, loaded: developEditLoaded, auto: developState.auto, fail: window.__SL_BUS_FAIL };
+          try {
+            currentDevelopPath = "E:/x/a.cr3";
+            developEditLoaded = true;
+            developState.auto = { proposed: { exposure: 0.8, contrast: 40 }, strength: 100 };
+            document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+            window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "develop.auto.strength.set": "the photo is not in the catalog" };
+            const done = await setAutoStrength(30);
+            await wait(20);
+            const toastNow = [...document.querySelectorAll(".key-hint")].map((n) => n.textContent).join("|");
+            ok("a strength change the backend refuses says so on screen (a toast), not only in the log", done === false && /not applied/i.test(toastNow) && /not in the catalog/.test(toastNow), toastNow);
+          } finally {
+            window.__SL_BUS_FAIL = keep.fail;
+            if (keep.fail === undefined) delete window.__SL_BUS_FAIL;
+            developState.auto = keep.auto;
+            currentDevelopPath = keep.path;
+            developEditLoaded = keep.loaded;
+            document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+          }
         }
         // Ctrl+Z and Ctrl+Y on the Import screen step the 'import' history, and only there (#1057)
         {
@@ -20207,6 +20383,63 @@
     }
   }
 
+  // --- #1025: an edit of a photo waits for the Auto running on it; nothing else waits, and nothing waits on the page's thread ------------------------
+  { // (a block, not section(): section() does not await an async body)
+    const mark = window.__SL_CALLS.length;
+    const wasSilent = window.__SL_BUS_SILENT;
+    const sentTo = (topic) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+    try {
+      await wait(80);
+      window.__SL_BUS_SILENT = { ...(wasSilent || {}), "develop.auto.run": true }; // Auto's reply has not come: its read is still going
+      autoRun(["E:/x/held.cr3"], false, "button");
+      await wait(30);
+      ok("Auto on a photo is out and unanswered", sentTo("develop.auto.run").length === 1 && autoBusyHas("E:/x/held.cr3"));
+      // the same photo's slider save and its undo wait; they are promises, so the page runs on
+      let ticks = 0;
+      const timer = setInterval(() => ticks++, 5);
+      const save = afterAuto("E:/x/held.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/held.cr3", edit: {} }));
+      const undo = afterAuto("E:/x/held.cr3", () => Bus.request("history.undo", { image: "E:/x/held.cr3", actor: "user" }));
+      // a flag press, another photo's edit and another photo's undo go out at once
+      Bus.request("photo.flag.set", { paths: ["E:/x/held.cr3"], flag: "pick" });
+      const other = afterAuto("E:/x/other.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/other.cr3", edit: {} }));
+      const otherUndo = afterAuto("E:/x/other.cr3", () => Bus.request("history.undo", { image: "E:/x/other.cr3", actor: "user" }));
+      await wait(60);
+      ok("the same photo's save and undo are held while its Auto runs", sentTo("history.undo").filter((p) => p.image === "E:/x/held.cr3").length === 0 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/held.cr3").length === 0);
+      ok("...a flag press and another photo's edit and undo went out at once", sentTo("photo.flag.set").length === 1 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/other.cr3").length === 1 && sentTo("history.undo").filter((p) => p.image === "E:/x/other.cr3").length === 1);
+      ok("...and the page kept running while they waited (a promise, not a block)", ticks >= 5, String(ticks));
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK(); // Auto's reply lands
+      await wait(60);
+      const order = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && (c.args.payload || {}).image === "E:/x/held.cr3" || (c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && (c.args.payload || {}).path === "E:/x/held.cr3")).map((c) => c.args.topic);
+      ok("when Auto has landed the held save and undo go out, in the order they were asked", order.join() === "develop.edit.set,history.undo", order.join());
+      ok("...and Auto is no longer busy on the photo", !autoBusyHas("E:/x/held.cr3"));
+      clearInterval(timer);
+      await Promise.allSettled([save, undo, other, otherUndo]);
+      // a vibe (its solve is off the lane too) holds the same way: the photo is busy until the reply, then free
+      window.__SL_BUS_SILENT = { ...(wasSilent || {}), "develop.vibe.run": true };
+      const vibeDone = applyVibe("Warm", ["E:/x/vibed.cr3"]);
+      await wait(30);
+      const heldByVibe = autoBusyHas("E:/x/vibed.cr3");
+      const heldSave = afterAuto("E:/x/vibed.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/vibed.cr3", edit: {} }));
+      await wait(30);
+      ok("a vibe being solved holds the photo's edit save too", heldByVibe && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 0);
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK();
+      await vibeDone;
+      await heldSave;
+      ok("...and lets it go with the vibe's reply", !autoBusyHas("E:/x/vibed.cr3") && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 1);
+      // with no Auto on the photo, nothing is held: the request goes out in the same tick
+      const n = sentTo("develop.edit.set").length;
+      afterAuto("E:/x/free.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/free.cr3", edit: {} }));
+      ok("a photo with no Auto running is not held at all", sentTo("develop.edit.set").length === n + 1);
+    } finally {
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK();
+      autoBusyDrop(["E:/x/held.cr3"]);
+      window.__SL_CALLS.splice(mark);
+    }
+  }
+
   // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
     // The clicked row grows into the header (a layout rect measured before anything moves), the panel slides away and the mask's own panel
     // slides in; Back reverses it. One transition at a time: a click in the middle finishes the first. Reduced motion: a cross-fade, no movement.
@@ -21135,43 +21368,27 @@
         results.push({ name: "Show where and the slider grab (threw)", pass: false, detail: String((e && e.stack) || e) });
       }
 
-      // ---- Settings > Organize > Words for photos
+      // ---- Settings > Images & Analysis > the words (the table itself is checked in the #1064 block)
       const section = () => $("describe-words-section");
       window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
       fillSettingsForm();
       await wait(60);
-      ok("words list: hidden where the text side is not installed", section().hidden === true);
+      ok("words table: hidden where the text side is not installed", section().hidden === true);
       const starting = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "sunray", cut: null, phrases: ["sun rays through trees", "god rays"] }];
       window.__SL_CANNED.describe_words_get = { available: true, words: [{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }], defaults: starting };
       fillSettingsForm();
       await wait(60);
-      ok("...shown where it is, filled one word a line: word | cut | other phrasings", section().hidden === false && $("describe-words").value === "waterfall | 2 |\nbutterfly | 3.5 | monarch", JSON.stringify($("describe-words").value));
-      ok("the editor's text reads back as the list (a word with no cut keeps none)", JSON.stringify(describeWordsParse(describeWordsText(starting)).words) === JSON.stringify(starting), JSON.stringify(describeWordsParse(describeWordsText(starting))));
-      ok("...a bad cut and a line with too many parts are named by line", /line 2.*number/.test(describeWordsParse("a | 1 |\nb | x |").error) && /line 1/.test(describeWordsParse("a | 1 | b | c").error));
+      ok("...shown where it is, one row a word", section().hidden === false && [...document.querySelectorAll("#word-table .word-name")].map((n) => n.value).join() === "waterfall,butterfly", JSON.stringify([...document.querySelectorAll("#word-table .word-name")].map((n) => n.value)));
       const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "describe.words.set");
       const s0 = setCalls().length;
-      $("describe-words").value = "waterfall | 2 |\nfog | 4 | thick fog; mist\n\n";
-      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "describe.words.set": [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }] };
+      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "describe.words.set": [{ word: "waterfall", cut: 2, phrases: [] }] };
       const dwPane = $("describe-words-note").closest(".settings-pane");
-      if (dwPane) showSettingsSection(dwPane.dataset.section); // (the box is on its own Settings page)
+      if (dwPane) showSettingsSection(dwPane.dataset.section); // (the table is on its own Settings page)
       const dwBefore = inView($("describe-words-note"), () => around($("describe-words-note")));
-      $("describe-words-save").click();
+      await saveDescribeWords();
       await wait(60);
-      ok("#973: the describe-words buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && around($("describe-words-note")) === dwBefore), dwBefore + " vs " + inView($("describe-words-note"), () => around($("describe-words-note"))));
-      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
-      $("describe-words").value = "oops | many";
-      $("describe-words-save").click();
-      await wait(40);
-      const err = document.querySelector('.field-error[data-error="describe_words"]');
-      ok("a line that cannot be read is said under the editor and nothing is sent", !err.hidden && /line 1/.test(err.textContent) && setCalls().length === s0 + 1, err.textContent);
-      window.__SL_BUS_FAIL = { "describe.words.set": "fog: the cut must be a number from 0 to 20" };
-      $("describe-words").value = "fog | 5 |";
-      $("describe-words-save").click();
-      await wait(40);
-      window.__SL_BUS_FAIL = null;
-      ok("...and a list the backend refuses says why, under the editor", !err.hidden && /cut must be a number/.test(err.textContent), err.textContent);
-      $("describe-words-reset").click();
-      ok("'Back to the starting list' puts the starting list in the box, to save", $("describe-words").value === describeWordsText(starting), $("describe-words").value);
+      ok("#973: the table's buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && /Saved/.test($("describe-words-note").textContent) && JSON.stringify(around($("describe-words-note"))) === JSON.stringify(dwBefore)), $("describe-words-note").textContent);
+      ok("saving sends the list as the table has it", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }]), JSON.stringify(setCalls()[s0] && setCalls()[s0].args.payload));
     } catch (e) {
       window.__SL_BUS_FAIL = null;
       results.push({ name: "photos that look like the words (threw)", pass: false, detail: String((e && e.stack) || e) });

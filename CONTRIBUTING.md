@@ -224,8 +224,13 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    builder who landed last runs the full set on main, in the staging
    worktree under one lease: `git merge --ff-only main` there, then, through the build script,
    `build.ps1 test --no-fail-fast --workspace` with `STORYLIGHT_REQUIRE_GPU=1`
-   set (a GPU test that finds no DX12 adapter then FAILS instead of printing
-   "skipping" and passing, #349; ignored tests stay ignored, among them the
+   and `STORYLIGHT_REQUIRE_MODELS=1` set (a GPU test that finds no DX12 adapter
+   then FAILS instead of printing "skipping" and passing, #349; a test that
+   needs a model the machine does not have FAILS instead of quietly taking its
+   no-model branch, FPA 4175: a test binary of a worktree also searches the main
+   checkout's `models\`, read-only and sha-checked, so a worktree run has them,
+   and a test that means to see a model absent says so with `STORYLIGHT_MODELS`,
+   `describe::hide_models_for_tests` or its own folders; ignored tests stay ignored, among them the
    real-raw parity tests, which are run by hand: crates/pipeline/live-tests/README.md)
    and headless ui-smoke: `node tools/ui-smoke/build.js
    target/ui-smoke.html`, then `chrome.exe --headless=new --disable-gpu

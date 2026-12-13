@@ -1997,7 +1997,7 @@ function setBorderSetting(key, value) {
   $(BORDER_FIELDS[key][0]).value = String(value);
   return saveSettings();
 }
-const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "export", "keyboard", "integrations", "advanced"];
+const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "images", "export", "keyboard", "integrations", "advanced"];
 
 /// The sections' icons: outline, stroke 2, round caps, the family of the header menus' icons (header-menus.js).
 const SETTINGS_ICONS = {
@@ -2006,6 +2006,7 @@ const SETTINGS_ICONS = {
   culling: '<path d="M5 21v-16"/><path d="M5 5h13l-2.5 4l2.5 4h-13"/>',
   develop: '<path d="M6 4v4M6 12v8M12 4v10M12 18v2M18 4v2M18 10v10"/><circle cx="6" cy="10" r="2"/><circle cx="12" cy="16" r="2"/><circle cx="18" cy="8" r="2"/>',
   quality: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/><path d="M7.5 7.5l9 9"/>',
+  images: '<path d="M3 12V4h8l10 10l-8 8z"/><circle cx="7.5" cy="8.5" r="1"/>',
   export: '<path d="M12 4v11"/><path d="M8 8l4 -4l4 4"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-4"/>',
   keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
   integrations: '<path d="M9 7v-3M15 7v-3M7 7h10v4a5 5 0 0 1 -10 0z"/><path d="M12 16v4"/>',
@@ -2102,31 +2103,69 @@ $("trained-cache-clear").onclick = async () => {
   paintTrainedCache();
 };
 
-// ------------------------------------------------------------------ Settings > Organize > Words for photos (#790 step 2)
-// The editable list of the image-text model's tag words, one a line: `word | cut | other phrasing; another`. It is on the page only where the model's text
-// side is installed (`describe_words_get` says); otherwise the section stays hidden and nothing is asked again.
+// ------------------------------------------------------------------ Settings > Images & Analysis (#1064; was Organize > Words for photos, #790 step 2)
+// The tag words of the image-text model as a table: a word, the other phrasings it matches (chips), Tag photos (a cut, or none: search only) and its strictness.
+// The list is the catalog's (`describe.words.set`); the table is on the page only where the model's text side is installed (`describe_words_get` says).
 
-/// The editor's text for a list: `word | cut | phrase; phrase` (a word with no cut leaves it empty).
-function describeWordsText(words) {
-  return (words || []).map((w) => `${w.word} | ${w.cut == null ? "" : w.cut} | ${(w.phrases || []).join("; ")}`.replace(/ \| $/, " |")).join("\n");
+const WORD_CUT_MIN = 0.5, WORD_CUT_MAX = 5, WORD_CUT_FIRST = 1.5;
+/// The model card the "model card" link opens (`app.link.open` opens only the pages the backend lists: this one is listed).
+const TAG_MODEL_CARD = "https://huggingface.co/Xenova/clip-vit-base-patch32";
+// The list lives on the table itself (dataset.words, dataset.defaults, dataset.timer): no page-level state of its own.
+const wordsOf = () => JSON.parse($("word-table").dataset.words || "[]");
+const putWords = (list) => { $("word-table").dataset.words = JSON.stringify(list); };
+
+function describeWordsRender() {
+  const host = $("word-table");
+  host.textContent = "";
+  const list = wordsOf();
+  const keep = () => putWords(list);
+  list.forEach((w, i) => {
+    const row = document.createElement("div");
+    row.className = "word-row";
+    row.dataset.index = String(i);
+    const tag = w.cut != null;
+    row.innerHTML =
+      `<input type="text" class="word-name" maxlength="40" spellcheck="false" aria-label="Word" value="${esc(w.word)}">` +
+      `<div class="word-phrases">${(w.phrases || []).map((p, k) => `<span class="chip">${esc(p)}<button type="button" class="icon-btn chip-x" data-k="${k}" aria-label="Remove ${esc(p)}">×</button></span>`).join("")}<input type="text" class="chip-add" maxlength="80" placeholder="Also matches…" aria-label="Another phrasing for ${esc(w.word)}"></div>` +
+      `<label class="word-tag"><input type="checkbox" class="word-tagbox"${tag ? " checked" : ""}> Tag photos</label>` +
+      (tag ? `<span class="word-strict"><input type="range" class="word-cut" min="${WORD_CUT_MIN}" max="${WORD_CUT_MAX}" step="0.1" value="${w.cut}" aria-label="Strictness of ${esc(w.word)}"> <span class="word-cut-value">${Number(w.cut).toFixed(1)}</span></span>` : "") +
+      `<button type="button" class="icon-btn word-remove" aria-label="Remove ${esc(w.word)}" title="Remove">×</button>`;
+    const name = row.querySelector(".word-name");
+    name.oninput = () => { w.word = name.value; keep(); describeWordsSoon(); };
+    row.querySelectorAll(".chip-x").forEach((x) => (x.onclick = () => { w.phrases.splice(Number(x.dataset.k), 1); keep(); describeWordsRender(); describeWordsSoon(); }));
+    const add = row.querySelector(".chip-add");
+    add.onkeydown = (e) => {
+      e.stopPropagation(); // typing is not a key of the app
+      if (e.key !== "Enter" && e.key !== ",") return;
+      e.preventDefault();
+      const t = add.value.trim();
+      if (!t) return;
+      w.phrases = [...(w.phrases || []), t];
+      keep();
+      describeWordsRender();
+      describeWordsSoon();
+      const again = $("word-table").querySelectorAll(".word-row")[i];
+      if (again) again.querySelector(".chip-add").focus();
+    };
+    name.onkeydown = (e) => e.stopPropagation();
+    row.querySelector(".word-tagbox").onchange = (e) => {
+      w.cut = e.target.checked ? (w.cut != null ? w.cut : WORD_CUT_FIRST) : null;
+      keep();
+      describeWordsRender();
+      describeWordsSoon();
+    };
+    const cut = row.querySelector(".word-cut");
+    if (cut) cut.oninput = () => { w.cut = Number(cut.value); keep(); row.querySelector(".word-cut-value").textContent = w.cut.toFixed(1); describeWordsSoon(); };
+    row.querySelector(".word-remove").onclick = () => { list.splice(i, 1); keep(); describeWordsRender(); describeWordsSoon(); };
+    host.append(row);
+  });
 }
 
-/// The list in the editor's text: `{ words }`, or `{ error }` saying which line is wrong. A blank line is skipped.
-function describeWordsParse(text) {
-  const words = [];
-  const lines = String(text).split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].trim()) continue;
-    const parts = lines[i].split("|").map((x) => x.trim());
-    if (parts.length > 3) return { error: `line ${i + 1}: use word | cut | other phrasing; another` };
-    let cut = null;
-    if (parts[1]) {
-      cut = Number(parts[1]);
-      if (!Number.isFinite(cut)) return { error: `line ${i + 1}: the cut must be a number, or left empty` };
-    }
-    words.push({ word: parts[0], cut, phrases: (parts[2] || "").split(";").map((x) => x.trim()).filter(Boolean) });
-  }
-  return { words };
+/// A change was made: save after a short pause, so one drag of a strictness slider is one save.
+function describeWordsSoon() {
+  const t = $("word-table");
+  clearTimeout(Number(t.dataset.timer));
+  t.dataset.timer = String(setTimeout(saveDescribeWords, 500));
 }
 
 async function paintDescribeWords() {
@@ -2140,37 +2179,45 @@ async function paintDescribeWords() {
   }
   section.hidden = !(r && r.available);
   if (!r || !r.available) return;
-  $("describe-words").dataset.defaults = JSON.stringify(r.defaults || []); // what "Back to the starting list" puts back
-  $("describe-words").value = describeWordsText(r.words);
+  $("word-table").dataset.defaults = JSON.stringify(r.defaults || []); // what "Reset to the defaults" puts back
+  putWords(r.words || []);
   $("describe-words-note").textContent = "";
+  describeWordsRender();
 }
 
 async function saveDescribeWords() {
+  clearTimeout(Number($("word-table").dataset.timer));
   const err = document.querySelector('.field-error[data-error="describe_words"]');
   const note = $("describe-words-note");
   err.hidden = true;
   note.textContent = "";
-  const p = describeWordsParse($("describe-words").value);
-  if (p.error) {
-    err.textContent = p.error;
-    err.hidden = false;
+  const list = wordsOf();
+  if (list.some((w) => !String(w.word).trim())) {
+    note.textContent = "A word needs a name before the list is saved.";
     return;
   }
+  const words = list.map((w) => ({ word: w.word, cut: w.cut == null ? null : w.cut, phrases: w.phrases || [] }));
   try {
-    const saved = await Bus.request("describe.words.set", { words: p.words });
-    $("describe-words").value = describeWordsText(saved);
+    await Bus.request("describe.words.set", { words });
     note.textContent = "Saved. The tags are being written again.";
   } catch (e) {
-    err.textContent = String((e && e.message) || e);
+    err.textContent = String((e && e.message) || e).replace(/^Error:\s*/, "");
     err.hidden = false;
   }
 }
 
-$("describe-words-save").onclick = saveDescribeWords;
-$("describe-words-reset").onclick = () => {
-  $("describe-words").value = describeWordsText(JSON.parse($("describe-words").dataset.defaults || "[]"));
-  $("describe-words-note").textContent = "The starting list is in the box: Save the words to keep it.";
+$("word-add").onclick = () => {
+  putWords([...wordsOf(), { word: "", cut: null, phrases: [] }]);
+  describeWordsRender();
+  const rows = $("word-table").querySelectorAll(".word-row");
+  rows[rows.length - 1].querySelector(".word-name").focus();
 };
+$("describe-words-reset").onclick = () => {
+  putWords(JSON.parse($("word-table").dataset.defaults || "[]"));
+  describeWordsRender();
+  saveDescribeWords();
+};
+$("open-model-card").onclick = () => Bus.request("app.link.open", { url: TAG_MODEL_CARD }).catch((e) => slog(`the model card did not open: ${e}`, "warn"));
 
 /// Fill every field from the settings in force.
 function fillSettingsForm() {
@@ -2182,6 +2229,7 @@ function fillSettingsForm() {
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
   $("store-auto-training").checked = settings.store_auto_training !== false;
+  $("auto-tag-images").checked = settings.auto_tag_images !== false;
   $("render-above-normal").checked = settings.render_above_normal !== false;
   paintAutoRuns();
   paintTrainedCache();
@@ -2739,6 +2787,7 @@ function settingsFromForm() {
     store_lightroom_sidecars: $("xmp-sidecars").checked,
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
     store_auto_training: $("store-auto-training").checked,
+    auto_tag_images: $("auto-tag-images").checked,
     render_above_normal: $("render-above-normal").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
     processing_cover: $("processing-cover").checked,
@@ -2785,20 +2834,21 @@ function saveSettings() {
     const prevGap = settings.gap_secs;
     const next = settingsFromForm();
     document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
+    let stored;
     try {
-      await Bus.request("ingest.settings.set", { settings: next });
+      stored = await Bus.request("ingest.settings.set", { settings: next }); // a merge: the fields the form owns; the backend keeps the rest (#1062)
     } catch (e) {
       showSettingsProblem(e);
       return;
     }
-    SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders(next) });
+    SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders(stored && typeof stored === "object" ? stored : { ...settings, ...next }) }); // the page's copy is the backend's reply, with the folder fields derived as before
     applyBorderSettings();
     if (settings.gap_secs !== prevGap) await scan();
     else render();
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "render-above-normal", "show-flag-in-preview", "processing-cover", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "auto-tag-images", "render-above-normal", "show-flag-in-preview", "processing-cover", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {
@@ -2993,15 +3043,15 @@ async function chooseExportFolder() {
     title: "Choose the folder exports go to",
   });
   if (!dest) return null;
-  const next = { ...settings, export_folder: dest };
+  let stored;
   try {
-    await Bus.request("ingest.settings.set", { settings: next });
+    stored = await Bus.request("ingest.settings.set", { settings: { export_folder: dest } }); // only the field this owns (#1062)
   } catch (e) {
     slog(`export folder not saved: ${e}`, "error");
     try { await window.__TAURI__.dialog.message(`The export folder was not saved: ${(e && e.message) || e}`, { title: "Export", kind: "error" }); } catch (_) {}
     return null;
   }
-  SL.dispatch({ type: "fact/settings.loaded", settings: next });
+  SL.dispatch({ type: "fact/settings.loaded", settings: stored && typeof stored === "object" ? stored : { ...settings, export_folder: dest } });
   return dest;
 }
 
