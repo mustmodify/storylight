@@ -7076,7 +7076,7 @@ mod tests {
         // Claude undoes: the user's pick is on top, and Claude's undo refuses and says whose step it is,
         // instead of reversing the user's newest edit.
         let (pa, pb) = (coll.join("a.jpg").to_string_lossy().into_owned(), coll.join("b.jpg").to_string_lossy().into_owned());
-        let flag = |p: &str| cat.transaction(|tx| tx.flag_of(p)).unwrap();
+        let flag = |p: &str| cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(p).unwrap())).unwrap();
         let top = || cat.history_list("library", 1).unwrap().remove(0);
         bus_request("photo.flag.set", json!({"paths": [pa], "flag": "reject", "actor": "assistant"})).unwrap();
         let claude_step = top().id;

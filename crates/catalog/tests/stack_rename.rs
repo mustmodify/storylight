@@ -64,7 +64,7 @@ fn a_catalog_from_before_the_rename_keeps_its_stacks_and_its_undo() {
     assert_eq!(stacks.len(), 1);
     assert_eq!((stacks[0].uuid.as_str(), stacks[0].name.as_deref(), stacks[0].draft), (uuid.as_str(), Some("Keepers"), false));
     assert_eq!(stacks[0].files, vec!["a.cr3".to_string(), "b.cr3".to_string()]);
-    let flag = cat.transaction(|tx| tx.flag_of("e:/photography/shoot/a.cr3")).unwrap();
+    let flag = cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse("e:/photography/shoot/a.cr3").unwrap())).unwrap();
     assert_eq!(flag, 1);
 
     // New writes pass the rebuilt constraints and the recreated triggers (a new stack

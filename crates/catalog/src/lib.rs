@@ -578,10 +578,10 @@ impl CatalogTx<'_> {
     }
 
     /// The flag currently on one photo (0 when unflagged or unknown).
-    pub fn flag_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<i8> {
+    pub fn flag_of(&self, path: &ing::location::File) -> Result<i8> {
         Ok(self
             .tx
-            .query_row("SELECT flag FROM photos WHERE path=?1", [path.arg_key()], |r| r.get(0))
+            .query_row("SELECT flag FROM photos WHERE path=?1", [path.key()], |r| r.get(0))
             .optional()?
             .unwrap_or(0))
     }

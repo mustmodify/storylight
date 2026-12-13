@@ -364,7 +364,7 @@ mod tests {
     }
 
     fn flag_of(c: &Catalog, p: &str) -> i8 {
-        c.transaction(|tx| tx.flag_of(p)).unwrap()
+        c.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(p).unwrap())).unwrap()
     }
 
     const A: &str = "C:/history-test/a.cr3";

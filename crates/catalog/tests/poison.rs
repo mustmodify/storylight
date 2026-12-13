@@ -22,7 +22,7 @@ fn a_panic_in_a_transaction_does_not_poison_later_writes() {
 
     // The write lock is usable again, and the panicked transaction left nothing behind.
     cat.set_flag("C:/shoot/b.cr3", -1, Actor::User, SeqId::next()).expect("a later write works");
-    let flag = |p: &str| cat.transaction(|tx| tx.flag_of(p)).unwrap();
+    let flag = |p: &str| cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(p).unwrap())).unwrap();
     assert_eq!(flag("C:/shoot/b.cr3"), -1);
     assert_eq!(flag("C:/shoot/a.cr3"), 0, "the panicked transaction was rolled back");
     let _ = std::fs::remove_dir_all(&dir);

@@ -1037,7 +1037,7 @@ fn develop_with_deep(
     })?;
     let meta = ExportMeta {
         facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
-        flag: cat.transaction(|tx| tx.flag_of(src)).unwrap_or(0),
+        flag: storylight_ingest::location::File::parse(src).ok().and_then(|f| cat.transaction(|tx| tx.flag_of(&f)).ok()).unwrap_or(0),
     };
     Ok(Developed { image, meta })
 }

@@ -417,7 +417,7 @@ mod tests {
     }
 
     fn flag(cat: &Catalog, dir: &Path, f: &str) -> i8 {
-        cat.transaction(|tx| tx.flag_of(&dir.join(f).to_string_lossy())).unwrap()
+        cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(&dir.join(f).to_string_lossy()).unwrap())).unwrap()
     }
 
     /// Move two photos, undo, redo: the files are where they should be each time (the sidecar with its photo), the photos'

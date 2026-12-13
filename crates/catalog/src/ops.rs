@@ -327,7 +327,7 @@ impl Op {
     pub fn apply(&self, tx: &CatalogTx, by: &By) -> Result<Op> {
         match self {
             Op::SetFlag { path, flag } => {
-                let before = tx.flag_of(path)?;
+                let before = tx.flag_of(&place(path)?)?;
                 if before == *flag {
                     return Ok(Op::none());
                 }
@@ -1043,7 +1043,7 @@ mod tests {
             c.transaction(|tx| {
                 let coll = tx.collection_row(COLL)?;
                 Ok((
-                    tx.flag_of(A)?,
+                    tx.flag_of(&fl(A))?,
                     tx.name_of("grouping", "c:/shoot|a.cr3")?,
                     tx.cover_of(COLL)?,
                     snaps(tx, &tx.stack_uuids(coll)?)?,
@@ -1226,7 +1226,7 @@ mod tests {
         })
         .unwrap();
         let names = |c: &Catalog| c.collections().unwrap().into_iter().map(|x| x.1).collect::<Vec<_>>();
-        let flag = |c: &Catalog, p: &str| c.transaction(|tx| tx.flag_of(p)).unwrap();
+        let flag = |c: &Catalog, p: &str| c.transaction(|tx| tx.flag_of(&fl(p))).unwrap();
         let go = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: Some("Keepers".into()), hide_from: false, guard: vec![] };
 
         let back = c.transaction(|tx| go.apply(tx, &by())).unwrap();
@@ -1466,7 +1466,7 @@ mod tests {
         // undo: everything as it was
         let back = c.transaction(|tx| inverse.apply(tx, &by())).unwrap();
         assert!(back.same_effect(&remove(&["c.cr3"])));
-        assert_eq!(c.transaction(|tx| tx.flag_of(C)).unwrap(), 1, "the flag is back");
+        assert_eq!(c.transaction(|tx| tx.flag_of(&fl(C))).unwrap(), 1, "the flag is back");
         assert!(c.transaction(|tx| tx.develop_params(C)).unwrap().is_some_and(|j| j.contains("0.7")), "and the edit");
         assert_eq!(rows(&c, "SELECT count(*) FROM score_edits WHERE path=?1", C), 1);
         assert_eq!(rows(&c, "SELECT count(*) FROM shortlist WHERE path=?1", C), 1);

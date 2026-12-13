@@ -718,7 +718,7 @@ mod tests {
             bus.request(Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"}))).unwrap();
             let undo = bus.call(Message::backend("history.undo", json!({"scope": "library"})), wait).unwrap();
             assert_eq!(undo["status"], "applied", "round {i}: the undo ran before the edit: {undo}");
-            assert_eq!(cat.transaction(|tx| tx.flag_of("c:/shoot/a.cr3")).unwrap(), 0, "round {i}: the flag is back off");
+            assert_eq!(cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse("c:/shoot/a.cr3").unwrap())).unwrap(), 0, "round {i}: the flag is back off");
         }
     }
 

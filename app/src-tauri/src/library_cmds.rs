@@ -3451,7 +3451,7 @@ mod new_collection_tests {
         assert!(m.finish(&disk).is_empty());
         assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "photos and sidecars are back");
         assert!(names(&dest).is_empty(), "nothing is left in the new folder");
-        assert_eq!(cat.transaction(|tx| tx.flag_of(&src.join("IMG_0001.CR3").to_string_lossy())).unwrap(), 1, "the pick is back at the old path");
+        assert_eq!(cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(&src.join("IMG_0001.CR3").to_string_lossy()).unwrap())).unwrap(), 1, "the pick is back at the old path");
         assert!(!cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&dest.to_string_lossy())), "the collection the move made is gone from the library");
         let _ = key;
     }
