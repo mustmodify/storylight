@@ -168,6 +168,18 @@ pub fn display_name(path: &str) -> String {
     }
 }
 
+/// A canonical path or key without its trailing separators (a bare drive root `e:/` becomes `e:`): the text form a "starts with this folder, then a
+/// separator" test wants. The one place that trims them.
+pub fn trim_trailing(path: &str) -> &str {
+    path.trim_end_matches('/')
+}
+
+/// `s` with its backslashes made forward slashes and nothing else: for a string that only has a path inside it (a scope key such as `image:E:\\x`), where
+/// [`canon`] would fold what it must not.
+pub fn slashes(s: &str) -> String {
+    s.replace('\\', "/")
+}
+
 /// The file name portion of a canonical path.
 pub fn file_name(path: &str) -> &str {
     let p = path.trim_end_matches('/');
@@ -228,8 +240,8 @@ mod tests {
         println!("canon bench over {} paths: old text rules {:.0} / {:.0} ns, through the module {:.0} / {:.0} ns per path", paths.len(), old1, old2, new1, new2);
     }
 
-    /// #1070 A2: no hand-written slash handling outside the location module and the text rules in this file. The crates converted so far are scanned (ingest and
-    /// the cli); a crate joins the list when its slice lands. Exempt: `devtools`, the lean dev-tool crate that compares build worktree paths (not photo paths) and
+    /// #1070 A2: no hand-written slash handling outside the location module and the text rules in this file. The crates converted so far are scanned (ingest, the
+    /// cli and the catalog); a crate joins the list when its slice lands. Exempt: `devtools`, the lean dev-tool crate that compares build worktree paths (not photo paths) and
     /// would otherwise pull ingest in. Test code (items under `#[cfg(test)]`) may spell a path the other way on purpose.
     #[test]
     fn no_hand_written_slash_swaps_in_converted_crates() {
@@ -274,6 +286,7 @@ mod tests {
         let mut files = Vec::new();
         walk(&here.join("src"), &mut files);
         walk(&here.join("../cli/src"), &mut files);
+        walk(&here.join("../catalog/src"), &mut files);
         let mut found = Vec::new();
         for f in files {
             let name = f.file_name().unwrap().to_string_lossy().into_owned();
@@ -285,13 +298,24 @@ mod tests {
                 let swaps = line.contains(".replace('\\\\', \"/\")")
                     || line.contains(".replace(\"\\\\\", \"/\")")
                     || line.contains(".replace('/', \"\\\\\")")
-                    || line.contains("['/', '\\\\']");
+                    || line.contains("['/', '\\\\']")
+                    || line.contains(".trim_end_matches('/')")
+                    || line.contains(".rsplit_once('/')")
+                    || line.contains(".rsplit('/')");
                 if swaps {
                     found.push(format!("{name}:{n}: {}", line.trim()));
                 }
             }
         }
         assert!(found.is_empty(), "hand-written slash handling (use ingest::location / pathkey):\n{}", found.join("\n"));
+    }
+
+    #[test]
+    fn trim_trailing_and_slashes_are_the_plain_text_rules() {
+        assert_eq!(trim_trailing("e:/photos/"), "e:/photos");
+        assert_eq!(trim_trailing("e:/"), "e:");
+        assert_eq!(trim_trailing("e:/a"), "e:/a");
+        assert_eq!(slashes(r"image:E:\x\Y"), "image:E:/x/Y");
     }
 
     #[test]

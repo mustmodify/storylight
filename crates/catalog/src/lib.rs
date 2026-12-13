@@ -2756,7 +2756,7 @@ impl Catalog {
         let mut cleared = Vec::new();
         for (path, filename) in found {
             let path = pathkey::canon(&path);
-            if path.rsplit_once('/').map(|(d, _)| d) != Some(folder.trim_end_matches('/')) {
+            if pathkey::parent(&path) != Some(pathkey::trim_trailing(&folder)) {
                 continue;
             }
             conn.execute("UPDATE photos SET verify_failed=NULL, verify_source=NULL WHERE path=?1", [&path])?;
@@ -5071,7 +5071,7 @@ impl Catalog {
 
     /// `path` (canonical) without the library `root` (canonical) at its front, when it lies under it; else `path` whole.
     fn below_root<'a>(path: &'a str, root: &str) -> &'a str {
-        let root = root.trim_end_matches('/');
+        let root = pathkey::trim_trailing(root);
         if root.is_empty() {
             return path;
         }
@@ -5479,14 +5479,14 @@ struct PathReroot {
 
 impl PathReroot {
     fn new(old: &str, new_kept: &str) -> Self {
-        let trim = |s: String| s.trim_end_matches('/').to_string();
-        PathReroot { old_canon: trim(pathkey::canon(old)), new_canon: trim(pathkey::canon(new_kept)), new_kept: trim(new_kept.replace('\\', "/")) }
+        let trim = |s: String| pathkey::trim_trailing(&s).to_string();
+        PathReroot { old_canon: trim(pathkey::canon(old)), new_canon: trim(pathkey::canon(new_kept)), new_kept: trim(pathkey::slashes(new_kept)) }
     }
 
     /// `s` with the old folder replaced, or `None` when it does not start with it (as a whole folder: a sibling whose name
     /// starts the same way is not it).
     fn string(&self, s: &str) -> Option<String> {
-        let t = s.replace('\\', "/");
+        let t = pathkey::slashes(s);
         for lead in ["", "image:", "order:", "cover:", "name:"] {
             if t.len() < lead.len() || !t.is_char_boundary(lead.len()) || !t[..lead.len()].eq_ignore_ascii_case(lead) {
                 continue;
@@ -5626,6 +5626,42 @@ mod open_copy_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #1070 A2b-1: the relink's folder strings come out as the hand-written version made them, for the corpus the env var `SL_PATH_CORPUS` names
+    /// (one path per line, CSV first column) and for the awkward shapes: a drive root, a share, trailing slashes, backslashes, mixed case.
+    #[test]
+    fn the_reroot_keeps_the_forms_the_hand_written_code_made() {
+        fn hand_written(old: &str, new_kept: &str) -> (String, String, String) {
+            let trim = |s: String| s.trim_end_matches('/').to_string();
+            (trim(storylight_ingest::pathkey::canon(old)), trim(storylight_ingest::pathkey::canon(new_kept)), trim(new_kept.replace('\\', "/")))
+        }
+        let mut pairs: Vec<(String, String)> = [
+            (r"E:\Photos\Shoot", r"M:\Archive\Shoot"),
+            (r"E:\Photos\Shoot\", r"M:\Archive\Shoot\"),
+            ("e:/photos/shoot/", "M:/Archive/Shoot"),
+            (r"E:\", r"M:\"),
+            ("E:/", "M:/"),
+            (r"\\server\share\Photos", r"\\other\share\Photos"),
+            ("/home/n/Photos", "/mnt/n/Photos/"),
+            (r"E:\Photos\Ünï\Café", r"E:\Photos\Ünï\Café2"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        if let Ok(p) = std::env::var("SL_PATH_CORPUS") {
+            for l in std::fs::read_to_string(p).unwrap_or_default().lines().skip(1) {
+                if let Some(path) = l.split(',').next().map(|x| x.trim_matches('"')).filter(|x| !x.is_empty()) {
+                    let dir = path.rsplit_once(['/', '\\']).map(|(d, _)| d).unwrap_or(path);
+                    pairs.push((dir.to_string(), format!("{dir}-moved")));
+                }
+            }
+        }
+        for (old, new_kept) in &pairs {
+            let r = super::PathReroot::new(old, new_kept);
+            let (a, b, c) = hand_written(old, new_kept);
+            assert_eq!((r.old_canon.as_str(), r.new_canon.as_str(), r.new_kept.as_str()), (a.as_str(), b.as_str(), c.as_str()), "{old} -> {new_kept}");
+        }
+    }
+
     use super::{pathkey, prefix_upper};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
