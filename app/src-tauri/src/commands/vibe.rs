@@ -354,7 +354,8 @@ pub fn apply(c: &Ctx) -> Result<Run, String> {
     if let Some(seq) = p.get("seq") {
         payload["seq"] = seq.clone();
     }
-    develop::many(&payload)
+    // off the lane (#1025): the row runs on its own thread and sends the lane the one apply step
+    c.bus.call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map(Run::Done)
 }
 
 /// The slider values of a solve as Develop shows them (the sliders -100..100, Exposure in stops), each blended
@@ -529,6 +530,12 @@ fn median_settings(per: &Map<String, Value>) -> Map<String, Value> {
 #[allow(clippy::too_many_arguments)]
 fn solve_all(cat: &storylight_catalog::Catalog, vibe: &Vibe, looks: &Looks, list: &[String], strength: f32, pooled: bool, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
     let mut seen = std::collections::HashSet::new();
+    #[cfg(test)]
+    if list.first().is_some_and(|p| p.starts_with("c:/lane1025/")) {
+        // a test's slow solve (#1025): two seconds, then a fixed value per photo; no decode
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+        return Ok(Solves { per: list.iter().map(|p| (p.clone(), json!({ "exposure": 0.5 }))).collect(), results: list.iter().map(|p| json!({ "path": p })).collect(), matched: list.len(), copied: 0, skipped: Vec::new(), weak: 0 });
+    }
     let mut out = Solves { per: Map::new(), results: Vec::new(), matched: 0, copied: 0, skipped: Vec::new(), weak: 0 };
     let saved = copied_settings(vibe, 1.0);
     for path in list {
@@ -675,6 +682,9 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "matched_look": true, "strength": strength * 100.0 })));
     }
+    // Up to SYNC_MAX photos (#1025): the solve (a decode and ~140 small renders each) runs on the row's own thread, off the lane; the lane gets ONE apply step with
+    // the snapshot of what the photos held before it solved (#977), so a photo the user changed meanwhile is left as it is.
+    let snapshot = develop::snapshot_of(c.cat, &list);
     let solves = solve_all(c.cat, vibe, looks, &list, strength, pooled, &CancelFlag::default(), &mut |_| {})?;
     let (n, weak, matched, copied) = (solves.results.len(), solves.weak, solves.matched, solves.copied);
     let (skipped, line) = (solves.skipped.len(), how_line(matched, copied, weak, &solves.skipped));
@@ -685,27 +695,19 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
         // Every photo would look too different from the source: nothing is written.
         return Ok(Run::Done(json!({ "changed": 0, "photos": n, "matched_count": matched, "copied_count": copied, "skipped_count": skipped, "couldnt_match": weak, "line": line, "strength": strength * 100.0, "results": solves.results, "matched_look": true })));
     }
-    let payload = apply_payload(vibe, &list, solves.per, strength, p.get("actor"), p.get("seq"));
+    let mut payload = apply_payload(vibe, &list, solves.per, strength, p.get("actor"), p.get("seq"));
+    payload["read"] = snapshot;
     let results = solves.results;
-    match develop::many(&payload)? {
-        Run::Ops(mut change) => {
-            let inner = change.reply;
-            change.reply = Box::new(move |cat, done| {
-                let mut reply = inner(cat, done)?;
-                reply["matched_look"] = json!(true);
-                reply["matched_count"] = json!(matched);
-                reply["copied_count"] = json!(copied);
-                reply["skipped_count"] = json!(skipped);
-                reply["line"] = json!(line);
-                reply["couldnt_match"] = json!(weak);
-                reply["strength"] = json!(strength * 100.0);
-                reply["results"] = Value::Array(results);
-                Ok(reply)
-            });
-            Ok(Run::Ops(change))
-        }
-        done => Ok(done),
-    }
+    let mut reply = c.bus.call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60))?;
+    reply["matched_look"] = json!(true);
+    reply["matched_count"] = json!(matched);
+    reply["copied_count"] = json!(copied);
+    reply["skipped_count"] = json!(skipped);
+    reply["line"] = json!(line);
+    reply["couldnt_match"] = json!(weak);
+    reply["strength"] = json!(strength * 100.0);
+    reply["results"] = Value::Array(results);
+    Ok(Run::Done(reply))
 }
 
 pub fn list(c: &Ctx) -> Result<Run, String> {
@@ -1204,4 +1206,41 @@ mod tests {
         develop::check_settings(payload["per_photo"][&pa].as_object().unwrap()).expect("and so are a photo's own");
         let _ = std::fs::remove_dir_all(&root);
     }
+    /// #1025: a vibe that matches a look, on up to 3 photos, solves on the row's own thread, off the lane (a flag is answered during a slow 2 s solve; the photo the
+    /// user changed meanwhile is left as it is). A vibe with no look to match runs off the lane too and still lands as one history step through the lane.
+    #[test]
+    fn a_flag_is_answered_while_a_vibe_is_solved_and_a_plain_vibe_still_lands_through_the_lane() {
+        use storylight_bus::Message;
+        assert!(crate::commands::list::OFF_LANE.contains(&"develop.vibe.run"));
+        let d = std::env::temp_dir().join(format!("sl-vibe1025-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let paths: Vec<String> = ["a", "b"].iter().map(|n| format!("c:/lane1025/{n}.jpg")).collect();
+        cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _lane = crate::commands::init_on(bus, cat.clone());
+        let matching = builtins().into_iter().find(|v| v.looks().is_some()).expect("a built-in vibe with a look").name;
+        let list = paths.clone();
+        let run = std::thread::spawn(move || bus.call(Message::backend("develop.vibe.run", json!({ "name": matching, "paths": list })), std::time::Duration::from_secs(30)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let t = std::time::Instant::now();
+        let r = bus.call(Message::backend("photo.flag.set", json!({ "paths": [paths[1]], "flag": "pick" })), std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!(r["count"], 1);
+        assert!(t.elapsed() < std::time::Duration::from_millis(100), "the flag waited for the solve: {:?}", t.elapsed());
+        assert!(!run.is_finished(), "the solve was still running when the flag was answered");
+        cat.develop_set(&paths[0], &json!({ "exposure": 0.7 }).to_string()).unwrap();
+        let reply = run.join().unwrap().unwrap();
+        assert_eq!(reply["skipped"], json!([paths[0]]), "{reply}");
+        assert_eq!(reply["matched_look"], json!(true));
+        let stored = |p: &str| serde_json::from_str::<Value>(&cat.develop_get(p).unwrap().unwrap().0).unwrap();
+        assert_eq!(stored(&paths[0])["exposure"].as_f64(), Some(0.7));
+        assert_eq!(stored(&paths[1])["exposure"].as_f64(), Some(0.5));
+        // a vibe with no look: its saved values, one history step, through the lane's develop.set
+        let plain = Vibe { name: "Plain1025".into(), groups: vec!["detail".into()], settings: json!({ "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: None, neutral: None, built_in: None };
+        store(&cat, &[plain]).unwrap();
+        let reply = bus.call(Message::backend("develop.vibe.run", json!({ "name": "Plain1025", "paths": [paths[1]] })), std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!(stored(&paths[1])["sharpen_amount"].as_f64(), Some(30.0), "{reply}");
+    }
+
 }
