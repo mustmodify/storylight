@@ -45,7 +45,7 @@ pub struct Moved {
 
 /// The volume a path is on: its drive letter, or `\\server\share`.
 fn volume_of(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let s = storylight_catalog::pathkey::native(&p.to_string_lossy()).to_ascii_lowercase();
     if let Some(rest) = s.strip_prefix("\\\\") {
         let mut parts = rest.split('\\');
         return format!("\\\\{}\\{}", parts.next().unwrap_or(""), parts.next().unwrap_or(""));

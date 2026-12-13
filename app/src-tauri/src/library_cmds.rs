@@ -1605,7 +1605,7 @@ pub fn words_hits(cat: &storylight_catalog::Catalog, state: &crate::privacy::Pri
         .into_iter()
         .map(|h| storylight_catalog::SearchHit {
             kind: storylight_catalog::SearchKind::Photo,
-            name: h.path.rsplit(['/', '\\']).next().unwrap_or(&h.path).to_string(),
+            name: ing::pathkey::file_name(&h.path).to_string(),
             collection: roots.iter().find(|r| ing::pathkey::is_under(&h.path, r)).cloned().unwrap_or_default(),
             path: h.path,
             member: None,
@@ -2919,7 +2919,7 @@ pub(crate) fn recycle(path: &std::path::Path) -> Result<(), String> {
 /// The path with native separators: the catalog keeps forward slashes, which the shell's
 /// file-operation API may not take.
 fn native_path(path: &std::path::Path) -> String {
-    path.to_string_lossy().replace('/', "\\")
+    storylight_catalog::pathkey::native(&path.to_string_lossy())
 }
 
 /// `GetDriveTypeW` for the drive a native path is on: 3 (fixed), 2 (removable), 4 (network),

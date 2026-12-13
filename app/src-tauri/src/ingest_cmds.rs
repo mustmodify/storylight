@@ -982,7 +982,7 @@ pub async fn ingest_delete_preview(
 #[tauri::command(async)]
 pub fn ingest_reveal(path: String) -> Result<(), String> {
     std::process::Command::new("explorer")
-        .arg(path.replace('/', "\\"))
+        .arg(storylight_catalog::pathkey::native(&path))
         .spawn()
         .map(|_| ())
         .map_err(err)

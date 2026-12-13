@@ -303,7 +303,8 @@ fn outside_commands() -> Vec<(String, Vec<String>)> {
     walk(&root, &mut files);
     let mut out = Vec::new();
     for f in files {
-        let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let rel = f.strip_prefix(&root).unwrap().to_string_lossy();
+        let rel = storylight_catalog::pathkey::slashes(&rel);
         if rel.starts_with("commands/") {
             continue;
         }
