@@ -1092,6 +1092,38 @@ mod tests {
         assert!((exposure_stored(&cat) - 0.0).abs() < 1e-6);
     }
 
+    /// #1074 (Dev-2's skeptic read): a `step: false` save says it was saved on `develop.saved` with the photo and its trained_denoise (the deep-denoise worker and the render
+    /// refresh hang on it), and a gesture's step (`develop.set`, step true) says nothing there: the page's save still comes after it.
+    #[test]
+    fn a_save_without_a_step_publishes_develop_saved_and_a_step_does_not() {
+        let (bus, cat, _lanes) = both_lanes("saved");
+        let path = "c:/shoot/saved1074.cr3";
+        cat.photo_add(&[(path.into(), 1)]).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen_in = seen.clone();
+        let _watch = storylight_bus::bus().subscribe(storylight_bus::Filter::exact("develop.saved"), move |m| seen_in.lock().unwrap().push(m.payload.clone()));
+        let mine = |seen: &std::sync::Mutex<Vec<Value>>| seen.lock().unwrap().iter().filter(|p| p["path"] == path).cloned().collect::<Vec<_>>();
+        let wait = |want: usize| {
+            for _ in 0..100 {
+                if mine(&seen).len() >= want {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        bus.call(Message::backend(TOPIC, json!({"path": path, "before": {"exposure": 0.0}, "after": {"exposure": 0.2}})), std::time::Duration::from_secs(10)).unwrap();
+        storylight_bus::bus().wait_idle(std::time::Duration::from_secs(5));
+        assert!(mine(&seen).is_empty(), "a gesture's step publishes no develop.saved: {:?}", mine(&seen));
+        bus.call(Message::backend(TOPIC, json!({"path": path, "after": {"exposure": 0.3, "trained_denoise": true}, "step": false})), std::time::Duration::from_secs(10)).unwrap();
+        wait(1);
+        let got = mine(&seen);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["trained_denoise"], json!(true), "the worker's flag rides along: {:?}", got[0]);
+        bus.call(Message::backend(TOPIC, json!({"path": path, "after": {"exposure": 0.4}, "step": false})), std::time::Duration::from_secs(10)).unwrap();
+        wait(2);
+        assert_eq!(mine(&seen).last().unwrap()["trained_denoise"], json!(false), "and its being off");
+    }
+
     /// #1074: the one command holds the page's save to the limits the agent is held to.
     #[test]
     fn a_save_with_too_many_masks_is_refused_like_any_develop_set() {

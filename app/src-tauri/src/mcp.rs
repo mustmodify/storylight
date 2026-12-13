@@ -5309,6 +5309,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #1074 (Dev-2's skeptic read): `step: false` is the Develop screen's own save. Through `command_run` the actor is forced to the assistant whatever the params say
+    /// (`actor: "user"` here is the test trying to pass as the page), so it is refused and nothing is stored.
+    #[test]
+    fn command_run_refuses_a_develop_set_without_a_step_even_when_it_says_it_is_the_user() {
+        let dir = std::env::temp_dir().join(format!("sl-mcp-nostep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = Arc::new(Catalog::open_at(&dir.join("t.slcat"), None).unwrap().0);
+        cat.photo_add(&[("c:/shoot/nostep1074.cr3".into(), 1)]).unwrap();
+        cat.develop_set("c:/shoot/nostep1074.cr3", r#"{"exposure":0.0}"#).unwrap();
+        let _lanes = crate::commands::init_on(storylight_bus::bus(), cat.clone());
+        let e = command_run(Some(&json!({"id": "develop.set", "params": {"path": "c:/shoot/nostep1074.cr3", "after": {"exposure": 0.9}, "step": false, "actor": "user"}}))).unwrap_err();
+        assert!(e.contains("step: false"), "{e}");
+        let stored: Value = serde_json::from_str(&cat.develop_get("c:/shoot/nostep1074.cr3").unwrap().unwrap().0).unwrap();
+        assert_eq!(stored["exposure"].as_f64(), Some(0.0), "nothing was stored: {stored}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #1074 (#1076, JW 327): the sky mask's choices are the person's row `develop.mask.sky.set` AND an agent tool, one command: the tool is listed with the mask it changes, and a call
     /// without the mask is refused by the tool's own words before anything runs.
     #[test]

@@ -181,6 +181,7 @@ impl Effects {
     pub const CATALOG_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable };
     /// A step that changes a photo's flag or stored edit: the sidecar writer wakes on `photo.flag.` and `develop.` (main.rs) and rewrites the
     /// photo's .xmp beside the file, so it writes the photo files too.
+    /// (`develop.set` is this too, with one exception the table cannot say: the Develop screen's own save mid-drag, `step: false`, stores the edit and writes no history step.)
     pub const EDIT_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Undoable };
     /// A question the catalog answers: writes nothing.
     pub const CATALOG_QUERY: Effects = Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not };
