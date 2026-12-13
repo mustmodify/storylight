@@ -27,6 +27,9 @@ are:
 2. **The graphics card is an implementation detail.** Other cards, or none,
    should be workable behind a narrow interface. What is built today:
    @docs/SPEC.md §3 (GPU) and §4 (P-4.6).
+3. **A control looks the same on every screen.** Action buttons use `.btn`; choice buttons (tabs, groups, bands,
+   segments) have three states, inactive, active and changed, drawn one way everywhere by their classes and CSS
+   variables. A new control follows @docs/design/ui-conventions.md (JW, 2026-12-13).
 
 
 ---
