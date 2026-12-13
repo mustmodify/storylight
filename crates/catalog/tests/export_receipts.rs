@@ -1,4 +1,4 @@
-//! #1071: export receipts in the catalog (schema v37): a v36 catalog opens with its rows untouched and gains an empty `export_receipts`;
+//! #1071: export receipts in the catalog (schema v38): a v37 catalog opens with its rows untouched and gains an empty `export_receipts`;
 //! receipts add once, come back by photo, and go away by task and location; an export step ([`Op::SetExported`]) carries them so one undo
 //! removes them and a redo puts them back; a step recorded before receipts existed still reads; and the migration costs the same few
 //! milliseconds on a catalog the size of JW's (78,938 photos).
@@ -20,23 +20,23 @@ fn receipt(photo: &str, location: &str, task: u64) -> ExportReceipt {
 }
 
 #[test]
-fn a_v36_catalog_opens_with_its_rows_untouched_and_an_empty_receipts_table() {
+fn a_v37_catalog_opens_with_its_rows_untouched_and_an_empty_receipts_table() {
     let db = tmp("receipts-migrate");
     {
         let mut conn = Connection::open(&db).unwrap();
-        schema::migrate_to(&mut conn, &db, 36).unwrap();
+        schema::migrate_to(&mut conn, &db, 37).unwrap();
         conn.execute_batch(
             "INSERT INTO collections(id, path, name, source) VALUES(1, 'e:/photography/shoot', 'Shoot', 'import');
              INSERT INTO photos(id, path, collection_id, filename) VALUES (1, 'e:/photography/shoot/a.cr3', 1, 'a.cr3');",
         )
         .unwrap();
         let has: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name='export_receipts'", [], |r| r.get(0)).unwrap();
-        assert_eq!(has, 0, "v36 has no export_receipts");
+        assert_eq!(has, 0, "v37 has no export_receipts");
     }
-    assert_eq!(version_of(&db), 36);
+    assert_eq!(version_of(&db), 37);
     let (cat, _) = Catalog::open_at(&db, None).unwrap();
     assert_eq!(version_of(&db), schema::CURRENT_VERSION);
-    assert!(schema::CURRENT_VERSION >= 37, "receipts arrived with schema 37");
+    assert!(schema::CURRENT_VERSION >= 38, "receipts arrived with schema 38");
     drop(cat);
     let conn = Connection::open(&db).unwrap();
     let n = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
@@ -81,12 +81,12 @@ fn a_step_recorded_before_receipts_existed_still_reads_and_has_none() {
     assert_eq!((files.len(), present, receipts.len()), (1, true, 0));
 }
 
-/// The migration is a new empty table: its time does not grow with the catalog. Measured on a v36 catalog of 78,938 photos (JW's size).
+/// The migration is a new empty table: its time does not grow with the catalog. Measured on a v37 catalog of 78,938 photos (JW's size).
 #[test]
 fn the_migration_takes_the_same_few_milliseconds_on_a_catalog_of_78938_photos() {
     let db = tmp("receipts-big");
     let mut conn = Connection::open(&db).unwrap();
-    schema::migrate_to(&mut conn, &db, 36).unwrap();
+    schema::migrate_to(&mut conn, &db, 37).unwrap();
     conn.execute_batch(
         "INSERT INTO collections(id, path, name, source) VALUES(1, 'e:/photography/shoot', 'Shoot', 'import');
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 78938)
@@ -96,13 +96,40 @@ fn the_migration_takes_the_same_few_milliseconds_on_a_catalog_of_78938_photos() 
     let photos: i64 = conn.query_row("SELECT count(*) FROM photos", [], |r| r.get(0)).unwrap();
     assert_eq!(photos, 78_938);
     let t = std::time::Instant::now();
-    schema::migrate_to(&mut conn, &db, 37).unwrap();
+    schema::migrate_to(&mut conn, &db, 38).unwrap();
     let ms = t.elapsed().as_secs_f64() * 1e3;
-    eprintln!("MIGRATE37 on {photos} photos: {ms:.1} ms (this includes the one backup copy taken before any migration)");
+    eprintln!("MIGRATE38 on {photos} photos: {ms:.1} ms (this includes the one backup copy taken before any migration)");
     let t = std::time::Instant::now();
     let tx = conn.transaction().unwrap();
     tx.execute_batch("CREATE TABLE probe (id INTEGER PRIMARY KEY, a TEXT); CREATE INDEX probe_a ON probe(a);").unwrap();
     tx.rollback().unwrap();
-    eprintln!("MIGRATE37 the create table + index alone, rolled back: {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
-    assert_eq!(version_of(&db), 37);
+    eprintln!("MIGRATE38 the create table + index alone, rolled back: {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
+    assert_eq!(version_of(&db), 38);
+}
+
+/// A catalog still at v36 opens to the current version in one go (v37 the Keep flag, v38 these receipts) and takes exactly ONE backup before any step, named for
+/// the version it goes to (pre-v38): not one per step, and none named pre-v37.
+#[test]
+fn a_v36_catalog_opening_to_38_makes_one_pre_v38_backup_and_none_pre_v37() {
+    let db = tmp("receipts-backups");
+    {
+        let mut conn = Connection::open(&db).unwrap();
+        schema::migrate_to(&mut conn, &db, 36).unwrap();
+        conn.execute_batch(
+            "INSERT INTO collections(id, path, name, source) VALUES(1, 'e:/photography/shoot', 'Shoot', 'import');
+             INSERT INTO photos(id, path, collection_id, filename) VALUES (1, 'e:/photography/shoot/a.cr3', 1, 'a.cr3');",
+        )
+        .unwrap();
+    }
+    let dir = storylight_catalog::backup::dir_of(&db);
+    let before = storylight_catalog::backup::list(&dir).len();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
+    drop(cat);
+    assert_eq!(version_of(&db), schema::CURRENT_VERSION);
+    assert_eq!(schema::CURRENT_VERSION, 38, "this test is written for v38; the next migration revisits it");
+    let made: Vec<_> = storylight_catalog::backup::list(&dir).into_iter().filter(|b| matches!(b.why, storylight_catalog::backup::Why::Pre(_))).collect();
+    let pre = |n| made.iter().filter(|b| b.why == storylight_catalog::backup::Why::Pre(n)).count();
+    assert_eq!((pre(38), pre(37)), (1, 0), "one pre-v38 backup, none pre-v37: {:?}", made.iter().map(|b| b.why).collect::<Vec<_>>());
+    assert_eq!(made.len(), 1, "no other pre-migration backup");
+    let _ = before;
 }

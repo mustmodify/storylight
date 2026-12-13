@@ -695,7 +695,7 @@ function fullViewStep(delta) {
   fullViewShow();
 }
 
-/// Flag the photo shown: pick (1), reject (-1) or clear (0), through the same request as the
+/// Flag the photo shown: pick (1), keep (2), reject (-1) or clear (0), through the same request as the
 /// drawer and Develop (undoable and published).
 function fullViewFlag(flag) {
   if (!fullView) return;
@@ -793,8 +793,10 @@ window.addEventListener(
     if (act === "next") fullViewStep(1);
     else if (act === "prev") fullViewStep(-1);
     else if (act === "pick") fullViewFlag(1);
+    else if (act === "keep") fullViewFlag(2);
     else if (act === "reject") fullViewFlag(-1);
     else if (act === "unflag") fullViewFlag(0);
+    else if (act === "keepNext") { fullViewFlag(2); fullViewStep(1); }
     else if (act === "pickNext") { fullViewFlag(1); fullViewStep(1); }
     else if (act === "rejectNext") { fullViewFlag(-1); fullViewStep(1); }
     else if (labelWordOf(act)) fullViewLabel(labelWordOf(act));

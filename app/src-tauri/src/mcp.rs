@@ -744,10 +744,11 @@ fn frame_file(dir: &str, name: &str) -> Option<std::path::PathBuf> {
     (bare && p.is_file() && storylight_ingest::is_media_path(&p)).then_some(p)
 }
 
-/// The catalog flag as the word the culling UI uses (P/X/U -> pick/reject/-).
+/// The catalog flag as the word the culling UI uses (P/K/X/U -> pick/keep/reject/-).
 fn flag_word(f: i8) -> &'static str {
     match f {
         1 => "pick",
+        2 => "keep",
         -1 => "reject",
         _ => "-",
     }
@@ -2061,23 +2062,24 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
     Ok(text_reply(out))
 }
 
-/// A tool's `flag` word as the stored flag: pick 1, reject -1, unflagged 0; "any" or anything
+/// A tool's `flag` word as the stored flag: pick 1, keep 2, reject -1, undecided 0; "any" or anything
 /// else is `None` (no filter).
-/// The `flag` argument of a listing: unset or "any" is no filter; pick, reject or unflagged filter; anything else is refused, not read
+/// The `flag` argument of a listing: unset or "any" is no filter; pick, keep, reject or undecided filter; anything else is refused, not read
 /// as "any" (which returned every frame to a caller who mistyped a filter, MCP-27).
 fn flag_filter_arg(flag: Option<&str>) -> Result<Option<i8>, String> {
     match flag.map(str::trim) {
         None | Some("") => Ok(None),
         Some(f) if f.eq_ignore_ascii_case("any") => Ok(None),
-        Some(f) => parse_flag_filter(f).map(Some).ok_or_else(|| format!("flag is pick, reject, unflagged or any, not '{f}'.")),
+        Some(f) => parse_flag_filter(f).map(Some).ok_or_else(|| format!("flag is pick, keep, reject, undecided or any, not '{f}'.")),
     }
 }
 
 fn parse_flag_filter(s: &str) -> Option<i8> {
     match s.trim().to_ascii_lowercase().as_str() {
         "pick" | "picked" | "p" => Some(1),
+        "keep" | "kept" | "k" => Some(2),
         "reject" | "rejected" | "x" => Some(-1),
-        "unflagged" | "none" | "clear" | "u" => Some(0),
+        "undecided" | "unflagged" | "none" | "clear" | "u" => Some(0),
         _ => None,
     }
 }
@@ -2140,7 +2142,8 @@ fn frame_list(
     let scope = match flag_filter {
         Some(1) => " flagged pick",
         Some(-1) => " flagged reject",
-        Some(0) => " unflagged",
+        Some(2) => " flagged keep",
+        Some(0) => " undecided",
         _ => "",
     };
     let total = rows.len();
@@ -2472,7 +2475,7 @@ const MAX_RENDER_PATH: usize = 240;
 /// What a `frame_render` call asks for.
 struct RenderRequest<'a> {
     filenames: Vec<String>,
-    /// Render every frame with this flag (1 pick, -1 reject, 0 unflagged) instead of `filenames`.
+    /// Render every frame with this flag (1 pick, 2 keep, -1 reject, 0 undecided) instead of `filenames`.
     flag: Option<i8>,
     exclude: Vec<String>,
     /// The long edges to write, largest first.
@@ -2513,7 +2516,7 @@ fn select_render_frames(
     let mut names: Vec<String> = match (filenames.is_empty(), flag) {
         (false, Some(_)) => return Err("Pass filenames or flag, not both.".into()),
         (true, None) => {
-            return Err("filenames (one or more frame filenames) or flag ('pick', 'reject' or 'unflagged') is required.".into())
+            return Err("filenames (one or more frame filenames) or flag ('pick', 'keep', 'reject' or 'undecided') is required.".into())
         }
         (false, None) => filenames.to_vec(),
         (true, Some(want)) => {
@@ -2964,8 +2967,9 @@ fn update_frame(
 
     let word = match flag {
         1 => "pick",
+        2 => "keep",
         -1 => "reject",
-        _ => "unflagged",
+        _ => "undecided",
     };
     let mut out = format!(
         "Set {} frame(s) to '{word}' in {} (sequence {seq}):\n",
@@ -3011,13 +3015,14 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             }
             // Present and null (or 'clear') removes the flag; absent is an error.
             let flag = match args.and_then(|a| a.get("flag")) {
-                None => return Err("flag is required: 'pick', 'reject', or null (clear).".into()),
+                None => return Err("flag is required: 'pick', 'keep', 'reject', or null (clear).".into()),
                 Some(Value::Null) => 0,
                 Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
                     Some("pick" | "picked" | "p") => 1,
+                    Some("keep" | "kept" | "k") => 2,
                     Some("reject" | "rejected" | "x") => -1,
-                    Some("clear" | "none" | "unflagged" | "u" | "") => 0,
-                    _ => return Err("flag must be 'pick', 'reject', or null (clear).".into()),
+                    Some("clear" | "none" | "undecided" | "unflagged" | "u" | "") => 0,
+                    _ => return Err("flag must be 'pick', 'keep', 'reject', or null (clear).".into()),
                 },
             };
             let seq = SeqId::or_new(text("sequence_id").and_then(SeqId::parse));
@@ -4218,7 +4223,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             None => Ok(None),
                             Some(w) => parse_flag_filter(w)
                                 .map(Some)
-                                .ok_or_else(|| format!("flag is 'pick', 'reject' or 'unflagged', not '{w}'.")),
+                                .ok_or_else(|| format!("flag is 'pick', 'keep', 'reject' or 'undecided', not '{w}'.")),
                         };
                         // `long_edges` (several sizes from one develop) wins over `long_edge`.
                         let listed: Vec<u32> = args
@@ -5886,7 +5891,7 @@ mod tests {
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
         let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
-        for (f, v) in [("A.png", 90u8), ("b.png", 140)] {
+        for (f, v) in [("A.png", 90u8), ("b.png", 140), ("c.png", 200)] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
         }
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
@@ -5903,9 +5908,15 @@ mod tests {
         assert!(!t.contains("b.png"), "a filter on picks leaves the reject out: {t}");
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(t.contains("A.png | pick") && t.contains("b.png | reject"), "both flags show without a filter: {t}");
+        // #1073: a Keep lists as a keep, filters as 'keep', and is not a pick.
+        cat.set_flag(&pathkey::canon(&coll.join("c.png").to_string_lossy()), 2, Actor::User, SeqId::next()).unwrap();
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "keep"}));
+        assert!(!e && t.contains("c.png | keep") && !t.contains("A.png") && !t.contains("b.png"), "{t}");
+        let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "pick"}));
+        assert!(!t.contains("c.png"), "a Keep is not a pick: {t}");
         // MCP-27: a filter that is not a flag is refused, not read as "any"; "any" and "unflagged" are what they say.
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "sparkly"}));
-        assert!(e && t.contains("sparkly") && t.contains("unflagged"), "{t}");
+        assert!(e && t.contains("sparkly") && t.contains("undecided"), "{t}");
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "any"}));
         assert!(!e && t.contains("A.png") && t.contains("b.png"), "{t}");
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "unflagged"}));
@@ -6445,7 +6456,7 @@ mod tests {
             assert!(t.contains(section), "missing {section}: {t}");
         }
         assert!(t.contains("gone.png: not found"), "{t}");
-        assert!(t.contains("Flag: unflagged"), "{t}");
+        assert!(t.contains("Flag: undecided"), "{t}");
         let (_, e) = call(&ctx, "frame_analysis_get", json!({"collection_id": cid, "filenames": []}));
         assert!(e, "no filenames is a tool error");
 

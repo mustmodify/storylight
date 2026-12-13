@@ -204,7 +204,10 @@ mod tests {
         assert!(cat.export_receipts_of("e:/p/a.cr3").unwrap().is_empty(), "an undo takes the receipts away");
         let redo = crate::commands::history::step(&cat, history::LIBRARY, true, Actor::Assistant).unwrap();
         assert!(matches!(redo, history::Outcome::Applied { .. }), "{redo:?}");
-        assert_eq!(cat.export_receipts_of("e:/p/a.cr3").unwrap(), vec![rec], "a redo puts them back");
+        assert_eq!(cat.export_receipts_of("e:/p/a.cr3").unwrap(), vec![rec.clone()], "a redo puts them back");
+        let undo2 = crate::commands::history::step(&cat, history::LIBRARY, false, Actor::Assistant).unwrap();
+        assert!(matches!(undo2, history::Outcome::Applied { .. }), "{undo2:?}");
+        assert!(cat.export_receipts_of("e:/p/a.cr3").unwrap().is_empty(), "and a second undo takes them away again (undo, redo, undo)");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -1,4 +1,4 @@
-//! Export receipts (#1071): what was sent where, and when. One row per file an export made, kept in `export_receipts` (schema v37).
+//! Export receipts (#1071): what was sent where, and when. One row per file an export made, kept in `export_receipts` (schema v38).
 //!
 //! A receipt lets the app say where a photo has been exported, replace an earlier export instead of duplicating it, and chain exports (an S3
 //! address feeding Instagram). Nothing reads them on a screen yet. They are written through `commands::change` like every catalog write; an

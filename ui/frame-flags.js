@@ -2,7 +2,10 @@
 
 const flagOf = (path) => SL.flagOf(path);
 /// A photo's flag in words, as Develop's Info card shows it.
-const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "none";
+const flagWord = (path) => ({ 1: "pick", 2: "keep", "-1": "reject" })[flagOf(path)] || "none";
+/// The word a flag value goes by in a request and in the log (undecided: "clear"), and the letter the filter knows it by (#1073: Keep is "k").
+const flagRequestWord = (v) => ({ 1: "pick", 2: "keep", "-1": "reject" })[v] || "clear";
+const flagLetter = (v) => (v === 1 ? "p" : v === 2 ? "k" : v === -1 ? "r" : "u");
 
 // --- the flag filter (#82) ----------------------------------------------
 // Flags persisted but paid off nowhere: you could mark a reject and still had
@@ -15,10 +18,10 @@ const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "non
 //
 // Session state, not persisted: a filter you forgot you left on is a bug
 // report ("half my photos are missing"), and re-applying it is one click.
-/// The filter is a set of flags to show, any of pick (p), unflagged (u), reject (r) (#592, #642).
-/// The three buttons are presets of it; the palette's /show can ask for the others. It is
-/// kept as the letters of its flags, with the presets under their button names.
-const FILTER_LETTERS = { all: "pur", picks: "p", keep: "pu" };
+/// The filter is a set of flags to show, any of pick (p), keep (k), undecided (u), reject (r) (#592, #642, #1073).
+/// "all" and "picks" are presets of it; the Filter card and the palette's /show ask for any other. It is
+/// kept as the letters of its flags, with the presets under their names.
+const FILTER_LETTERS = { all: "pkur", picks: "p" };
 /// The Filter card's Shortlisted box (#839) is one more letter, "s", after the flags: "ps" shows the shortlisted photos that are picked, "purs"
 /// all the shortlisted photos whatever their flag, "s" none (no flag chosen), no "s" the shortlist does not narrow anything. It narrows
 /// the flag choice (AND), it never widens it.
@@ -31,20 +34,20 @@ const emptyFlagFilter = (filter) => filter === "" || filter === "s";
 // `flagFilter` is an accessor over view.library.flagFilter (ui/state/page.js), "all" to start
 const filterOn = () => flagFilter !== "all";
 
-/// The filter for these letters ("pur" = everything): a button's name when one matches.
+/// The filter for these letters ("pkur" = everything): a button's name when one matches.
 const filterForLetters = (letters) => {
-  const l = ["p", "u", "r"].filter((c) => String(letters).replace(/n/g, "u").includes(c)).join(""); // "" = no flag chosen: nothing is shown
+  const l = ["p", "k", "u", "r"].filter((c) => String(letters).replace(/n/g, "u").includes(c)).join(""); // "" = no flag chosen: nothing is shown
   if (String(letters).includes("s")) return l + "s"; // Shortlisted narrows whatever the flags are (#839)
   return Object.keys(FILTER_LETTERS).find((k) => FILTER_LETTERS[k] === l) || l;
 };
 
 /// How many photos of the whole collection carry each flag, and how many are shortlisted `s` (the Filter card's counts: not what the filter shows).
 function flagCounts() {
-  const n = { p: 0, u: 0, r: 0, s: 0 };
+  const n = { p: 0, k: 0, u: 0, r: 0, s: 0 };
   for (const g of groupings) {
     for (const f of g.frames || []) {
       const v = flagOf(f.path);
-      n[v === 1 ? "p" : v === -1 ? "r" : "u"]++;
+      n[flagLetter(v)]++;
       if (shortlistedOf(f.path)) n.s++;
     }
   }
@@ -57,7 +60,7 @@ const framePassesFilter = (filter, path) => {
   const { flags, shortlisted } = filterParts(filter);
   if (shortlisted && !shortlistedOf(path)) return false;
   const f = flagOf(path);
-  return flags.includes(f === 1 ? "p" : f === -1 ? "r" : "u");
+  return flags.includes(flagLetter(f));
 };
 
 /// The stacks the screen renders under `filter` (#591): each reduced to the frames
@@ -122,7 +125,7 @@ function startEmptyFilter() {
     if (state.left > 0) return paint();
     stopEmptyFilter();
     if (!emptyFlagFilter(flagFilter)) return;
-    const back = flagFilter === "s" ? "purs" : "all"; // every flag ticked again; a Shortlisted box that was ticked stays ticked
+    const back = flagFilter === "s" ? "pkurs" : "all"; // every flag ticked again; a Shortlisted box that was ticked stays ticked
     if (openCollection) setFlagFilter(back);
     else flagFilter = back;
   }, 1000);
@@ -228,10 +231,11 @@ function paintFlags(panel, { selectionOnly = false } = {}) {
     panel.querySelectorAll("figure").forEach((fig) => {
       const f = flagOf(fig.dataset.path);
       fig.classList.toggle("pick", f === 1);
+      fig.classList.toggle("keep", f === 2);
       fig.classList.toggle("reject", f === -1);
       fig.classList.toggle("shortlisted", shortlistedOf(fig.dataset.path) && shortlistMarkShown("stacks"));
       const badge = fig.querySelector(".flag-badge");
-      if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
+      if (badge) badge.textContent = f === 1 ? "⚑" : f === 2 ? "✓" : f === -1 ? "✕" : "";
     });
   }
   paintLabels();
@@ -277,7 +281,7 @@ async function applyFlag(flag, advance = false) {
   const byFile = new Map(everyFrame.map((f) => [f.filename, f.path]));
   const paths = withBracketMates(files).map((f) => byFile.get(f)).filter(Boolean);
   flagSet(paths, flag, "flag set");
-  slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"}`);
+  slog(`flag ${flagRequestWord(flag)}: ${paths.length} frame${paths.length === 1 ? "" : "s"}`);
   // Auto-advance (#83): culling a stack becomes P P X P instead of alternating
   // with the arrow keys. Only when exactly ONE frame was flagged, not when the
   // selection is empty — `moveFocus` sets the selection to the focused
@@ -301,9 +305,9 @@ const advanceOnFlag = () => !!(typeof settings !== "undefined" && settings && se
 /// spells the mnemonic, (N)ope and (K)eep.
 function advanceHelpText() {
   const key = (act) => keyLabel((KEYMAP[act] || [""])[0] || "");
-  const [n, k] = [key("rejectNext"), key("pickNext")];
+  const [n, k, y] = [key("rejectNext"), key("keepNext"), key("pickNext")];
   const word = (letter, rest) => (letter === rest[0].toUpperCase() ? `(${letter})${rest.slice(1)}` : `${letter} (${rest})`);
-  return `Alternately, you can use ${word(n, "Nope")} or ${word(k, "Keep")} to flag and move on.`;
+  return `Alternately, you can use ${y} (Yes), ${word(k, "Keep")} or ${word(n, "Nope")} to flag and move on.`;
 }
 
 /// Step to the next frame that is still VISIBLE. With rejects filtered out,
@@ -386,19 +390,19 @@ function paintGridFlagsInPlace(onlyKeys) {
     const g = byKey.get(n.dataset.key);
     const stack = n.querySelector(".stack");
     if (!g || !stack) return;
-    const { pick, rej, unflagged } = stackFlagCounts(g);
+    const { pick, keep, rej, undecided } = stackFlagCounts(g);
     if (isStackTile(g)) {
       // A stack: the bar, the corner badge and the caption's counts.
-      const badge = stackBadge({ pick, rej, unflagged });
+      const badge = stackBadge({ pick, keep, rej, undecided });
       const count = stack.querySelector(".count");
       if (count) {
         count.textContent = badge.text;
         count.className = `count ${badge.cls}`;
       }
       const bar = n.querySelector(".flag-bar");
-      if (bar) bar.innerHTML = stackBarHtml({ pick, rej, unflagged });
+      if (bar) bar.innerHTML = stackBarHtml({ pick, keep, rej, undecided });
       const small = n.querySelector(".grouping-cap small");
-      if (small) small.innerHTML = stackMetaHtml(g, { pick, rej, unflagged }, timeRange(g.start, g.end));
+      if (small) small.innerHTML = stackMetaHtml(g, { pick, keep, rej, undecided }, timeRange(g.start, g.end));
       return;
     }
     // A single photo: its flag is the same badge in the same corner as a stack's (#752, JW: "I'm confused about why the X changes from
@@ -414,7 +418,7 @@ function paintGridFlagsInPlace(onlyKeys) {
       mk.remove();
     }
     let badge = stack.querySelector(":scope > .count");
-    if (!pick && !rej) {
+    if (!pick && !keep && !rej) {
       if (badge) badge.remove();
       return;
     }
@@ -422,10 +426,10 @@ function paintGridFlagsInPlace(onlyKeys) {
       badge = document.createElement("span");
       stack.appendChild(badge);
     }
-    badge.textContent = pick ? "\u2691" : "\u2715";
-    badge.className = `count ${pick ? "done" : "rejected"}`;
+    badge.textContent = pick ? "\u2691" : keep ? "\u2713" : "\u2715";
+    badge.className = `count ${pick || keep ? "done" : "rejected"}`;
     badge.dataset.single = "1"; // a single's flag, not a stack's count
-    badge.title = pick ? "Picked" : "Rejected";
+    badge.title = pick ? "Picked" : keep ? "Kept" : "Rejected";
   });
 }
 
@@ -436,7 +440,7 @@ async function applyGridFlag(flag, keys) {
   const paths = keys && keys.length ? [...new Set(groupings.filter((g) => keys.includes(g.key)).flatMap((g) => g.frames.map((f) => f.path)))] : selectedPhotoPaths();
   if (!paths.length) return;
   flagSet(paths, flag, "grid flag set");
-  slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
+  slog(`flag ${flagRequestWord(flag)}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
 }
 
 // Every flag change, whoever made it — this screen, Claude over MCP, an undo or
@@ -534,8 +538,9 @@ function showGridMenu(x, y, g) {
   const flagWhat = words.hidden || !words.whole ? plural(words.photos, "photo") : `${n} ${noun}`;
   const items = [
     { label: `Pick ${flagWhat}`, act: "pick" },
+    { label: `Keep ${flagWhat}`, act: "keep" },
     { label: `Reject ${flagWhat}`, act: "reject" },
-    { label: "Unflag", act: "unflag" },
+    { label: "Clear flag", act: "unflag" },
   ];
   // One card selected: it can be named from here (a single photo too, JW 2026-11-08: "name stack should only be an option for one
   // stack (or one photo)"). Several selected: no name, a name belongs to one. Clicking a card's label names it as well.
@@ -558,6 +563,7 @@ function showGridMenu(x, y, g) {
   placePopup(menu, { x, y });
 
   menu.querySelector('[data-mact="pick"]').onclick = () => { hideFrameMenu(); applyGridFlag(1); };
+  menu.querySelector('[data-mact="keep"]').onclick = () => { hideFrameMenu(); applyGridFlag(2); };
   menu.querySelector('[data-mact="reject"]').onclick = () => { hideFrameMenu(); applyGridFlag(-1); };
   menu.querySelector('[data-mact="unflag"]').onclick = () => { hideFrameMenu(); applyGridFlag(0); };
   const renameBtn = menu.querySelector('[data-mact="rename"]');
@@ -735,12 +741,14 @@ window.addEventListener("keydown", (e) => {
 
   const act = keyAction(e);
   if (act === "pick") { e.preventDefault(); applyFlag(1); }
+  else if (act === "keep") { e.preventDefault(); applyFlag(2); }
   else if (act === "reject") { e.preventDefault(); applyFlag(-1); }
   else if (act === "unflag") { e.preventDefault(); applyFlag(0); }
   else if (labelWordOf(act)) { e.preventDefault(); applyLabel(labelWordOf(act)); }
   else if (act === "unlabel") { e.preventDefault(); sendLabel(drawerLabelPaths(), null); }
   else if (act === "shortlist") { e.preventDefault(); applyShortlist(); }
   else if (scoreValueOf(act) != null) { e.preventDefault(); drawerScoreKey(act); }
+  else if (act === "keepNext") { e.preventDefault(); applyFlag(2, true); }
   else if (act === "pickNext") { e.preventDefault(); applyFlag(1, true); }
   else if (act === "rejectNext") { e.preventDefault(); applyFlag(-1, true); }
   else if (act === "edit") { e.preventDefault(); editFocused(); }
@@ -788,7 +796,7 @@ window.addEventListener("keydown", (e) => {
   if (!onScreen("develop") || !currentDevelopPath) return;
   if (e.target.matches("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
   const act = keyAction(e);
-  const flag = act === "pick" ? 1 : act === "reject" ? -1 : act === "unflag" ? 0 : null;
+  const flag = act === "pick" ? 1 : act === "keep" ? 2 : act === "reject" ? -1 : act === "unflag" ? 0 : null;
   if (flag === null) return;
   e.preventDefault();
   const path = currentDevelopPath;

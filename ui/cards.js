@@ -44,10 +44,10 @@ function stackSheetsT(paths, seed) {
 /// The flag bar's segments.
 function stackBarT(c) {
   const { html, nothing } = cardLit();
-  const total = c.pick + c.rej + c.unflagged;
+  const total = c.pick + c.keep + c.rej + c.undecided;
   if (!total) return nothing;
   const seg = (cls, n) => (n ? html`<i class=${cls} style=${`width:${((n / total) * 100).toFixed(2)}%`}></i>` : nothing);
-  return [seg("pk", c.pick), seg("rj", c.rej), seg("uf", c.unflagged)];
+  return [seg("pk", c.pick), seg("kp", c.keep), seg("rj", c.rej), seg("uf", c.undecided)];
 }
 
 /// The caption's small line: parts joined by a middle dot.
@@ -57,8 +57,9 @@ function stackMetaT(g, c, tr, isStack) {
   const parts = [];
   if (g.name) parts.push(plural(g.count, "photo"));
   if (c.pick) parts.push(html`<span class="pk">${c.pick} picked</span>`);
+  if (c.keep) parts.push(html`<span class="kp">${c.keep} kept</span>`);
   if (c.rej) parts.push(html`<span class="rj">${c.rej} rejected</span>`);
-  if (c.unflagged) parts.push(html`<span class="uf">${c.unflagged} unflagged</span>`);
+  if (c.undecided) parts.push(html`<span class="uf">${c.undecided} undecided</span>`);
   if (g.hidden) parts.push(html`<span class="hd">${g.hidden} hidden</span>`);
   if (tr) parts.push(tr);
   const out = [];

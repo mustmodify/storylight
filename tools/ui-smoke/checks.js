@@ -65,7 +65,9 @@
   // The element's own box is left out: it is the line that changed.
   const around = (el) => {
     const p = el.parentElement;
-    const box = (n) => { const b = n.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); };
+    // Positions are measured from the parent's top left, so a pane that has scrolled or settled by a pixel between two readings is not a move (the flake in #973's check).
+    const o = p.getBoundingClientRect();
+    const box = (n) => { const b = n.getBoundingClientRect(); return [b.left - o.left, b.top - o.top, b.width, b.height].map(Math.round).join(","); };
     return [box(p), ...[...p.children].filter((c) => c !== el).map(box), ...(p.parentElement ? [...p.parentElement.children].filter((c) => c !== p).map(box) : [])].join("|");
   };
   const inView = (el, fn) => {
@@ -1068,17 +1070,17 @@
       for (const p of ["E:/x/a.cr3", "E:/x/c.cr3", "E:/x/d.cr3", "E:/x/e.cr3"]) shortlistMap[pathKey(p)] = true;
       // on the shortlist: a (pick), c (unflagged), d (reject), e (unflagged); not on it: b (pick)
       const passing = (filter) => groupings.flatMap((x) => x.frames).filter((f) => framePassesFilter(filter, f.path)).map((f) => f.filename.replace(".cr3", "")).join("");
-      ok("Shortlisted alone (every flag ticked) shows all the shortlisted photos, any flag", passing("purs") === "acde", passing("purs"));
+      ok("Shortlisted alone (every flag ticked) shows all the shortlisted photos, any flag", passing("pkurs") === "acde", passing("pkurs"));
       ok("Shortlisted + Picked shows the shortlisted photos that are picked", passing("ps") === "a", passing("ps"));
       ok("Shortlisted + Picked + Rejected", passing("prs") === "ad", passing("prs"));
       ok("Shortlisted + Unflagged", passing("us") === "ce", passing("us"));
       ok("Picked alone is today's: every pick, shortlisted or not", passing("picks") === "ab" && passing("p") === "ab", passing("p"));
       ok("off is everything", passing("all") === "abcde");
       ok("Shortlisted with no flag ticked shows nothing, and is an empty flag filter", passing("s") === "" && emptyFlagFilter("s") && emptyFlagFilter("") && !emptyFlagFilter("ps"));
-      ok("filterForLetters keeps the box: the flags then s", filterForLetters("pur") === "all" && filterForLetters("p") === "picks" && filterForLetters("purs") === "purs" && filterForLetters("sp") === "ps" && filterForLetters("s") === "s");
+      ok("filterForLetters keeps the box: the flags then s", filterForLetters("pkur") === "all" && filterForLetters("p") === "picks" && filterForLetters("pkurs") === "pkurs" && filterForLetters("sp") === "ps" && filterForLetters("s") === "s");
       ok("a stack under it shows only its passing frames, with the rest counted as hidden", (() => { const v = visibleStacks(groupings, "ps"); return v.length === 1 && v[0].key === "k1" && v[0].frames.length === 1 && v[0].hidden === 2; })());
-      ok("the Filter card has a Shortlisted row with its count, beside the flag rows", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("ps", flagCounts()); const r = h.querySelector('input[data-flag="s"]'); return !!r && r.checked && !h.querySelector('input[data-flag="p"]:not(:checked)') === true && h.querySelector('input[data-flag="u"]').checked === false && h.querySelector('.hcount[data-count="s"]').textContent === "4" && h.querySelectorAll("input").length === 4; })());
-      ok("...unticked when the filter has no s", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pur", flagCounts()); return h.querySelector('input[data-flag="s"]').checked === false; })());
+      ok("the Filter card has a Shortlisted row with its count, beside the flag rows", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("ps", flagCounts()); const r = h.querySelector('input[data-flag="s"]'); return !!r && r.checked && !h.querySelector('input[data-flag="p"]:not(:checked)') === true && h.querySelector('input[data-flag="u"]').checked === false && h.querySelector('.hcount[data-count="s"]').textContent === "4" && h.querySelectorAll("input").length === 5; })());
+      ok("...unticked when the filter has no s", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pkur", flagCounts()); return h.querySelector('input[data-flag="s"]').checked === false; })());
       ok("flagCounts counts the shortlisted photos of the collection, not what the filter shows", flagCounts().s === 4 && flagCounts().p === 2);
 
       // the header count
@@ -1162,7 +1164,7 @@
       radio("grid").click();
       ok("choosing Grid opens the drawer on the synthetic stack (the store's open stack is its key, the view says so)", gridViewOpen() && openGrouping === SLK && SL.getState().view.library.view === "grid" && !!document.querySelector(`.stack-loupe[data-key="${SLK}"]`) && document.body.classList.contains("grid-view"), String(openGrouping));
       ok("Grid shows EVERY photo the Filter lets through, flat, in Sort order: the shortlist is not a filter of the view (a, b, c, d, e, f)", names() === "abcdef" && !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack"), names());
-      setFlagFilter("purs"); // the Filter card's Shortlisted box (with every flag): the shortlisted photos, the rest of this section is about those
+      setFlagFilter("pkurs"); // the Filter card's Shortlisted box (with every flag): the shortlisted photos, the rest of this section is about those
       ok("ticking Shortlisted in the Filter narrows it to the shortlisted photos (a, c, e, f)", names() === "acef", names());
       ok("SPIKE: the drawer on the synthetic stack leaves data.stacks and data.stackOf exactly as they were", unchanged(), JSON.stringify(Object.keys(data().stacks)));
       ok("...and openLoupeG is the derived stack, which is not among the stacks", openLoupeG.key === SLK && openLoupeG.synthetic === true && !data().stacks[SLK] && !Object.values(data().stackOf).includes(SLK));
@@ -1199,7 +1201,7 @@
       ok("ticking the Filter card in the drawer changes the filter (Unflagged off: nothing is left of Shortlisted alone)", flagFilter === "s" && names() === "", flagFilter + " " + names());
       setFlagFilter("all");
       ok("the filter off: every photo again", names() === "abcdef" && sub() === "6 photos", names());
-      setFlagFilter("purs");
+      setFlagFilter("pkurs");
       ok("(Shortlisted ticked again: the four)", names() === "acef" && sub() === "4 photos \u00b7 2 hidden", names());
 
       // ---- the cursor, a single click, a double click, the rail, next and previous
@@ -1564,7 +1566,7 @@
       ok("with nothing selected Shift+Right selects the first card", keys() === "g0", keys());
       // a flag filter: the range is the cards shown
       for (const f of [...groupings[3].frames, ...groupings[4].frames]) flagMap[pathKey(f.path)] = -1;
-      flagFilter = "keep";
+      flagFilter = "pu";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
       groupings.forEach((g) => wireGrouping(g));
@@ -1689,7 +1691,7 @@
 
       // the flag filter: the order is the displayed one, hidden cards are not in the range
       for (const f of [...groupings[4].frames, ...groupings[5].frames]) flagMap[pathKey(f.path)] = -1;
-      flagFilter = "keep";
+      flagFilter = "pu";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
       groupings.forEach((g) => wireGrouping(g));
@@ -1897,11 +1899,17 @@
       const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       const flag = (n) => flagMap[`e:/x/pn-${n}.cr3`];
       const at = (n) => { focusFile = `${n}.cr3`; frameSelection = new Set([focusFile]); };
-      ok("K and N are bound, and have names in the keymap editor", KEYMAP.pickNext.includes("k") && KEYMAP.rejectNext.includes("n") && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
+      ok("K and N are bound, and have names in the keymap editor", KEYMAP.keepNext.includes("k") && KEYMAP.pickNext.includes("y") && KEYMAP.rejectNext.includes("n") && /Keep and next/.test(KEYMAP_LABELS.keepNext) && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
 
       at("a");
       press("k");
-      ok("K picks the photo and moves to the next one", flag("a") === 1 && focusFile === "b.cr3", `${flag("a")} ${focusFile}`);
+      ok("K keeps the photo (flag 2) and moves to the next one (#1073)", flag("a") === 2 && focusFile === "b.cr3", `${flag("a")} ${focusFile}`);
+      press("y");
+      ok("Y picks the photo (sets flag 1, never a toggle) and moves on (#1073)", flag("b") === 1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
+      at("b");
+      press("y");
+      ok("...Y again leaves it picked: it sets, never toggles", flag("b") === 1);
+      at("b");
       press("n");
       ok("N rejects it and moves on", flag("b") === -1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
       press("p");
@@ -1917,7 +1925,7 @@
       press("n");
       ok("at the last photo N flags it and stays", flag("d") === -1 && focusFile === "d.cr3");
       press("k");
-      ok("...and K too", flag("d") === 1 && focusFile === "d.cr3");
+      ok("...and K too", flag("d") === 2 && focusFile === "d.cr3");
 
       at("a");
       frameSelection = new Set(["a.cr3", "b.cr3"]);
@@ -1930,12 +1938,12 @@
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       fullViewOpen(frames[0].path, g);
       press("k");
-      ok("in full-view K picks the photo and shows the next", flag("a") === 1 && fullView.frames[fullView.index].filename === "b.cr3");
+      ok("in full-view K keeps the photo and shows the next", flag("a") === 2 && fullView.frames[fullView.index].filename === "b.cr3");
       press("n");
       ok("...N rejects it and shows the next", flag("b") === -1 && fullView.frames[fullView.index].filename === "c.cr3");
       fullViewStep(1);
       press("k");
-      ok("...at the last photo it flags and stays", flag("d") === 1 && fullView.frames[fullView.index].filename === "d.cr3");
+      ok("...at the last photo it flags and stays", flag("d") === 2 && fullView.frames[fullView.index].filename === "d.cr3");
       fullViewClose(false);
 
       // Preview-view follows the cursor.
@@ -1943,7 +1951,7 @@
       at("a");
       previewViewOpen(frames[0].path, g);
       press("k");
-      ok("preview-view follows K to the next photo", flag("a") === 1 && previewView && previewView.path === frames[1].path, previewView && previewView.path);
+      ok("preview-view follows K to the next photo", flag("a") === 2 && previewView && previewView.path === frames[1].path, previewView && previewView.path);
       previewViewClose();
     } finally {
       toggleScreen("library", wasLib);
@@ -3776,7 +3784,7 @@
       previewViewShow("E:/x/b.cr3");
       ok("...Rejected for a reject", word() === "Rejected" && el().querySelector(".pv-name").textContent === "b.cr3", word());
       previewViewShow("E:/x/c.cr3");
-      ok("...Unflagged for neither", word() === "Unflagged" && el().querySelector(".pv-name").textContent === "c.cr3", word());
+      ok("...Undecided for neither", word() === "Undecided" && el().querySelector(".pv-name").textContent === "c.cr3", word());
       focusFile = "c.cr3"; // the drawer's cursor is on the photo preview-view shows
       paintFrameSelection(document.querySelector(".stack-loupe"));
       press("p");
@@ -3790,7 +3798,7 @@
       ok("the menu is closed and shows no key letters", menu().hidden && menu().textContent === "" && !/\b[PXU]\b/.test(btn().textContent));
       btn().click();
       const items = () => [...menu().querySelectorAll("[data-flag]")].map((b) => `${b.children[0].textContent} ${b.children[1].textContent}`);
-      ok("a click opens it: Pick, Reject and Unflag with P, X and U", !menu().hidden && items().join("|") === "Pick P|Reject X|Unflag U", items().join("|"));
+      ok("a click opens it: Pick, Keep, Reject and Clear flag, with P, X and U (Keep has no key yet)", !menu().hidden && items().join("|") === "Pick P|Keep |Reject X|Clear flag U", items().join("|"));
       ok("...the current state is highlighted", menu().querySelector(".current").dataset.flag === "-1");
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       ok("Esc closes the menu and stays in preview-view", menu().hidden && previewViewIsOpen());
@@ -4068,7 +4076,7 @@
     ok("sort functions exist", typeof sortStacks === "function" && typeof sortFrames === "function");
     ok("shoot time: a stack sits at its earliest frame (B at 10:00, not its pick at 10:09)", keys(sortStacks(list, "time", flagOf)) === "E B A D C", keys(sortStacks(list, "time", flagOf)));
     // scores: A 1, B 3-1=2, C 2, D -1, E 4. B and C tie at 2: B is earlier.
-    ok("rating: +3 pick, +1 unflagged, -1 reject, best first; a tie goes to the earlier stack", keys(sortStacks(list, "rating", flagOf)) === "E B C A D", keys(sortStacks(list, "rating", flagOf)));
+    ok("rating: +3 pick, +1 undecided, -1 reject, best first; a tie goes to the earlier stack", keys(sortStacks(list, "rating", flagOf)) === "E B C A D", keys(sortStacks(list, "rating", flagOf)));
     ok("flag: stacks with a pick, then unflagged, then only rejects; time inside each", keys(sortStacks(list, "flag", flagOf)) === "E B A C D", keys(sortStacks(list, "flag", flagOf)));
     ok("hand: the stored order, unchanged", keys(sortStacks(list, "hand", flagOf)) === "A B C D E");
     ok("sorting does not touch its input", keys(list) === "A B C D E");
@@ -5673,14 +5681,14 @@
       const c = mk(18, "c");
       flag(c, 2, 15);
       d = tile(c);
-      ok("2 picks, 15 rejects, 1 unflagged: all three segments", JSON.stringify(bar(d)) === '["pk 11","rj 83","uf 6"]', JSON.stringify(bar(d)));
-      ok("...the badge says what is left to decide", d.querySelector(".count").textContent.trim() === "1 unflagged" && d.querySelector(".count").classList.contains("unflagged"), d.querySelector(".count").outerHTML);
+      ok("2 picks, 15 rejects, 1 undecided: all three segments", JSON.stringify(bar(d)) === '["pk 11","rj 83","uf 6"]', JSON.stringify(bar(d)));
+      ok("...the badge says what is left to decide", d.querySelector(".count").textContent.trim() === "1 undecided" && d.querySelector(".count").classList.contains("unflagged"), d.querySelector(".count").outerHTML);
       ok("...and the caption has all three, coloured", d.querySelectorAll(".grouping-cap small .pk, .grouping-cap small .rj, .grouping-cap small .uf").length === 3);
 
       const e = mk(5, "e");
       flag(e, 0, 0);
       d = tile(e);
-      ok("a stack with nothing flagged is all grey and says 5 unflagged", JSON.stringify(bar(d)) === '["uf 100"]' && d.querySelector(".count").textContent.trim() === "5 unflagged");
+      ok("a stack with nothing flagged is all grey and says 5 undecided", JSON.stringify(bar(d)) === '["uf 100"]' && d.querySelector(".count").textContent.trim() === "5 undecided");
       ok("a single photo keeps its own glyph and has no bar", !tile(mk(1, "s")).querySelector(".flag-bar"));
 
       // The tile repaints from the flag map: flag a normal photo and the bar and badge follow.
@@ -5745,16 +5753,16 @@
 
       // One setting per control: the filter and the sort do not move each other.
       sortKeys.collection = "time";
-      flagFilter = "keep"; // hides C's rejects
+      flagFilter = "pu"; // hides C's rejects
       const filtered = visibleStacks(groupings);
       ok("filter and sort are separate: Hide rejects drops C and the time order stays", keys(filtered) === "a,b,d", keys(filtered));
       setSortKey("collection", "flag");
-      ok("...changing the sort did not change the filter", flagFilter === "keep" && keys(visibleStacks(groupings)) === "b,d,a", `${flagFilter} ${keys(visibleStacks(groupings))}`);
+      ok("...changing the sort did not change the filter", flagFilter === "pu" && keys(visibleStacks(groupings)) === "b,d,a", `${flagFilter} ${keys(visibleStacks(groupings))}`);
       setFlagFilter("all");
       ok("...nor the filter the sort", sortKeys.collection === "flag");
 
       // The list the renderer gets is the list the header counts.
-      for (const f of ["all", "picks", "keep", "r", "pr", "nr"]) {
+      for (const f of ["all", "picks", "pu", "r", "pr", "nr"]) {
         flagFilter = f;
         const list = visibleStacks(groupings);
         const want = groupings.filter((g) => g.frames.some((fr) => framePassesFilter(f, fr.path))).length;
@@ -5900,14 +5908,16 @@
       // Filter: checkboxes, several at once, one setting each.
       $("menu-filter").click();
       const box = (c) => $("card-filter").querySelector(`[data-flag="${c}"]`);
-      ok("Filter has Pick, Unflagged and Rejected, all checked", ["p", "u", "r"].every((c) => box(c) && box(c).checked));
+      ok("Filter has Picked, Kept, Undecided and Rejected, all checked", ["p", "k", "u", "r"].every((c) => box(c) && box(c).checked));
       box("r").checked = false;
       box("r").dispatchEvent(new Event("change", { bubbles: true }));
-      ok("unchecking Rejected hides rejects", flagFilter === "keep", flagFilter);
+      ok("unchecking Rejected hides rejects", flagFilter === "pku", flagFilter);
       ok("...the card stays open and shows the new state", open("filter") && !box("r").checked && box("p").checked && box("u").checked);
       box("u").checked = false;
       box("u").dispatchEvent(new Event("change", { bubbles: true }));
-      ok("two boxes off leaves Picked only, and no box is disabled", flagFilter === "picks" && !box("p").disabled, `${flagFilter} ${box("p").disabled}`);
+      box("k").checked = false;
+      box("k").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("three boxes off leaves Picked only, and no box is disabled", flagFilter === "picks" && !box("p").disabled, `${flagFilter} ${box("p").disabled}`);
       press("Escape");
 
       // Sort: one radio per order, and choosing one does not touch the filter.
@@ -6254,7 +6264,7 @@
       ok("...the stack keeps its frames that pass, a count and the hidden number", picks[0].frames.length === 3 && picks[0].count === 3 && picks[0].hidden === 9, JSON.stringify([picks[0].frames.length, picks[0].count, picks[0].hidden]));
       ok("...and its real key and uuid, so actions address the real stack", picks[0].key === "a" && picks[0].uuid === "u-a");
       ok("...the real stack is not touched", a.frames.length === 12 && a.count === 12 && a.hidden === undefined);
-      const keep = visibleStacks(list, "keep");
+      const keep = visibleStacks(list, "pu");
       ok("Hide rejects: unflagged stacks stay, all-rejected ones go", keep.map((g) => g.key).join() === "a,c", keep.map((g) => g.key).join());
       ok("...a stack with nothing hidden is the same object", keep[1] === c);
     } finally {
@@ -6334,15 +6344,15 @@
       // Hide rejects, with two unflagged frames.
       delete flagMap["e:/x/f0.cr3"];
       delete flagMap["e:/x/f1.cr3"];
-      flagFilter = "keep";
+      flagFilter = "pu";
       paint();
-      ok("Hide rejects: picked and unflagged are shown, the 7 rejected are hidden", cap().startsWith("3 picked \u00b7 2 unflagged \u00b7 7 hidden"), cap());
-      ok("...the badge still asks for the 2 unflagged", badge() === "2 unflagged", badge());
+      ok("Hide rejects: picked and unflagged are shown, the 7 rejected are hidden", cap().startsWith("3 picked \u00b7 2 undecided \u00b7 7 hidden"), cap());
+      ok("...the badge still asks for the 2 undecided", badge() === "2 undecided", badge());
 
       // A flag change under the filter re-derives what the tile shows.
       flagMap["e:/x/f9.cr3"] = -1;
       paintGridFlags();
-      ok("a reject under Hide rejects takes the frame out of the tile", cap().startsWith("2 picked \u00b7 2 unflagged \u00b7 8 hidden") && label() === "4 images", `${cap()} | ${label()}`);
+      ok("a reject under Hide rejects takes the frame out of the tile", cap().startsWith("2 picked \u00b7 2 undecided \u00b7 8 hidden") && label() === "4 images", `${cap()} | ${label()}`);
 
       // The last pick of a stack leaves under Picks only: the stack leaves the grid.
       flagFilter = "picks";
@@ -6739,7 +6749,7 @@
       ok("flag <photo> rej reads the value by prefix", !!f && f.args.payload.flag === "reject" && f.args.payload.paths[0] === "E:/x/_T1A5812.CR3", f && JSON.stringify(f.args.payload));
       r.open("flag _T1A5812 zzz");
       r.key("Enter");
-      ok("an unknown flag value is refused", /pick, reject or clear/.test(r.status()), r.status());
+      ok("an unknown flag value is refused", /pick, keep, reject or clear/.test(r.status()), r.status());
       const c0 = sent("stack.cover.set").length;
       r.open("cover . 5813");
       r.key("Enter");
@@ -6935,7 +6945,7 @@
   });
 
   section("every word names a registry id and its values fit that command", () => {
-    const flag = JSON.parse('{"type":"object","properties":{"paths":{"type":"array"},"flag":{"type":["string","null"],"enum":["pick","reject",null]},"actor":{"type":"string"}},"required":["paths","flag"]}');
+    const flag = JSON.parse('{"type":"object","properties":{"paths":{"type":"array"},"flag":{"type":["string","null"],"enum":["pick","keep","reject",null]},"actor":{"type":"string"}},"required":["paths","flag"]}');
     const history = JSON.parse('{"type":"object","properties":{"scope":{"type":"string"}}}');
     const none = JSON.parse('{"type":"object","properties":{}}');
     const schemas = { "photo.flag.set": flag, "history.undo": history, "history.redo": history, "stack.name.set": none, "stack.cover.set": none };
@@ -7095,25 +7105,35 @@
     try {
       const letters = (t) => paletteParseShow(t).letters;
       ok("pick == p == Picks only", letters("pick") === "p" && letters("p") === "p" && filterForLetters("p") === "picks");
-      ok("picked unflagged == pu == up == Hide rejects", letters("picked unflagged") === "pu" && letters("pu") === "pu" && letters("up") === "pu" && filterForLetters("pu") === "keep");
+      ok("picked unflagged == pu == up == Hide rejects", letters("picked unflagged") === "pu" && letters("pu") === "pu" && letters("up") === "pu" && filterForLetters("pu") === "pu");
       ok("r == x == rejected: rejects only", letters("r") === "r" && letters("x") === "r" && letters("rejected") === "r" && filterForLetters("r") === "r");
-      ok("all clears; none, or /show alone, shows nothing", letters("all") === "pur" && filterForLetters("pur") === "all" && letters("none") === "" && letters("") === "" && filterForLetters("") === "");
-      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /picked, unflagged, rejected, all, none/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
+      ok("all clears; none, or /show alone, shows nothing", letters("all") === "pkur" && filterForLetters("pkur") === "all" && letters("none") === "" && letters("") === "" && filterForLetters("") === "");
+      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /picked, kept, undecided, rejected, all, none/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
       r.open("show r");
       r.key("Enter");
       ok("/show r shows rejects only", flagFilter === "r", flagFilter);
       ok("the Filter card checks the flags shown, and disables none", /data-flag="r" checked>/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="u" checked>/.test(filterCardHtml("ur")) && !/disabled/.test(filterCardHtml("r")) && !/disabled/.test(filterCardHtml("")) && !/checked/.test(filterCardHtml("")));
       r.open("show picked unflagged");
       r.key("Enter");
-      ok("/show picked unflagged is the Hide rejects vibe", flagFilter === "keep", flagFilter);
+      ok("/show picked unflagged is the Hide rejects vibe", flagFilter === "pu", flagFilter);
       ok("/show unflagged, /show u, and the old /show normal and letter n all mean unflagged only", letters("unflagged") === "u" && letters("u") === "u" && letters("normal") === "u" && letters("n") === "u" && letters("pn") === "pu" && filterForLetters("n") === "u");
-      ok("the Filter card reads Picked, Unflagged and Rejected, with no Normal", /Picked/.test(filterCardHtml("pur")) && /Unflagged/.test(filterCardHtml("pur")) && /Rejected/.test(filterCardHtml("pur")) && !/Normal/.test(filterCardHtml("pur")));
+      // #1073: Keep is JW's middle flag (2): its letter k, its words, its place in the sort, its share of a stack's bar and badge.
+      ok("/show kept, keep and the letter k all mean Kept only; 'all' is pkur", letters("kept") === "k" && letters("keep") === "k" && letters("k") === "k" && letters("pku") === "pku" && letters("all") === "pkur" && filterForLetters("pku") === "pku" && filterForLetters("pkur") === "all");
+      ok("the old name 'keep' no longer means picks and undecided: it is not a filter name", FILTER_LETTERS.keep === undefined && SLState.filterLetters("keep") === "keep");
+      ok("Keep sorts between pick and undecided, and scores 2", flagRank(1) === 0 && flagRank(2) === 1 && flagRank(0) === 2 && flagRank(-1) === 3 && flagScore(2) === 2 && flagScore(1) === 3 && flagScore(0) === 1 && flagScore(-1) === -1);
+      ok("a stack's bar and badge count the keeps: undecided first, then a check with picks and keeps together", (() => {
+        const c = { pick: 1, keep: 2, rej: 1, undecided: 1 };
+        const done = { pick: 1, keep: 2, rej: 1, undecided: 0 };
+        return stackBadge(c).text === "1 undecided" && stackBadge(done).text === "\u2713 3" && stackBadge({ pick: 0, keep: 0, rej: 2, undecided: 0 }).text === "\u2715" && /class="kp"/.test(stackBarHtml(c)) && /2 kept/.test(stackMetaHtml({ count: 5, frames: [] }, c, ""));
+      })());
+      ok("the Filter card's four flag rows read Picked, Kept, Undecided, Rejected with P, K, U, X", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pkur", {}); return [...h.querySelectorAll("label")].slice(0, 4).map((l) => l.textContent.replace(/\s+/g, " ").trim()).join("|") === "Picked P|Kept K|Undecided U|Rejected X"; })(), "");
+      ok("the Filter card reads Picked, Kept, Undecided and Rejected, with no Normal", /Picked/.test(filterCardHtml("pkur")) && /Kept/.test(filterCardHtml("pkur")) && /Undecided/.test(filterCardHtml("pkur")) && /Rejected/.test(filterCardHtml("pkur")) && !/Normal/.test(filterCardHtml("pkur")));
       flagMap["e:/x/_t1a5811.cr3"] = -1;
       flagMap["e:/x/_t1a5812.cr3"] = 1;
       ok("the filter passes exactly the flags it names", framePassesFilter("r", "E:/x/_T1A5811.CR3") && !framePassesFilter("r", "E:/x/_T1A5812.CR3") && framePassesFilter("u", "E:/x/_T1A5813.CR3") && !framePassesFilter("u", "E:/x/_T1A5812.CR3") && framePassesFilter("pr", "E:/x/_T1A5811.CR3"));
       r.open("show pz");
       r.key("Enter");
-      ok("/show pz is refused and the filter stays", flagFilter === "keep" && /not a flag/.test(r.status()), `${flagFilter} ${r.status()}`);
+      ok("/show pz is refused and the filter stays", flagFilter === "pu" && /not a flag/.test(r.status()), `${flagFilter} ${r.status()}`);
       r.open("show");
       r.key("Enter");
       ok("/show alone shows nothing (#781)", flagFilter === "", JSON.stringify(flagFilter));
@@ -7158,7 +7178,7 @@
     const r = paletteRig();
     try {
       flagMap["e:/x/_t1a9001.cr3"] = -1;
-      flagFilter = "keep";
+      flagFilter = "pu";
       r.open("s 9001");
       ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /Nothing in this collection/.test(r.rows().map((x) => x.textContent).join()));
       flagFilter = "all";
@@ -7218,7 +7238,7 @@
       setFlags({ "e:/x/a.cr3": 1, "e:/x/b.cr3": 1, "e:/x/c.cr3": -1 });
       setQuality({});
       groupings = [mk("k1", ["a", "b", "c"])];
-      flagFilter = "keep";
+      flagFilter = "pu";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
       expandStack(groupings[0], null);
@@ -7239,7 +7259,7 @@
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       const cover = () => { const imgs = [...body.querySelectorAll(".stack .sheet img")]; return imgs.length ? imgs[imgs.length - 1].dataset.path : ""; };
       ok("filter off: a rejected top-ranked frame is not the cover either, the best unrejected frame is (#710)", cover() === "E:/x/b.cr3", cover());
-      flagFilter = "keep";
+      flagFilter = "pu";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       ok("Hide rejects: a rejected winner is not the cover, the best frame that passes is", cover() === "E:/x/b.cr3", cover());
       ok("...and the saved stack is not changed by it", groupings[0].frames.length === 3 && groupings[0].count === 3);
@@ -7830,7 +7850,7 @@
 
       // the counts line
       const counts = () => document.querySelector(".stack-loupe .wv-counts")?.textContent || "";
-      ok("the counts line shows the stack, the total, picked, rejected, unflagged and the page", /Garden › 8:25pm · 5 photos · 0 picked · 0 rejected · 5 unflagged · page 1 of 1/.test(counts()), counts());
+      ok("the counts line shows the stack, the total, picked, rejected, unflagged and the page", /Garden › 8:25pm · 5 photos · 0 picked · 0 rejected · 5 undecided · page 1 of 1/.test(counts()), counts());
       {
         // #914 note 4: the header has a band of its own: no photo starts above its bottom, so nothing is drawn over a figure
         const hdrBottom = Math.max(...[".wv-counts", ".wv-top"].map((sel) => document.querySelector(sel).getBoundingClientRect().bottom));
@@ -7844,12 +7864,12 @@
       focusFile = "a1.cr3";
       frameSelection = new Set();
       press("p");
-      ok("P changes it at once", /1 picked · 0 rejected · 4 unflagged/.test(counts()), counts());
+      ok("P changes it at once", /1 picked · 0 rejected · 4 undecided/.test(counts()), counts());
       focusFile = "a2.cr3";
       press("x");
-      ok("X too", /1 picked · 1 rejected · 3 unflagged/.test(counts()), counts());
+      ok("X too", /1 picked · 1 rejected · 3 undecided/.test(counts()), counts());
       press("u");
-      ok("U too", /1 picked · 0 rejected · 4 unflagged/.test(counts()), counts());
+      ok("U too", /1 picked · 0 rejected · 4 undecided/.test(counts()), counts());
       press("Escape");
       press("w");
 
@@ -7953,7 +7973,7 @@
       ok("an all-rejected stack looks the same as a rejected single", getComputedStyle(badge("rr")).backgroundColor === rj.backgroundColor && getComputedStyle(badge("rr")).color === rj.color);
       ok("a picked single shows a green flag badge at the top right", badge("ps") && badge("ps").textContent === "\u2691" && badge("ps").classList.contains("done") && rgb(getComputedStyle(badge("ps")).backgroundColor)[1] > rgb(getComputedStyle(badge("ps")).backgroundColor)[0] && Math.abs(off("ps") - off("rs")) <= 2);
       ok("an unflagged single has no badge", !badge("us"));
-      ok("a stack with some flagged keeps its count badge", badge("mx") && /unflagged/.test(badge("mx").textContent));
+      ok("a stack with some flagged keeps its count badge", badge("mx") && /undecided/.test(badge("mx").textContent));
       ok("no flag mark sits top-left on any card: no old chip, and every badge is in the right half", !body.querySelector(".stack-flags") && [...body.querySelectorAll(".stack > .count")].every((b) => { const r = b.getBoundingClientRect(), st = b.parentElement.getBoundingClientRect(); return (r.left + r.right) / 2 > st.left + st.width / 2; }));
       // a flag changes: the mark follows, in place
       flagMap[pathKey("E:/x/us1.cr3")] = -1;
@@ -8054,7 +8074,7 @@
       const shown = () =>
         (body.querySelector(".grouping-cap small")?.textContent || "") +
         ` | bar:${body.querySelectorAll(".flag-bar > i").length} | ${body.querySelector(".count")?.textContent || ""}`;
-      const right = () => shown().includes("1 picked") && shown().includes("1 rejected") && shown().includes("bar:3") && shown().includes("1 unflagged");
+      const right = () => shown().includes("1 picked") && shown().includes("1 rejected") && shown().includes("bar:3") && shown().includes("1 undecided");
       ok("the card shows its pick and reject counts", right(), shown());
       refreshRanking("E:/x");
       ok("...and still does after the covers are repainted", right(), shown());
@@ -8623,7 +8643,7 @@
         ok("#1028: and checking it", settingsFromForm().render_above_normal === true);
       }
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
-      ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
+      ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use Y \(Yes\), \(K\)eep or \(N\)ope to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
       ok("...and the help line shows rebound keys", (() => { const keep = KEYMAP.rejectNext; KEYMAP.rejectNext = ["x"]; const t = advanceHelpText(); KEYMAP.rejectNext = keep; return t.includes("X (Nope)"); })());
       ok("...with the line under Culling's pointing at Keyboard (#1061; JW's older words, 'also available under keyboard', are gone)", /The same shortcuts are under Keyboard\./.test(document.querySelector('.settings-pane[data-section="culling"]').textContent));
 
@@ -11174,7 +11194,7 @@
         const ALL = "a.CR3,b.CR3,c.CR3,d.CR3,e.CR3,f.CR3,g.CR3,h.CR3";
 
         // (a) selected while the shortlist filter shows 2 of the 8: the selection is those 2, and stays those 2 when the filter is cleared
-        flagFilter = "purs"; render(); selectedGroupings.clear();
+        flagFilter = "pkurs"; render(); selectedGroupings.clear();
         selectedGroupings.add("e1"); selectedGroupings.add("e2");
         ok("#1042 (a): two stacks selected under the shortlist filter: the selection is the 2 shown photos", names() === "a.CR3,e.CR3" && gridSelectedPaths().length === 2, names());
         const m1 = menu();
@@ -11203,7 +11223,7 @@
         selectedGroupings.add("e1"); selectedGroupings.add("e2");
         ok("#1042 (b): no filter, both stacks selected: 8 photos", names() === ALL && exportListsNow().selected.length === 8, names());
         ok("...the menu says 2 stacks", /Pick 2 stacks/.test(menu()) && /Delete 8 photos from disk/.test(menu()), menu());
-        flagFilter = "purs"; render();
+        flagFilter = "pkurs"; render();
         ok("(b) narrowed to the shortlist: the menu says 2 and the selection bar counts photos", /Delete 2 photos from disk/.test(menu()) && /Pick 2 photos/.test(menu()) && !/8 photos/.test(menu()), menu());
         ok("...Export's Selected follows: 2", exportListsNow().selected.length === 2 && names() === "a.CR3,e.CR3", names());
         await deleteFromDisk(gridSelectedFiles(), () => {});
@@ -11213,7 +11233,7 @@
         ok("(b) back to no filter: all 8 are selected again", names() === ALL && exportListsNow().selected.length === 8, names());
 
         // the flags take the same photos (JW 341, the Tech Lead's ruling): P under the shortlist filter flags the 2, with no filter the 8
-        flagFilter = "purs"; render();
+        flagFilter = "pkurs"; render();
         const f0 = bus("photo.flag.set").length;
         applyGridFlag(1);
         const fl = bus("photo.flag.set").slice(f0);
@@ -11224,16 +11244,16 @@
         ok("...and with no filter the 8", fl2.length === 1 && fl2[0].paths.length === 8, JSON.stringify(fl2));
 
         // selecting AFTER the filter changed, then changing it: the stack's other photos stay out (JW's first case)
-        selectedGroupings.clear(); flagFilter = "purs"; render();
+        selectedGroupings.clear(); flagFilter = "pkurs"; render();
         selectedGroupings.add("e1");
         flagFilter = "all"; render();
         ok("#1042: selected under the filter, then widened: only the photo that was shown is selected", names() === "a.CR3", names());
         // #1044: the collection's own filter being set (setFlagFilter) never changes who is picked; opening a collection empties the selection
-        selectedGroupings.clear(); setFlagFilter("purs"); selectedGroupings.add("e1"); setFlagFilter("all");
+        selectedGroupings.clear(); setFlagFilter("pkurs"); selectedGroupings.add("e1"); setFlagFilter("all");
         ok("#1042/#1044: setFlagFilter after selecting leaves the picked photos alone (only a)", names() === "a.CR3", names());
         selectedGroupings.clear();
         ok("...and clearing the selection (what opening another collection does) leaves nothing picked", names() === "" && SL.getState().view.library.selection.picked.length === 0, names());
-        selectedGroupings.clear(); flagFilter = "purs"; render(); selectedGroupings.add("e1"); flagFilter = "all"; render();
+        selectedGroupings.clear(); flagFilter = "pkurs"; render(); selectedGroupings.add("e1"); flagFilter = "all"; render();
         paintGroupingSelection();
         ok("...the card looks selected (a photo of it that is shown is picked)", document.querySelector('.grouping[data-key="e1"]').classList.contains("selected"));
         selectedGroupings.add("e2"); paintGroupingSelection();
@@ -21404,7 +21424,7 @@
       if (dwPane) showSettingsSection(dwPane.dataset.section); // (the table is on its own Settings page)
       const dwBefore = inView($("describe-words-note"), () => around($("describe-words-note")));
       await saveDescribeWords();
-      await wait(60);
+      for (let i = 0; i < 50 && !/Saved/.test($("describe-words-note").textContent); i++) await wait(20); // until the reply has been drawn, not a fixed guess
       ok("#973: the table's buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && /Saved/.test($("describe-words-note").textContent) && JSON.stringify(around($("describe-words-note"))) === JSON.stringify(dwBefore)), $("describe-words-note").textContent);
       ok("saving sends the list as the table has it", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }]), JSON.stringify(setCalls()[s0] && setCalls()[s0].args.payload));
     } catch (e) {
@@ -22242,10 +22262,10 @@
       const was = { size: loupeSize, filter: flagFilter, sortC: sortKeys.collection, sortS: sortKeys.stack, just: drawerJustified };
       try {
         loupeSize = "l";
-        flagFilter = "keep";
+        flagFilter = "pu";
         sortKeys.collection = "name";
         drawerJustified = true;
-        ok("the drawer's size, the flag filter, the sort and the justified rows are view.library's", lib().size === "l" && lib().flagFilter === "keep" && lib().sort.collection === "name" && lib().justified === true && loupeSize === "l" && flagFilter === "keep" && sortKeys.collection === "name" && drawerJustified === true, JSON.stringify(lib()));
+        ok("the drawer's size, the flag filter, the sort and the justified rows are view.library's", lib().size === "l" && lib().flagFilter === "pu" && lib().sort.collection === "name" && lib().justified === true && loupeSize === "l" && flagFilter === "pu" && sortKeys.collection === "name" && drawerJustified === true, JSON.stringify(lib()));
         ok("sortKeys reads and spreads like the object it replaced", JSON.stringify({ ...sortKeys }) === JSON.stringify(lib().sort) && "stack" in sortKeys);
         // a header menu: its button opens the card and puts its id in the store; closing clears it
         const head = document.createElement("div");
@@ -23349,7 +23369,7 @@
         bar.querySelector("#dock-menu-filter").click();
         const card = document.getElementById("card-filter");
         ok("clicking the docked Filter opens THE Filter card (the same node), under the docked button (#785)", !card.hidden && card.parentElement.classList.contains("dock-hmenu") && SL.getState().view.library.menu === "filter" && bar.querySelector("#dock-menu-filter").getAttribute("aria-expanded") === "true");
-        ok("...with the current boxes, and ticking one changes the filter", card.querySelectorAll("input:checked").length === 3 && (() => { card.querySelector('input[data-flag="r"]').click(); return flagFilter === "keep"; })(), String(flagFilter));
+        ok("...with the current boxes, and ticking one changes the filter", card.querySelectorAll("input:checked").length === 4 && (() => { card.querySelector('input[data-flag="r"]').click(); return flagFilter === "pku"; })(), String(flagFilter));
         // ticking redrew the header: the card is still open under the docked button of the NEW bar
         bar = document.querySelector(".coll-compact");
         ok("after the header is redrawn by a tick, the card is still open under the docked button (#785)", !bar.hidden && !!bar.querySelector(".dock-hmenu .hcard:not([hidden])") && bar.querySelector(".dock-hmenu .hcard").id === "card-filter" && bar.querySelector("#dock-menu-filter").getAttribute("aria-expanded") === "true", bar.innerHTML.slice(0, 200));
@@ -23527,7 +23547,7 @@
         EMPTY_FILTER_SECONDS = 2;
 
         await setup(0);
-        untick("p"); untick("u"); untick("r");
+        untick("p"); untick("k"); untick("u"); untick("r");
         const text = () => getComputedStyle(body, "::after").content;
         const text0 = text;
         ok("unticking all three shows nothing and the empty state counts down (#784)", flagFilter === "" && body.classList.contains("no-flags") && /showing everything in .?2.? s/.test(text()), `${JSON.stringify(flagFilter)} ${text()}`);
@@ -23537,7 +23557,7 @@
         ok("...and after the time all three are ticked again and the photos are back", flagFilter === "all" && box("p").checked && box("u").checked && box("r").checked && !!body.querySelector(".grouping"), `${JSON.stringify(flagFilter)}`);
 
         await setup(0);
-        untick("p"); untick("u"); untick("r");
+        untick("p"); untick("k"); untick("u"); untick("r");
         await wait(500);
         box("r").click();
         ok("ticking a box within the time is the A-to-B switch: Rejected only", flagFilter === "r", JSON.stringify(flagFilter));
@@ -23545,7 +23565,7 @@
         ok("...and no reset follows it", flagFilter === "r", JSON.stringify(flagFilter));
 
         await setup(3);
-        untick("p"); untick("r"); // Unflagged only: the cursor's photo passes
+        untick("p"); untick("k"); untick("r"); // Undecided only: the cursor's photo passes
         const before = [lib().stack, lib().level, lib().photo];
         untick("u");
         await wait(300);
@@ -23563,11 +23583,11 @@
         // ticked with Shortlisted still ticked (not to "everything")
         await setup(0);
         box("s").click();
-        ok("ticking Shortlisted from everything is Shortlisted with every flag", flagFilter === "purs" && box("s").checked && box("p").checked && box("u").checked && box("r").checked, JSON.stringify(flagFilter));
-        untick("p"); untick("u"); untick("r");
+        ok("ticking Shortlisted from everything is Shortlisted with every flag", flagFilter === "pkurs" && box("s").checked && box("p").checked && box("u").checked && box("r").checked, JSON.stringify(flagFilter));
+        untick("p"); untick("k"); untick("u"); untick("r");
         ok("...unticking the three flags then shows nothing and counts down", flagFilter === "s" && body.classList.contains("no-flags") && /showing everything in .?2.? s/.test(text0()), `${JSON.stringify(flagFilter)} ${text0()}`);
         await wait(2600);
-        ok("...and after the time every flag is ticked again, Shortlisted still ticked", flagFilter === "purs" && box("s").checked && box("p").checked && !body.classList.contains("no-flags"), JSON.stringify(flagFilter));
+        ok("...and after the time every flag is ticked again, Shortlisted still ticked", flagFilter === "pkurs" && box("s").checked && box("p").checked && !body.classList.contains("no-flags"), JSON.stringify(flagFilter));
         box("s").click();
         ok("unticking Shortlisted is everything again", flagFilter === "all", JSON.stringify(flagFilter));
 
@@ -23719,16 +23739,16 @@
         const count = (c) => document.querySelector(`#card-filter .hcount[data-count="${c}"]`).textContent;
         const shownText = () => document.querySelector(".collection-head .event-meta span:nth-child(2)")?.textContent;
         const cardText = () => document.getElementById("card-filter").textContent.replace(/\s+/g, " ");
-        ok("the card's words are Picked, Unflagged and Rejected (#781)", /Picked/.test(cardText()) && /Unflagged/.test(cardText()) && /Rejected/.test(cardText()) && !/\bPick\b/.test(cardText()), cardText());
+        ok("the card's words are Picked, Kept, Undecided and Rejected (#781, #1073)", /Picked/.test(cardText()) && /Kept/.test(cardText()) && /Undecided/.test(cardText()) && /Rejected/.test(cardText()) && !/\bPick\b/.test(cardText()), cardText());
         ok("each row shows its flag's count for the whole collection (#781)", count("p") === "2" && count("u") === "1" && count("r") === "3", `${count("p")} ${count("u")} ${count("r")}`);
         // open the card, then use the keys
         document.getElementById("menu-filter").click();
         ok("(the check is set up: the Filter card is open)", !document.getElementById("card-filter").hidden);
         const key = (k) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
         key("x");
-        ok("X unchecks the Rejected row, as a click does", !box("r").checked && box("p").checked && box("u").checked && flagFilter === "keep", `${flagFilter}`);
-        key("p"); key("u");
-        ok("P and U toggle their rows down to none: no box is disabled, nothing is shown (#781)", flagFilter === "" && !box("p").disabled && !box("u").disabled && !box("r").disabled && !document.querySelector("#card-filter input:checked") && /^0 of 6 photos shown/.test(shownText()), `${JSON.stringify(flagFilter)} ${shownText()}`);
+        ok("X unchecks the Rejected row, as a click does", !box("r").checked && box("p").checked && box("k").checked && box("u").checked && flagFilter === "pku", `${flagFilter}`);
+        key("p"); key("k"); key("u");
+        ok("P and U toggle their rows down to none: no box is disabled, nothing is shown (#781)", flagFilter === "" && !box("p").disabled && !box("k").disabled && !box("u").disabled && !box("r").disabled && !document.querySelector("#card-filter input:checked") && /^0 of 6 photos shown/.test(shownText()), `${JSON.stringify(flagFilter)} ${shownText()}`);
         ok("...and the grid says why it is empty", body.classList.contains("no-flags") && body.classList.contains("all-filtered") && !body.querySelector(".grouping"));
         // Unflagged only -> Rejected only, both orders
         box("u").click();
@@ -24583,7 +24603,7 @@
         const flagged = cards();
         ok("a flag press on one stack: every card is the same element, and that one shows all picked", flagged.get("a") === before.get("a") && flagged.get("c") === before.get("c") && flagged.get("b") === before.get("b") && /✓ 3/.test(flagged.get("b").querySelector(".stack .count").textContent), flagged.get("b").querySelector(".stack .count")?.textContent);
         SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 0 })) });
-        ok("...and clearing the flags puts the count back", /3 unflagged/.test(cards().get("b").querySelector(".stack .count").textContent) && cards().get("a") === before.get("a"));
+        ok("...and clearing the flags puts the count back", /3 undecided/.test(cards().get("b").querySelector(".stack .count").textContent) && cards().get("a") === before.get("a"));
         openCollection = { path: "E:/other", name: "other", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
         renderCollection();
         ok("another collection's cards are not this one's, whatever their keys: all are new", ["c", "a", "d"].every((k) => cards().get(k) !== moved.get(k)));

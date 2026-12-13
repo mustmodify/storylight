@@ -8,6 +8,11 @@
       "label": "Pick"
     },
     {
+      "action": "keep",
+      "keys": [],
+      "label": "Keep"
+    },
+    {
       "action": "reject",
       "keys": [
         "x"
@@ -19,7 +24,7 @@
       "keys": [
         "u"
       ],
-      "label": "Unflag"
+      "label": "Clear flag"
     },
     {
       "action": "red",
