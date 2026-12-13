@@ -84,6 +84,7 @@ const { WaitCard, waitCardClock } = (() => {
     "photo.tags.list": "read",
     "tag.vocabulary.list": "read",
     // write: one small write on the lane
+    "app.link.open": "write", // #1064: hands one listed address to the system browser; nothing waits on it
     "auto.runs.remove": "write",
     "catalog.damage.close": "write",
     "collection.name.set": "write",

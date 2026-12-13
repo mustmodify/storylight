@@ -2126,10 +2126,10 @@ function describeWordsRender() {
     const tag = w.cut != null;
     row.innerHTML =
       `<input type="text" class="word-name" maxlength="40" spellcheck="false" aria-label="Word" value="${esc(w.word)}">` +
-      `<div class="word-phrases">${(w.phrases || []).map((p, k) => `<span class="chip">${esc(p)}<button type="button" class="chip-x" data-k="${k}" aria-label="Remove ${esc(p)}">×</button></span>`).join("")}<input type="text" class="chip-add" maxlength="80" placeholder="Also matches…" aria-label="Another phrasing for ${esc(w.word)}"></div>` +
+      `<div class="word-phrases">${(w.phrases || []).map((p, k) => `<span class="chip">${esc(p)}<button type="button" class="icon-btn chip-x" data-k="${k}" aria-label="Remove ${esc(p)}">×</button></span>`).join("")}<input type="text" class="chip-add" maxlength="80" placeholder="Also matches…" aria-label="Another phrasing for ${esc(w.word)}"></div>` +
       `<label class="word-tag"><input type="checkbox" class="word-tagbox"${tag ? " checked" : ""}> Tag photos</label>` +
       (tag ? `<span class="word-strict"><input type="range" class="word-cut" min="${WORD_CUT_MIN}" max="${WORD_CUT_MAX}" step="0.1" value="${w.cut}" aria-label="Strictness of ${esc(w.word)}"> <span class="word-cut-value">${Number(w.cut).toFixed(1)}</span></span>` : "") +
-      `<button type="button" class="word-remove" aria-label="Remove ${esc(w.word)}" title="Remove">×</button>`;
+      `<button type="button" class="icon-btn word-remove" aria-label="Remove ${esc(w.word)}" title="Remove">×</button>`;
     const name = row.querySelector(".word-name");
     name.oninput = () => { w.word = name.value; keep(); describeWordsSoon(); };
     row.querySelectorAll(".chip-x").forEach((x) => (x.onclick = () => { w.phrases.splice(Number(x.dataset.k), 1); keep(); describeWordsRender(); describeWordsSoon(); }));
