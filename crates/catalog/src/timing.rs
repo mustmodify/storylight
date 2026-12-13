@@ -130,8 +130,9 @@ thread_local! {
 static LAST: std::sync::Mutex<Option<Released>> = std::sync::Mutex::new(None);
 
 fn format_site(site: &std::panic::Location<'_>) -> String {
-    let file = site.file().replace('\\', "/");
-    format!("{}:{}", file.rsplit('/').next().unwrap_or(&file), site.line())
+    // (a Rust source file name, not a photo's path: the platform's own path type reads either separator)
+    let name = std::path::Path::new(site.file()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| site.file().to_string());
+    format!("{name}:{}", site.line())
 }
 
 fn thread_name(t: &std::thread::Thread) -> String {

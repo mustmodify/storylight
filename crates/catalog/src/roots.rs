@@ -112,7 +112,7 @@ impl WalkRules {
 
     pub fn is_sensitive(&self, canon_dir: &str) -> bool {
         let k = pathkey::canon(canon_dir);
-        self.sensitive.iter().any(|s| &k == s || k.starts_with(&format!("{}/", s.trim_end_matches('/'))))
+        self.sensitive.iter().any(|s| &k == s || k.starts_with(&format!("{}/", pathkey::trim_trailing(s))))
     }
 }
 

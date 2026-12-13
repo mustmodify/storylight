@@ -156,7 +156,7 @@ impl Catalog {
     /// After a full walk: set or clear `missing_since` on the collections under the root, and count the rows whose
     /// file is not on the disk. Nothing is deleted.
     fn note_missing(&self, root: &Path, walked: &[Folder], report: &mut SyncReport) -> Result<()> {
-        let under = format!("{}/", pathkey::canon(&pathkey::from_path(root)).trim_end_matches('/'));
+        let under = format!("{}/", pathkey::trim_trailing(&pathkey::canon(&pathkey::from_path(root))));
         let listed: HashMap<String, std::collections::HashSet<String>> = walked
             .iter()
             .map(|f| (pathkey::canon(&pathkey::from_path(&f.dir)), f.files.iter().map(|n| n.to_lowercase()).collect()))
