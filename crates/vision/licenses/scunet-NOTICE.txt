@@ -1,0 +1,10 @@
+SCUNet (colour, real-noise PSNR), as used by Storylight's Trained denoise
+
+The file scunet_dml_fp16.onnx is an ONNX conversion, made for Storylight (steps in crates/vision/MODELS.md), of the pretrained weights
+scunet_color_real_psnr.pth published by the authors of SCUNet (Kai Zhang, Yawei Li, Jingyun Liang, Jiezhang Cao, Yulun Zhang, Hao Tang,
+Deng-Ping Fan, Radu Timofte, Luc Van Gool; "Practical Blind Image Denoising via Swin-Conv-UNet and Data Synthesis", 2022):
+
+  code and weights: https://github.com/cszn/SCUNet   (Apache License 2.0, Copyright 2022 Kai Zhang)
+
+Licensed under the Apache License, Version 2.0 (the full text is in scunet-APACHE-2.0.txt, beside this file). The conversion changes the
+file format, the tile size and the number format, not the model. The file is provided "AS IS", without warranties of any kind.
