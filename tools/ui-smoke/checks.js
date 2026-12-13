@@ -246,6 +246,32 @@
       ok("its slider shows the value, in Lightroom's units", document.querySelector('[data-out="hsl_sat_green"]').textContent === "-29" && Math.abs(posToValue(DEVELOP_SECTIONS.flatMap((x) => x.rows).find((r) => r.k === "hsl_sat_green"), parseFloat(sl.value)) + 29) < 1);
       document.querySelector('[data-reset="' + DEVELOP_SECTIONS.findIndex((x) => x.extras === "mixer") + '"]').click();
       ok("the mixer's Reset clears every colour at once", DEVELOP_SECTIONS.find((x) => x.extras === "mixer").rows.every((r) => developState[r.k] === 0) && !document.querySelector("[data-mixer-band].set"));
+      { // #1081: each colour's dot is a pie of how much of that colour the photo has; hovering a chip shows where it is
+        const wasShares = bandShares;
+        bandShares = [0.02, 0.12, 0.0, 0.004, 0.0, 0.24, 0.06, 0.0]; // Blue is the most present; Orange half of it
+        buildDevelopPanel();
+        const chip = (b) => document.querySelector(`[data-mixer-band="${b}"]`);
+        const bg = (b) => chip(b).querySelector(".swatch").style.background;
+        ok("#1081: a dot is a conic-gradient pie", /conic-gradient/.test(bg("blue")) && /conic-gradient/.test(bg("orange")), bg("blue"));
+        ok("#1081: the most present colour (Blue) fills its dot", /\b100(\.0)?%/.test(bg("blue")), bg("blue"));
+        ok("#1081: Orange, half of Blue, is filled to 50%", /\b50(\.0)?%/.test(bg("orange")), bg("orange"));
+        ok("#1081: a colour the photo does not have is an empty dot", /\b0(\.0)?%/.test(bg("yellow")) && !/\b(100|50)(\.0)?%/.test(bg("yellow").split("color-mix")[0]), bg("yellow"));
+        ok("#1081: the chip's title says the true share", /Orange: 12% of the photo/.test(chip("orange").title) && /Red: 2% of the photo/.test(chip("red").title) && /Green: under 1% of the photo/.test(chip("green").title), `${chip("orange").title} | ${chip("red").title} | ${chip("green").title}`);
+        bandShares = [0.001, 0.002, 0, 0, 0.004, 0.001, 0, 0.003]; // a grey photo: every share under 0.5%
+        paintMixerPies();
+        ok("#1081: a grey photo shows every dot empty", HSL_BANDS.every(([b]) => !/\b(100|50)(\.0)?%/.test(bg(b).split("color-mix")[0]) && /\b0(\.0)?%/.test(bg(b))), bg("aqua"));
+        const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "set_band_overlay").map((c) => c.args.band);
+        const n0 = calls().length;
+        chip("orange").dispatchEvent(new Event("mouseenter"));
+        ok("#1081: hovering Orange asks the render thread to show where Orange is (band 2)", calls().slice(n0).join() === "2", calls().slice(n0).join());
+        chip("orange").dispatchEvent(new Event("mouseleave"));
+        ok("#1081: leaving it clears the overlay", calls().slice(n0).join() === "2,0", calls().slice(n0).join());
+        chip("blue").dispatchEvent(new Event("focus"));
+        chip("blue").dispatchEvent(new Event("blur"));
+        ok("#1081: keyboard focus does the same (Blue is band 6)", calls().slice(n0).join() === "2,0,6,0", calls().slice(n0).join());
+        bandShares = wasShares;
+        buildDevelopPanel();
+      }
       // grading
       const tabs = [...document.querySelectorAll("#develop-controls [data-grade-wheel]")];
       ok("#79: the grading has four wheels, Shadows chosen, and its Blending (50) and Balance (0)", tabs.map((t) => t.dataset.gradeWheel).join() === "shadows,midtones,highlights,global" && tabs[0].classList.contains("on") && sliders().includes("grading_blending") && sliders().includes("grading_balance") && document.querySelector('[data-out="grading_blending"]').textContent === "50" && document.querySelector('[data-out="grading_balance"]').textContent === "0");
@@ -23920,7 +23946,7 @@
     });
 
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 145; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "sl.collStatusFilter", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;

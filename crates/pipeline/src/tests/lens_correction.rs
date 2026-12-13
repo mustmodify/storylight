@@ -311,7 +311,7 @@ fn a_started_histogram_read_gives_the_numbers_of_the_blocking_one() {
     };
     for round in 0..2 {
         let (tx, rx) = std::sync::mpsc::channel();
-        vp.histogram_start(false, Box::new(move |r| {
+        vp.histogram_start(false, false, Box::new(move |r| {
             let _ = tx.send(r);
         }))
         .expect("started");
@@ -325,7 +325,7 @@ fn read_histogram_of(vp: &mut Viewport, sampled: bool) -> crate::HistogramData {
     let mut tries = 0;
     loop {
         let (tx, rx) = std::sync::mpsc::channel();
-        match vp.histogram_start(sampled, Box::new(move |r| {
+        match vp.histogram_start(sampled, false, Box::new(move |r| {
             let _ = tx.send(r);
         })) {
             Ok(()) => return rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker answered").expect("a histogram"),

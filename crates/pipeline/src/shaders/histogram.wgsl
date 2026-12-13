@@ -13,7 +13,7 @@
 // rect lives in display space, so every image-space pixel has to be mapped back
 // into the frame to know whether it survives.
 
-@group(0) @binding(3) var<storage, read_write> buckets: array<atomic<u32>, 1024>;
+@group(0) @binding(3) var<storage, read_write> buckets: array<atomic<u32>, 1040>;
 
 /// Each workgroup (16 x 16 pixels) counts into its own copy of the buckets in
 /// workgroup memory and adds the copy to `buckets` once at the end. Counting
@@ -22,7 +22,7 @@
 /// this keeps the contention inside a workgroup, and a workgroup touches the
 /// global buckets only for the buckets it filled. The counts are integers, so
 /// the result is exactly the same as counting globally.
-var<workgroup> local_buckets: array<atomic<u32>, 1024>;
+var<workgroup> local_buckets: array<atomic<u32>, 1040>;
 
 /// Does this image-space pixel land inside the crop? Walks display.wgsl's
 /// mapping backwards: undo the orientation, undo the flips (self-inverse), then
@@ -59,7 +59,7 @@ fn histogram_cs(
     // Every invocation of the workgroup reaches both barriers (a barrier must be
     // in uniform control flow), so a pixel that is off the image or outside the
     // crop just counts nothing instead of returning early.
-    for (var i = li; i < 1024u; i += 256u) {
+    for (var i = li; i < 1040u; i += 256u) {
         atomicStore(&local_buckets[i], 0u);
     }
     workgroupBarrier();
@@ -88,11 +88,20 @@ fn histogram_cs(
             atomicAdd(&local_buckets[256u + g], 1u);
             atomicAdd(&local_buckets[512u + b], 1u);
             atomicAdd(&local_buckets[768u + l], 1u);
+            // The Color Mixer's pies (#1081): vig_misc.z asks this read to also add, per band, the weight the mixer would move the colour by (its
+            // hue falloff and chroma gate, 256 = a whole pixel) at the colour as it ENTERS the mixer, and the pixels it counted. Else nothing.
+            if (params.vig_misc.z > 0.5) {
+                let bw = hsl_band_share_weights(G_HSL_IN);
+                for (var k = 0u; k < 8u; k = k + 1u) {
+                    atomicAdd(&local_buckets[1024u + k], u32(bw[k] * 256.0 + 0.5));
+                }
+                atomicAdd(&local_buckets[1032u], 1u);
+            }
         }
     }
     workgroupBarrier();
 
-    for (var i = li; i < 1024u; i += 256u) {
+    for (var i = li; i < 1040u; i += 256u) {
         let n = atomicLoad(&local_buckets[i]);
         if (n > 0u) {
             atomicAdd(&buckets[i], n);

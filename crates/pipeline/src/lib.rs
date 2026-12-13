@@ -2040,7 +2040,13 @@ pub struct HistogramData {
     pub g: [u32; 256],
     pub b: [u32; 256],
     pub luma: [u32; 256],
+    /// The Color Mixer's eight band sums (256 = a whole pixel's weight) and then the pixels counted, scaled like the buckets; all 0 unless the read
+    /// asked for them (#1081).
+    pub bands: [u32; 9],
 }
+
+/// The histogram's counters: 4 x 256 for the channels, then the 8 band sums and the pixel count of the Color Mixer's pies (#1081), padded to 1040.
+const HIST_BUCKETS: usize = 1040;
 
 struct HistogramPass {
     /// Filled by the thread `new` starts: FXC takes seconds to compile the whole grading chain
@@ -2173,7 +2179,7 @@ impl HistogramPass {
                 .expect("spawn the histogram pipeline thread");
         }
 
-        let bytes = (1024 * std::mem::size_of::<u32>()) as u64;
+        let bytes = (HIST_BUCKETS * std::mem::size_of::<u32>()) as u64;
         let buckets_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("histogram-buckets"),
             size: bytes,
@@ -2816,6 +2822,8 @@ pub struct Viewport {
     /// How the overlay is drawn (#855): [`masks::OVERLAY_HEAT`] and [`masks::OVERLAY_DESATURATE`] bits. 0 = the plain red the overlay
     /// has always been. View state, like `mask_overlay`.
     pub mask_overlay_style: u32,
+    /// The Color Mixer band (1-based, 0 = none) whose colour the photo shows by dimming the rest (#1081): view state, like `mask_overlay`.
+    pub band_overlay: u32,
     /// The masks, packed ([`masks::pack`]); a uniform of its own, binding 6 of the display and
     /// histogram groups.
     masks_buf: wgpu::Buffer,
@@ -3235,6 +3243,7 @@ impl Viewport {
             masks: Vec::new(),
             mask_overlay: 0,
             mask_overlay_style: 0,
+            band_overlay: 0,
             masks_buf,
             spot_guides: Vec::new(),
             rasters_tex,
@@ -3707,6 +3716,11 @@ impl Viewport {
         if !self.spot_guides.is_empty() {
             self.queue.write_buffer(&self.masks_buf, (masks::SPOT_GUIDES_AT * 4) as u64, bytemuck::cast_slice(&[0.0f32; 4]));
         }
+    }
+
+    /// Show where Color Mixer band `band` (1 to 8, 0 = none) is in the photo (#1081).
+    pub fn show_band(&mut self, band: u32) {
+        self.band_overlay = band.min(8);
     }
 
     /// Show mask `which` (counting from 1, 0 = none). A different mask starts with no fade until its own coverage is measured, so one
@@ -5899,7 +5913,7 @@ impl Viewport {
             // curve_vig
             p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
             // vig_misc: y is the histogram's sample stride (histogram.wgsl; `histogram_submit` writes it on every read, 0 here: no
-            // draw reads it), z is unused padding, kept so every later float stays at its position
+            // draw reads it), z is whether a histogram read also sums the Color Mixer's bands (#1081; written like y, 0 here), kept so every later float stays at its position
             p.vignette_roundness, 0.0, 0.0, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
@@ -5942,7 +5956,7 @@ impl Viewport {
             }
             None => (1.0, 1.5),
         };
-        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * (self.mask_overlay_style | if self.mask_overlay != 0 && self.mask_fade_for == self.mask_overlay { masks::OVERLAY_FADE } else { 0 })) as f32 }, exif, exif_aspect]);
+        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * (self.mask_overlay_style | if self.mask_overlay != 0 && self.mask_fade_for == self.mask_overlay { masks::OVERLAY_FADE } else { 0 })) as f32 + 65536.0 * self.band_overlay as f32 }, exif, exif_aspect]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
         self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack_tiered(&self.masks, &self.raster_hi)));
     }
@@ -5955,7 +5969,7 @@ impl Viewport {
     /// render-hot-path frame during a drag). Fails while the histogram shader is
     /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
-        if let Submitted::Answer(empty) = self.histogram_submit(1)? {
+        if let Submitted::Answer(empty) = self.histogram_submit(1, false)? {
             return Ok(empty);
         }
         let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
@@ -5970,8 +5984,8 @@ impl Viewport {
     /// `sampled` (#1024 cut 2) counts one texel in every [`HISTOGRAM_SAMPLE_STRIDE`] x [`HISTOGRAM_SAMPLE_STRIDE`] block, a point sample of the
     /// full-size image, about 1/16 of the GPU work; the counts are scaled by the block's area, so a sampled and an exact histogram have the
     /// same total and scale. It is for the frames of a drag; a histogram at rest, the MCP tools and Auto read the exact one.
-    pub fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(Result<HistogramData>) + Send>) -> Result<()> {
-        let scale = match self.histogram_submit(if sampled { HISTOGRAM_SAMPLE_STRIDE } else { 1 })? {
+    pub fn histogram_start(&mut self, sampled: bool, bands: bool, done: Box<dyn FnOnce(Result<HistogramData>) + Send>) -> Result<()> {
+        let scale = match self.histogram_submit(if sampled { HISTOGRAM_SAMPLE_STRIDE } else { 1 }, bands)? {
             Submitted::Answer(empty) => {
                 done(Ok(empty));
                 return Ok(());
@@ -5987,7 +6001,7 @@ impl Viewport {
     /// when there is nothing to read (no pass or no photo: zeros); `Read` means a read is on its way to the staging buffer, its counts to be
     /// multiplied by `scale`. The stride is written on EVERY read (1 for an exact one), never left to a later write. An image under 16 blocks
     /// wide or high is read exactly whatever was asked: it costs nothing, and a sample of it could land on no texel.
-    fn histogram_submit(&mut self, stride: u32) -> Result<Submitted> {
+    fn histogram_submit(&mut self, stride: u32, bands: bool) -> Result<Submitted> {
         let stride = match &self.image {
             Some(img) if img.width.min(img.height) >= 16 * stride => stride,
             _ => 1,
@@ -6003,13 +6017,15 @@ impl Viewport {
             self.write_params(orient, 1.0, 1.0, false, aspect, &PaneUniform::WHOLE);
             // the sample stride, in vig_misc.y (byte 84): the next frame's write_params puts the 0 back, queue-ordered after this pass
             self.queue.write_buffer(&self.params_buf, 84, bytemuck::bytes_of(&(stride as f32)));
+            // and in vig_misc.z (byte 88) whether the read also adds the Color Mixer's band sums (#1081); the next frame's write_params puts the 0 back
+            self.queue.write_buffer(&self.params_buf, 88, bytemuck::bytes_of(&(bands as u32 as f32)));
             self.update_smooth();
         }
         let Some(hp) = &self.histogram else {
-            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256], bands: [0; 9] }));
         };
         let Some(img) = &self.image else {
-            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256], bands: [0; 9] }));
         };
         let Some(pipeline) = hp.pipeline.get() else {
             return Err(anyhow!("the histogram shader is still compiling"));
@@ -6024,10 +6040,10 @@ impl Viewport {
         let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
         let rotated = matches!(orient, 5 | 6 | 7 | 8);
         let (dw, dh) = if rotated { (h as f32, w as f32) } else { (w as f32, h as f32) };
-        self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
+        self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; HIST_BUCKETS * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
-            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256], bands: [0; 9] }));
         };
         let mut encoder = self
             .device
@@ -6046,7 +6062,7 @@ impl Viewport {
             0,
             &hp.staging_buf,
             0,
-            (1024 * std::mem::size_of::<u32>()) as u64,
+            (HIST_BUCKETS * std::mem::size_of::<u32>()) as u64,
         );
         self.queue.submit([encoder.finish()]);
         Ok(Submitted::Read { scale: stride * stride })
@@ -6095,11 +6111,12 @@ fn read_histogram(device: &wgpu::Device, staging: &wgpu::Buffer, scale: u32) -> 
     device.poll(wgpu::PollType::Wait).map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
     let buckets: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&slice.get_mapped_range()).iter().map(|n| n * scale).collect();
     staging.unmap();
-    let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
+    let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256], bands: [0; 9] };
     out.r.copy_from_slice(&buckets[0..256]);
     out.g.copy_from_slice(&buckets[256..512]);
     out.b.copy_from_slice(&buckets[512..768]);
     out.luma.copy_from_slice(&buckets[768..1024]);
+    out.bands.copy_from_slice(&buckets[1024..1033]);
     Ok(out)
 }
 
@@ -6491,6 +6508,7 @@ mod tests {
     use super::*;
 
     mod lens_correction;
+    mod color_mixer_shares;
     mod float_raw;
     mod look_fingerprint;
     mod non_raw_open;
