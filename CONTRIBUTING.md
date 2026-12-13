@@ -5,7 +5,7 @@ Storylight at the same time. Each rule below comes from a real mistake, and the 
 the rule applies. The other docs every session reads:
 
 - @AGENTS.md: JW's hard rules, the roles, how to talk to JW, coordination. Read it first.
-- @README.md: what the product is, the four principles at its top (they outrank every rule), and whose decision is whose.
+- @README.md: what the product is, the principles at its top (they outrank every rule), and whose decision is whose.
 - @CODING.md: the engineering standards and how we code.
 - @ARCHITECTURE.md: the system map.
 

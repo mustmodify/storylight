@@ -1,8 +1,8 @@
 # How we code
 
-The engineering standards and the working rules every change to Storylight follows. They put the four principles into
+The engineering standards and the working rules every change to Storylight follows. They put the principles into
 practice: the principles themselves, JW's primary directives, are at the top of [README.md](./README.md), and where a
-rule here seems to conflict with one, the principle wins. Code comments that say "principle 2" mean those four.
+rule here seems to conflict with one, the principle wins. Code comments that say "principle 2" mean those.
 
 The working rules keep the section numbers they had in CONTRIBUTING.md (§5 to §6c), so a comment citing "CONTRIBUTING
 §6b" means §6b here. Each comes from a real mistake, named so you can judge when it applies, and says which principle it
@@ -35,8 +35,8 @@ are:
 
 **§5 and §6** keep us honest about what works, which every principle depends on. **§6a** serves principles 2 and 4: one
 decode per image, and chores that yield. **§6b** is principle 1 made enforceable: the UI never waits, and anything that
-blocks it needs JW's explicit permission. **§6c** makes every change one command, so a person, the keyboard and Claude
-all take the same path.
+blocks it needs JW's explicit permission. **§6c** is principle 5 made enforceable: every change is one command, so a
+person, the keyboard and Claude all take the same path.
 
 ## 5. Run the code you changed
 
@@ -263,6 +263,8 @@ posted. If you add something that draws, add a message, not a lock.
 
 ## 6c. Commands and Ops
 
+*Serves principle 5: one way to change state.*
+
 Every change a person or an agent can ask for is a **command**: one row of
 `COMMANDS` in `app/src-tauri/src/commands/list.rs` (id, label, key bindings,
 JSON-Schema params, `enabled`, `run`, and an optional agent face). Every undoable
@@ -281,6 +283,11 @@ data whose `apply` returns the Op that reverses it. Design:
   record of what ran is not a change to the library), each added by the Tech
   Lead's ruling. The parity test
   (#1048 step 6) fails on any other.
+- **One command per action** (principle 5; JW, 2026-12-13: "The sliders and the MCP tools to do the same thing should
+  use the same command"). Where the page and an agent do the same thing, both send the same row: no second topic,
+  `ui_writes` entry, Tauri handler or MCP-only path that does it too, and no thin wrapper kept "for compatibility".
+  Found a pair? Merge it to one row (#1074 holds the list), and the parity test keeps it merged. The other kinds of
+  state have one route each as well: settings their one save, UI state the view state's transforms, logs the log.
 - **A new undoable change is a command row**, not a new Tauri command, bus
   topic or MCP tool on its own. `commands::init` registers one bus receiver per
   row; the row's `bindings` are the keyboard defaults (the UI's `KEYMAP` is a
@@ -324,8 +331,8 @@ data whose `apply` returns the Op that reverses it. Design:
   records no history (a test asserts the history length is unchanged), as a no-op change already doesn't. **The parity test**
   (`commands/parity.rs`, #1048 step 6) enforces the rule: a Tauri handler that writes the catalog or the photo files, a call of a catalog write
   method outside `commands/`, or a file-system write outside `commands/` fails unless it is a named exemption in that file, with its category and
-  its reason. The write methods are read from the catalog crate, so a new one needs no edit; a stale exemption fails too. A new exemption is the Tech
-  Lead's ruling, never a dev's edit to the list.
+  its reason. The write methods are read from the catalog crate, so a new one needs no edit; a stale exemption fails too. The exemptions above
+  stand; a NEW one is an exception to principle 5 and needs JW's yes (asked by the Tech Lead with the reason), never a dev's edit to the list.
 - **A row that needs several writes in order, or the answer to one, uses lane steps** (above, §6b): the row reads off the lane, sends the quick
   write steps through `bus.call`, and answers. A row that holds a lock across its read and write (`EVENT_EDITS`) says so. The step records through
   `record_change`, so the step and the change commit together.

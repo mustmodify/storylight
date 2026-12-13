@@ -14,9 +14,9 @@ photographer's images and experience, centered on their vision.** The principles
 conventions and priorities in this repo are not a second goal competing with that
 one; they are how we stay technically excellent enough to deliver it.
 
-## The four principles: the priority order (read this first)
+## The principles: the priority order (read this first)
 
-These four are **the principles**. Together with the north star above, they are JW's **primary directives** — they
+These are **the principles**. Together with the north star above, they are JW's **primary directives** — they
 outrank everything else in these docs, and if other guidance seems to conflict
 with them, they win. (Don't confuse them with SPEC §1's "four deliberate upgrades
 over Adobe" — those are product features, not these.)
@@ -47,8 +47,15 @@ over Adobe" — those are product features, not these.)
    Opening a collection starts a scan; the scan is a by-product, so it is a
    chore. What *triggered* work does not set its rank; whether someone is
    waiting on it does.
+5. **One way to change state.** Each kind of state has one route in, and the person and an agent use the same one:
+   a slider and the agent tool that do the same job send the same command. The library (collections, photos,
+   flags, tags, edits, stacks, masks) changes only through commands (CODING.md §6c). Settings have their one save,
+   UI state (the screen, the selection, open panels) its one place, and logs, which are not state, their own one
+   route. Exceptions are rare, and each is JW's to allow, case by case. (JW, 2026-12-13: "The sliders and the MCP
+   tools to do the same thing should use the same command." "I'm open to exceptions on a case by case basis but
+   they will be rare.")
 
-Two rules follow:
+Two rules follow from 2 to 4:
 
 - **A chore is pausable, not merely cancellable.** The scan yields to keep the
   machine usable, and yields again so an action can be served.
