@@ -308,10 +308,10 @@ function renderRemovePanel(host) {
     `<p class="rm-help">${removeActive() ? REMOVE_WORDS.help : REMOVE_WORDS.paused}</p>` +
     `<label class="rm-size">Size <input type="range" id="rm-size" min="0.4" max="12" step="0.1" value="${sizePct}"><output id="rm-size-out">${sizePct}%</output></label>` +
     (model && !model.installed
-      ? `<p class="rm-model" id="rm-model">${REMOVE_WORDS.modelNeed(Math.round(model.bytes / 1e6))} <button id="rm-download">${REMOVE_WORDS.download}</button></p>`
+      ? `<p class="rm-model" id="rm-model">${REMOVE_WORDS.modelNeed(Math.round(model.bytes / 1e6))} <button class="btn small" id="rm-download">${REMOVE_WORDS.download}</button></p>`
       : "") +
     (spots.length ? `<ol class="rm-list">${rows}</ol>` : `<p class="rm-none">${REMOVE_WORDS.none}</p>`) +
-    `<div class="rm-foot"><span id="rm-count">${REMOVE_WORDS.count(spots.length)}</span><button id="rm-clear"${spots.length ? "" : " disabled"}>${REMOVE_WORDS.clear}</button></div>` +
+    `<div class="rm-foot"><span id="rm-count">${REMOVE_WORDS.count(spots.length)}</span><button class="btn small" id="rm-clear"${spots.length ? "" : " disabled"}>${REMOVE_WORDS.clear}</button></div>` +
     `</div>`;
   const size = host.querySelector("#rm-size");
   if (size)

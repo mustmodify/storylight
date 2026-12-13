@@ -10342,6 +10342,117 @@ mod tests {
         (worst, n)
     }
 
+    /// #999: a dark flat frame (no light, sensor noise sd 66 around black 2048) must come out of the demosaic with its mean at zero, per colour, after
+    /// white balance (1.31, 1.00, 2.73): the working image is signed. With each photosite floored at black (the old demosaic) the mean was a positive
+    /// 0.4 x sd x gain (about 26, 26, 72 raw codes), blue most of all: the blue-purple cast of dark shadows (LightCraft #2598).
+    #[test]
+    fn a_dark_flat_frame_keeps_its_mean_at_zero_through_the_demosaic() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU dark flat");
+            return;
+        };
+        let (black, range, gains) = (2048.0f32, 14336.0f32, [1.31f32, 1.0, 2.73]);
+        let mut raw = synthetic_raw(512);
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut uni = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        raw.bayer = (0..512 * 512)
+            .map(|_| {
+                let g: f32 = (0..12).map(|_| uni()).sum::<f32>() - 6.0;
+                (black + 66.0 * g).round() as u16
+            })
+            .collect();
+        raw.uniform = passthrough_uniform("RGGB", black, range, gains, (256, 256));
+        vp.load_decoded(&raw).expect("load");
+        let img = vp.image.as_ref().expect("loaded");
+        let (bayer, uniform) = img.sensor.clone().expect("sensor");
+        for method in [DemosaicMethod::Mhc, DemosaicMethod::Rcd] {
+            let tex = vp.demosaic_window(&bayer, uniform, [16, 16, 480, 480], method).expect("window");
+            let px = read_rgba16(&vp, &tex);
+            let n = (px.len() / 4) as f32;
+            for c in 0..3 {
+                let mean = px.chunks_exact(4).map(|p| half::f16::from_bits(p[c]).to_f32()).sum::<f32>() / n;
+                // raw codes at the sensor, before white balance
+                let codes = mean * range / gains[c];
+                assert!(codes.abs() < 3.0, "{method:?} colour {c}: mean {codes:.2} raw codes (a floored frame gives +26 or more)");
+            }
+        }
+    }
+
+    /// A raw frame of `full` x `full` photosites (RGGB, passthrough matrix, base look on like a camera raw) whose every photosite is `value(x, y, colour)` codes
+    /// above black 2048 (range 14336), white balance 1.31, 1.00, 2.73.
+    fn flat_raw_with(full: u32, mut value: impl FnMut(u32, u32, usize) -> f32) -> DecodedRaw {
+        let mut raw = synthetic_raw(full);
+        raw.base_look = true;
+        raw.bayer = (0..full * full)
+            .map(|i| {
+                let (x, y) = (i % full, i / full);
+                let c = match (x & 1, y & 1) {
+                    (0, 0) => 0,
+                    (1, 1) => 2,
+                    _ => 1,
+                };
+                (2048.0 + value(x, y, c)).round().max(0.0) as u16
+            })
+            .collect();
+        raw.uniform = passthrough_uniform("RGGB", 2048.0, 14336.0, [1.31, 1.0, 2.73], (full / 2, full / 2));
+        raw
+    }
+
+    /// #999 sha 4: a dark flat frame (no light, noise sd 66 around black) is shown as black with neutral grain, not as red, green and blue confetti:
+    /// where a pixel has a channel below black, its luminance is kept and its colour taken out. Clamping each channel on its own left every surviving
+    /// excursion as one primary. Mean spread between the largest and the smallest channel of 8-bit codes at the raw defaults (Color 25), measured on
+    /// this frame (release, GPU): 8.27 with each channel clamped alone, 2.22 with the luma-keeping clamp; noise reduction off, where every pixel that
+    /// keeps three positive channels keeps its colour: 15.9 against 6.76.
+    #[test]
+    fn dark_noise_is_shown_as_neutral_grain_not_confetti() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut uni = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        vp.load_decoded(&flat_raw_with(512, |_, _, _| 66.0 * ((0..12).map(|_| uni()).sum::<f32>() - 6.0))).expect("load");
+        vp.params = PipelineParams { noise_color: 0.25, ..PipelineParams::default() }; // the raw defaults: Luminance 0, Color 25
+        let img = vp.export_fit_rgb8(256).expect("render");
+        let n = (img.rgb.len() / 3) as f32;
+        let chroma = img.rgb.chunks_exact(3).map(|p| (p.iter().max().unwrap() - p.iter().min().unwrap()) as f32).sum::<f32>() / n;
+        eprintln!("dark flat frame: mean chroma {chroma:.3} codes");
+        assert!(chroma < 4.0, "mean chroma {chroma:.3} codes: the noise is shown in single primaries");
+    }
+
+    /// #999 sha 4, the case the blend could touch: a dim, saturated real colour (a deep blue night sky: luma about 0.023, red a little below black after
+    /// the matrix). Clamping the channel on its own gives red = 0; the luma-keeping clamp must move the picture by no more than a code or two against
+    /// that, i.e. take out only what the clamp would have taken anyway and not grey a real dim colour. Reference: the same patch with red exactly at
+    /// black (red 0 under either clamp). Measured (release, GPU): 0, 1 and 3 codes at red -8, -20 and -40 raw codes below black; the last is a far
+    /// larger dip than the noise gives and is not asserted.
+    #[test]
+    fn a_dim_saturated_colour_is_not_greyed_by_the_clamp_near_black() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let render = |vp: &mut Viewport, red: f32| {
+            vp.load_decoded(&flat_raw_with(128, |_, _, c| [red, 60.0, 1455.0][c])).expect("load");
+            vp.params = PipelineParams::default();
+            vp.export_fit_rgb8(64).expect("render")
+        };
+        let clamped_alone = render(&mut vp, 0.0);
+        let mut worst = 0u8;
+        for red in [-8.0f32, -20.0] {
+            let img = render(&mut vp, red);
+            let d = img.rgb.iter().zip(&clamped_alone.rgb).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            eprintln!("red {red}: largest code difference from the per-channel result {d}");
+            worst = worst.max(d);
+        }
+        assert!(worst <= 2, "the blend moved a dim saturated colour by {worst} codes");
+    }
+
     /// #933 S4a2: the strip is the demosaic BEFORE the colour chain: with white balance (2, 1, 1.5) the window is the strip times it, and the strip
     /// is not the window; `develop_strip` puts the chain back.
     #[test]
@@ -11052,6 +11163,39 @@ mod tests {
         }
     }
 
+    /// #999: the classic noise reduction must keep the MEAN of a dark flat frame whose noise goes below black (signed pixels, white balance already in:
+    /// sd 0.0060, 0.0046, 0.0126 = 66 raw codes x gains 1.31, 1.00, 2.73 over 14336). The floored version averaged a positive floor into every pixel
+    /// (about 0.4 x sd: 0.0024, 0.0018, 0.0050) however much it was asked to smooth.
+    #[test]
+    fn noise_reduction_keeps_the_mean_of_a_dark_flat_frame() {
+        let Some(vp) = test_viewport(64, 64) else {
+            crate::tests::no_gpu("GPU dark flat noise reduction");
+            return;
+        };
+        let (w, h) = (256u32, 256u32);
+        let sd = [0.0060f32, 0.0046, 0.0126];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut uni = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut gauss = move || (0..12).map(|_| uni()).sum::<f32>() - 6.0;
+        let img: Vec<[f32; 3]> = (0..w * h).map(|_| [sd[0] * gauss(), sd[1] * gauss(), sd[2] * gauss()]).collect();
+        let mean_in: Vec<f32> = (0..3).map(|c| img.iter().map(|p| p[c]).sum::<f32>() / img.len() as f32).collect();
+        for amounts in [[0.5f32, 0.5], [0.0, 0.25], [0.5, 0.0]] {
+            let out = run_denoise(&vp.device, &vp.queue, &img, w, h, amounts);
+            for c in 0..3 {
+                let mean = out.iter().map(|p| p[c]).sum::<f32>() / out.len() as f32;
+                assert!(
+                    (mean - mean_in[c]).abs() < 0.0006,
+                    "amounts {amounts:?} colour {c}: mean {mean:.5} against {:.5} in (floored: about +{:.4})",
+                    mean_in[c],
+                    0.4 * sd[c]
+                );
+            }
+        }
+    }
+
     /// Run the noise-reduction pass over a `w`×`h` linear RGB image (one
     /// photosite per pixel) and read the result back.
     fn run_denoise(device: &wgpu::Device, queue: &wgpu::Queue, rgb: &[[f32; 3]], w: u32, h: u32, amounts: [f32; 2]) -> Vec<[f32; 3]> {
@@ -11447,7 +11591,8 @@ mod tests {
             ..<DemosaicUniform as bytemuck::Zeroable>::zeroed()
         };
         let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
-        let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+        // signed, as the demosaic is since #999 (the one clamp at black is at the top of graded_color)
+        let norm = |v: u16| (v as f32 - black) / range;
         let px = |dx: u32, dy: u32, x: u32, y: u32| data[((y * 2 + dy) * full_w + x * 2 + dx) as usize];
         let mut lifted_between = 0;
         for y in 0..h {
@@ -11506,7 +11651,7 @@ mod tests {
             let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
 
             // CPU reference: demosaic_half's exact math.
-            let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+            let norm = |v: u16| ((v as f32 - black) / range);
             let px = |dx: u32, dy: u32, x: u32, y: u32| data[((y * 2 + dy) * full_w + x * 2 + dx) as usize];
             for y in 0..h {
                 for x in 0..w {
@@ -11553,7 +11698,7 @@ mod tests {
         };
         let site = |x: i32, y: i32| {
             let (x, y) = (reflect(x, size[0]) as u32, reflect(y, size[1]) as u32);
-            ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1]).max(0.0)
+            ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1])
         };
         let r_off = (u.cfa_dims[0] & 1, u.cfa_dims[0] >> 1);
         let b_off = (u.cfa_dims[1] & 1, u.cfa_dims[1] >> 1);
@@ -11575,8 +11720,7 @@ mod tests {
                     let row = (5.0 * c + 4.0 * h1 - h2 - d4 + 0.5 * v2) / 8.0;
                     let col = (5.0 * c + 4.0 * v1 - v2 - d4 + 0.5 * h2) / 8.0;
                     if (par.0 ^ 1, par.1) == r_off { [row, c, col] } else { [col, c, row] }
-                }
-                .map(|v| v.max(0.0));
+                };
                 let wb = [rgb[0] * u.wb[0], rgb[1] * u.wb[1], rgb[2] * u.wb[2]];
                 out.push(reconstruct_highlights(wb, rgb));
             }
@@ -11659,7 +11803,7 @@ mod tests {
         let pattern = rcd::Cfa { red: flip(r_off), blue: flip(b_off) };
         let k = u.wb[0].max(u.wb[1]).max(u.wb[2]);
         let scale = [u.wb[0] / k, u.wb[1] / k, u.wb[2] / k];
-        let norm = |x: u32, y: u32| ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1]).max(0.0);
+        let norm = |x: u32, y: u32| ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1]);
         let mut cfa = vec![0f32; w * h];
         for y in 0..h {
             for x in 0..w {

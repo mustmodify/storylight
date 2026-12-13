@@ -3055,11 +3055,19 @@ pub struct SettingsView {
     pub server: ServerStatus,
 }
 
+///
+/// One home per setting (#1062): `max_builds` and `worktree_root` live ONLY in the dev store, so what the screen shows for them is what the store
+/// holds (the build lease and every dev tool read the same row). The catalog's row is `dev_mode` and `repo`, which the app needs to find the store.
+/// A store that cannot be reached (no repo yet, or an error) leaves the defaults, and the `problem` says why.
 pub fn view(s: &DevSettings) -> SettingsView {
-    let s = s.normalised();
+    let mut s = s.normalised();
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     match resolve(&s) {
         Ok(p) => {
+            if let Some(v) = store_value(&p.db, "max_builds").and_then(|v| v.trim().parse::<u32>().ok()) {
+                s.max_builds = v.clamp(1, MAX_BUILDS_CAP);
+            }
+            s.worktree_root = store_value(&p.db, "worktree_root").unwrap_or_default();
             let server = server_status(local.as_deref(), Some(&p.repo));
             SettingsView { settings: s, paths: Some(p), problem: None, server }
         }

@@ -198,8 +198,8 @@ function openVerifyMenu(badge) {
   menu.innerHTML = `
     <div class="decode-why"><b>This copy did not match the card.</b><br>${esc(verifyFailedOf(full))}<br>
       It is still the file you have, so nothing is blocked.</div>
-    <button data-act="again" title="Opens the Import screen: with the card in, its event has a Copy again button that compares every file with its copy and copies a differing one again under a numbered name">Copy again&hellip;</button>
-    <button data-act="dismiss">Dismiss</button>`;
+    <button class="btn small" data-act="again" title="Opens the Import screen: with the card in, its event has a Copy again button that compares every file with its copy and copies a differing one again under a numbered name">Copy again&hellip;</button>
+    <button class="btn small" data-act="dismiss">Dismiss</button>`;
   document.body.appendChild(menu);
   placePopup(menu, { rect: badge.getBoundingClientRect(), align: "left" });
   menu.querySelector('[data-act="again"]')?.addEventListener("click", (ev) => {
@@ -215,7 +215,7 @@ function openVerifyMenu(badge) {
       delete verifyFailed[pathKey(String(full))];
       slog(`dismissed the failed-copy badge: ${file}`);
       if (openCollection) renderCollectionLive(true);
-      else if (onScreen("home")) renderHome();
+      else if (onScreen("home")) renderHome("failed-copy badge dismissed");
     } catch (err) {
       alert(`Could not dismiss it: ${err}`);
     }
@@ -232,9 +232,9 @@ function openDecodeMenu(badge) {
   menu.className = "decode-menu";
   menu.innerHTML = `
     <div class="decode-why"><b>${esc(headline)}</b><br>${esc(why)}</div>
-    <button data-act="reject">Flag it as rejected</button>
-    <button data-act="delete"${full ? "" : " disabled"}>Delete&hellip;</button>
-    <button data-act="forget" disabled title="Not built yet">Forget <small>(coming soon)</small></button>`;
+    <button class="btn small" data-act="reject">Flag it as rejected</button>
+    <button class="btn small" data-act="delete"${full ? "" : " disabled"}>Delete&hellip;</button>
+    <button class="btn small" data-act="forget" disabled title="Not built yet">Forget <small>(coming soon)</small></button>`;
   document.body.appendChild(menu);
   placePopup(menu, { rect: badge.getBoundingClientRect(), align: "left" });
 

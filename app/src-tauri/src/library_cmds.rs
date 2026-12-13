@@ -1867,7 +1867,78 @@ const HOME_RESERVE: usize = 3;
 pub async fn home_data(cat: tauri::State<'_, CatalogState>, seed: Option<u64>) -> Result<HomeData, String> {
     let cat = CatalogState(cat.0.clone());
     let seed = seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
-    crate::tasks::blocking(move || Ok(home_data_now(&cat, seed))).await
+    crate::tasks::blocking(move || {
+        let (data, times) = home_data_timed(&cat, seed);
+        crate::applog::perf(&times.line(&data), times.total_ms.get(), 1000.0); // #1059: where Welcome's plan spends its time
+        Ok(data)
+    })
+    .await
+}
+
+/// Where `home_data` spent its time (#1059 step 1: measuring only; nothing here changes what is drawn). The parts overlap on purpose, as the
+/// work does: the listings and the fillers happen inside the collection, stack and photo passes, and the file checks inside all of them.
+/// `Cell`s, because the passes' closures each borrow it.
+#[derive(Default)]
+struct HomeTimes {
+    total_ms: std::cell::Cell<f64>,
+    /// the catalog's own reads at the start (collections, privacy, newest dates) and the folder checks of `dirs`
+    catalog_ms: std::cell::Cell<f64>,
+    folders_n: std::cell::Cell<u32>,
+    folders_ms: std::cell::Cell<f64>,
+    /// the three passes of the mix, and the part of each that went on the extra "reserve" picks (#1041)
+    collections_ms: std::cell::Cell<f64>,
+    stacks_ms: std::cell::Cell<f64>,
+    photos_ms: std::cell::Cell<f64>,
+    reserve_ms: std::cell::Cell<f64>,
+    /// the folder reads (media listings), the filler candidate lists, and every file check (is_file / mtime) the plan made
+    listings_n: std::cell::Cell<u32>,
+    listings_ms: std::cell::Cell<f64>,
+    fillers_n: std::cell::Cell<u32>,
+    fillers_ms: std::cell::Cell<f64>,
+    checks_n: std::cell::Cell<u32>,
+    checks_ms: std::cell::Cell<f64>,
+}
+
+impl HomeTimes {
+    /// Run `f`, adding its time to `ms` (and one to `n`, when given).
+    fn timed<T>(ms: &std::cell::Cell<f64>, n: Option<&std::cell::Cell<u32>>, f: impl FnOnce() -> T) -> T {
+        let t = std::time::Instant::now();
+        let out = f();
+        ms.set(ms.get() + t.elapsed().as_secs_f64() * 1000.0);
+        if let Some(n) = n {
+            n.set(n.get() + 1);
+        }
+        out
+    }
+
+    /// One file check (a stat), counted and timed.
+    fn check<T>(&self, f: impl FnOnce() -> T) -> T {
+        Self::timed(&self.checks_ms, Some(&self.checks_n), f)
+    }
+
+    /// The one log line: every part in ms with its count, and what the plan held.
+    fn line(&self, d: &HomeData) -> String {
+        format!(
+            "home_data parts [catalog reads {:.0} ms, folder checks {} in {:.0} ms, collections pass {:.0} ms, stacks pass {:.0} ms, photos pass {:.0} ms, of which the reserve picks {:.0} ms; inside those: folder listings {} in {:.0} ms, filler lists {} in {:.0} ms, file checks {} in {:.0} ms; plan: {} collections, {} stacks, {} photos, reserve {}]",
+            self.catalog_ms.get(),
+            self.folders_n.get(),
+            self.folders_ms.get(),
+            self.collections_ms.get(),
+            self.stacks_ms.get(),
+            self.photos_ms.get(),
+            self.reserve_ms.get(),
+            self.listings_n.get(),
+            self.listings_ms.get(),
+            self.fillers_n.get(),
+            self.fillers_ms.get(),
+            self.checks_n.get(),
+            self.checks_ms.get(),
+            d.recent_collections.len(),
+            d.random_stacks.len(),
+            d.recent_photos.len(),
+            d.reserve.collections.len() + d.reserve.stacks.len() + d.reserve.photos.len(),
+        )
+    }
 }
 
 /// Which of what Welcome's plan draws is gone (#1012): a collection that is no longer in the catalog or no longer a folder, or that Welcome must now leave
@@ -1962,6 +2033,19 @@ fn filler_candidates(cat: &CatalogState, dir: &str, files: &[lib::MediaEntry], s
 }
 
 fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
+    home_data_timed(cat, seed).0
+}
+
+fn home_data_timed(cat: &CatalogState, seed: u64) -> (HomeData, HomeTimes) {
+    let times = HomeTimes::default();
+    let whole = std::time::Instant::now();
+    let data = home_data_with(cat, seed, &times);
+    times.total_ms.set(whole.elapsed().as_secs_f64() * 1000.0);
+    (data, times)
+}
+
+fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData {
+    let began = std::time::Instant::now();
     // Welcome shows nothing from an Archived, Sensitive or Locked collection (#707): not its tile, its stacks or its recent photos.
     let hidden = crate::privacy::hidden_from_home(&cat.0.collection_privacy_all().unwrap_or_default());
     let colls = cat.0.collections().unwrap_or_default();
@@ -1985,9 +2069,10 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     let dirs: Vec<String> = colls
         .iter()
         .map(|(p, ..)| ing::pathkey::canon(p))
-        .filter(|p| PathBuf::from(p).is_dir() && !crate::privacy::is_hidden(p, &hidden))
+        .filter(|p| HomeTimes::timed(&times.folders_ms, Some(&times.folders_n), || PathBuf::from(p).is_dir()) && !crate::privacy::is_hidden(p, &hidden))
         .collect();
     let newest: Vec<Option<i64>> = dirs.iter().map(|d| cat.0.captured_range_under(d).ok().flatten().map(|(_, hi)| hi)).collect();
+    times.catalog_ms.set(began.elapsed().as_secs_f64() * 1000.0 - times.folders_ms.get());
     let tier_of = home_mix::tiers_of(&newest, home_mix::recent_count(HOME_COLLECTIONS + HOME_STACKS + HOME_PHOTOS));
     let mut mixer = home_mix::Mixer::new(tier_of.clone(), seed);
     let mut rng = home_mix::Rng::new(seed.rotate_left(17) ^ 0xA5A5);
@@ -1995,14 +2080,16 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     // Each chosen collection's folder is read once, when it is first asked about.
     let mut listings: std::collections::HashMap<usize, Vec<lib::MediaEntry>> = std::collections::HashMap::new();
     let listing = |i: usize, listings: &mut std::collections::HashMap<usize, Vec<lib::MediaEntry>>| {
-        listings.entry(i).or_insert_with(|| lib::media_listing(&dirs[i])).len()
+        listings.entry(i).or_insert_with(|| HomeTimes::timed(&times.listings_ms, Some(&times.listings_n), || lib::media_listing(&dirs[i]))).len()
     };
 
     let mut versions: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let mut recent_collections: Vec<CollCard> = Vec::new();
     let mut tiled: std::collections::HashSet<usize> = std::collections::HashSet::new(); // a collection has one tile of its own
     mixer.new_list();
+    let pass = std::time::Instant::now();
     for k in 0..HOME_COLLECTIONS + HOME_RESERVE {
+        let step = std::time::Instant::now();
         let Some((i, tier)) = mixer.pick(home_mix::slot_tier(k), |i| !tiled.contains(&i) && listing(i, &mut listings) > 0) else { break };
         tiled.insert(i);
         let p = &dirs[i];
@@ -2035,7 +2122,11 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
             }
         }
         recent_collections.push(card);
+        if k >= HOME_COLLECTIONS {
+            times.reserve_ms.set(times.reserve_ms.get() + step.elapsed().as_secs_f64() * 1000.0);
+        }
     }
+    times.collections_ms.set(pass.elapsed().as_secs_f64() * 1000.0);
 
     let reserve_collections = recent_collections.split_off(recent_collections.len().min(HOME_COLLECTIONS));
     // Kept stacks (the user's own, not the scan's draft suggestions: those are always the newest and would crowd them out, #300) of the
@@ -2048,7 +2139,9 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     let mut stack_left: std::collections::HashMap<usize, Vec<(&ing::GroupingStack, Vec<String>)>> = std::collections::HashMap::new();
     let mut random_stacks: Vec<StackCard> = Vec::new();
     mixer.new_list();
+    let pass = std::time::Instant::now();
     for k in 0..HOME_STACKS + HOME_RESERVE {
+        let step = std::time::Instant::now();
         let wanted = home_mix::slot_tier(k);
         let picked = mixer.pick(wanted, |i| {
             let left = stack_left.entry(i).or_insert_with(|| {
@@ -2065,7 +2158,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
                             .collect::<std::collections::BTreeSet<_>>()
                             .into_iter()
                             .map(|j| ing::pathkey::join(&ing::pathkey::from_path(&base), pool[j]))
-                            .filter(|pp| PathBuf::from(pp).is_file())
+                            .filter(|pp| times.check(|| PathBuf::from(pp).is_file()))
                             .collect();
                         (!sample.is_empty()).then_some((p, sample))
                     })
@@ -2079,7 +2172,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         let (p, sample) = stack_left.get_mut(&i).and_then(|l| l.pop()).expect("the pick said one is left");
         let dir = known.get(&p.collection).cloned().unwrap_or_else(|| dirs[i].clone());
         for pp in &sample {
-            if let Some(m) = file_mtime(pp) {
+            if let Some(m) = times.check(|| file_mtime(pp)) {
                 versions.insert(ing::pathkey::canon(pp), m);
             }
         }
@@ -2087,7 +2180,11 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         // stack's files) — older renames only wrote the latter.
         let name = p.name.clone().or_else(|| p.files.iter().find_map(|f| grouping_names.get(&lib::grouping_key(&dir, f)).cloned()));
         random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample, tier: tier.name() });
+        if k >= HOME_STACKS {
+            times.reserve_ms.set(times.reserve_ms.get() + step.elapsed().as_secs_f64() * 1000.0);
+        }
     }
+    times.stacks_ms.set(pass.elapsed().as_secs_f64() * 1000.0);
 
     let reserve_stacks = random_stacks.split_off(random_stacks.len().min(HOME_STACKS));
 
@@ -2097,20 +2194,24 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     let mut left: std::collections::HashMap<usize, std::collections::VecDeque<String>> = std::collections::HashMap::new();
     let mut recent_photos: Vec<PhotoCard> = Vec::new();
     mixer.new_list();
+    let pass = std::time::Instant::now();
     for k in 0..HOME_PHOTOS + HOME_RESERVE {
+        let step = std::time::Instant::now();
         let wanted = home_mix::slot_tier(k);
         let picked = mixer.pick(wanted, |i| {
             if !left.contains_key(&i) {
                 listing(i, &mut listings);
                 let mine = stacks_of(i);
-                let c = filler_candidates(cat, &dirs[i], &listings[&i], &mine, &viewed, tier_of[i] == home_mix::Tier::Recent, &mut rng);
+                let c = HomeTimes::timed(&times.fillers_ms, Some(&times.fillers_n), || {
+                    filler_candidates(cat, &dirs[i], &listings[&i], &mine, &viewed, tier_of[i] == home_mix::Tier::Recent, &mut rng)
+                });
                 left.insert(i, c.into());
             }
             !left[&i].is_empty()
         });
         let Some((i, tier)) = picked else { break };
         let path = left.get_mut(&i).and_then(|l| l.pop_front()).expect("the pick said one is left");
-        if let Some(m) = file_mtime(&path) {
+        if let Some(m) = times.check(|| file_mtime(&path)) {
             versions.insert(ing::pathkey::canon(&path), m);
         }
         recent_photos.push(PhotoCard {
@@ -2119,7 +2220,11 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
             collection: dirs[i].clone(),
             tier: tier.name(),
         });
+        if k >= HOME_PHOTOS {
+            times.reserve_ms.set(times.reserve_ms.get() + step.elapsed().as_secs_f64() * 1000.0);
+        }
     }
+    times.photos_ms.set(pass.elapsed().as_secs_f64() * 1000.0);
 
     let reserve_photos = recent_photos.split_off(recent_photos.len().min(HOME_PHOTOS));
     let count = |t: &str| recent_collections.iter().map(|c| c.tier).chain(random_stacks.iter().map(|s| s.tier)).chain(recent_photos.iter().map(|p| p.tier)).filter(|x| *x == t).count();
@@ -4397,6 +4502,21 @@ mod home_mix_tests {
         let s = d.random_stacks.iter().take(6).map(|s| (ing::pathkey::canon(&s.collection), s.tier));
         let p = d.recent_photos.iter().take(16).map(|p| (ing::pathkey::canon(&p.collection), p.tier));
         c.chain(s).chain(p).collect()
+    }
+
+    /// #1059 step 1: the plan says where its time went: every part has a name and a count in the one line, and the counts are the work done.
+    #[test]
+    fn the_plan_reports_where_its_time_went() {
+        let (cat, _root, dirs) = world("timed", 12, 12);
+        let (d, t) = home_data_timed(&cat, 5);
+        let line = t.line(&d);
+        for part in ["catalog reads", "folder checks", "collections pass", "stacks pass", "photos pass", "reserve picks", "folder listings", "filler lists", "file checks", "plan:"] {
+            assert!(line.contains(part), "the line names {part}: {line}");
+        }
+        assert_eq!(t.folders_n.get() as usize, dirs.len(), "one folder check per collection: {line}");
+        assert!(t.listings_n.get() > 0 && t.fillers_n.get() > 0 && t.checks_n.get() > 0, "the work was counted: {line}");
+        assert!(t.total_ms.get() >= t.collections_ms.get() && t.total_ms.get() > 0.0, "the whole is at least a part: {line}");
+        assert!(line.contains(&format!("{} collections", d.recent_collections.len())), "{line}");
     }
 
     #[test]

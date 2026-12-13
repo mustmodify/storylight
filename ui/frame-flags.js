@@ -187,7 +187,7 @@ function paintShowAll(body, want) {
   if (!box) {
     box = document.createElement("div");
     box.className = "filter-empty";
-    box.innerHTML = `<div class="filter-empty-msg">0 of ${total} photos shown: nothing matches this filter.</div><button type="button" class="filter-empty-btn"></button>`;
+    box.innerHTML = `<div class="filter-empty-msg">0 of ${total} photos shown: nothing matches this filter.</div><button type="button" class="btn small filter-empty-btn"></button>`;
     box.querySelector("button").onclick = () => setFlagFilter("all");
     body.appendChild(box);
   }
@@ -488,7 +488,9 @@ async function stepLibraryHistory(redo, confirmed = false) {
       const a = await hdrAskUndo(r.file);
       if (a.dontAsk && typeof settings !== "undefined" && settings) {
         settings = { ...settings, hdr_confirm_undo: false };
-        Bus.request("ingest.settings.set", { settings }).catch((e) => slog(`settings not saved: ${e}`, "warn"));
+        Bus.request("ingest.settings.set", { settings: { hdr_confirm_undo: false } }) // only the field this owns (#1062)
+          .then((stored) => { if (stored && typeof stored === "object") SL.dispatch({ type: "fact/settings.loaded", settings: stored }); })
+          .catch((e) => slog(`settings not saved: ${e}`, "warn"));
       }
       if (a.yes) return stepLibraryHistory(false, true);
       slog(`undo: kept "${r.label}"`);
