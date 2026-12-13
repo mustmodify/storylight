@@ -58,7 +58,7 @@ function paintSimilarity() {
 
 function libraryCrumbs(c) {
   $("library-crumbs").innerHTML =
-    `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
+    `<button class="crumb" id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
   $("crumb-catalog").onclick = () => renderLibraryRoot();
 }
 

@@ -35,7 +35,7 @@ const { dialogOverlaps, freezeReport, dialogsUseNative, dialogsBoxOff, askName }
     dlg.innerHTML =
       '<p id="say-text" style="white-space: pre-wrap; overflow-wrap: anywhere;"></p>' +
       '<input id="say-input" type="text" autocomplete="off" spellcheck="false" hidden style="display: block; width: 100%; box-sizing: border-box; margin-bottom: 12px;">' +
-      '<div class="row hdr-undo-buttons"><button class="btn" id="say-cancel" type="button" hidden>Cancel</button><button class="primary" id="say-ok" type="button">OK</button></div>';
+      '<div class="row hdr-undo-buttons"><button class="btn" id="say-cancel" type="button" hidden>Cancel</button><button class="btn primary" id="say-ok" type="button">OK</button></div>';
     document.body.appendChild(dlg);
     return dlg;
   }

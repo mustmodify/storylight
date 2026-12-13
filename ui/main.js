@@ -1169,6 +1169,36 @@ async function scan() {
 // An undo or a redo of an event edit (Ctrl+Z after a merge, a split or a reset, #1048 4d): the card's events group differently, so the screen reads the card again.
 if (window.Bus) window.Bus.on("ingest.event.edits.changed", () => { if (onScreen("import")) scan(); });
 
+// Ctrl+Z / Ctrl+Y on the Import screen step the Import screen's own history: its merges, splits and resets (#1057). The library's Ctrl+Z never reaches them.
+// Each step records the card it was made for; the screen asks for THIS card's newest one (ingest.event.step.get) and sends its id back as 'expected' (#379), so an edit
+// made for another card is never undone from here (Tech Lead 4292). The card repaints from the fact the undo publishes (ingest.event.edits.changed).
+/// A line the Import screen's Ctrl+Z says: on screen (the toast) and in the log.
+function importSays(text) {
+  slog(text);
+  StatusModel.news(text);
+}
+async function stepImportHistory(redo) {
+  const verb = redo ? "redo" : "undo";
+  if (!device) return;
+  try {
+    const { step } = await Bus.request("ingest.event.step.get", { volume_id: device.volume_id, redo });
+    if (step == null) return importSays(`Nothing to ${verb} for this card`);
+    const r = await Bus.request(redo ? "history.redo" : "history.undo", { scope: "import", expected: step });
+    if (r.status === "applied") slog(`${verb}: ${r.label}`);
+    else if (r.status === "stale") importSays(`Newer edits were made for another card: nothing to ${verb} for this card`);
+    else slog(`nothing to ${verb}`);
+  } catch (e) {
+    slog(`${verb} failed: ${e}`, "error");
+  }
+}
+window.addEventListener("keydown", (e) => {
+  if (!onScreen("import") || !(e.ctrlKey || e.metaKey)) return;
+  if (e.target.matches && e.target.matches("textarea, input:not([type=range])")) return;
+  const k = e.key.toLowerCase();
+  if (k === "z" && !e.shiftKey) { e.preventDefault(); stepImportHistory(false); }
+  else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepImportHistory(true); }
+});
+
 // ------------------------------------------------------------------ render
 
 function render() {
@@ -1841,11 +1871,11 @@ async function confirmDelete(g) {
   if (!ok) return;
   deletingFromCard.add(g.key);
   try {
-    const r = await invoke("ingest_delete_from_card", { key: g.key, shots: g.shots });
+    const r = await Bus.request("ingest.card.delete.run", { key: g.key, shots: g.shots }, { giveUpMs: CARD_DELETE_WAIT_MS });
     alert(deleteSummary(r));
     await loadDevices();
   } catch (e) {
-    alert(`Not deleted: ${e}`);
+    alert(cardDeleteNotDone(e));
   } finally {
     deletingFromCard.delete(g.key);
   }
@@ -1892,11 +1922,11 @@ Cards have no Recycle Bin — this cannot be undone.`,
       { title: "Delete the copied photos from the card", okLabel: `Delete ${plan.deleted} from card`, cancelLabel: "Keep them" }
     );
     if (!ok) return;
-    const r = await invoke("ingest_delete_from_card", { key: g.key, shots: g.shots, partial: true });
+    const r = await Bus.request("ingest.card.delete.run", { key: g.key, shots: g.shots, partial: true }, { giveUpMs: CARD_DELETE_WAIT_MS });
     alert(deleteSummary(r));
     await loadDevices();
   } catch (e) {
-    alert(`Not deleted: ${e}`);
+    alert(cardDeleteNotDone(e));
   } finally {
     deletingFromCard.delete(g.key);
   }
@@ -1907,6 +1937,16 @@ Cards have no Recycle Bin — this cannot be undone.`,
 const deletingFromCard = new Set();
 
 // ------------------------------------------------------------------ settings
+
+// The card delete reads every card file and its copy: a full card takes minutes, so its request waits far longer than the bus default of 60 s (#1048 step 6).
+const CARD_DELETE_WAIT_MS = 30 * 60 * 1000;
+
+// What a failed card delete says. When the long wait ends and the delete is still going (the bus's "no reply yet": the work may still finish), it is NOT "Not deleted":
+// the files are still being deleted, and the Tasks panel shows how far it has got.
+function cardDeleteNotDone(e) {
+  if (/^no reply to ingest\.card\.delete\.run yet/.test(String(e))) return "Still deleting from the card: see Tasks for how far it has got.";
+  return `Not deleted: ${e}`;
+}
 
 /// What a delete from the card did, in words: how many went, and which were
 /// kept because no identical copy was found, or could not be removed.

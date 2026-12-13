@@ -187,7 +187,7 @@ function paintShowAll(body, want) {
   if (!box) {
     box = document.createElement("div");
     box.className = "filter-empty";
-    box.innerHTML = `<div class="filter-empty-msg">0 of ${total} photos shown: nothing matches this filter.</div><button type="button" class="filter-empty-btn"></button>`;
+    box.innerHTML = `<div class="filter-empty-msg">0 of ${total} photos shown: nothing matches this filter.</div><button type="button" class="btn small filter-empty-btn"></button>`;
     box.querySelector("button").onclick = () => setFlagFilter("all");
     body.appendChild(box);
   }
