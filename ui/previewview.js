@@ -409,7 +409,7 @@ function pvFlagMenuShow() {
   menu.innerHTML = [["pick", 1, "Pick"], ["reject", -1, "Reject"], ["unflag", 0, "Unflag"]]
     .map(([act, v, word]) => {
       const cur = (act === "pick" && now === "pick") || (act === "reject" && now === "reject") || (act === "unflag" && now !== "pick" && now !== "reject");
-      return `<button type="button" role="menuitem" data-flag="${v}"${cur ? ' class="current" aria-current="true"' : ""}><span>${word}</span><kbd>${esc(key(act))}</kbd></button>`;
+      return `<button type="button" role="menuitem" class="menu-item${cur ? " current" : ""}" data-flag="${v}"${cur ? ' aria-current="true"' : ""}><span>${word}</span><kbd>${esc(key(act))}</kbd></button>`;
     })
     .join("");
   menu.hidden = false;

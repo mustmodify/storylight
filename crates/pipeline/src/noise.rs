@@ -97,7 +97,8 @@ pub fn measure(luma: &[f32], w: usize, h: usize, site: f32) -> NoiseTable {
 /// [`measure`] over an image made of horizontal strips `strip_h` rows high stacked one above the other (a few strips read back
 /// from a big image instead of all of it): a block never straddles two strips. `strip_h == h` is the whole image.
 pub fn measure_strips(luma: &[f32], w: usize, h: usize, strip_h: usize, site: f32) -> NoiseTable {
-    let root = |l: f32| (l.max(0.0) + FLOOR).sqrt();
+    // As the shader's `root` (#999): below black it continues as its tangent at 0, so the noise a dark frame has below black is measured, not hidden.
+    let root = |l: f32| if l >= 0.0 { (l + FLOOR).sqrt() } else { FLOOR.sqrt() + l / (2.0 * FLOOR.sqrt()) };
     let mut per_band: [Vec<f32>; BANDS] = Default::default();
     if w >= BLOCK + 2 && strip_h >= BLOCK + 2 && h >= strip_h {
         // Blocks on a grid, a few thousand at most, never the border row/column of a strip (the 3 x 3 average needs both
@@ -271,5 +272,17 @@ mod tests {
     fn nothing_to_measure_reads_as_an_ordinary_frame() {
         assert_eq!(measure(&[0.5; 100], 10, 10, 1.0), NoiseTable::default());
         assert_eq!(measure(&[], 0, 0, 1.0), NoiseTable::default());
+    }
+
+    /// #999: a dark flat frame whose noise goes below black is measured with its noise below black: the same frame floored at black reads as
+    /// quieter (half of its noise is gone), which made the colour filter's tolerance too small in exactly the darkest bands.
+    #[test]
+    fn noise_below_black_is_measured() {
+        let mut rng = Rng(4242);
+        let signed: Vec<f32> = (0..256 * 256).map(|_| 0.004 * rng.gauss()).collect();
+        let floored: Vec<f32> = signed.iter().map(|v| v.max(0.0)).collect();
+        let (s, f) = (measure(&signed, 256, 256, 1.0), measure(&floored, 256, 256, 1.0));
+        let b = band_of(FLOOR.sqrt());
+        assert!(s.spread[b] > 1.2 * f.spread[b], "signed {:?} against floored {:?}", s.spread, f.spread);
     }
 }

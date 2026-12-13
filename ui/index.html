@@ -442,6 +442,9 @@
       border-radius: 5px; padding: 7px 13px; font: inherit; cursor: pointer;
     }
     .btn:hover { border-color: var(--dim); }
+    .btn.small { padding: 3px 10px; }
+    .btn.primary { background: var(--accent); color: #1a1408; border-color: var(--accent); font-weight: 600; }
+    .btn.primary:hover { filter: brightness(1.08); border-color: var(--accent); }
     .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
     /* Keymap editor (#110). */
     .keymap { display: flex; flex-direction: column; gap: 4px; }
@@ -1133,6 +1136,20 @@
     .wait-card .wc-title[hidden] { display: none; }
     .wait-card .wc-health { margin-top: 6px; color: var(--muted, #9aa); min-height: 1lh; }
     .wait-card .wc-actions { display: flex; gap: 6px; margin-top: 8px; }
+    .wait-card .wc-actions[hidden] { display: none; }
+    /* #1072 (JW 12-15: the warning card "is the same color as the bar so it's hard to see"): warnings are a NOTICE BAR of their own: centred at the bottom of the
+       window, 40% wide (360 to 640 px), 16 px up, the accent mixed into the raised colour with an accent edge, and a heavier shadow. Fixed: it moves nothing in the page
+       (#972); it slides on transform and opacity only. Several stack upward, the newest at the bottom. */
+    .notice-bar { position: fixed; left: calc(50% + var(--nb-shift, 0px)); bottom: 16px; width: var(--nb-w, clamp(360px, 40vw, 640px)); z-index: calc(var(--z-popover) + 2); display: flex; flex-direction: column; gap: 6px;
+      background: color-mix(in srgb, var(--accent) 16%, var(--raised)); color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-left: 3px solid var(--accent);
+      border-radius: 8px; padding: 10px 12px; box-shadow: 0 10px 30px #000b; font-size: 12.5px; line-height: 1.4;
+      opacity: 0; transform: translate(-50%, 12px); transition: opacity .25s, transform .25s; pointer-events: none; }
+    .notice-bar.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+    .notice-bar[hidden] { display: none; }
+    .notice-bar .wc-warn { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+    .notice-bar .wc-warn-text { flex: 1 1 auto; min-width: 12em; }
+    .notice-bar .wc-ok, .notice-bar .wc-acts { margin-left: 0; }
+    @media (prefers-reduced-motion: reduce) { .notice-bar { transition: opacity .25s; transform: translate(-50%, 0); } }
     @media (prefers-reduced-motion: reduce) { .wait-card { transition: opacity .25s; transform: none; } }
     /* The flag glow (#614): around the picture itself, not the window. A drop-shadow follows the
        drawn pixels, so the letterbox is left alone and the photo's own pixels are untouched.
@@ -2410,14 +2427,14 @@
   <header>
     <div class="brand">story<span>light</span></div>
     <nav>
-      <button id="tab-home" class="active">Welcome</button>
-      <button id="tab-import">Import</button>
-      <button id="tab-library">Library</button>
-      <button id="tab-develop">Develop</button>
-      <button id="tab-analysis">Analysis</button>
-      <button id="tab-settings">Settings</button>
-      <button id="tab-dev" hidden>&lt;dev&gt;</button>
-      <button id="tab-startup" title="Temporary: replays the startup splash with each situation, so the notices can be judged without relaunching">Startup</button>
+      <button id="tab-home" class="nav-tab active">Welcome</button>
+      <button class="nav-tab" id="tab-import">Import</button>
+      <button class="nav-tab" id="tab-library">Library</button>
+      <button class="nav-tab" id="tab-develop">Develop</button>
+      <button class="nav-tab" id="tab-analysis">Analysis</button>
+      <button class="nav-tab" id="tab-settings">Settings</button>
+      <button class="nav-tab" id="tab-dev" hidden>&lt;dev&gt;</button>
+      <button class="nav-tab" id="tab-startup" title="Temporary: replays the startup splash with each situation, so the notices can be judged without relaunching">Startup</button>
     </nav>
     <!-- An empty hook: renderDevelopNav clears it; nothing about the open photo
          belongs in the top nav (branding, sections, status). -->
@@ -2535,7 +2552,7 @@
           <div id="hdr-panel" class="hdr-panel"></div>
           <div class="hdr-actions">
             <p id="hdr-merge-note" class="hdr-note"></p>
-            <button type="button" id="hdr-merge" class="primary"></button>
+            <button type="button" id="hdr-merge" class="btn primary"></button>
           </div>
         </aside>
       </div>
@@ -2547,12 +2564,12 @@
     <div class="dev-wrap">
       <!-- #759: the pages, in the order JW asked for (JW 2026-10-11). The first shows on entry. -->
       <nav class="dev-pages" data-dev-pages aria-label="Dev pages">
-        <button type="button" data-devpage="questions">Questions</button>
-        <button type="button" data-devpage="todo">Todo</button>
-        <button type="button" data-devpage="efficiency">Efficiency</button>
-        <button type="button" data-devpage="status">Status</button>
-        <button type="button" data-devpage="builds">Builds</button>
-        <button type="button" data-devpage="schema">Schema</button>
+        <button type="button" class="nav-tab" data-devpage="questions">Questions</button>
+        <button type="button" class="nav-tab" data-devpage="todo">Todo</button>
+        <button type="button" class="nav-tab" data-devpage="efficiency">Efficiency</button>
+        <button type="button" class="nav-tab" data-devpage="status">Status</button>
+        <button type="button" class="nav-tab" data-devpage="builds">Builds</button>
+        <button type="button" class="nav-tab" data-devpage="schema">Schema</button>
       </nav>
       <div class="dev-toolbar">
         <button type="button" class="icon-btn" data-refresh>Refresh</button>
@@ -2585,7 +2602,7 @@
     <p id="privacy-error" class="field-error" role="alert"></p>
     <div class="row hdr-undo-buttons">
       <button class="btn" id="privacy-cancel" type="button">Cancel</button>
-      <button class="primary" id="privacy-ok" type="button">OK</button>
+      <button class="btn primary" id="privacy-ok" type="button">OK</button>
     </div>
   </dialog>
 
@@ -2596,7 +2613,7 @@
     <label class="checkline"><input type="checkbox" id="hdr-undo-dont" /> <span id="hdr-undo-dont-label"></span></label>
     <div class="row hdr-undo-buttons">
       <button class="btn" id="hdr-undo-cancel" type="button"></button>
-      <button class="primary" id="hdr-undo-ok" type="button"></button>
+      <button class="btn primary" id="hdr-undo-ok" type="button"></button>
     </div>
   </dialog>
 
@@ -2607,17 +2624,16 @@
       <header class="settings-head"><h1 class="settings-title">Settings</h1></header>
       <div class="settings-body">
         <nav id="settings-nav" class="settings-nav" aria-label="Settings sections">
-          <button type="button" data-section="import"><span class="settings-icon"></span><span>Import</span></button>
-          <button type="button" data-section="organize"><span class="settings-icon"></span><span>Organize</span></button>
-          <button type="button" data-section="culling"><span class="settings-icon"></span><span>Culling</span></button>
-          <button type="button" data-section="develop"><span class="settings-icon"></span><span>Develop</span></button>
-          <button type="button" data-section="quality"><span class="settings-icon"></span><span>Image quality</span></button>
-          <button type="button" data-section="images"><span class="settings-icon"></span><span>Images &amp; Analysis</span></button>
-          <button type="button" data-section="export"><span class="settings-icon"></span><span>Export</span></button>
-          <button type="button" data-section="keyboard"><span class="settings-icon"></span><span>Keyboard</span></button>
-          <button type="button" data-section="integrations"><span class="settings-icon"></span><span>Integrations</span></button>
-          <button type="button" data-section="advanced"><span class="settings-icon"></span><span>Advanced</span></button>
-        </nav>
+          <button type="button" class="nav-tab" data-section="import"><span class="settings-icon"></span><span>Import</span></button>
+          <button type="button" class="nav-tab" data-section="organize"><span class="settings-icon"></span><span>Organize</span></button>
+          <button type="button" class="nav-tab" data-section="culling"><span class="settings-icon"></span><span>Culling</span></button>
+          <button type="button" class="nav-tab" data-section="develop"><span class="settings-icon"></span><span>Develop</span></button>
+          <button type="button" class="nav-tab" data-section="quality"><span class="settings-icon"></span><span>Image quality</span></button>
+          <button type="button" class="nav-tab" data-section="images"><span class="settings-icon"></span><span>Images &amp; Analysis</span></button>
+          <button type="button" class="nav-tab" data-section="export"><span class="settings-icon"></span><span>Export</span></button>
+          <button type="button" class="nav-tab" data-section="keyboard"><span class="settings-icon"></span><span>Keyboard</span></button>
+          <button type="button" class="nav-tab" data-section="integrations"><span class="settings-icon"></span><span>Integrations</span></button>
+          <button type="button" class="nav-tab" data-section="advanced"><span class="settings-icon"></span><span>Advanced</span></button>        </nav>
         <div class="settings-panes">
 
           <section class="settings-pane" data-section="import" hidden>
