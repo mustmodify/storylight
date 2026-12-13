@@ -1563,12 +1563,25 @@ pub fn export_photo(
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<Exported, Failure> {
+    let r = render_export(cat, src, quality, long_edge, cancel, progress)?;
+    let path = write_new(dest, &r.stem, "jpg", &r.jpeg).map_err(|e| failed(format!("could not write the file: {e}")))?;
+    Ok(Exported { path, width: r.width, height: r.height, bytes: r.jpeg.len(), tiles: r.tiles })
+}
+
+/// One photo, rendered and encoded, with the name it wants: step 1 of an export (render), before any destination is involved (#1071).
+pub struct Rendered {
+    pub jpeg: Vec<u8>,
+    pub stem: String,
+    pub width: u32,
+    pub height: u32,
+    pub tiles: usize,
+}
+
+pub fn render_export(cat: &Catalog, src: &str, quality: u8, long_edge: Option<u32>, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Rendered, Failure> {
     // an export may MAKE the Trained denoise result when the cache has none (a sheet or a tool's render only uses one that is there)
     let Developed { image, meta } = develop_photo_edit(cat, src, long_edge, cancel, progress, None, None, crate::deep_export::Use::Make)?;
     let jpeg = encode_jpeg(&image.rgb, image.w, image.h, quality, &meta).map_err(|e| failed(format!("{e:#}")))?;
-    let stem = file_stem_as_stored(src);
-    let path = write_new(dest, &stem, "jpg", &jpeg).map_err(|e| failed(format!("could not write the file: {e}")))?;
-    Ok(Exported { path, width: image.w, height: image.h, bytes: jpeg.len(), tiles: image.times.tiles })
+    Ok(Rendered { jpeg, stem: file_stem_as_stored(src), width: image.w, height: image.h, tiles: image.times.tiles })
 }
 
 /// The picture an export makes (what [`export_photo`] draws, before it is encoded), with the Trained denoise made if the edit says so: for the
@@ -1681,6 +1694,58 @@ pub fn name_clashes(dir: &Path, paths: &[String]) -> usize {
     n
 }
 
+/// An export's way to this computer's folder: the batch, and the staging area the rendered files wait in.
+struct LocalExport {
+    batch: Option<Box<dyn storylight_export::Batch>>,
+    staging: storylight_export::Staging,
+    receipts: Vec<storylight_export::Receipt>,
+}
+
+/// Where staged files wait: the app's own temporary area, never a folder of the person's.
+fn staging_root() -> Result<storylight_export::Folder, String> {
+    let dir = std::env::temp_dir().join("Storylight").join("export-staging");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the export's staging folder: {e}"))?;
+    storylight_export::Folder::parse(&dir.to_string_lossy()).map_err(|e| e.to_string())
+}
+
+fn open_local_export(dest_dir: &Path, task: u64) -> Result<LocalExport, String> {
+    use storylight_export::Destination;
+    let root = staging_root()?;
+    // what a crash left: staging folders of ours nothing has touched for an hour
+    storylight_export::Staging::sweep(&root, std::time::Duration::from_secs(3600));
+    let folder = storylight_export::Folder::parse(&dest_dir.to_string_lossy()).map_err(|e| e.to_string())?;
+    let batch = storylight_export::local::Local::new(&folder).start().map_err(|e| e.to_string())?;
+    let staging = storylight_export::Staging::new(&root, task).map_err(|e| e.to_string())?;
+    Ok(LocalExport { batch: Some(batch), staging, receipts: Vec::new() })
+}
+
+impl LocalExport {
+    /// Stage one rendered photo and send it; the name it got in the folder.
+    fn send(&mut self, src: &str, r: Rendered) -> Result<String, Failure> {
+        let staged = self.staging.stage("jpg", "image/jpeg", &r.jpeg).map_err(|e| failed(e))?;
+        drop(r.jpeg);
+        let item = storylight_export::Item { photo: src.to_string(), stem: r.stem };
+        let sent = self.batch.as_mut().expect("the batch is open until it ends").add(&staged, &item);
+        self.staging.release(&staged);
+        let receipt = sent.map_err(|e| failed(e))?;
+        let name = receipt.location.name().to_string();
+        self.receipts.push(receipt);
+        Ok(name)
+    }
+
+    /// The end of the batch: finished when the export ran out, given up when it was cancelled. What the check at the end found is logged.
+    fn end(&mut self, cancelled: bool) {
+        let Some(batch) = self.batch.take() else { return };
+        if cancelled {
+            batch.abandon();
+            return;
+        }
+        for (photo, why) in batch.finish().problems {
+            crate::applog::warn("export", &format!("{}: {why}", crate::applog::base(&photo)));
+        }
+    }
+}
+
 /// The work of the row `photo.export.run`, for the user's Export control and for Claude. What Claude exported is
 /// recorded as one library history step when the task has written its files (undo sends them to the Recycle Bin, #55);
 /// the user's own exports are not history.
@@ -1710,23 +1775,38 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
     tauri::async_runtime::spawn_blocking(move || {
         let (mut written, mut problems) = (Vec::<String>::new(), Vec::<(String, String)>::new());
         let (mut base_done, mut base_total) = (0usize, 0usize);
+        // render -> stage -> send -> finish -> tidy (#1071): the destination is this computer's folder; the staging area is the app's own (never in the
+        // person's folder) and is cleared when it drops, whatever ends the export
+        let mut sent = match open_local_export(&dest_dir, task) {
+            Ok(s) => s,
+            Err(why) => {
+                RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != task);
+                status_edit(task, |s| {
+                    s.done = true;
+                    s.problems.push((String::new(), why.clone()));
+                });
+                active.fail(&why);
+                return;
+            }
+        };
         for (i, src) in paths.iter().enumerate() {
             status_edit(task, |s| {
                 s.index = i + 1;
                 s.current = src.clone();
             });
             let mut last = (0usize, 0usize);
-            let result = export_photo(&cat, src, &dest_dir, JPEG_QUALITY, long_edge, &cancel, &mut |done, total| {
+            let result = render_export(&cat, src, JPEG_QUALITY, long_edge, &cancel, &mut |done, total| {
                 crate::tasks::set_total(task, base_total + total);
                 crate::tasks::progress(task, base_done + done);
                 last = (done, total);
                 !cancel.is_set()
-            });
+            })
+            .and_then(|r| sent.send(src, r));
             base_done += last.1;
             base_total += last.1;
             match result {
-                Ok(e) => {
-                    let p = e.path.to_string_lossy().into_owned();
+                Ok(name) => {
+                    let p = dest_dir.join(name).to_string_lossy().into_owned();
                     status_edit(task, |s| s.written.push(p.clone()));
                     written.push(p);
                 }
@@ -1747,6 +1827,7 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
             s.done = true;
             s.cancelled |= cancel.is_set();
         });
+        sent.end(cancel.is_set());
         let n = written.len();
         // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too.
         let unrecorded = actor == storylight_catalog::Actor::Assistant
@@ -2121,6 +2202,28 @@ mod tests {
         eprintln!("PIN1071 one written={:?} problems={} cancelled={} files={l1:x?}", one.written.iter().map(base).collect::<Vec<_>>(), one.problems.len(), one.cancelled);
         eprintln!("PIN1071 small written={:?} files={l2:x?}", small.written.iter().map(base).collect::<Vec<_>>());
         eprintln!("PIN1071 again written={:?}", again.written.iter().map(base).collect::<Vec<_>>());
+        let staging_left = |why: &str| {
+            let root = std::env::temp_dir().join("Storylight").join("export-staging");
+            let ours: Vec<String> = std::fs::read_dir(&root).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(&format!("export-{}-", std::process::id()))).collect()).unwrap_or_default();
+            assert!(ours.is_empty(), "{why}: the staging area is tidied, left {ours:?}");
+        };
+        staging_left("after three exports, one with a failure");
+        // a cancel: asked at once, whatever it got to, the task ends cancelled with no staging left and only whole files in the folder
+        let third = f.dir.join("dest3");
+        let task = start_export(cat.clone(), vec![a.clone(), b.clone(), a.clone()], Some(&third.to_string_lossy()), None, storylight_catalog::Actor::User).expect("started");
+        assert!(cancel(task), "the running export is found");
+        let stopped = (0..600)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|s| s.task == task && s.done)
+            })
+            .expect("a cancelled export still ends");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(stopped.cancelled, "the status says cancelled");
+        staging_left("after a cancel");
+        for (name, h) in listing(&third) {
+            assert!([0xbfa3e98ea6dfed82, 0x572bca23e00e35dd].contains(&h), "{name} is a whole file, never half of one");
+        }
         let _ = std::fs::remove_dir_all(&f.dir);
         let names = |l: &[(String, u64)]| l.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
         assert_eq!(one.written.iter().map(base).collect::<Vec<_>>(), ["IMG_0001.jpg", "IMG_0001-2.jpg"]);
