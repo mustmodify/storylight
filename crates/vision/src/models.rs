@@ -189,8 +189,8 @@ pub const MODELS: &[Model] = &[
             make: make_lama_dml }],
     },
     // SCUNet, Trained denoise (#933; MODELS.md "Trained denoise"). Made by us from the authors' Apache-2.0 weights (our own ONNX export, then
-    // the DirectML fixes) and hosted as a release file of our own public repo (JW's yes, question 217): the URL is the one thing not yet
-    // live until the asset is published.
+    // the DirectML fixes) and hosted as a release file of our own public repo (JW's yes, questions 217 and 257): the URL is live and
+    // the file there is checked against the sha256 below.
     Model {
         id: "denoise",
         what: "Trained denoise: cleans the noise of a raw photo with a trained model (SCUNet, Kai Zhang et al.).",
