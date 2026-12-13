@@ -6862,6 +6862,19 @@ mod tests {
         let (g, _) = got(json!(["a.jpg"]));
         assert_eq!(g["photos"][0]["auto_edited"], false, "after a strength change it is not edited: {g}");
         assert_eq!(g["photos"][0]["settings"]["auto"]["strength"], 50.0);
+        // the page's own move of the ONE strength slider (#1068, JW 12-15: "I slid the slider and it didn't appear to do anything"): a person's request
+        // changes the eight sliders and adds exactly ONE step to the library history (nothing is waiting to be redone here, so the count is exact)
+        let steps_then = library();
+        let reply = bus_request(crate::commands::auto::STRENGTH, json!({"paths": [path_of("a.jpg")], "strength": 80.0, "actor": "user"})).unwrap();
+        assert_eq!(reply["changed"], 1, "{reply}");
+        assert_eq!(eight(), (0.64, 32.0, -16.0, 8.0, 24.0), "80% of the proposal, moved by a person");
+        assert_eq!(library(), steps_then + 1, "ONE step in the history for the whole strength change");
+        let (g, _) = got(json!(["a.jpg"]));
+        assert_eq!(g["photos"][0]["settings"]["auto"]["strength"], 80.0, "the stored strength moved with it: {g}");
+        assert_eq!(g["photos"][0]["auto_edited"], false, "{g}");
+        // (back to the 50% the rest of this test goes on from: the person's own step is theirs to undo, not the assistant's tool)
+        let back = bus_request(crate::commands::auto::STRENGTH, json!({"paths": [path_of("a.jpg")], "strength": 50.0, "actor": Actor::Assistant})).unwrap();
+        assert_eq!(back["changed"], 1, "{back}");
         let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"contrast": 21}}));
         assert!(!e);
         let (g, _) = got(json!(["a.jpg"]));

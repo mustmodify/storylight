@@ -524,7 +524,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "develop.auto.run",
-        label: "Auto fix",
+        label: "Auto",
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the sliders (100 when left out). The whole proposal is kept, so it can be raised later."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"parts":{"type":"object","description":"Which parts of Auto to run: { exposure, tone, colour } of booleans, each on when left out. Tone is Contrast, Highlights, Shadows, Whites and Blacks; Colour is Vibrance and Saturation. A part that is off leaves its sliders exactly as they are. `texture` is its own switch.","properties":{"exposure":{"type":"boolean"},"tone":{"type":"boolean"},"colour":{"type":"boolean"}}},"texture":{"type":"boolean","description":"Also put an Auto Texture mask on each photo (default off)."},"source":{"type":"string","description":"Where Auto was asked from, for the record: button, drawer, utilities or tool (the default is button, or tool when Claude asks)."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
@@ -564,7 +564,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "develop.auto.strength.set",
-        label: "Auto fix strength",
+        label: "Auto strength",
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos; each must have an Auto proposal."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the eight sliders."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","strength"]}"#,
         enabled: always,
@@ -1252,6 +1252,8 @@ pub const OFF_LANE: &[&str] = &[
     "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "app.link.open", "develop.mask.flatten.run", "photo.pending.list",    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
+    // #1025: Auto on up to 3 photos reads them (a second or more) on its own thread and sends the lane one apply step
+    "develop.auto.run", "develop.look.run", "develop.vibe.run",
     // the Import screen's choices (#1048 4d): they scan the card or check a folder, so they run off the lane and send it the write as one step
     "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
     // the export: the folder and room checks read the disk (#1048 4c)

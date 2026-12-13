@@ -41,6 +41,12 @@ type Shots = std::collections::HashMap<String, f32>;
 /// The reading of every distinct path, all or nothing, and with `wb` the as-shot light of each frame the gate takes (a raw of ISO 1600 or more whose
 /// reading is -1.6 stops or darker). `step` is told how many are done.
 fn read_all(cat: &storylight_catalog::Catalog, list: &[String], wb: bool, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<(Vec<(String, f32)>, Shots), String> {
+    #[cfg(test)]
+    if list.first().is_some_and(|p| p.starts_with("c:/lane1025/")) {
+        // a test's slow read (#1025): two seconds, then a fixed reading per photo; no decode
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+        return Ok((list.iter().map(|p| (p.clone(), 0.3)).collect(), Shots::new()));
+    }
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     let mut shots = Shots::new();
@@ -470,7 +476,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
         let spec = crate::tasks::Spec {
             kind: "auto",
-            label: format!("Auto fix on {distinct} photos"),
+            label: format!("Auto on {distinct} photos"),
             resource: crate::tasks::Resource::GpuDecode,
             class: crate::tasks::Class::Action,
             total: distinct * if texture { 2 } else { 1 },
@@ -530,9 +536,13 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "pooled": pooled })));
     }
+    // Up to SYNC_MAX photos, no Auto Texture (#1025): the row runs OFF the command lane, on its own thread, so the 1 to 3 s it takes to read the photos holds no
+    // other command (a flag, a rating, an undo on another photo). It sends the lane ONE step, the same `develop.set` the task path sends, with the snapshot of what
+    // the photos held before it read (#977): a photo the user changed meanwhile is left as it is. The row's requests are served one after another on its thread, so
+    // a second Auto on the same photo starts after the first has landed, never in between.
+    let snapshot = develop::snapshot_of(c.cat, &list);
     let (readings, shots) = read_all(c.cat, &list, parts.wb, &CancelFlag::default(), &mut |_| {})?;
-    let (payload, mut results) = plan(&list, &readings, pooled, strength, &parts, &shots, p.get("actor"), p.get("seq"));
-    let rows = run_rows(&readings, pooled, strength, &parts, &shots, source, false, &std::collections::HashMap::new());
+    let (mut payload, mut results) = plan(&list, &readings, pooled, strength, &parts, &shots, p.get("actor"), p.get("seq"));
     if dry {
         if texture {
             // the same decisions, nothing stored: at most SYNC_MAX photos, each a render at the working size
@@ -541,21 +551,15 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         }
         return Ok(Run::Done(json!({ "dry_run": true, "photos": readings.len(), "pooled": pooled, "results": results })));
     }
-    match develop::many(&payload)? {
-        Run::Ops(mut change) => {
-            let inner = change.reply;
-            change.reply = Box::new(move |cat, done| {
-                let mut reply = inner(cat, done)?;
-                record(cat, rows);
-                reply["auto"] = json!(true);
-                reply["pooled"] = json!(pooled);
-                reply["results"] = Value::Array(results);
-                Ok(reply)
-            });
-            Ok(Run::Ops(change))
-        }
-        done => Ok(done),
-    }
+    payload["read"] = snapshot;
+    let mut reply = c.bus.call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60))?;
+    let skipped_keys: std::collections::HashSet<String> = develop::skipped_of(&reply).iter().map(|p| storylight_catalog::pathkey::canon(p)).collect();
+    let applied: Vec<(String, f32)> = readings.iter().filter(|(p, _)| !skipped_keys.contains(&storylight_catalog::pathkey::canon(p))).cloned().collect();
+    record(c.cat, run_rows(&applied, pooled, strength, &parts, &shots, source, false, &std::collections::HashMap::new()));
+    reply["auto"] = json!(true);
+    reply["pooled"] = json!(pooled);
+    reply["results"] = Value::Array(results);
+    Ok(Run::Done(reply))
 }
 
 /// Are Temp and Tint still what Auto WB put (the Temp at the strength it was applied at, and Tint 0)? Only then does the strength slider move them again.
@@ -1160,4 +1164,95 @@ mod tests {
         let (alone, _) = plan(&list, &readings, true, 100.0, &Parts::ALL, &shots, None, None);
         assert!(alone.get("per_photo").is_none(), "with the box off nothing is per photo");
     }
+    /// #1025: Auto on up to 3 photos reads them on its own thread, off the command lane. While a slow read runs (a 2 s stub), a flag is answered at once (under
+    /// 100 ms) and a photo the user changed meanwhile is left as it is and the other one gets Auto's work.
+    #[test]
+    fn a_flag_is_answered_while_auto_reads() {
+        use crate::commands::init_on;
+        use storylight_bus::Message;
+        assert!(crate::commands::list::OFF_LANE.contains(&"develop.auto.run"), "Auto's read is off the lane");
+        let d = std::env::temp_dir().join(format!("sl-auto1025-a-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let paths: Vec<String> = ["a", "b"].iter().map(|n| format!("c:/lane1025/{n}.jpg")).collect();
+        cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _lane = init_on(bus, cat.clone());
+        let wait = std::time::Duration::from_secs(20);
+        let list = paths.clone();
+        let run = std::thread::spawn(move || bus.call(Message::backend("develop.auto.run", json!({ "paths": list, "texture": false })), std::time::Duration::from_secs(30)));
+        std::thread::sleep(std::time::Duration::from_millis(300)); // the read is under way
+        // the fastest of 3 presses (FPA 4259): a neighbour's build can only make a press slower, and a flag stuck behind Auto's 2 s read fails all three
+        let mut press = 0;
+        let waited = crate::commands::hold_time_min_of(3, || {
+            press += 1;
+            let flag = if press % 2 == 1 { "pick" } else { "reject" }; // each press changes the flag, so each is a real write
+            let r = bus.call(Message::backend("photo.flag.set", json!({ "paths": [paths[1]], "flag": flag })), wait).unwrap();
+            assert_eq!(r["count"], 1);
+        });
+        assert!(waited < std::time::Duration::from_millis(100), "the flag waited for Auto's read: {waited:?}");
+        assert!(!run.is_finished(), "Auto was still reading when the flag was answered");
+        cat.develop_set(&paths[0], &json!({ "exposure": 0.7 }).to_string()).unwrap(); // the user's edit meanwhile
+        let reply = run.join().unwrap().unwrap();
+        assert_eq!(reply["skipped"], json!([paths[0]]), "the photo the user changed is left as it is: {reply}");
+        let stored = |p: &str| serde_json::from_str::<Value>(&cat.develop_get(p).unwrap().unwrap().0).unwrap();
+        assert_eq!(stored(&paths[0])["exposure"].as_f64(), Some(0.7));
+        assert_ne!(stored(&paths[1])["exposure"].as_f64().unwrap_or(0.0), 0.0, "the other photo got Auto's work");
+        assert_eq!(reply["auto"], json!(true));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #1025: two Autos on the same photo, back to back, never interleave: the second starts when the first has landed (its snapshot is taken after), so
+    /// neither is skipped and the replies arrive in the order sent.
+    #[test]
+    fn two_autos_on_the_same_photo_run_one_after_the_other() {
+        use storylight_bus::Message;
+        let d = std::env::temp_dir().join(format!("sl-auto1025-b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let path = "c:/lane1025/a.jpg".to_string();
+        cat.photo_add(&[(path.clone(), 1)]).unwrap();
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _lane = crate::commands::init_on(bus, cat.clone());
+        let send = |paths: Vec<String>| bus.request_with_reply(Message::backend("develop.auto.run", json!({ "paths": paths, "texture": false }))).unwrap();
+        let (first, second) = (send(vec![path.clone()]), send(vec![path.clone()]));
+        let w = std::time::Duration::from_secs(30);
+        let t = std::time::Instant::now();
+        let one = first.wait(w).unwrap();
+        let one_at = t.elapsed();
+        let two = second.wait(w).unwrap();
+        assert!(t.elapsed() >= one_at + std::time::Duration::from_millis(1500), "the second read began after the first landed: {one_at:?} / {:?}", t.elapsed());
+        assert_eq!(develop::skipped_of(&one), Vec::<String>::new(), "{one}");
+        assert_eq!(develop::skipped_of(&two), Vec::<String>::new(), "the second saw the first's work in its snapshot: {two}");
+        // the run's record (a log, exempt from the commands' one entry by the Tech Lead's ruling) is written once per run, off the lane
+        assert_eq!(cat.auto_runs_count().unwrap(), 2, "each run left its row");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #1025: Auto's step on the lane is the one write, not the read: the fastest of 5 applies of a run's payload (the snapshot taken, the plan made, no photo
+    /// decoded) holds the lane under 50 ms (FPA 4259: the fastest of 5, so a neighbour's build cannot fail it and a decode or a file read on the step would).
+    #[test]
+    fn autos_step_on_the_lane_is_the_write_alone() {
+        let d = std::env::temp_dir().join(format!("sl-auto1025-c-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let paths: Vec<String> = ["a", "b", "c"].iter().map(|n| format!("c:/shoot/{n}.jpg")).collect();
+        cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _lane = crate::commands::init_on(bus, cat.clone());
+        let readings: Vec<(String, f32)> = paths.iter().zip([-1.0f32, 0.2, 0.9]).map(|(p, s)| (p.clone(), s)).collect();
+        let (payload, _) = plan(&paths, &readings, false, 100.0, &Parts::ALL, &Shots::new(), None, None);
+        let held = crate::commands::hold_time_min_of(5, || {
+            let mut p = payload.clone();
+            p["read"] = develop::snapshot_of(&cat, &paths);
+            bus.call(storylight_bus::Message::backend(develop::TOPIC, p), std::time::Duration::from_secs(20)).unwrap()
+        });
+        eprintln!("Auto's apply step held the lane for {held:?} (fastest of 5)");
+        assert!(held < std::time::Duration::from_millis(50), "{held:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
 }

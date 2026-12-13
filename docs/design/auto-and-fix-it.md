@@ -164,6 +164,7 @@ there's no table or schema step.
   Auto fix puts that percent of the proposal on the sliders in the same single request (`develop.auto.run { strength }`,
   100 when left out), and keeps the whole proposal, so Develop's Auto fix strength can raise it later. Develop's
   Utilities row is "Auto fix" too and uses the same value. The value is remembered on this computer.
+  **Superseded 2026-12-12 (JW, #1068: "auto fix and auto both appear in develop which is pretty stupid"):** one name, "Auto", everywhere: Develop has the Auto button and its card (Strength in the card), no Utilities row; the stack drawer says "Auto: whole stack" and "Auto: selected photos"; the history says "Auto on N photos", and Develop has ONE Strength, the card's: moving it after a run re-scales that run, and it is the next run's strength (Tech Lead 4377).
 - Auto again overwrites the field and Reset clears it. Per-stack Auto writes
   the same proposal to every frame.
 - Copy and paste, vibes and the sidecar's crs: mapping all leave it out.
