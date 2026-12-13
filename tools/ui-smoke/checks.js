@@ -5087,6 +5087,83 @@
     }
   });
 
+  // --- the crop box appears at the chosen ratio (#1082, JW 12-17) ---------------
+  // With a ratio chosen, pressing Crop used to show the stored rectangle as it was (a wrong shape) until the first drag snapped it to the ratio.
+  section("the crop box is at the chosen ratio when the tool opens", () => {
+    const wasActive = onScreen("develop");
+    setScreen("develop");
+    const saved = { path: currentDevelopPath, loaded: developEditLoaded, aspect: cropAspect, hist: historyPath };
+    const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
+    const ratio = () => { const r = cropRect(); return (r.w * displayAspect()) / r.h; }; // the rectangle's shape as a picture
+    const near = (a, b) => Math.abs(a / b - 1) < 0.005;
+    const steps = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "develop.set").length;
+    const open = (path) => {
+      currentDevelopPath = path;
+      historyPath = path;
+      developEditLoaded = true;
+      applyDevelop(null);
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      developEditLoaded = true;
+      gestureBefore = null;
+    };
+    try {
+      // (a) JW's sequence: choose 4:5 on an uncropped 3:2 photo, press Crop
+      open("E:/x/crop-a.cr3");
+      cropAspect = "0.8";
+      setCropTool(true);
+      ok("#1082 a: 4:5 chosen on a 3:2 photo, Crop is pressed: the rectangle is 4:5 before any drag", near(ratio(), 0.8), `ratio ${ratio()}`);
+      setCropTool(false);
+      sendGesture();
+      // (b) 1:1 on photo A, open photo B (uncropped 3:2), press Crop: 1:1 at once, one undo step, undo gives the full frame back
+      open("E:/x/crop-b.cr3");
+      cropAspect = "1";
+      const n0 = steps();
+      setCropTool(true);
+      const fitted = near(ratio(), 1);
+      const before = gestureBefore && { l: gestureBefore.crop_left, t: gestureBefore.crop_top, r: gestureBefore.crop_right, b: gestureBefore.crop_bottom };
+      sendGesture();
+      ok("#1082 b: another photo, 1:1 still chosen, Crop pressed: its rectangle is 1:1 at once", fitted, `ratio ${ratio()}`);
+      ok("#1082 b: it is ONE undo step and the step's 'before' is the full frame", steps() === n0 + 1 && !!before && before.l === 0 && before.t === 0 && before.r === 0 && before.b === 0, `${steps() - n0} steps, before ${JSON.stringify(before)}`);
+      // (c) a 1 px drag of a handle on a matching rectangle moves it by at most 1 px (no jump)
+      const r0 = cropRect();
+      ptr("down", Math.round((r0.x + r0.w) * 1500) - 1, Math.round((r0.y + r0.h / 2) * 1000));
+      ptr("move", Math.round((r0.x + r0.w) * 1500), Math.round((r0.y + r0.h / 2) * 1000));
+      ptr("up", Math.round((r0.x + r0.w) * 1500), Math.round((r0.y + r0.h / 2) * 1000));
+      const r1 = cropRect();
+      ok("#1082 c: a 1 px drag of a handle changes the rectangle by about that 1 px, no jump", Math.abs(r1.w - r0.w) * 1500 <= 3 && Math.abs(r1.h - r0.h) * 1000 <= 3 && Math.abs(r1.x - r0.x) * 1500 <= 3, `${JSON.stringify(r0)} -> ${JSON.stringify(r1)}`);
+      setCropTool(false);
+      sendGesture();
+      // (d) Free: pressing Crop changes nothing and adds no undo step
+      open("E:/x/crop-d.cr3");
+      cropAspect = "";
+      const n1 = steps();
+      setCropTool(true);
+      sendGesture();
+      ok("#1082 d: Free: pressing Crop changes nothing and adds no undo step", cropRect().w === 1 && cropRect().h === 1 && steps() === n1 && gestureBefore === null);
+      setCropTool(false);
+      // (e) 16:9 lock, turn 90 degrees with the tool open: the rectangle is 16:9 of the turned frame
+      open("E:/x/crop-e.cr3");
+      cropAspect = "1.7777777777777777";
+      setCropTool(true);
+      sendGesture();
+      const cw = document.querySelector('[data-geo="cw"]');
+      ok("(the turn button is on the page)", !!cw);
+      if (cw) cw.click();
+      ok("#1082 e: 16:9 locked, turned 90 degrees: the rectangle is 16:9 of the turned frame", developState.rotate_quarters === 1 && near(ratio(), 16 / 9), `quarters ${developState.rotate_quarters} ratio ${ratio()}`);
+    } finally {
+      setCropTool(false);
+      cropAspect = saved.aspect;
+      currentDevelopPath = saved.path;
+      historyPath = saved.hist;
+      developEditLoaded = saved.loaded;
+      gestureBefore = null;
+      resetZoom(false);
+      applyDevelop(null);
+      cropDrag = null;
+      if (!wasActive) setScreen("library");
+    }
+  });
+
   // --- a crop drag that never gets its "up" (#357) ------------------------------
   // Mouse capture lost mid-drag (Alt+Tab, a system dialog), or R/Esc closing the tool
   // mid-drag: the crop on screen must still be kept (an undo entry and a save), and
