@@ -616,6 +616,23 @@ function applyCropAspect() {
   setCropRect(cx - w / 2, cy - h / 2, w, h);
 }
 
+/// A ratio is chosen, and the crop rectangle is not that shape (more than 0.5 % off, in picture units): make it the largest of the ratio that fits,
+/// keeping its centre (#1082). Runs wherever the rectangle can disagree with the lock: when the crop tool opens and after a quarter turn with it open
+/// (the select's own change does the same through [`applyCropAspect`]). `own` = it is its own undo step; a turn passes false, its step is already open.
+/// Nothing happens when the lock is Free or the rectangle already matches, so a drag from a matching rectangle never jumps.
+function fitCropToLock(own = true) {
+  const ar = lockedUvAspect();
+  if (ar == null) return false;
+  const r = cropRect();
+  if (Math.abs(r.w / r.h / ar - 1) <= 0.005) return false;
+  if (own) commitUndoSnapshot({ ...developState });
+  applyCropAspect();
+  updateCropReadout();
+  pushDevelop();
+  saveDevelop();
+  return true;
+}
+
 /// Rotate the crop with the picture. Turning the photo 90° clockwise makes the
 /// old left edge the new top edge, so the insets cycle (l,t,r,b) -> (b,l,t,r).
 function rotateGeometry(dir) {
@@ -791,6 +808,7 @@ async function setCropTool(on) {
   cropToolOn = on;
   const b = $("crop-tool");
   if (b) b.classList.toggle("on", on);
+  if (on) fitCropToLock(); // a remembered ratio shows as that shape at once, not on the first drag (#1082)
   updateCropReadout();
   try {
     await invoke("set_crop_tool", { active: on, guide: cropGuide });
@@ -1046,9 +1064,10 @@ function wireGeometry(host) {
     b.onclick = () => {
       commitUndoSnapshot({ ...developState });
       const a = b.dataset.geo;
-      if (a === "cw") rotateGeometry(1);
-      else if (a === "ccw") rotateGeometry(-1);
-      else if (a === "fliph") developState.flip_h = !developState.flip_h;
+      if (a === "cw" || a === "ccw") {
+        rotateGeometry(a === "cw" ? 1 : -1);
+        if (cropToolOn) fitCropToLock(false); // the turned rectangle keeps the ratio (#1082)
+      } else if (a === "fliph") developState.flip_h = !developState.flip_h;
       else if (a === "flipv") developState.flip_v = !developState.flip_v;
       else if (a === "reset") resetGeometry();
       // A turn or a reset changes the frame's shape, which every zoom window

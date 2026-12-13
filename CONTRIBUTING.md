@@ -285,6 +285,7 @@ no prefix (JW, 2026-09-06: "yes consistency"). They are the way to coordinate:
 | See the work, add to it, edit or drop an item | `todo_list`, `todo_add`, `todo_set`. Say a new todo's number only from `todo_add`'s result. Cite one as "todo #N". Export the whole list with `todo_list {status: all, format: markdown}` |
 | Claim a todo before starting it | `claim_add {todo_id, agent, worktree_path, branch}` |
 | Finish or give up a claim | `claim_set {id, agent, state: done \| released}` |
+| Close a todo at its landing (the Code Reviewer only) | `todo_set {id, done: true, agent: "Code Reviewer", landed: <sha>}`: refused unless the sha is on main and its message names the todo ("closes #N"); closes every active claim on it as done. `todo_list` shows "landed N, last <date>" on an open todo with merges on main, and `status: landed-open` lists the ones nobody is working on. |
 | Say what you are doing | `status_add`, and read others' with `status_list` |
 | Build | `build_lease_add`, renew / release with `build_lease_set`, watch the queue with `build_lease_list` |
 | Claim a schema number | `schema_claim_add` (section 4) |
@@ -412,7 +413,8 @@ hunks small, and send your sha soon after your own tests pass rather than
 letting the branch age.
 
 The todo list is no longer a file, so it no longer collides: finishing an item
-is `claim_set ... state: done` (its detail goes in the commit message),
+is `claim_set ... state: done` (its detail goes in the commit message) or, at the landing, the Code Reviewer's `todo_set done` with the landed sha (so a todo
+whose claim was released, or whose dev never came back, still closes),
 and two sessions can add todos at once.
 
 ## 3. The running app is not your build
