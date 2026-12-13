@@ -18175,6 +18175,15 @@
       await wait(30);
       ok("an extra copy's card follows its own verify but never offers Delete from card", text(K9, ".done-card b") === "Imported and verified" && !part(K9, '[data-done="delete"]'), text(K9, ".done-card"));
 
+      // The extra copy ends on ingest://done like every import (#1074): its payload says extra_copy, and its card is the extra copy's.
+      const K9b = "smoke|vf|9b";
+      const g9b = mk(K9b, rec({ verified: true }));
+      groups = [g9b];
+      window.render();
+      window.__SL_EMIT("ingest://done", { key: K9b, destination: "F:/Backup/Shoot2", extra_copy: true, outcome: outcome({ destination: "F:/Backup/Shoot2" }), record: rec({ verified: true }) });
+      await wait(30);
+      ok("an extra copy that ends on ingest://done shows its own card and never offers Delete from card", doneCards.get(K9b) && doneCards.get(K9b).wasCopy === true && !part(K9b, '[data-done="delete"]'), JSON.stringify(doneCards.get(K9b) && doneCards.get(K9b).wasCopy));
+
       // A finished import nobody verified (setting off, the app closed, a held verify): a way back.
       const K10 = "smoke|vf|10";
       groups = [mk(K10, rec({ verified: false }))];

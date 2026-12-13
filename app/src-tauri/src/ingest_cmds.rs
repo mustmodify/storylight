@@ -709,9 +709,10 @@ fn import_launch(p: Prepared, cat: std::sync::Arc<storylight_catalog::Catalog>) 
     let destination = p.dest.to_string_lossy().into_owned();
     let reply = serde_json::json!({ "destination": destination, "extra_copy": p.extra_copy });
     let Prepared { running, key, name, content_hash, shots, names, dest, extra_copy, verify, auto_color, auto_wb } = p;
-    tauri::async_runtime::spawn(async move {
+    let (done_key, done_destination) = (key.clone(), destination.clone());
+    let app2 = app.clone();
+    let copy = tauri::async_runtime::spawn(async move {
         let _running = running; // held until the import has ended
-        let app2 = app.clone();
         let label = name.clone();
         let event = match run_import(app, cat, key.clone(), name, content_hash, shots, names, dest, extra_copy, verify).await {
             Ok(done) => {
@@ -726,6 +727,14 @@ fn import_launch(p: Prepared, cat: std::sync::Arc<storylight_catalog::Catalog>) 
                 serde_json::json!({ "key": key, "destination": destination, "extra_copy": extra_copy, "error": e })
             }
         };
+        event
+    });
+    // A copy that panicked still ends the import for the page (the extra copy depends on this event as much as a primary import does).
+    tauri::async_runtime::spawn(async move {
+        let event = copy.await.unwrap_or_else(|e| {
+            crate::applog::warn("proc", &format!("import of {done_destination} stopped: {e}"));
+            serde_json::json!({ "key": done_key, "destination": done_destination, "extra_copy": extra_copy, "error": format!("The import stopped unexpectedly: {e}") })
+        });
         let _ = app2.emit("ingest://done", event);
     });
     Ok(reply)

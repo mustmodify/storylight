@@ -1691,7 +1691,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
       auto_color: !!opts.autoColor,
       auto_wb: !!opts.autoWb,
       actor: "user",
-    });
+    }, { giveUpMs: IMPORT_START_WAIT_MS });
   } catch (e) {
     failed = e;
   }
@@ -1942,6 +1942,9 @@ const deletingFromCard = new Set();
 
 // The card delete reads every card file and its copy: a full card takes minutes, so its request waits far longer than the bus default of 60 s (#1048 step 6).
 const CARD_DELETE_WAIT_MS = 30 * 60 * 1000;
+// The import row checks the room and makes the folder before it answers; a drive that stalls can hold it up to the lane's 300 s turn. The page waits longer than that, so a
+// failure after a long wait is still heard (a reply given up on leaves the event disabled as importing until a reload).
+const IMPORT_START_WAIT_MS = 10 * 60 * 1000;
 
 // What a failed card delete says. When the long wait ends and the delete is still going (the bus's "no reply yet": the work may still finish), it is NOT "Not deleted":
 // the files are still being deleted, and the Tasks panel shows how far it has got.
