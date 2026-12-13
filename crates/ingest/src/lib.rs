@@ -2846,6 +2846,10 @@ pub struct Settings {
     /// records; what is stored stays until the user deletes it.
     #[serde(default = "yes")]
     pub store_auto_training: bool,
+    /// Make the describe-the-photo tags (waterfall, sunset, ... the person's words) by themselves (Settings > Images & Analysis, #1064; JW: "One checkbox
+    /// should be 'auto-tag images'"). On, as it always was. Off: no describe tag is made or kept up to date; search by description still works.
+    #[serde(default = "yes")]
+    pub auto_tag_images: bool,
     /// A soft green or red glow around the big photo in full-view and the preview-view for a
     /// pick or a reject (#614; JW: "something you can disable in config"). Not shown in Develop.
     #[serde(default = "yes")]
@@ -3005,6 +3009,7 @@ impl Default for Settings {
             store_lightroom_sidecars: true,
             hdr_confirm_undo: true,
             store_auto_training: true,
+            auto_tag_images: true,
             show_flag_in_preview: true,
             processing_cover: true,
             advance_on_flag: false,
@@ -3578,7 +3583,9 @@ mod settings_tests {
 
     #[test]
     fn storing_data_to_train_auto_is_on_by_default_and_an_older_blob_reads_as_on() {
-        assert!(Settings::default().store_auto_training);
+        assert!(Settings::default().auto_tag_images && Settings::default().store_auto_training);
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().auto_tag_images, "a blob from before reads as on");
+        assert!(!serde_json::from_str::<Settings>(&serde_json::to_string(&Settings { auto_tag_images: false, ..Settings::default() }).unwrap()).unwrap().auto_tag_images, "off is kept");
         let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
         assert!(old.store_auto_training, "a blob from before reads as on");
         let off = Settings { store_auto_training: false, ..Settings::default() };

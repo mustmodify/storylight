@@ -887,12 +887,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog, Store::Logs], writes: &[Store::Catalog, Store::Logs], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
+        id: "app.link.open",
+        label: "Open a page in the browser",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"url":{"type":"string","description":"One of the pages the app lists (an exact https address)."}},"required":["url"]}"#,
+        enabled: always,
+        // OFF the lane: it starts a process. Effects none: nothing of the catalog, the photos or the settings is read or changed.
+        run: |c| super::saves::link_open(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "describe.words.set",
         label: "Save the tag words",
         bindings: &[],
         params: r#"{"type":"object","properties":{"words":{"type":"array","description":"The tag-word list, each {word, cut, phrases}."}},"required":["words"]}"#,
         enabled: always,
-        // OFF the command lane: it checks the model's files and writes the list's file; the tags are written again in a background task
+        // OFF the command lane: it checks the model's files, then sends the lane the catalog write (`describe.words.write`); the tags are written again in a background task.
+        // Undo::Not: a library undo must never revert the words (FPA 4316); Reset to the defaults is the way back.
         run: |c| super::saves::describe_words_set(c).map(Run::Done),
         mcp: None,
         effects: Effects { reads: &[Store::Models], writes: &[Store::Logs, Store::Tasks, Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
@@ -1237,8 +1249,7 @@ pub fn init(cat: Arc<Catalog>) {
 pub const OFF_LANE: &[&str] = &[
     // the card delete reads every card file and its copy (minutes): the person's own row, on its own thread (#1048 step 6)
     super::card_delete::ID,
-    "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list",
-    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
+    "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "app.link.open", "develop.mask.flatten.run", "photo.pending.list",    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
     // #1025: Auto on up to 3 photos reads them (a second or more) on its own thread and sends the lane one apply step
@@ -1266,7 +1277,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
     // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
     // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE, super::photo_export::REMEMBER]);
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, super::saves::DESCRIBE_WORDS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE, super::photo_export::REMEMBER]);
     super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
@@ -1282,6 +1293,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         hdr::FINISH => hdr::finish(&lane_cat, m),
         crate::ui_writes::INGEST_SETTINGS_WRITE => crate::ui_writes::ingest_settings_write(&lane_cat, m),
         super::saves::DEV_SETTINGS_WRITE => super::saves::dev_settings_write(&lane_cat, m),
+        super::saves::DESCRIBE_WORDS_WRITE => super::saves::describe_words_write(&lane_cat, m),
         mask::WRITE => mask::write(&lane_cat, m),
         super::event_edits::EDITS_WRITE => super::event_edits::edits_write(&lane_cat, m),
         super::event_edits::RELINK_WRITE => super::event_edits::relink_write(&lane_cat, m),
