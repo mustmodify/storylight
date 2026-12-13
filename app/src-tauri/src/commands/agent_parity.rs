@@ -97,6 +97,85 @@ fn a_removed_duplicate_is_not_a_row_and_the_page_does_not_send_it_and_its_surviv
     }
 }
 
+/// #1074: the page's own Tauri commands (`#[tauri::command]`) are a second door beside the rows (JW 6c: what changes the catalog or a photo file has ONE entry point, a row). Measured
+/// 12-17: 73 of them, none writes the catalog or a file in its own body; the writes moved into rows in #1048. This pins it: a Tauri command that calls a catalog write or
+/// writes, moves or removes a file in its own body is listed here with the reason, or it fails. (A write done by a helper the command calls is not seen by this text scan: the
+/// helper's call site is the thing to read in review.)
+const TAURI_DOOR_WRITERS: &[(&str, &str, &str)] = &[];
+
+#[test]
+fn a_tauri_command_does_not_write_the_catalog_or_a_file_in_its_own_body() {
+    const WRITES: &[&str] = &[
+        ".transaction(", ".photo_add(", ".photo_forget(", ".collection_add(", ".collection_rename(", ".collection_insert(", ".record_recent(", ".meta_set(", ".develop_set(",
+        ".develop_write(", ".save_settings(", ".mask_raster_put(", "fs::write(", "fs::remove_file(", "fs::remove_dir_all(", "fs::remove_dir(", "fs::rename(", "fs::copy(",
+        "File::create(",
+    ];
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let (mut seen, mut found) = (0usize, Vec::new());
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
+        let lines: Vec<&str> = text.lines().collect();
+        // the test module is the first `#[cfg(test)]` that is followed by a `mod`
+        let end = (0..lines.len()).find(|&i| lines[i] == "#[cfg(test)]" && lines.get(i + 1).is_some_and(|l| l.trim_start().starts_with("mod ") || l.trim_start().starts_with("pub mod "))).unwrap_or(lines.len());
+        let mut i = 0;
+        while i < end {
+            if !lines[i].trim_start().starts_with("#[tauri::command") {
+                i += 1;
+                continue;
+            }
+            let mut j = i + 1;
+            while j < end && !lines[j].contains("fn ") {
+                j += 1;
+            }
+            let name = lines.get(j).and_then(|l| l.split("fn ").nth(1)).and_then(|r| r.split('(').next()).unwrap_or("?").trim().to_string();
+            let (mut depth, mut started, mut body) = (0i64, false, String::new());
+            let mut k = j;
+            while k < end {
+                for ch in lines[k].chars() {
+                    match ch {
+                        '{' => {
+                            depth += 1;
+                            started = true;
+                        }
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                body.push_str(lines[k]);
+                body.push('\n');
+                if started && depth == 0 {
+                    break;
+                }
+                k += 1;
+            }
+            seen += 1;
+            let file = f.file_name().unwrap().to_string_lossy().to_string();
+            if let Some(w) = WRITES.iter().find(|w| body.contains(**w)) {
+                if !TAURI_DOOR_WRITERS.iter().any(|(fl, n, why)| *fl == file && *n == name && !why.is_empty()) {
+                    found.push(format!("{file}: {name} calls {w}"));
+                }
+            }
+            i = k + 1;
+        }
+    }
+    assert!(seen > 50, "the scan found only {seen} Tauri commands");
+    assert!(found.is_empty(), "Tauri commands that write in their own body (a second door; make it a row, or list it in TAURI_DOOR_WRITERS with the Tech Lead's ruling): {found:?}");
+    for (fl, n, why) in TAURI_DOOR_WRITERS {
+        assert!(!why.is_empty(), "{fl} {n}: a listed Tauri writer needs its reason");
+    }
+}
+
 #[test]
 fn every_row_that_changes_the_library_has_a_button_or_is_named_agent_specific() {
     let page = page_source();
