@@ -18,14 +18,19 @@ use crate::applog;
 static DB: Mutex<Option<(String, Arc<LensDb>)>> = Mutex::new(None);
 
 fn database(folder: &str) -> Option<Arc<LensDb>> {
+    database_why(folder).ok()
+}
+
+/// [`database`], or why there is none.
+fn database_why(folder: &str) -> Result<Arc<LensDb>, Why> {
     let folder = folder.trim();
     if folder.is_empty() {
-        return None;
+        return Err(Why::NoDatabase);
     }
     let mut kept = DB.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((f, db)) = kept.as_ref() {
         if f == folder {
-            return Some(db.clone());
+            return Ok(db.clone());
         }
     }
     let t = Instant::now();
@@ -37,15 +42,15 @@ fn database(folder: &str) -> Option<Arc<LensDb>> {
             applog::perf(&format!("lensfun database ({} lenses)", db.lens_count()), t.elapsed().as_secs_f64() * 1000.0, 1500.0);
             if db.lens_count() == 0 {
                 applog::warn("lens", &format!("no lensfun profiles in {folder}"));
-                return None;
+                return Err(Why::Unreadable(folder.to_string()));
             }
             let db = Arc::new(db);
             *kept = Some((folder.to_string(), db.clone()));
-            Some(db)
+            Ok(db)
         }
         Err(e) => {
             applog::warn("lens", &format!("lensfun folder {folder} not read: {e:#}"));
-            None
+            Err(Why::Unreadable(folder.to_string()))
         }
     }
 }
@@ -61,11 +66,74 @@ pub fn profile_for(cat: &Catalog, path: &str) -> Option<LensProfile> {
 
 /// The matched profile and the database's name for the lens, whatever the photo's choice is.
 pub fn matched(cat: &Catalog, path: &str) -> Option<(LensProfile, String)> {
-    let db = database(&cat.settings().lensfun_folder)?;
-    let facts: ExifFacts = serde_json::from_str(cat.photo_record(path).ok()??.exif_json.as_deref()?).ok()?;
-    let profile = profile_from(&db, &facts)?;
-    let name = db.lens_name(facts.model.as_deref()?, facts.lens.as_deref()?)?;
-    Some((profile, format!("{name}, lensfun")))
+    explain(cat, path).ok()
+}
+
+/// Why a photo has no lens profile (#1084): the Develop line says which, instead of one answer for all of them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Why {
+    /// No lensfun folder is set in Settings.
+    NoDatabase,
+    /// The folder the setting names (as the setting spells it) could not be read, or holds no lens profiles.
+    Unreadable(String),
+    /// The photo's camera facts are not stored yet (the background pass has not reached it).
+    NoFacts,
+    /// The database has no such camera (as EXIF names it).
+    UnknownCamera(String),
+    /// The database has no such lens (as EXIF names it; empty when the photo names none).
+    UnknownLens(String),
+}
+
+impl Why {
+    /// The line Develop shows.
+    pub fn text(&self) -> String {
+        match self {
+            Why::NoDatabase => "Lens corrections need the lens database: set the Lensfun folder in Settings > Integrations".to_string(),
+            Why::Unreadable(folder) => format!("The lens database in {folder} could not be read"),
+            Why::NoFacts => "Reading this photo's camera details…".to_string(),
+            Why::UnknownCamera(camera) => format!("No lens data for the {camera}"),
+            Why::UnknownLens(lens) if lens.is_empty() => "No profile for this lens".to_string(),
+            Why::UnknownLens(lens) => format!("No profile for {lens}"),
+        }
+    }
+
+    /// A short name of the case, for the page.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Why::NoDatabase => "no_database",
+            Why::Unreadable(_) => "unreadable",
+            Why::NoFacts => "no_facts",
+            Why::UnknownCamera(_) => "unknown_camera",
+            Why::UnknownLens(_) => "unknown_lens",
+        }
+    }
+
+    /// The correction's checkbox is off (disabled) only when the database is read and has no answer for the camera or lens; in the other cases the profile will come.
+    pub fn disables(&self) -> bool {
+        matches!(self, Why::UnknownCamera(_) | Why::UnknownLens(_))
+    }
+}
+
+/// [`matched`], or why not.
+pub fn explain(cat: &Catalog, path: &str) -> Result<(LensProfile, String), Why> {
+    let exif = cat.photo_record(path).ok().flatten().and_then(|r| r.exif_json);
+    explain_from(&cat.settings().lensfun_folder, exif.as_deref())
+}
+
+/// [`explain`] from what it reads: the Lensfun folder setting and the photo's stored camera facts.
+fn explain_from(folder: &str, exif_json: Option<&str>) -> Result<(LensProfile, String), Why> {
+    if true { return Err(Why::NoFacts); } // RED
+    let db = database_why(folder)?;
+    let facts: ExifFacts = exif_json.and_then(|j| serde_json::from_str(j).ok()).ok_or(Why::NoFacts)?;
+    let model = facts.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).ok_or(Why::NoFacts)?;
+    if db.camera_for(model).is_none() {
+        return Err(Why::UnknownCamera(model.to_string()));
+    }
+    let lens = facts.lens.as_deref().map(str::trim).unwrap_or("");
+    let unknown = || Why::UnknownLens(lens.to_string());
+    let profile = profile_from(&db, &facts).ok_or_else(unknown)?;
+    let name = db.lens_name(model, lens).ok_or_else(unknown)?;
+    Ok((profile, format!("{name}, lensfun")))
 }
 
 /// Whether the correction is on for a photo whose edit chose `own` (None: follow the setting, #688).
@@ -128,6 +196,43 @@ mod tests {
         assert!(profile_from(&db, &facts(None, Some(25.0))).is_none(), "no lens name");
         assert!(profile_from(&db, &facts(Some("RF15-35mm F2.8 L IS USM"), None)).is_none(), "no focal length");
         assert!(profile_from(&db, &ExifFacts::default()).is_none());
+    }
+
+    /// #1084: each reason a photo has no profile says itself, and the case with one says the database's name for the lens.
+    #[test]
+    fn a_photo_without_a_profile_says_why_in_each_case() {
+        let json = |model: Option<&str>, lens: Option<&str>| serde_json::to_string(&ExifFacts { model: model.map(String::from), lens: lens.map(String::from), focal_mm: Some(25.0), aperture: Some(2.8), ..Default::default() }).unwrap();
+        let good = json(Some("Canon EOS R5"), Some("RF15-35mm F2.8 L IS USM"));
+        let dir = scratch("why");
+        std::fs::write(dir.join("canon.xml"), XML).unwrap();
+        let folder = dir.to_string_lossy().to_string();
+        // no folder set
+        assert_eq!(explain_from("", Some(&good)).unwrap_err(), Why::NoDatabase);
+        assert_eq!(explain_from("  ", Some(&good)).unwrap_err(), Why::NoDatabase);
+        // a folder that is missing, and one with no XML in it: the folder is named as the setting spells it
+        assert_eq!(explain_from("C:/definitely/not/here", Some(&good)).unwrap_err(), Why::Unreadable("C:/definitely/not/here".into()));
+        let empty = scratch("why-empty");
+        let e = explain_from(&empty.to_string_lossy(), Some(&good)).unwrap_err();
+        assert_eq!(e, Why::Unreadable(empty.to_string_lossy().to_string()));
+        assert!(e.text().contains(&*empty.to_string_lossy()) && e.text().contains("could not be read"), "{}", e.text());
+        // the camera facts are not stored yet, or unreadable
+        assert_eq!(explain_from(&folder, None).unwrap_err(), Why::NoFacts);
+        assert_eq!(explain_from(&folder, Some("not json")).unwrap_err(), Why::NoFacts);
+        assert_eq!(explain_from(&folder, Some(&json(None, Some("RF15-35mm F2.8 L IS USM")))).unwrap_err(), Why::NoFacts);
+        // the database is read and has no such camera, or no such lens (named as EXIF names it)
+        let cam = explain_from(&folder, Some(&json(Some("Nikon Z 9"), Some("RF15-35mm F2.8 L IS USM")))).unwrap_err();
+        assert_eq!(cam.text(), "No lens data for the Nikon Z 9");
+        let lens = explain_from(&folder, Some(&json(Some("Canon EOS R5"), Some("RF28-70mm F2 L USM")))).unwrap_err();
+        assert_eq!(lens.text(), "No profile for RF28-70mm F2 L USM");
+        // found: the database's name, as before
+        let (_, name) = explain_from(&folder, Some(&good)).unwrap();
+        assert_eq!(name, "Canon RF 15-35mm f/2.8L IS USM, lensfun");
+        // only the last two switch the checkbox off
+        assert!(cam.disables() && lens.disables());
+        assert!(![Why::NoDatabase, Why::Unreadable("x".into()), Why::NoFacts].iter().any(|w| w.disables()));
+        assert_eq!(Why::NoDatabase.text(), "Lens corrections need the lens database: set the Lensfun folder in Settings > Integrations");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&empty);
     }
 
     #[test]

@@ -275,11 +275,34 @@
   section("lens correction checkbox", () => {
     const sent = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
     const mark = window.__SL_CALLS.length;
-    const saved = { profile: lensProfile, on: lensOn, own: developState.lens_correction, path: currentDevelopPath, loaded: developEditLoaded, tab: developTab };
+    const saved = { profile: lensProfile, on: lensOn, own: developState.lens_correction, path: currentDevelopPath, loaded: developEditLoaded, tab: developTab, reason: lensReason, kind: lensKind };
     const box = () => document.getElementById("lens-correction");
     try {
       lensProfile = null;
       lensOn = false;
+      lensReason = null;
+      lensKind = null;
+      setDevelopTab("shape");
+      // #1084: the line says WHY there is no profile, and the box is off only when the database was read and has no answer
+      const why = [
+        ["no_database", "Lens corrections need the lens database: set the Lensfun folder in Settings > Integrations", false],
+        ["unreadable", "The lens database in D:/lensfun could not be read", false],
+        ["no_facts", "Reading this photo's camera details…", false],
+        ["unknown_camera", "No lens data for the Canon EOS R5", true],
+        ["unknown_lens", "No profile for RF15-35mm F2.8L IS USM", true],
+      ];
+      for (const [kind, text, off] of why) {
+        lensReason = text;
+        lensKind = kind;
+        lensOn = true;
+        setDevelopTab("light");
+        setDevelopTab("shape");
+        ok(`#1084: with no profile because of ${kind} the line says why, and the box is ${off ? "disabled" : "left on"}`, document.getElementById("lens-profile").textContent === text && box().disabled === off && box().checked, `${document.getElementById("lens-profile").textContent} / ${box().disabled}`);
+      }
+      lensReason = null;
+      lensKind = null;
+      lensOn = false;
+      setDevelopTab("light");
       setDevelopTab("shape");
       ok("with no profile for the lens the box is off and disabled, and says so", box().disabled && !box().checked && /No profile for this lens/.test(document.getElementById("lens-profile").textContent));
       lensProfile = "Canon RF 15-35mm f/2.8L IS USM, lensfun";
@@ -305,6 +328,8 @@
       window.__SL_CALLS.splice(mark);
       lensProfile = saved.profile;
       lensOn = saved.on;
+      lensReason = saved.reason;
+      lensKind = saved.kind;
       developState.lens_correction = saved.own;
       currentDevelopPath = saved.path;
       developEditLoaded = saved.loaded;

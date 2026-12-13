@@ -51,7 +51,7 @@
         techRows: [],
         // what the open photo's reply reported: the camera model (whose colour profiles the picker lists), and what the viewport shows now: the
         // profile it rendered with, the photo's lens profile (a name, or null) and whether the correction is on
-        model: "", shown: { profile: null, lensProfile: null, lensOn: false } },
+        model: "", shown: { profile: null, lensProfile: null, lensOn: false, lensReason: null, lensKind: null } },
       palette: { open: false, query: "", sel: 0, expanded: [] },
       gantt: { open: false }, // the live timeline docked at the bottom (#817, the palette word /gantt)
       // The HDR merge screen's session (ui/hdr.js): the bracket, its sources, the tab and layout, the merge and its preview, the Eligibility tab's state.
