@@ -135,8 +135,8 @@ under that name with the same size; KAIR publishes no hash) are loaded strictly 
 (opset 17, a static 1 x 3 x 512 x 512 shape; ONNX Runtime against torch on the CPU: 3.6e-07), then rebuilt for DirectML: constant folding, the 56
 window-attention `Einsum` nodes as 3-D MatMuls (DirectML runs them 7 times slower), fp16 weights with fp32 in and out, equal constants stored once, one
 file. Against the PyTorch fp32 answer on the parity tile: 0.094 of 255 at most; against the file made from a third-party conversion that the research used first: 0.25 at most on
-eight real high-ISO crops. Scripts: `E:\research\933\own\` (`export_own.py`, `build_own.py`, `one.py`). Published as a release file of our public repository
-(JW's yes to hosting, question 217): `https://github.com/mustmodify/storylight-models/releases/download/models-v1/scunet_dml_fp16.onnx`.
+eight real high-ISO crops. The conversion steps are also in the README of the models repository. Published as a release file of our public repository
+(JW's yes to hosting, questions 217 and 257): `https://github.com/mustmodify/storylight-models/releases/download/models-v1/scunet_dml_fp16.onnx`.
 
 | File (as saved) | What | Bytes | sha256 |
 |---|---|---|---|
