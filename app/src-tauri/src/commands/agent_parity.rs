@@ -97,17 +97,19 @@ fn a_removed_duplicate_is_not_a_row_and_the_page_does_not_send_it_and_its_surviv
 }
 
 /// #1074: the page's own Tauri commands (`#[tauri::command]`) are a second door beside the rows (JW 6c: what changes the catalog or a photo file has ONE entry point, a row). Measured
-/// 12-17: 73 of them, none writes the catalog or a file in its own body; the writes moved into rows in #1048. This pins it: a Tauri command that calls a catalog write or
-/// writes, moves or removes a file in its own body is listed here with the reason, or it fails. (A write done by a helper the command calls is not seen by this text scan: the
-/// helper's call site is the thing to read in review.)
-const TAURI_DOOR_WRITERS: &[(&str, &str, &str)] = &[];
+/// 12-17: 73 of them; the writes moved into rows in #1048 but one: `ingest_import`, which writes through the helper it calls. This pins it: a Tauri command that calls a catalog
+/// write or writes, moves or removes a file, in its own body OR in the body of a function it calls by name (one level down), is listed here with the reason, or it fails. A write
+/// two levels down is not seen by this text scan: the call chain is the thing to read in review.
+/// (file, Tauri fn, reason). The list may only get shorter.
+const TAURI_DOOR_WRITERS: &[(&str, &str, &str)] = &[("ingest_cmds.rs", "ingest_import", "the import entry is a Tauri command, not a row; becoming ingest.import.run (#1074)")];
 
 #[test]
-fn a_tauri_command_does_not_write_the_catalog_or_a_file_in_its_own_body() {
+fn a_tauri_command_does_not_write_the_catalog_or_a_file_in_its_own_body_or_one_call_down() {
     const WRITES: &[&str] = &[
         ".transaction(", ".photo_add(", ".photo_forget(", ".collection_add(", ".collection_rename(", ".collection_insert(", ".record_recent(", ".meta_set(", ".develop_set(",
         ".develop_write(", ".save_settings(", ".mask_raster_put(", "fs::write(", "fs::remove_file(", "fs::remove_dir_all(", "fs::remove_dir(", "fs::rename(", "fs::copy(",
-        "File::create(",
+        "fs::create_dir_all(", "File::create(", ".set_flag(", ".set_label(", ".set_caption(", ".set_score(", ".set_shortlisted(", ".set_tag_edit(", ".set_stats(",
+        ".set_last_change(", ".clear_last_change(", ".collection_set_", ".set_decode_error(", ".clear_verify_failed(", ".sidecar_mark_clean(", ".collection_remove(", ".photo_remove(",
     ];
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -119,59 +121,93 @@ fn a_tauri_command_does_not_write_the_catalog_or_a_file_in_its_own_body() {
             }
         }
     }
+    /// The text of the fn that starts at line `j`, by its braces.
+    fn body_from(lines: &[&str], j: usize, end: usize) -> (String, usize) {
+        let (mut depth, mut started, mut body) = (0i64, false, String::new());
+        let mut k = j;
+        while k < end {
+            for ch in lines[k].chars() {
+                match ch {
+                    '{' => {
+                        depth += 1;
+                        started = true;
+                    }
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            body.push_str(lines[k]);
+            body.push('\n');
+            if started && depth == 0 {
+                break;
+            }
+            if !started && lines[k].trim_end().ends_with(';') {
+                break;
+            }
+            k += 1;
+        }
+        (body, k)
+    }
     let mut files = Vec::new();
     walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-    let (mut seen, mut found) = (0usize, Vec::new());
+    let mut fns: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let mut tauri: Vec<(String, String, String)> = Vec::new(); // (file, name, body)
     for f in files {
         let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
         let lines: Vec<&str> = text.lines().collect();
         // the test module is the first `#[cfg(test)]` that is followed by a `mod`
         let end = (0..lines.len()).find(|&i| lines[i] == "#[cfg(test)]" && lines.get(i + 1).is_some_and(|l| l.trim_start().starts_with("mod ") || l.trim_start().starts_with("pub mod "))).unwrap_or(lines.len());
-        let mut i = 0;
-        while i < end {
-            if !lines[i].trim_start().starts_with("#[tauri::command") {
-                i += 1;
+        let file = f.file_name().unwrap().to_string_lossy().to_string();
+        for i in 0..end {
+            let t = lines[i].trim_start();
+            let Some(at) = t.find("fn ") else { continue };
+            let head = &t[..at];
+            if !(head.is_empty() || head == "pub " || head.starts_with("pub(") || head == "async " || head == "pub async " || head.starts_with("pub(crate) ")) {
                 continue;
             }
-            let mut j = i + 1;
-            while j < end && !lines[j].contains("fn ") {
-                j += 1;
+            let Some(name) = t[at + 3..].split(['(', '<']).next().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) else { continue };
+            let (body, _) = body_from(&lines, i, end);
+            let is_tauri = (1..=2).any(|b| i >= b && lines[i - b].trim_start().starts_with("#[tauri::command"));
+            if is_tauri {
+                tauri.push((file.clone(), name.clone(), body.clone()));
             }
-            let name = lines.get(j).and_then(|l| l.split("fn ").nth(1)).and_then(|r| r.split('(').next()).unwrap_or("?").trim().to_string();
-            let (mut depth, mut started, mut body) = (0i64, false, String::new());
-            let mut k = j;
-            while k < end {
-                for ch in lines[k].chars() {
-                    match ch {
-                        '{' => {
-                            depth += 1;
-                            started = true;
-                        }
-                        '}' => depth -= 1,
-                        _ => {}
-                    }
-                }
-                body.push_str(lines[k]);
-                body.push('\n');
-                if started && depth == 0 {
-                    break;
-                }
-                k += 1;
-            }
-            seen += 1;
-            let file = f.file_name().unwrap().to_string_lossy().to_string();
-            if let Some(w) = WRITES.iter().find(|w| body.contains(**w)) {
-                if !TAURI_DOOR_WRITERS.iter().any(|(fl, n, why)| *fl == file && *n == name && !why.is_empty()) {
-                    found.push(format!("{file}: {name} calls {w}"));
-                }
-            }
-            i = k + 1;
+            fns.entry(name).or_default().push(body);
         }
     }
-    assert!(seen > 50, "the scan found only {seen} Tauri commands");
-    assert!(found.is_empty(), "Tauri commands that write in their own body (a second door; make it a row, or list it in TAURI_DOOR_WRITERS with the Tech Lead's ruling): {found:?}");
+    assert!(tauri.len() > 50, "the scan found only {} Tauri commands", tauri.len());
+    let mut found = Vec::new();
+    for (file, name, body) in &tauri {
+        let listed = TAURI_DOOR_WRITERS.iter().any(|(fl, n, why)| fl == file && n == name && !why.is_empty());
+        let mut hit: Option<String> = WRITES.iter().find(|w| body.contains(**w)).map(|w| format!("calls {w}"));
+        if hit.is_none() {
+            let calls: std::collections::BTreeSet<&str> = body
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|w| !w.is_empty() && fns.contains_key(*w) && *w != name.as_str())
+                .collect();
+            'calls: for c in calls {
+                // only a call of a function by its name (`helper(` or `path::helper(`), not a method of that name (`x.set(`): a method name is shared by too many types to follow
+                let needle = format!("{c}(");
+                let called = body.match_indices(&needle).any(|(at, _)| !body[..at].ends_with(|ch: char| ch == '.' || ch.is_ascii_alphanumeric() || ch == '_'));
+                if !called {
+                    continue;
+                }
+                for helper in &fns[c] {
+                    if let Some(w) = WRITES.iter().find(|w| helper.contains(**w)) {
+                        hit = Some(format!("calls {c}, which calls {w}"));
+                        break 'calls;
+                    }
+                }
+            }
+        }
+        match (hit, listed) {
+            (Some(h), false) => found.push(format!("{file}: {name} {h}")),
+            (None, true) => panic!("{file}: {name} is listed in TAURI_DOOR_WRITERS but no longer writes: remove it from the list"),
+            _ => {}
+        }
+    }
+    assert!(found.is_empty(), "Tauri commands that write (a second door; make it a row, or list it in TAURI_DOOR_WRITERS with the Tech Lead's ruling): {found:?}");
     for (fl, n, why) in TAURI_DOOR_WRITERS {
-        assert!(!why.is_empty(), "{fl} {n}: a listed Tauri writer needs its reason");
+        assert!(!why.is_empty() && tauri.iter().any(|(f, m, _)| f == fl && m == n), "{fl} {n}: a listed Tauri writer needs its reason and must be a Tauri command");
     }
 }
 
