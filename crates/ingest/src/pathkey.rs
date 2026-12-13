@@ -188,8 +188,49 @@ pub fn parent(path: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
+    /// #1070 bench (run by hand: --ignored --nocapture): what `canon` costs per path through the location module, against the text rules it replaced for drive and share
+    /// paths. Paths are the corpus the env var `SL_PATH_CORPUS` points at (one per line, CSV first column) or a built-in set.
+    #[test]
+    #[ignore]
+    fn bench_canon_through_the_module_against_the_text_rules() {
+        fn old_rules(path: &str) -> String {
+            let swapped = path.replace('\\', "/");
+            let trimmed = swapped.trim_end_matches('/');
+            if trimmed.len() == 2 && trimmed.ends_with(':') {
+                return format!("{}/", trimmed.to_ascii_lowercase());
+            }
+            trimmed.to_ascii_lowercase()
+        }
+        let mut paths: Vec<String> = match std::env::var("SL_PATH_CORPUS") {
+            Ok(p) => std::fs::read_to_string(p).unwrap_or_default().lines().skip(1).filter_map(|l| l.split(',').next()).map(|s| s.trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect(),
+            Err(_) => Vec::new(),
+        };
+        if paths.is_empty() {
+            paths = (0..300).map(|i| format!(r"E:\Photos\2024\Shoot {i}\IMG_{i:04}.CR3")).collect();
+        }
+        let rounds = 200;
+        let time = |f: &dyn Fn(&str) -> String| {
+            let t = std::time::Instant::now();
+            let mut n = 0usize;
+            for _ in 0..rounds {
+                for p in &paths {
+                    n += f(std::hint::black_box(p)).len();
+                }
+            }
+            std::hint::black_box(n);
+            t.elapsed().as_nanos() as f64 / (rounds * paths.len()) as f64
+        };
+        for p in &paths {
+            assert_eq!(canon(p), old_rules(p), "keys must agree: {p}");
+        }
+        let (old1, new1) = (time(&old_rules), time(&canon));
+        let (old2, new2) = (time(&old_rules), time(&canon));
+        println!("canon bench over {} paths: old text rules {:.0} / {:.0} ns, through the module {:.0} / {:.0} ns per path", paths.len(), old1, old2, new1, new2);
+    }
+
     /// #1070 A2: no hand-written slash handling outside the location module and the text rules in this file. The crates converted so far are scanned (ingest and
-    /// the cli); a crate joins the list when its slice lands. Test code (items under `#[cfg(test)]`) may spell a path the other way on purpose.
+    /// the cli); a crate joins the list when its slice lands. Exempt: `devtools`, the lean dev-tool crate that compares build worktree paths (not photo paths) and
+    /// would otherwise pull ingest in. Test code (items under `#[cfg(test)]`) may spell a path the other way on purpose.
     #[test]
     fn no_hand_written_slash_swaps_in_converted_crates() {
         fn code_outside_tests(src: &str) -> Vec<(usize, &str)> {
