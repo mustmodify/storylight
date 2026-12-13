@@ -2071,6 +2071,7 @@ function resetGroup() {
 /// drag tick — hence toggling a class on six nodes rather than re-rendering
 /// the nav.
 function updateTabDots() {
+  paintNeedsFirst();
   // the colour mixer's chips and the grading's wheel tabs carry a dot while their values are set (#79)
   document.querySelectorAll("[data-mixer-band]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`hsl_${p}_${c.dataset.mixerBand}`])));
   document.querySelectorAll("[data-grade-wheel]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`grading_${c.dataset.gradeWheel}_${p}`])));
@@ -2297,6 +2298,30 @@ function wireColourPickers(host) {
 }
 
 
+/// #1079: sliders that do nothing until another is set (the shader multiplies by the parent): the hint to show while the parent is at its start, else null.
+/// The row stays usable (a value can be set ahead); it is dimmed and says what to set first.
+function needsFirst(k) {
+  const zero = (p) => !(Math.abs(developState[p] || 0) > 0);
+  if (k === "vignette_midpoint" || k === "vignette_feather" || k === "vignette_roundness") return zero("vignette_amount") ? "Set Shading first" : null;
+  if (k === "sharpen_radius" || k === "sharpen_masking") return zero("sharpen_amount") ? "Set Amount first" : null;
+  const wheel = /^grading_(shadows|midtones|highlights|global)_hue$/.exec(k);
+  if (wheel) return zero(`grading_${wheel[1]}_sat`) ? "Set Saturation first" : null;
+  if (k === "grading_blending" || k === "grading_balance") {
+    return ["shadows", "midtones", "highlights", "global"].every((w) => zero(`grading_${w}_sat`)) ? "Set a wheel's Saturation first" : null;
+  }
+  return null;
+}
+
+/// Dim the rows that wait on another slider and say which, from the values now in developState. Cheap: called with every dot refresh.
+function paintNeedsFirst() {
+  document.querySelectorAll("#develop-controls .control[data-k]").forEach((c) => {
+    const why = needsFirst(c.dataset.k);
+    c.classList.toggle("needs-first", !!why);
+    const hint = c.querySelector(".needs-hint");
+    if (hint) hint.textContent = why || "";
+  });
+}
+
 /// One slider row's markup: its label, its value as the photo has it, and the range input (wired by the panel's renderer).
 function rowHtml(r) {
   const fmt = r.fmt || ((v) => `${v > 0 && r.min < 0 ? "+" : ""}${Math.round(v)}`);
@@ -2304,13 +2329,14 @@ function rowHtml(r) {
   // switch and the picture is already rendered with developState.
   const cur = developState[r.k] != null ? developState[r.k] : r.def;
   return `
-          <div class="control ${r.soon ? "soon" : ""}" data-k="${r.k}" title="${esc(r.tip || r.label)}">
+          <div class="control ${r.soon ? "soon" : ""}${needsFirst(r.k) ? " needs-first" : ""}" data-k="${r.k}" title="${esc(r.tip || r.label)}">
             <label>
               <span>${esc(r.label)}</span>
               <output data-out="${r.k}">${fmt(cur)}</output>
             </label>
             <input type="range" data-slider="${r.k}"${r.ramp ? ` data-ramp="${r.ramp}"` : ""}
                    min="0" max="1" step="0.0002" value="${valueToPos(r, cur)}">
+            <small class="needs-hint">${esc(needsFirst(r.k) || "")}</small>
           </div>`;
 }
 
