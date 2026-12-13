@@ -40,12 +40,21 @@ pub const REMEMBER: &str = "photo.export.folder.remember";
 
 const LANE_TURN: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// `REMEMBER`: `{ dir }`.
+/// `REMEMBER`: `{ dir?, high_quality? }`: the folder, and the High quality choice when the Export screen sent one (it does only while the choice applies).
 pub fn remember(cat: &Catalog, m: &storylight_bus::Message) -> Result<Value, String> {
-    let dir = m.payload.get("dir").and_then(Value::as_str).ok_or("dir is required")?;
+    let dir = m.payload.get("dir").and_then(Value::as_str);
+    let hq = m.payload.get("high_quality").and_then(Value::as_bool);
+    if dir.is_none() && hq.is_none() {
+        return Err("dir or high_quality is required".into());
+    }
     let mut s = cat.settings();
-    s.remember_export_folder(dir);
-    cat.save_settings(&s).map_err(|e| format!("Could not remember the export folder: {e}"))?;
+    if let Some(dir) = dir {
+        s.remember_export_folder(dir);
+    }
+    if let Some(hq) = hq {
+        s.export_high_quality = hq;
+    }
+    cat.save_settings(&s).map_err(|e| format!("Could not remember the export choices: {e}"))?;
     Ok(Value::Null)
 }
 
@@ -58,17 +67,43 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
     let out_dir = c.msg.payload.get("out_dir").and_then(Value::as_str);
     let long_edge = c.msg.payload.get("long_edge").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
+    // off unless asked for: an export that does not say is today's export
+    let high_quality = c.msg.payload.get("high_quality").and_then(Value::as_bool).unwrap_or(false);
     let actor = super::actor_of(&c.msg.payload);
     // The Export screen names the folder: it must pass the same checks (refused: a library folder, a relative one) before anything is remembered.
     if actor == Actor::User {
-        if let Some(dir) = out_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        let dir = out_dir.map(str::trim).filter(|d| !d.is_empty());
+        if let Some(dir) = dir {
             crate::export::export_dest(c.cat, Some(dir))?;
-            c.bus.call(storylight_bus::Message::backend(REMEMBER, json!({ "dir": dir })), LANE_TURN)?;
+        }
+        // the screen sends high_quality only while the choice applies, so a run where it did not leaves the remembered choice as it was
+        let mut remember = serde_json::Map::new();
+        if let Some(dir) = dir {
+            remember.insert("dir".into(), json!(dir));
+        }
+        if c.msg.payload.get("high_quality").is_some() {
+            remember.insert("high_quality".into(), json!(high_quality));
+        }
+        if !remember.is_empty() {
+            c.bus.call(storylight_bus::Message::backend(REMEMBER, Value::Object(remember)), LANE_TURN)?;
         }
     }
     let cat = CATALOG.get().cloned().ok_or("the catalog is not ready")?;
-    let task = crate::export::start_export(cat, paths, out_dir, long_edge, actor)?;
+    let task = crate::export::start_export_with(cat, paths, out_dir, long_edge, high_quality, actor)?;
     Ok(Run::Done(json!({ "task": task })))
+}
+
+/// `photo.export.estimate`: `{ paths, long_edge?, high_quality? }` -> whether High quality applies to this export, its help line, and the expected time
+/// (#1066). A read: the page asks it as the size, the choice or the photos change, and Claude asks it before offering the choice.
+pub fn estimate(c: &Ctx) -> Result<Value, String> {
+    let paths: Vec<String> = c.msg.payload.get("paths").and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let long_edge = c.msg.payload.get("long_edge").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
+    let on = c.msg.payload.get("high_quality").and_then(Value::as_bool).unwrap_or_else(|| c.cat.settings().export_high_quality);
+    let photos: Vec<crate::export_quality::Facts> = paths.iter().map(|p| crate::export_quality::facts_of(c.cat, p)).collect();
+    let past = c.cat.export_receipts_recent(50).map_err(|e| e.to_string())?.iter().filter_map(crate::export_quality::Past::of).collect();
+    let mut v = crate::export_quality::estimate(crate::export_quality::STEPS, &photos, long_edge, on, &crate::export_quality::Learned(past));
+    v["remembered"] = json!(c.cat.settings().export_high_quality);
+    Ok(v)
 }
 
 /// Record the export that task `task` made of `files` as one library history step.

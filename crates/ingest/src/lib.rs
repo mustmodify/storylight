@@ -2871,6 +2871,9 @@ pub struct Settings {
     /// The last export folders, newest first, at most [`EXPORT_RECENT_MAX`] (the Export screen offers them; #954). `export_folder` is the first.
     #[serde(default)]
     pub export_recent: Vec<String>,
+    /// The Export screen's "High quality" choice, as the person last left it while it applied (#1066). Off until chosen.
+    #[serde(default)]
+    pub export_high_quality: bool,
     /// Where the user keeps the lensfun lens database (its `data/db` folder), read for the
     /// lens corrections (#604). Empty until chosen; none of the database is bundled.
     #[serde(default)]
@@ -3016,6 +3019,7 @@ impl Default for Settings {
             advance_on_flag: false,
             export_folder: String::new(),
             export_recent: Vec::new(),
+            export_high_quality: false,
             lensfun_folder: String::new(),
             lens_correction_default: true,
             rcd_preview_view: true,

@@ -192,7 +192,12 @@ const PHOTO_COLLECTION_AGENT: Agent = Agent {
 
 const PHOTO_EXPORT_AGENT: Agent = Agent {
     about: "Export photos as full-size JPEGs, each developed with its own edit, as a task (replies with its id at once; the files appear as it works). Writes new files only: a name already taken gets the next free one, so nothing is overwritten, and a folder inside the photo library is refused. One undoable step in the library history (history_undo sends the files to the Recycle Bin, if they are still as written). Writes files on the user's disk - use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"out_dir":{"type":"string","description":"Absolute folder to write into (made if missing), outside the photo library. Default: the user's Export folder setting."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"out_dir":{"type":"string","description":"Absolute folder to write into (made if missing), outside the photo library. Default: the user's Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"Take the slower, better draw where it applies to a photo (photo_export_estimate says whether, and what it costs). Default false."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
+const PHOTO_EXPORT_ESTIMATE_AGENT: Agent = Agent {
+    about: "Before exporting: does the High quality choice apply to this export (a camera raw at a size under full size), what does it do, and how long will the export take with it off and on. Changes nothing.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"The choice to estimate for; default the user's last choice."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 
 const COLLECTION_RENAME_AGENT: Agent = Agent {
@@ -330,11 +335,21 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "photo.export.run",
         label: "Export photos",
         bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"out_dir":{"type":"string","description":"Absolute folder; default the Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"out_dir":{"type":"string","description":"Absolute folder; default the Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"Take the slower, better draw where it applies (default false)."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
         run: |c| photo_export::run(c),
         mcp: Some(PHOTO_EXPORT_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::Catalog, Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Decision, undo: Undo::Undoable }, // records one library history step (photo_export::record), #1047
+    },
+    CommandSpec {
+        id: "photo.export.estimate.get",
+        label: "Estimate an export",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean"}},"required":["paths"]}"#,
+        enabled: always,
+        run: |c| photo_export::estimate(c).map(Run::Done),
+        mcp: Some(PHOTO_EXPORT_ESTIMATE_AGENT),
+        effects: Effects::CATALOG_QUERY,
     },
     CommandSpec {
         id: "photo.remove.run",

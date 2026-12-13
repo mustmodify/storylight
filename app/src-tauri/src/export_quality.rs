@@ -165,6 +165,28 @@ impl Past {
     }
 }
 
+/// The answer of `photo.export.estimate` (#1066): does the choice apply to this export, the help line that says what it does and what it costs, and the
+/// seconds the export is expected to take with the choice off and on. `on` is the person's choice now (it only counts where it applies).
+pub fn estimate(steps: &[Step], photos: &[Facts], long_edge: Option<u32>, on: bool, learned: &Learned) -> serde_json::Value {
+    let now = applicable(steps, photos, long_edge);
+    let b = band(long_edge);
+    let rate = |ids: &[&str]| learned.rate(ids, b);
+    let rate: &dyn Fn(&[&str]) -> Option<f64> = &rate;
+    let off = seconds(steps, photos, long_edge, false, Some(rate));
+    let with = seconds(steps, photos, long_edge, true, Some(rate));
+    let applies = !now.is_empty();
+    let chosen = on && applies;
+    let help = help_clauses(&now).map(|h| format!("{h}; adds {}", about((with - off).max(0.0))));
+    serde_json::json!({
+        "high_quality_applies": applies,
+        "help": help,
+        "seconds_off": off,
+        "seconds_on": with,
+        "seconds": if chosen { with } else { off },
+        "estimate": about(if chosen { with } else { off }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +288,26 @@ mod tests {
         assert_eq!((p.steps.as_slice(), p.band.as_str()), (&[FULL_SIZE_DRAW.to_string()][..], "fit"));
         assert!((p.seconds_per_mp - 2.5 / 45.0).abs() < 1e-9, "{}", p.seconds_per_mp);
         assert!(Past::of(&storylight_catalog::receipts::ExportReceipt::default()).is_none(), "an old row with no size teaches nothing");
+    }
+
+    /// The estimate answer: hidden when no step applies; the help line carries the clause and the extra time; it follows receipts once there are enough.
+    #[test]
+    fn the_estimate_answer_says_whether_the_choice_applies_and_what_it_costs() {
+        let none = Learned(Vec::new());
+        let raws = [raw(45.0, Some(8192)); 20];
+        let a = estimate(STEPS, &raws, Some(2048), true, &none);
+        assert_eq!(a["high_quality_applies"], true);
+        assert_eq!(a["help"], "High quality: removes colour fringes along edges; adds about 40 seconds");
+        assert_eq!(a["estimate"], "about 50 seconds", "20 x 2.5 s = 50 s, on");
+        assert_eq!(estimate(STEPS, &raws, Some(2048), false, &none)["estimate"], "about 10 seconds", "20 x 0.5 s, off");
+        let b = estimate(STEPS, &[jpeg(24.0)], Some(2048), true, &none);
+        assert_eq!(b["high_quality_applies"], false);
+        assert!(b["help"].is_null());
+        assert_eq!(b["seconds"], b["seconds_off"], "a choice that does not apply costs nothing");
+        // receipts: 5 of this set at 0.2 s/MP make the 20 raws 180 s
+        let taught = Learned((0..5).map(|_| Past { steps: vec![FULL_SIZE_DRAW.into()], band: "fit".into(), seconds_per_mp: 0.2 }).collect());
+        let c = estimate(STEPS, &raws, Some(2048), true, &taught);
+        assert_eq!(c["estimate"], "about 3 minutes");
     }
 
     #[test]
