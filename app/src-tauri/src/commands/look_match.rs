@@ -53,6 +53,13 @@ pub fn line(n: usize, from: &str, weak: usize) -> String {
 
 /// Solve every distinct path of `list` (never `from` itself) to the look of `from`, all or nothing. `step` is told how many are done.
 fn solve_all(cat: &storylight_catalog::Catalog, from: &str, list: &[String], strength: f32, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
+    #[cfg(test)]
+    if list.first().is_some_and(|p| p.starts_with("c:/lane1025/")) {
+        // a test's slow solve (#1025): two seconds, then a fixed value per photo; no decode
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+        let others: Vec<&String> = list.iter().filter(|p| p.as_str() != from).collect();
+        return Ok(Solves { per: others.iter().map(|p| (p.to_string(), json!({ "exposure": 0.5 }))).collect(), results: others.iter().map(|p| json!({ "path": p })).collect(), weak: 0 });
+    }
     let fail = |path: &str, f: Failure| match f {
         Failure::Cancelled => "cancelled".to_string(),
         Failure::Failed(e) => format!("Not applied: {path}: {e}"),
@@ -148,29 +155,24 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "strength": strength * 100.0 })));
     }
+    // Up to SYNC_MAX photos (#1025): the solve runs on the row's own thread, off the lane; the lane gets ONE apply step with the snapshot of what the photos held
+    // before it solved (#977): a photo the user changed meanwhile is left as it is.
+    let snapshot = develop::snapshot_of(c.cat, &list);
     let solves = solve_all(c.cat, &from, &list, strength, &CancelFlag::default(), &mut |_| {})?;
     let (n, weak) = (solves.results.len(), solves.weak);
     let line = line(n, &from, weak);
     if dry {
         return Ok(Run::Done(json!({ "dry_run": true, "photos": n, "couldnt_match": weak, "line": line, "strength": strength * 100.0, "results": solves.results })));
     }
-    let payload = apply_payload(&from, solves.per, p.get("actor"), p.get("seq"));
+    let mut payload = apply_payload(&from, solves.per, p.get("actor"), p.get("seq"));
+    payload["read"] = snapshot;
     let results = solves.results;
-    match develop::many(&payload)? {
-        Run::Ops(mut change) => {
-            let inner = change.reply;
-            change.reply = Box::new(move |cat, done| {
-                let mut reply = inner(cat, done)?;
-                reply["couldnt_match"] = json!(weak);
-                reply["line"] = json!(line);
-                reply["strength"] = json!(strength * 100.0);
-                reply["results"] = Value::Array(results);
-                Ok(reply)
-            });
-            Ok(Run::Ops(change))
-        }
-        done => Ok(done),
-    }
+    let mut reply = c.bus.call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60))?;
+    reply["couldnt_match"] = json!(weak);
+    reply["line"] = json!(line);
+    reply["strength"] = json!(strength * 100.0);
+    reply["results"] = Value::Array(results);
+    Ok(Run::Done(reply))
 }
 
 #[cfg(test)]
@@ -247,4 +249,42 @@ mod tests {
     fn a_look_is_light_and_colour() {
         assert_eq!(groups(), vec!["light", "colour"]);
     }
+    /// #1025: a look match on up to 3 photos solves on the row's own thread, off the lane: a flag is answered during a slow (2 s) solve, the photo the user changed
+    /// meanwhile is left as it is and the other one gets the look; the lane's apply step is the write alone (fastest of 5 under 50 ms).
+    #[test]
+    fn a_flag_is_answered_while_a_look_is_solved_and_the_step_is_short() {
+        use storylight_bus::Message;
+        assert!(crate::commands::list::OFF_LANE.contains(&"develop.look.run"));
+        let d = std::env::temp_dir().join(format!("sl-look1025-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let paths: Vec<String> = ["src", "a", "b"].iter().map(|n| format!("c:/lane1025/{n}.jpg")).collect();
+        cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _lane = crate::commands::init_on(bus, cat.clone());
+        let list = paths.clone();
+        let run = std::thread::spawn(move || bus.call(Message::backend("develop.look.run", json!({ "from": list[0], "paths": [list[1], list[2]] })), std::time::Duration::from_secs(30)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let t = std::time::Instant::now();
+        let r = bus.call(Message::backend("photo.flag.set", json!({ "paths": [paths[2]], "flag": "pick" })), std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!(r["count"], 1);
+        assert!(t.elapsed() < std::time::Duration::from_millis(100), "the flag waited for the solve: {:?}", t.elapsed());
+        assert!(!run.is_finished(), "the solve was still running when the flag was answered");
+        cat.develop_set(&paths[1], &json!({ "exposure": 0.7 }).to_string()).unwrap();
+        let reply = run.join().unwrap().unwrap();
+        assert_eq!(reply["skipped"], json!([paths[1]]), "{reply}");
+        let stored = |p: &str| serde_json::from_str::<Value>(&cat.develop_get(p).unwrap().unwrap().0).unwrap();
+        assert_eq!(stored(&paths[1])["exposure"].as_f64(), Some(0.7));
+        assert_eq!(stored(&paths[2])["exposure"].as_f64(), Some(0.5), "the other photo got the look");
+        assert!(reply["line"].is_string() && reply["results"].is_array(), "the reply keeps its fields: {reply}");
+        // the lane step alone: the fastest of 5 applies of the same payload
+        let mut per = Map::new();
+        per.insert(paths[1].clone(), json!({ "exposure": 0.2 }));
+        let payload = apply_payload(&paths[0], per, None, None);
+        let held = crate::commands::hold_time_min_of(5, || bus.call(Message::backend(crate::commands::develop::TOPIC, payload.clone()), std::time::Duration::from_secs(20)).unwrap());
+        assert!(held < std::time::Duration::from_millis(50), "{held:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
 }
