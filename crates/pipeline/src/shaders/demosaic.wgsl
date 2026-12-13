@@ -660,6 +660,25 @@ fn develop_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(out_img, vec2<i32>(gid.xy) + vec2<i32>(i32(dp.window.x), i32(dp.window.y)), vec4<f32>(develop(max(c, vec3<f32>(0.0))), 1.0));
 }
 
+// #1067 (Trained denoise Amount): the plain picture and the cleaned one are mixed on NORMALISED CAMERA RGB, before white balance, the highlight
+// reconstruction and the profile, and the mix is developed as a window is. `bayer` (an Rgba16Uint texture of half-float bit patterns, as for
+// `develop_cs`) holds the cleaned texels at the invocation's own position; `mix_plain` is the plain demosaic's camera RGB (signed, as the filter
+// made it) at `dp.window.xy` + that position, which is also where the answer goes. The amount is `dp.wb.w`: 0 gives the plain picture exactly
+// (develop of the plain), 1 the cleaned one as `develop_cs` makes it (the cleaned texels are clamped at black, as there).
+@group(0) @binding(4) var mix_plain: texture_2d<f32>;
+
+@compute @workgroup_size(16, 16, 1)
+fn mix_develop_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= dp.window.z || gid.y >= dp.window.w) {
+        return;
+    }
+    let t = textureLoad(bayer, vec2<i32>(gid.xy), 0);
+    let clean = max(vec3<f32>(unpack2x16float(t.x).x, unpack2x16float(t.y).x, unpack2x16float(t.z).x), vec3<f32>(0.0));
+    let at = vec2<i32>(gid.xy) + vec2<i32>(i32(dp.window.x), i32(dp.window.y));
+    let plain = textureLoad(mix_plain, at, 0).rgb;
+    textureStore(out_img, at, vec4<f32>(develop(plain * (1.0 - dp.wb.w) + clean * dp.wb.w), 1.0));
+}
+
 // Normalized camera RGB (black subtracted, white = 1) to linear sRGB.
 //
 // White balance, highlight reconstruction, then the profile. Deliberately NO

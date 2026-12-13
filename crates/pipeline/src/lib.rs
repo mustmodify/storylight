@@ -42,7 +42,7 @@ pub use storylight_threads::{lower_current_thread_priority, restore_current_thre
 
 use std::num::NonZeroIsize;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use raw_window_handle::{
@@ -71,6 +71,9 @@ pub struct PipelineParams {
     pub clarity: f32,     // -1..1, wide-radius, midtone-weighted local contrast
     pub dehaze: f32,      // -1..1, deepen and clean (+) / add haze (-), plus local contrast
     pub dehaze_adaptive: f32, // -1..1, "Encrisp" — per-pixel dark-channel-prior-style dehaze
+    /// Trained denoise Amount (#1067), 0..1: how much of the cleaned picture is mixed into the plain one (1 = the cleaned picture alone, as before
+    /// Amount existed). Not a shader uniform: it decides what the working image and the 100 % window hold (see `DeepMix`).
+    pub deep_amount: f32,
     pub vibrance: f32,    // -1..1
     pub saturation: f32,  // -1..1
     // Parametric tone curve regions, -1..1
@@ -226,6 +229,7 @@ impl Default for PipelineParams {
             clarity: 0.0,
             dehaze: 0.0,
             dehaze_adaptive: 0.0,
+            deep_amount: 1.0,
             vibrance: 0.0,
             saturation: 0.0,
             curve_highlights: 0.0,
@@ -504,6 +508,18 @@ fn no_base_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView
 
 fn allocate_window(device: &wgpu::Device, w: u32, h: u32) -> Option<wgpu::Texture> {
     allocate_image(device, w, h, 1)
+}
+
+/// The noise table's grain with the cleaned share taken out (#1067): none left at Amount 1, all of it at 0.
+fn deep_grain(table: noise::NoiseTable, amount: f32) -> noise::NoiseTable {
+    let keep = (1.0 - amount).clamp(0.0, 1.0);
+    noise::NoiseTable { spread: table.spread.map(|v| v * keep) }
+}
+
+/// A `w` x `h` Rgba16Uint texture for the cleaned camera RGB of the working image as half-float bit patterns (#1067): written a band at a time,
+/// read by `mix_develop_cs`. One mip.
+fn allocate_clean(device: &wgpu::Device, w: u32, h: u32) -> Option<wgpu::Texture> {
+    allocate_texture(device, "deep-clean-camera", w, h, 1, wgpu::TextureFormat::Rgba16Uint, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST).ok()
 }
 
 /// Build `texture`'s mip chain, levels 1..`levels`, each a box-downsample of
@@ -1228,6 +1244,9 @@ struct DemosaicPass {
     full_pipeline: wgpu::ComputePipeline,
     /// `develop_cs`: normalised camera RGB texels (half-float bits in an Rgba16Uint texture) developed as a window is (#933).
     develop_pipeline: wgpu::ComputePipeline,
+    /// `mix_develop_cs` (#1067): the plain camera RGB and the cleaned camera RGB mixed by Amount, then developed.
+    mix_pipeline: wgpu::ComputePipeline,
+    mix_layout: wgpu::BindGroupLayout,
     bind_layout: wgpu::BindGroupLayout,
     params_buf: wgpu::Buffer,
     /// Hue/sat map, look table and tone curve, packed end to end. Grown on
@@ -1300,9 +1319,7 @@ impl DemosaicPass {
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/demosaic.wgsl").into()),
         });
 
-        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("demosaic-bind"),
-            entries: &[
+        let base_entries = [
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -1347,7 +1364,21 @@ impl DemosaicPass {
                     },
                     count: None,
                 },
-            ],
+        ];
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("demosaic-bind"), entries: &base_entries });
+        // #1067: the same four bindings and the plain camera RGB (a float texture read by `textureLoad`)
+        let mut mix_entries = base_entries.to_vec();
+        mix_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        });
+        let mix_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("demosaic-mix-bind"), entries: &mix_entries });
+        let mix_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("demosaic-mix-layout"),
+            bind_group_layouts: &[&mix_layout],
+            push_constant_ranges: &[],
         });
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1381,6 +1412,15 @@ impl DemosaicPass {
             cache: None,
         });
 
+        let mix_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("demosaic-mix-pipeline"),
+            layout: Some(&mix_pipeline_layout),
+            module: &shader,
+            entry_point: Some("mix_develop_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("demosaic-params"),
             size: std::mem::size_of::<DemosaicUniform>() as u64,
@@ -1396,7 +1436,7 @@ impl DemosaicPass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, full_pipeline, develop_pipeline, bind_layout, params_buf, look_buf, look_len: 1, rcd: std::cell::OnceCell::new() }
+        Self { pipeline, full_pipeline, develop_pipeline, mix_pipeline, mix_layout, bind_layout, params_buf, look_buf, look_len: 1, rcd: std::cell::OnceCell::new() }
     }
 }
 
@@ -2488,6 +2528,8 @@ struct Detail {
     method: DemosaicMethod,
     /// The deep-denoised texels of this window (#933): not asked for yet or not ready, or being written into a new texture a band a frame.
     deep: DeepWindow,
+    /// The Amount (#1067) the window was last made with, once the deep texels are in it; None before.
+    mixed: Option<f32>,
 }
 
 /// Where the working image's deep-denoised texels stand.
@@ -2495,7 +2537,27 @@ enum DeepBase {
     Off,
     Waiting,
     Uploading(deep::BandUpload),
+    /// A raw's working image (#1067): the source's camera RGB goes into `BandUpload::texture` as it is (half-float bits), and the plain demosaic's
+    /// camera RGB is here; when the last band is in, both are kept (`DeepMix`) and mixed into the working image by Amount.
+    UploadingMix(deep::BandUpload, wgpu::Texture),
 }
+
+/// The working image while a deep source is in (#1067), for a raw: the plain demosaic's camera RGB and the cleaned camera RGB, both at the working
+/// image's size and kept, so that a move of Amount mixes them again into the working image's own texture (`Viewport::apply_deep_mix`). The mix is on
+/// normalised camera RGB, before white balance, the highlight reconstruction and the profile (`mix_develop_cs`).
+struct DeepMix {
+    /// Rgba16Float, signed, as the plain demosaic makes it with `curve.w == 1`.
+    plain: wgpu::Texture,
+    /// Rgba16Uint: the source's half-float bit patterns, as they came.
+    clean: wgpu::Texture,
+    /// The Amount the working image's texture holds now.
+    amount: f32,
+}
+
+/// How long Amount must stay where it is before the 100 % window is made again with it (the working image follows at once, a frame a move).
+const DEEP_STILL: Duration = Duration::from_millis(150);
+/// Two Amounts closer than this are the same one.
+const DEEP_AMOUNT_EPS: f32 = 1.0 / 512.0;
 
 /// Where a window's deep-denoised texels stand.
 enum DeepWindow {
@@ -2503,8 +2565,9 @@ enum DeepWindow {
     Off,
     /// The source did not have them yet: ask again next frame.
     Waiting,
-    /// Being written into a second texture; the first stays on screen until the last band.
-    Uploading(deep::BandUpload),
+    /// Being written into a second texture; the first stays on screen until the last band. With Amount under 1 (#1067) the plain demosaic's camera
+    /// RGB of the window is the second field, and bands are mixed with it; the third is the Amount the bands are made with.
+    Uploading(deep::BandUpload, Option<wgpu::Texture>, f32),
 }
 
 impl Detail {
@@ -2787,6 +2850,13 @@ pub struct Viewport {
     /// grain the table describes is gone from the picture (#933 with #913, the Tech Lead's 3559 (c)). False again when the source is changed
     /// or taken away and when a photo is loaded.
     deep_in_use: bool,
+    /// The plain and the cleaned camera RGB of the working image while Amount can move (#1067); None for a non-raw and before the first swap.
+    deep_mix: Option<DeepMix>,
+    /// The Amount last seen, and when it last moved: the 100 % window is made again with it once it has held for [`DEEP_STILL`].
+    deep_target: f32,
+    deep_target_at: Instant,
+    /// Set while `settle_deep` runs (an export, a tile): no waiting for Amount to hold.
+    deep_force: bool,
     /// The camera-RGB staging texture the bands are written into before `develop_cs` develops them: one band tall, the window's width.
     deep_staging: Option<wgpu::Texture>,
     /// What the plane was last built for (masks, exposure, orientation, rasters, image); None: it must be built before the next draw that needs it.
@@ -3182,6 +3252,10 @@ impl Viewport {
             deep: None,
             deep_base: DeepBase::Off,
             deep_in_use: false,
+            deep_mix: None,
+            deep_target: 1.0,
+            deep_target_at: Instant::now(),
+            deep_force: false,
             deep_staging: None,
             smooth_key: None,
             smooth_live: false,
@@ -3924,10 +3998,10 @@ impl Viewport {
                 self.detail_refused = Some(area(rect));
                 return None;
             };
-            self.fills_into_window(&texture, rect, false);
+            self.fills_into_window(&texture, rect, None);
             let view = texture.create_view(&Default::default());
             let deep = if self.deep.is_some() { DeepWindow::Waiting } else { DeepWindow::Off };
-            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method, deep });
+            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method, deep, mixed: None });
             self.denoise_window(noise);
             self.rebind();
             rect
@@ -4536,6 +4610,7 @@ impl Viewport {
         self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
         self.deep = None; // and so did the deep-denoised frame
         self.deep_staging = None;
+        self.deep_mix = None;
         self.deep_base = DeepBase::Off;
         self.deep_in_use = false;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
@@ -4652,6 +4727,7 @@ impl Viewport {
         self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
         self.deep = None; // and so did the deep-denoised frame
         self.deep_staging = None;
+        self.deep_mix = None;
         self.deep_base = DeepBase::Off;
         self.deep_in_use = false;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
@@ -5173,7 +5249,8 @@ impl Viewport {
         }
         let (w, h, orientation, site) = (img.width, img.height, img.orientation, if img.raw { 2.0 } else { 1.0 });
         // a denoised working image has none of the grain the table describes: the fill matches the picture, not the table
-        let table = if self.deep_in_use { noise::NoiseTable { spread: [0.0; noise::BANDS] } } else { img.noise.at_site(site) };
+        // (#1067: with Amount under 1 a share of the noise is still there, so the grain is scaled by what is left)
+        let table = if self.deep_in_use { deep_grain(img.noise.at_site(site), self.deep_mix.as_ref().map_or(1.0, |m| m.amount)) } else { img.noise.at_site(site) };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fills") });
         // put back what the last list covered, the last patch first (a later patch saved what an earlier one had written)
         if let Some(old) = self.fills.take() {
@@ -5221,6 +5298,7 @@ impl Viewport {
     pub fn set_deep_source(&mut self, source: Option<std::sync::Arc<dyn deep::DeepSource>>) {
         self.deep_base = if source.is_some() { DeepBase::Waiting } else { DeepBase::Off };
         self.deep_in_use = false; // until the new source's working image has swapped in
+        self.deep_mix = None;
         if let Some(d) = self.detail.as_mut() {
             d.deep = if source.is_some() { DeepWindow::Waiting } else { DeepWindow::Off };
         }
@@ -5232,13 +5310,49 @@ impl Viewport {
 
     /// Whether the working image and the window show the deep-denoised frame yet (false while a band upload is under way or the source is not ready).
     pub fn deep_settled(&self) -> bool {
-        matches!(self.deep_base, DeepBase::Off) && self.detail.as_ref().map_or(true, |d| matches!(d.deep, DeepWindow::Off))
+        matches!(self.deep_base, DeepBase::Off)
+            && self.detail.as_ref().map_or(true, |d| matches!(d.deep, DeepWindow::Off))
+            && !self.deep_base_stale()
+            && !self.deep_window_stale()
+    }
+
+    /// The Amount the sliders ask for now (0..1).
+    fn deep_amount_now(&self) -> f32 {
+        self.params.deep_amount.clamp(0.0, 1.0)
+    }
+
+    /// The working image holds another Amount than the one asked for (#1067).
+    fn deep_base_stale(&self) -> bool {
+        self.deep_mix.as_ref().is_some_and(|m| (m.amount - self.deep_amount_now()).abs() > DEEP_AMOUNT_EPS)
+    }
+
+    /// The 100 % window holds another Amount than the one asked for (#1067).
+    fn deep_window_stale(&self) -> bool {
+        self.deep_mix.is_some() && self.detail.as_ref().and_then(|d| d.mixed).is_some_and(|m| (m - self.deep_amount_now()).abs() > DEEP_AMOUNT_EPS)
+    }
+
+    /// Whether a frame is wanted though nothing was asked for: a band upload under way, or Amount waiting to hold still before the window is made
+    /// again (#1067). Never true for a source that has not answered (that is the source's own wake), so a waiting photo does not spin the thread.
+    pub fn deep_wants_frame(&self) -> bool {
+        self.deep.is_some()
+            && (matches!(self.deep_base, DeepBase::Uploading(..) | DeepBase::UploadingMix(..))
+                || self.detail.as_ref().is_some_and(|d| matches!(d.deep, DeepWindow::Uploading(..)))
+                || self.deep_base_stale()
+                // a window whose texels the source has not given yet is the source's to wake (it would spin this thread)
+                || (self.deep_window_stale() && !self.detail.as_ref().is_some_and(|d| matches!(d.deep, DeepWindow::Waiting))))
     }
 
     /// Finish the deep-denoised uploads at once, a band after a band, for a caller that is not a frame loop (an export, which draws a tile only when
     /// the texture it samples is the denoised one). Runs on the calling thread: never the render thread's frame (CONTRIBUTING 6b); a source that
     /// does not answer is an Err after the bands it would take, not a wait. Nothing to do without a source.
     pub fn settle_deep(&mut self) -> Result<()> {
+        self.deep_force = true; // an export does not wait for Amount to hold still: it takes the one asked for now
+        let r = self.settle_deep_inner();
+        self.deep_force = false;
+        r
+    }
+
+    fn settle_deep_inner(&mut self) -> Result<()> {
         if self.deep.is_none() {
             return Ok(());
         }
@@ -5265,27 +5379,53 @@ impl Viewport {
     /// band is in. Never waits, never reads a file.
     fn step_deep(&mut self) {
         let Some(src) = self.deep.clone() else { return };
+        // #1067: Amount moved: the working image mixes again at once (one pass a frame); the window waits until Amount holds still
+        let target = self.deep_amount_now();
+        if (target - self.deep_target).abs() > DEEP_AMOUNT_EPS {
+            self.deep_target = target;
+            self.deep_target_at = Instant::now();
+        }
+        if matches!(self.deep_base, DeepBase::Off) && self.deep_base_stale() {
+            self.apply_deep_mix();
+        }
         // the 100% window first: its swap puts the deep texels BEFORE the fills (they draw over the denoised picture, not under it)
         let rect = self.detail.as_ref().map(|d| d.rect);
         if let (Some(rect), Some(state)) = (rect, self.detail.as_mut().map(|d| std::mem::replace(&mut d.deep, DeepWindow::Off))) {
             let next = match state {
                 DeepWindow::Waiting => match src.window(rect) {
-                    Some(data) => match allocate_window(&self.device, rect[2], rect[3]).and_then(|t| deep::BandUpload::new(t, data, rect[2], rect[3])) {
-                        Some(up) => DeepWindow::Uploading(up),
-                        None => DeepWindow::Off, // the GPU refused the second texture: the window stays as demosaiced
-                    },
+                    Some(data) => {
+                        // #1067: under Amount 1 the window is mixed with the plain demosaic's camera RGB, made again from the sensor
+                        let amount = self.deep_amount_now();
+                        let plain = if self.deep_mix.is_some() && amount < 1.0 - DEEP_AMOUNT_EPS { self.plain_camera_window(rect) } else { None };
+                        match allocate_window(&self.device, rect[2], rect[3]).and_then(|t| deep::BandUpload::new(t, data, rect[2], rect[3])) {
+                            Some(up) => DeepWindow::Uploading(up, plain, amount),
+                            None => {
+                                // the GPU refused the second texture: the window stays as it is, and is not asked for again (no wake)
+                                self.detail.as_mut().map(|d| d.mixed = None);
+                                DeepWindow::Off
+                            }
+                        }
+                    }
                     None => DeepWindow::Waiting,
                 },
-                DeepWindow::Uploading(mut up) => {
+                DeepWindow::Uploading(mut up, plain, amount) => {
                     let (tex, w) = (up.texture.clone(), up.width());
-                    let last = up.step_with(|y0, rows, texels| self.develop_band(&tex, w, y0, rows, texels));
+                    let last = match &plain {
+                        Some(plain) => up.step_with(|y0, rows, texels| self.mix_band(&tex, plain, w, y0, rows, texels, amount)),
+                        None => up.step_with(|y0, rows, texels| self.develop_band(&tex, w, y0, rows, texels)),
+                    };
                     if last {
-                        self.swap_deep_window(up.texture, rect);
+                        self.swap_deep_window(up.texture, rect, amount);
+                        if let Some(d) = self.detail.as_mut() {
+                            d.mixed = Some(amount);
+                        }
                         DeepWindow::Off
                     } else {
-                        DeepWindow::Uploading(up)
+                        DeepWindow::Uploading(up, plain, amount)
                     }
                 }
+                // Amount moved since the window was made, and has held still (or an export asks): make it again, from the sensor and the source
+                DeepWindow::Off if self.deep_window_stale() && (self.deep_force || self.deep_target_at.elapsed() >= DEEP_STILL) => DeepWindow::Waiting,
                 DeepWindow::Off => DeepWindow::Off,
             };
             if let Some(d) = self.detail.as_mut() {
@@ -5298,8 +5438,17 @@ impl Viewport {
         self.deep_base = match state {
             DeepBase::Waiting => match (src.base(), self.image.as_ref()) {
                 (Some((w, h, data)), Some(img)) if w == img.width && h == img.height => {
-                    let up = allocate_image(&self.device, w, h, img.texture.mip_level_count()).and_then(|t| deep::BandUpload::new(t, data, w, h));
-                    up.map_or(DeepBase::Off, DeepBase::Uploading)
+                    if let Some(plain) = self.plain_camera_base(w, h) {
+                        // a raw (#1067): the source's camera RGB is kept as it comes, next to the plain demosaic's, and Amount mixes them
+                        let clean = allocate_clean(&self.device, w, h);
+                        match clean.and_then(|t| deep::BandUpload::new(t, data, w, h)) {
+                            Some(up) => DeepBase::UploadingMix(up, plain),
+                            None => DeepBase::Off,
+                        }
+                    } else {
+                        let up = allocate_image(&self.device, w, h, img.texture.mip_level_count()).and_then(|t| deep::BandUpload::new(t, data, w, h));
+                        up.map_or(DeepBase::Off, DeepBase::Uploading)
+                    }
                 }
                 (Some(_), _) => DeepBase::Off, // not this photo's size: ignore it
                 (None, _) => DeepBase::Waiting,
@@ -5312,6 +5461,17 @@ impl Viewport {
                     DeepBase::Off
                 } else {
                     DeepBase::Uploading(up)
+                }
+            }
+            DeepBase::UploadingMix(mut up, plain) => {
+                let (tex, w) = (up.texture.clone(), up.width());
+                let last = up.step_with(|y0, rows, texels| self.write_clean_band(&tex, w, y0, rows, texels));
+                if last {
+                    self.deep_mix = Some(DeepMix { plain, clean: up.texture, amount: -1.0 });
+                    self.apply_deep_mix();
+                    DeepBase::Off
+                } else {
+                    DeepBase::UploadingMix(up, plain)
                 }
             }
             DeepBase::Off => DeepBase::Off,
@@ -5332,27 +5492,7 @@ impl Viewport {
             );
             return;
         };
-        let staging = {
-            if self.deep_staging.as_ref().is_none_or(|t| t.width() != w) {
-                self.deep_staging = Some(self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("deep-band-camera"),
-                    size: wgpu::Extent3d { width: w, height: deep::BAND_ROWS, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba16Uint,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                }));
-            }
-            self.deep_staging.clone().expect("made above")
-        };
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &staging, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            bytemuck::cast_slice(texels),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(rows) },
-            wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
-        );
+        let staging = self.stage_band(w, rows, texels);
         let mut u = DemosaicUniform { window: [0, y0, w, rows], ..uniform };
         u.curve[3] = 0;
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
@@ -5378,8 +5518,8 @@ impl Viewport {
     }
 
     /// The window's second texture is complete: the fills go onto it, it replaces the demosaiced one on screen, and the noise pass runs over it again.
-    fn swap_deep_window(&mut self, texture: wgpu::Texture, rect: [u32; 4]) {
-        self.fills_into_window(&texture, rect, true);
+    fn swap_deep_window(&mut self, texture: wgpu::Texture, rect: [u32; 4], amount: f32) {
+        self.fills_into_window(&texture, rect, Some(amount));
         let Some(d) = self.detail.as_mut() else { return };
         d.view = texture.create_view(&Default::default());
         d.texture = texture;
@@ -5399,6 +5539,14 @@ impl Viewport {
         build_mips(&self.device, &self.mipgen, &texture, w, h, levels, &self.queue);
         img.view = texture.create_view(&Default::default());
         img.texture = texture;
+        self.working_image_changed();
+    }
+
+    /// Everything made from the working image's texture is made again after its texels changed (a swap, or Amount mixing again in place): the base
+    /// plane, the denoised copy (on the next frame), Smooth's field and the fills, which are drawn again onto the new texels. The mips are the caller's.
+    fn working_image_changed(&mut self) {
+        let Some(img) = self.image.as_mut() else { return };
+        let (w, h) = (img.width, img.height);
         if self.edge_aware {
             img.base = build_base(&self.device, &self.queue, &self.base_pass, &img.texture, w, h);
         }
@@ -5415,15 +5563,166 @@ impl Viewport {
         self.rebind();
     }
 
+    /// The plain demosaic's camera RGB at the working image's size (`w` x `h`), for a raw: the same half-resolution demosaic the photo was opened with,
+    /// asked for the camera RGB (`curve.w == 1`) instead of the developed pixels. None for a non-raw or a refused allocation.
+    fn plain_camera_base(&self, w: u32, h: u32) -> Option<wgpu::Texture> {
+        let (bayer, uniform) = self.image.as_ref()?.sensor.clone()?;
+        let texture = allocate_image(&self.device, w, h, 1)?;
+        let mut u = uniform;
+        u.curve[3] = 1;
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
+        let (bayer_view, out_view) = (bayer.create_view(&Default::default()), texture.create_view(&Default::default()));
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("demosaic-plain-camera-bind"),
+            layout: &self.demosaic.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bayer_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.demosaic.look_buf.as_entire_binding() },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("demosaic-plain-camera") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("demosaic-plain-camera"), timestamp_writes: None });
+            pass.set_pipeline(&self.demosaic.pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        Some(texture)
+    }
+
+    /// The plain demosaic's camera RGB of the 100 % window `rect`, made again from the sensor (#1067).
+    fn plain_camera_window(&self, rect: [u32; 4]) -> Option<wgpu::Texture> {
+        let (bayer, uniform) = self.image.as_ref()?.sensor.clone()?;
+        let method = self.detail.as_ref().map_or(self.demosaic_method, |d| d.method);
+        self.demosaic_window_as(&bayer, uniform, rect, method, true)
+    }
+
+    /// Mix the plain and the cleaned camera RGB into the working image's own texture at the Amount asked for, then make everything made from it again.
+    /// One pass over the working image, so at most one a frame (called from `step_deep`).
+    fn apply_deep_mix(&mut self) {
+        let amount = self.deep_amount_now();
+        let (Some(mix), Some(img)) = (self.deep_mix.as_ref(), self.image.as_ref()) else { return };
+        let Some((_, uniform)) = img.sensor.clone() else {
+            // nothing to mix with: the amount is taken as made, so no frame is asked for again and again (the wake ends)
+            if let Some(m) = self.deep_mix.as_mut() {
+                m.amount = amount;
+            }
+            return;
+        };
+        let (w, h) = (img.width, img.height);
+        let mut u = DemosaicUniform { window: [0, 0, w, h], ..uniform };
+        u.curve[3] = 0;
+        u.wb[3] = amount;
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
+        let clean_view = mix.clean.create_view(&Default::default());
+        let plain_view = mix.plain.create_view(&Default::default());
+        let out_view = img.texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: 0, mip_level_count: Some(1), ..Default::default() });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("deep-mix-bind"),
+            layout: &self.demosaic.mix_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&clean_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.demosaic.look_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&plain_view) },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deep-mix") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("deep-mix"), timestamp_writes: None });
+            pass.set_pipeline(&self.demosaic.mix_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        let levels = img.texture.mip_level_count();
+        build_mips(&self.device, &self.mipgen, &img.texture, w, h, levels, &self.queue);
+        if let Some(m) = self.deep_mix.as_mut() {
+            m.amount = amount;
+        }
+        self.working_image_changed();
+    }
+
+    /// One band of the source's camera RGB (half-float bits) into rows `y0..y0 + rows` of `dst` (an Rgba16Uint texture), as they are.
+    fn write_clean_band(&self, dst: &wgpu::Texture, w: u32, y0: u32, rows: u32, texels: &[u16]) {
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: dst, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: y0, z: 0 }, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(texels),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(rows) },
+            wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+        );
+    }
+
+    /// The staging texture for a band (`develop_band`, `mix_band`): the band's texels written into it, for a compute pass to read.
+    fn stage_band(&mut self, w: u32, rows: u32, texels: &[u16]) -> wgpu::Texture {
+        if self.deep_staging.as_ref().is_none_or(|t| t.width() != w) {
+            self.deep_staging = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("deep-band-camera"),
+                size: wgpu::Extent3d { width: w, height: deep::BAND_ROWS, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            }));
+        }
+        let staging = self.deep_staging.clone().expect("made above");
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &staging, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(texels),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(rows) },
+            wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+        );
+        staging
+    }
+
+    /// [`Self::develop_band`] with the plain demosaic's camera RGB mixed in (#1067): the same band of the cleaned window, mixed with the same rows of
+    /// `plain` by `amount` on camera RGB, then developed, into rows `y0..y0 + rows` of `dst`. One write, one pass, one submit; bounded, nothing waits.
+    fn mix_band(&mut self, dst: &wgpu::Texture, plain: &wgpu::Texture, w: u32, y0: u32, rows: u32, texels: &[u16], amount: f32) {
+        let Some((_, uniform)) = self.image.as_ref().and_then(|i| i.sensor.clone()) else { return };
+        let staging = self.stage_band(w, rows, texels);
+        let mut u = DemosaicUniform { window: [0, y0, w, rows], ..uniform };
+        u.curve[3] = 0;
+        u.wb[3] = amount;
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
+        let (in_view, out_view, plain_view) =
+            (staging.create_view(&Default::default()), dst.create_view(&wgpu::TextureViewDescriptor { mip_level_count: Some(1), ..Default::default() }), plain.create_view(&Default::default()));
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("deep-mix-band-bind"),
+            layout: &self.demosaic.mix_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&in_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.demosaic.look_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&plain_view) },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deep-mix-band") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("deep-mix-band"), timestamp_writes: None });
+            pass.set_pipeline(&self.demosaic.mix_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), rows.div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
     /// Draw the fills into a freshly demosaiced 100 % window: `texture` covers `rect` (photosites: x, y, w, h) of the 2w x 2h frame.
-    fn fills_into_window(&self, texture: &wgpu::Texture, rect: [u32; 4], denoised: bool) {
+    fn fills_into_window(&self, texture: &wgpu::Texture, rect: [u32; 4], deep: Option<f32>) {
         let (Some(fills), Some(img)) = (&self.fills, &self.image) else { return };
         if fills.patches.is_empty() || self.fill_pass.is_none() {
             return;
         }
         let (fw, fh) = (img.width * 2, img.height * 2);
         // `denoised`: the texture is the deep-denoised window, which has none of the grain the table describes (#933 with #913, 3559 (c))
-        let table = if denoised { noise::NoiseTable { spread: [0.0; noise::BANDS] } } else { img.noise.at_site(1.0) };
+        // `deep`: the texture is the deep-denoised window made with that Amount: the grain left is what the cleaned share did not take
+        let table = if let Some(amount) = deep { deep_grain(img.noise.at_site(1.0), amount) } else { img.noise.at_site(1.0) };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fills-window") });
         for patch in &fills.patches {
             let Some(r) = patch.render(img.orientation, fw, fh, &table).and_then(|r| r.clip(rect)) else { continue };
@@ -10166,6 +10465,86 @@ mod tests {
         assert!(shares[0] > shares[1], "and Malvar-He-Cutler leaves more ({:.2}%), so the test sees the rim at all", shares[0] * 100.0);
     }
 
+    /// #1067 bench (ignored, GPU): what the trained-denoise working image costs on the GPU and what the display pass takes, on a 45 MP frame.
+    /// Prints: the wgpu allocator's total allocated bytes after the photo is open, after the denoised picture is in (Amount as set), and after
+    /// a 100 % window is made; and the fastest of 5 display passes in each state.
+    struct BenchSource {
+        base: (u32, u32),
+    }
+    impl BenchSource {
+        fn texels(&self, w: u32, h: u32) -> std::sync::Arc<Vec<u16>> {
+            let t = [f16b(0.2), f16b(0.1), f16b(0.05), 0x3c00];
+            std::sync::Arc::new((0..w as usize * h as usize).flat_map(|_| t).collect())
+        }
+    }
+    impl crate::deep::DeepSource for BenchSource {
+        fn window(&self, rect: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            Some(self.texels(rect[2], rect[3]))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            Some((self.base.0, self.base.1, self.texels(self.base.0, self.base.1)))
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_1067_gpu_allocation_and_display_pass() {
+        let Some(mut vp) = test_viewport(1600, 1000) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        let alloc = |vp: &Viewport| vp.device.generate_allocator_report().map_or((0, 0), |r| (r.total_allocated_bytes, r.total_reserved_bytes));
+        let mb = |b: u64| b as f64 / 1048576.0;
+        let fastest = |vp: &mut Viewport| (0..5).map(|_| { let t = Instant::now(); drawn(vp); t.elapsed() }).min().unwrap();
+        vp.load_decoded(&synthetic_raw_wh(8192, 5464)).expect("load");
+        vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.4, 0.4, 0.2, 0.18], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
+        for _ in 0..3 {
+            drawn(&mut vp);
+        }
+        let (w, h) = {
+            let i = vp.image.as_ref().expect("loaded");
+            (i.width, i.height)
+        };
+        let (a0, r0) = alloc(&vp);
+        let t0 = fastest(&mut vp);
+        eprintln!("BENCH open, no denoise:        allocated {:8.1} MB, reserved {:8.1} MB, display pass {:?} (working image {w}x{h})", mb(a0), mb(r0), t0);
+        vp.set_deep_source(Some(std::sync::Arc::new(BenchSource { base: (w, h) })));
+        let t = Instant::now();
+        for _ in 0..4000 {
+            drawn(&mut vp);
+            if vp.deep_settled() {
+                break;
+            }
+        }
+        assert!(vp.deep_settled(), "the denoised picture did not finish");
+        let settle = t.elapsed();
+        for _ in 0..3 {
+            drawn(&mut vp);
+        }
+        let (a1, r1) = alloc(&vp);
+        let t1 = fastest(&mut vp);
+        eprintln!("BENCH denoised, window made:   allocated {:8.1} MB, reserved {:8.1} MB, display pass {:?} (settled in {:?})", mb(a1), mb(r1), t1, settle);
+        eprintln!("BENCH denoised minus open:     {:+8.1} MB allocated, {:+8.1} MB reserved", mb(a1) - mb(a0), mb(r1) - mb(r0));
+        // Amount 50: the working image mixes again in place, and the window is made again from the sensor with the plain demosaic's camera RGB
+        vp.params.deep_amount = 0.5;
+        let t = Instant::now();
+        for _ in 0..4000 {
+            drawn(&mut vp);
+            if vp.deep_settled() {
+                break;
+            }
+        }
+        assert!(vp.deep_settled(), "Amount 50 did not settle");
+        let remix = t.elapsed();
+        for _ in 0..3 {
+            drawn(&mut vp);
+        }
+        let (a2, r2) = alloc(&vp);
+        let t2 = fastest(&mut vp);
+        eprintln!("BENCH Amount 50, window mixed: allocated {:8.1} MB, reserved {:8.1} MB, display pass {:?} (Amount 100 -> 50 settled in {:?})", mb(a2), mb(r2), t2, remix);
+        eprintln!("BENCH Amount 50 minus open:    {:+8.1} MB allocated, {:+8.1} MB reserved", mb(a2) - mb(a0), mb(r2) - mb(r0));
+    }
+
     /// The mean display luma (levels of 255) of the columns `from..to` (fractions of the width) of an export.
     fn band_level(img: &ExportImage, from: f32, to: f32) -> f32 {
         let (x0, x1) = ((from * img.w as f32) as u32, (to * img.w as f32) as u32);
@@ -10527,7 +10906,7 @@ mod tests {
             drawn(&mut vp);
             frames += 1;
             assert!(frames < 100, "the upload ends");
-            if let DeepWindow::Uploading(up) = &vp.detail.as_ref().unwrap().deep {
+            if let DeepWindow::Uploading(up, ..) = &vp.detail.as_ref().unwrap().deep {
                 assert!(!up.is_done() || frames > 1);
                 assert!(vp.detail.as_ref().unwrap().texture == first, "until the last band is in, the demosaic is what is on screen");
             }
@@ -10555,6 +10934,170 @@ mod tests {
             }
         }
         assert_eq!(read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture), changed, "the source's texels are in the window");
+    }
+
+    /// A source whose cleaned frame is one camera colour everywhere (#1067's tests): the working image at `base` size, and any window.
+    struct ConstSource {
+        base: (u32, u32),
+        rgb: [f32; 3],
+    }
+    impl ConstSource {
+        fn texels(&self, w: u32, h: u32) -> std::sync::Arc<Vec<u16>> {
+            let t = [f16b(self.rgb[0]), f16b(self.rgb[1]), f16b(self.rgb[2]), 0x3c00];
+            std::sync::Arc::new((0..w as usize * h as usize).flat_map(|_| t).collect())
+        }
+    }
+    impl crate::deep::DeepSource for ConstSource {
+        fn window(&self, rect: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            Some(self.texels(rect[2], rect[3]))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            Some((self.base.0, self.base.1, self.texels(self.base.0, self.base.1)))
+        }
+    }
+
+    fn deep_settle(vp: &mut Viewport) {
+        for _ in 0..400 {
+            drawn_or_step(vp);
+            if vp.deep_settled() {
+                return;
+            }
+        }
+        panic!("the deep upload did not finish");
+    }
+
+    fn drawn_or_step(vp: &mut Viewport) {
+        vp.step_deep();
+    }
+
+    /// #1067: Amount mixes the plain and the cleaned camera RGB of the working image BEFORE white balance and the profile, and the mix is developed as
+    /// the picture always is: 0 is the plain picture to the last bit, 1 the cleaned one, and between the two the colour of mixing the camera values.
+    #[test]
+    fn amount_mixes_the_plain_and_the_cleaned_camera_rgb_and_zero_is_the_plain_picture() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        let (w, h) = {
+            let i = vp.image.as_ref().expect("loaded");
+            (i.width, i.height)
+        };
+        let plain_dev = read_rgba16(&vp, &vp.image.as_ref().expect("loaded").texture);
+        let plain_cam = {
+            let t = vp.plain_camera_base(w, h).expect("a raw");
+            vp.read_texels_f32(&t).expect("read")
+        };
+        let src = std::sync::Arc::new(ConstSource { base: (w, h), rgb: [0.2, 0.1, 0.05] });
+        let clean = [half::f16::from_f32(0.2).to_f32(), half::f16::from_f32(0.1).to_f32(), half::f16::from_f32(0.05).to_f32()];
+        for amount in [0.0f32, 1.0, 0.25] {
+            vp.params.deep_amount = amount;
+            vp.set_deep_source(Some(src.clone()));
+            deep_settle(&mut vp);
+            let got = read_rgba16(&vp, &vp.image.as_ref().expect("loaded").texture);
+            if amount == 0.0 {
+                assert_eq!(got, plain_dev, "Amount 0 is the plain picture, bit for bit");
+                continue;
+            }
+            let mixed: Vec<f32> = plain_cam.chunks_exact(3).flat_map(|p| (0..3).map(move |c| p[c] * (1.0 - amount) + clean[c] * amount)).collect();
+            let want = vp.develop_strip(&mixed, w, h).expect("develop");
+            let worst = got.chunks_exact(4).zip(want.chunks_exact(3)).flat_map(|(g, x)| (0..3).map(move |c| {
+                let v = half::f16::from_bits(g[c]).to_f32();
+                (v - x[c]).abs() / x[c].abs().max(0.02)
+            })).fold(0.0f32, f32::max);
+            assert!(worst < 4e-3, "Amount {amount}: the working image is the developed mix of the camera values: worst relative {worst}");
+        }
+    }
+
+    /// #1067: after a move of Amount the working image follows at once, the 100 % window keeps the last mixed state until Amount has held still, and
+    /// an export (`settle_deep`) makes it with the Amount asked for now: 0 gives the plain window to the last bit.
+    #[test]
+    fn the_window_keeps_its_last_mix_until_amount_holds_and_an_export_takes_the_final_amount() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.45, 0.45, 0.1, 0.1], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
+        drawn(&mut vp);
+        let plain_window = read_rgba16(&vp, &vp.detail.as_ref().expect("zoomed in: a window").texture);
+        let (w, h) = {
+            let i = vp.image.as_ref().expect("loaded");
+            (i.width, i.height)
+        };
+        vp.params.deep_amount = 1.0;
+        vp.set_deep_source(Some(std::sync::Arc::new(ConstSource { base: (w, h), rgb: [0.2, 0.1, 0.05] })));
+        for _ in 0..400 {
+            drawn(&mut vp);
+            if vp.deep_settled() {
+                break;
+            }
+        }
+        assert!(vp.deep_settled());
+        let cleaned_window = read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture);
+        assert_ne!(cleaned_window, plain_window, "Amount 1: the window is the cleaned one");
+        assert_eq!(vp.detail.as_ref().unwrap().mixed, Some(1.0));
+        // a drag: Amount moves to 0
+        vp.params.deep_amount = 0.0;
+        drawn(&mut vp);
+        assert!(!vp.deep_settled(), "the window still holds Amount 1");
+        assert!(vp.deep_wants_frame(), "and a frame is wanted to make it again once Amount holds");
+        assert_eq!(vp.deep_mix.as_ref().unwrap().amount, 0.0, "the working image followed at once");
+        assert_eq!(vp.detail.as_ref().unwrap().mixed, Some(1.0));
+        assert_eq!(read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture), cleaned_window, "the last mixed state stays on screen, not a wrong one");
+        // an export does not wait: it settles with the Amount asked for now
+        vp.settle_deep().expect("settle");
+        assert!(vp.deep_settled());
+        assert_eq!(vp.detail.as_ref().unwrap().mixed, Some(0.0));
+        assert_eq!(read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture), plain_window, "Amount 0 is the plain window, bit for bit");
+        // and left alone, a window made with another Amount is made again by itself once Amount has held (the frames the render thread asks for)
+        vp.params.deep_amount = 0.5;
+        let t = Instant::now();
+        while !vp.deep_settled() {
+            drawn(&mut vp);
+            assert!(t.elapsed() < Duration::from_secs(20), "the window is made again");
+        }
+        assert_eq!(vp.detail.as_ref().unwrap().mixed, Some(0.5));
+    }
+
+    /// #1067 (render-thread wake): once the bands are in and the window is current, nothing asks for a frame by itself, whatever Amount is and
+    /// whether Trained denoise is on or off, so an idle app never wakes every 16 ms.
+    #[test]
+    fn nothing_wakes_the_render_thread_once_the_deep_picture_is_in() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.45, 0.45, 0.1, 0.1], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
+        drawn(&mut vp);
+        assert!(!vp.deep_wants_frame(), "Trained denoise off: no source, no wake");
+        let (w, h) = {
+            let i = vp.image.as_ref().expect("loaded");
+            (i.width, i.height)
+        };
+        for amount in [1.0f32, 0.5, 0.0] {
+            vp.params.deep_amount = amount;
+            vp.set_deep_source(Some(std::sync::Arc::new(ConstSource { base: (w, h), rgb: [0.2, 0.1, 0.05] })));
+            let mut frames = 0;
+            while vp.deep_wants_frame() || !vp.deep_settled() {
+                drawn(&mut vp);
+                frames += 1;
+                assert!(frames < 2000, "Amount {amount}: the wake ends by itself");
+            }
+            assert!(!vp.deep_wants_frame(), "Amount {amount}: the bands are in and the window is current");
+        }
+        vp.set_deep_source(None);
+        assert!(!vp.deep_wants_frame(), "Trained denoise taken back: no wake");
+    }
+
+    /// #1067: the grain a fill carries is what the cleaned share left: none at Amount 1, all of it at 0.
+    #[test]
+    fn the_grain_left_for_a_fill_follows_amount() {
+        let table = noise::NoiseTable { spread: [0.04; noise::BANDS] };
+        assert!(deep_grain(table.clone(), 1.0).spread.iter().all(|v| *v == 0.0));
+        assert_eq!(deep_grain(table.clone(), 0.0).spread, table.spread);
+        assert!(deep_grain(table, 0.25).spread.iter().all(|v| (*v - 0.03).abs() < 1e-6));
     }
 
     /// #933 X, Tech Lead's condition 1 and 2(b): what ONE band costs the render thread with the develop dispatch included (write the band into

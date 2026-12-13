@@ -195,6 +195,11 @@ pub trait Target {
     fn deep_base_applied(&self) -> bool {
         false
     }
+    /// Trained denoise (#933, #1067): a frame is wanted though nobody asked for one: a band upload under way, or Amount waiting to hold still before
+    /// the 100 % window is made again with it. Never true for a source that has not answered (that source wakes the thread itself).
+    fn deep_wants_frame(&self) -> bool {
+        false
+    }
 }
 
 impl Target for Viewport {
@@ -286,6 +291,9 @@ impl Target for Viewport {
     }
     fn deep_base_applied(&self) -> bool {
         Viewport::deep_base_applied(self)
+    }
+    fn deep_wants_frame(&self) -> bool {
+        Viewport::deep_wants_frame(self)
     }
 }
 
@@ -546,6 +554,9 @@ const REPLACED_RECENTLY: Duration = Duration::from_secs(30);
 const IDLE_CHECK: Duration = Duration::from_secs(2);
 /// How often a thread with a histogram read out looks for its answer (the worker that waits on the GPU cannot wake it).
 const HIST_POLL: Duration = Duration::from_millis(2);
+/// How long the thread waits for a message while the deep-denoised picture has more to take in (a band a frame, or the window made again after a
+/// move of Amount) before it draws that frame itself (#1067).
+const DEEP_FRAME: Duration = Duration::from_millis(16);
 /// A started histogram read that has not come back after this long is given up: its waiters get an error and the next ask starts a new
 /// read, so one lost callback can never leave "a read is out" set for good.
 const HIST_GIVE_UP: Duration = Duration::from_secs(2);
@@ -775,9 +786,13 @@ where
     loop {
         let first = match carry.take() {
             Some(m) => m,
-            None => match rx.recv_timeout(if s.hist.inflight.is_some() { HIST_POLL } else { IDLE_CHECK }) {
+            None => match rx.recv_timeout(if s.hist.inflight.is_some() { HIST_POLL } else if k.target.as_ref().is_some_and(|t| t.deep_wants_frame()) { DEEP_FRAME } else { IDLE_CHECK }) {
                 Ok(m) => m,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // #1067: bands are still going in, or Amount has been left where it is: the next frame is this thread's own
+                    if k.target.as_ref().is_some_and(|t| t.deep_wants_frame()) {
+                        carry = Some(Msg::Redraw);
+                    }
                     // Nothing to draw: still notice a driver reset, and retry
                     // a failed make, so the UI is told without waiting for
                     // someone to touch a slider.

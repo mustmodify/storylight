@@ -21,7 +21,7 @@ const SETTINGS_GROUPS = [
   // shape is given none (the backend says which: skipped_spots). A vibe never carries them (a vibe is a look).
   { id: "remove", name: "Remove spots", on: false, keys: ["removals"] },
   // Trained denoise (#933): off unless ticked, like the crop and the masks.
-  { id: "trained_denoise", name: "Trained denoise", on: false, keys: ["trained_denoise"] },
+  { id: "trained_denoise", name: "Trained denoise", on: false, keys: ["trained_denoise", "trained_denoise_amount"] },
 ];
 
 /// What was copied: the photo, the groups, and their values then.
