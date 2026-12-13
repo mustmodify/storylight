@@ -1677,18 +1677,20 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
   let res = null;
   let failed = null;
   try {
-    res = await invoke("ingest_import", {
+    // The one command (#1074): it answers at once with where the copy goes, and every import, an extra copy too, ends on ingest://done.
+    res = await Bus.request("ingest.import.run", {
       key: g.key,
       name: g.name || "",
       start: g.start,
-      contentHash: g.content_hash,
+      content_hash: g.content_hash,
       shots: opts.shots || (extraCopy || finishInto ? g.shots : importShots(g)), // a new import leaves out the duplicates (#795)
-      overrideDest: dest,
-      extraCopy,
-      forceVerify: !!opts.forceVerify,
+      dest,
+      extra_copy: extraCopy,
+      force_verify: !!opts.forceVerify,
       rename: opts.rename || null,
-      autoColor: !!opts.autoColor,
-      autoWb: !!opts.autoWb,
+      auto_color: !!opts.autoColor,
+      auto_wb: !!opts.autoWb,
+      actor: "user",
     });
   } catch (e) {
     failed = e;
@@ -1702,7 +1704,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
   if (started) {
     // "Import and: go to the new collection" (the default) opens it as the copy starts; "stay" leaves the Import screen as it is, its
     // panel showing the import until it ends (#794 S5).
-    if (!opts.stay) await openImportingCollection(res.destination, g.key, g.count);
+    if (!opts.stay && !extraCopy) await openImportingCollection(res.destination, g.key, g.count);
   } else if (res) {
     await importFinished(g, res, extraCopy);
   } else if ((await invoke("ingest_importing").catch(() => [])).includes(g.key)) {
@@ -1780,7 +1782,7 @@ listen("ingest://done", async (e) => {
     }
     return;
   }
-  await importFinished(g, d, false);
+  await importFinished(g, d, !!d.extra_copy);
 });
 
 /// The done card of an import: what was copied, what went wrong, and where its

@@ -677,6 +677,170 @@ pub async fn ingest_import(
     Ok(ImportReply { destination, outcome: None, record: None })
 }
 
+// ---- #1074: `ingest.import.run`, the import as a row (principle 5: one entry point for what writes the catalog and the photo files) ----
+
+/// The row: start an import of one group. Its reply is `{destination, extra_copy}` at once, for a primary import and for an extra copy alike; the copy goes on as a
+/// task and every import ends on `ingest://done` (`{key, destination, extra_copy, outcome, record}` or `{key, destination, extra_copy, error}`).
+pub const IMPORT_RUN: &str = "ingest.import.run";
+
+/// The lane step of the row: the catalog writes an import makes before its first byte (the record "started", the collection, the planned names), as one quick step
+/// on the command lane. Not a command. The row itself runs OFF the lane, because what comes before it reads the disk (the room on the volume, making the folder)
+/// and a network drive can stall there (#1048).
+pub const IMPORT_BEGIN: &str = "ingest.import.begin";
+
+const IMPORT_LANE_TURN: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// What the row asks of the disk before its first byte; the app's own is [`RealDisk`], a test hands in its own.
+pub(crate) trait ImportDisk {
+    fn space(&self, dir: &std::path::Path) -> Option<storylight_ingest::diskfree::DiskSpace>;
+    fn make_dir(&self, dir: &std::path::Path) -> std::io::Result<()>;
+}
+
+pub(crate) struct RealDisk;
+
+/// Test only: how long the real disk's questions stall, as a network drive that does not answer would.
+#[cfg(test)]
+pub(crate) static STALL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl ImportDisk for RealDisk {
+    fn space(&self, dir: &std::path::Path) -> Option<storylight_ingest::diskfree::DiskSpace> {
+        storylight_ingest::diskfree::disk_space(dir)
+    }
+    fn make_dir(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        #[cfg(test)]
+        std::thread::sleep(std::time::Duration::from_millis(STALL_MS.load(std::sync::atomic::Ordering::SeqCst)));
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// An import that has passed its checks and written its first records: what the copy needs.
+pub(crate) struct Prepared {
+    running: ImportingKey,
+    key: String,
+    name: String,
+    content_hash: String,
+    shots: Vec<ing::Shot>,
+    names: Option<Vec<String>>,
+    dest: PathBuf,
+    extra_copy: bool,
+    verify: bool,
+    auto_color: bool,
+    auto_wb: bool,
+}
+
+/// `ingest.import.run`: `{ key, name, start, content_hash, shots, dest?, extra_copy, force_verify?, rename?, auto_color?, auto_wb? }`.
+pub fn import_run(c: &crate::commands::Ctx) -> Result<crate::commands::Run, String> {
+    let p = import_prepare(c, &RealDisk)?;
+    let cat = crate::commands::arc_of(c.cat).ok_or("the catalog is not ready")?;
+    let reply = import_launch(p, cat)?;
+    Ok(crate::commands::Run::Done(reply))
+}
+
+/// Everything before the copy: the checks, the folder, the lane step. Nothing is started, no folder made, no collection added, when a check refuses.
+pub(crate) fn import_prepare(c: &crate::commands::Ctx, disk: &dyn ImportDisk) -> Result<Prepared, String> {
+    let p = &c.msg.payload;
+    let text = |k: &str| p.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+    let flag = |k: &str| p.get(k).and_then(serde_json::Value::as_bool);
+    let key = text("key").ok_or("key is required")?;
+    let name = text("name").unwrap_or_default();
+    let start = text("start").unwrap_or_default();
+    let content_hash = text("content_hash").unwrap_or_default();
+    let shots: Vec<ing::Shot> = serde_json::from_value(p.get("shots").cloned().unwrap_or_else(|| serde_json::json!([]))).map_err(|e| format!("shots: {e}"))?;
+    let override_dest = text("dest");
+    let extra_copy = flag("extra_copy").unwrap_or(false);
+    let Some(running) = ImportingKey::take(&key) else {
+        return Err(ALREADY_IMPORTING.into());
+    };
+    let settings = c.cat.settings();
+    if settings.library_root.trim().is_empty() && override_dest.is_none() {
+        return Err("No library folder set — choose one with the settings cog first.".into());
+    }
+    let dest: PathBuf = match &override_dest {
+        Some(d) => PathBuf::from(d),
+        None => ing::destination_for(&settings, &name, &start),
+    };
+    let rename = text("rename");
+    let typed_base = if extra_copy { None } else { rename.as_deref().filter(|t| !t.trim().is_empty()).map(ing::check_rename_base).transpose()? };
+    // Room first (#424): an import that would not fit, with the margin left free, starts nothing: no folder, no merge, no copy.
+    storylight_ingest::diskfree::check_import_space(&shots, &dest, typed_base.is_some(), |d| disk.space(d))?;
+    if !extra_copy {
+        disk.make_dir(&dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+    }
+    let step = serde_json::json!({ "key": key, "name": name, "content_hash": content_hash, "dest": dest.to_string_lossy(), "extra_copy": extra_copy, "rename": typed_base, "shots": shots });
+    let reply = c.bus.call(storylight_bus::Message::backend(IMPORT_BEGIN, step), IMPORT_LANE_TURN)?;
+    let names: Option<Vec<String>> = serde_json::from_value(reply.get("names").cloned().unwrap_or(serde_json::Value::Null)).map_err(|e| format!("names: {e}"))?;
+    Ok(Prepared {
+        running,
+        key,
+        name,
+        content_hash,
+        shots,
+        names,
+        dest,
+        extra_copy,
+        verify: verify_wanted(settings.verify_after_copy, flag("force_verify")),
+        auto_color: flag("auto_color").unwrap_or(false),
+        auto_wb: flag("auto_wb").unwrap_or(false),
+    })
+}
+
+/// [`IMPORT_BEGIN`], served on the command lane: the record written as started (not verified), the folder a collection named after the event, the names planned.
+/// An extra copy is none of that (it makes no collection and leaves the record alone). Answers `{ names }`.
+pub fn import_begin(cat: &storylight_catalog::Catalog, m: &storylight_bus::Message) -> Result<serde_json::Value, String> {
+    let p = &m.payload;
+    let text = |k: &str| p.get(k).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+    let (key, name, content_hash, dest) = (text("key"), text("name"), text("content_hash"), PathBuf::from(text("dest")));
+    if p.get("extra_copy").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return Ok(serde_json::json!({ "names": null }));
+    }
+    let shots: Vec<ing::Shot> = serde_json::from_value(p.get("shots").cloned().unwrap_or_else(|| serde_json::json!([]))).map_err(|e| format!("shots: {e}"))?;
+    let typed = p.get("rename").and_then(serde_json::Value::as_str);
+    let destination = dest.to_string_lossy().into_owned();
+    let prev = cat.import_get(&key).map_err(err)?;
+    let started = ing::ImportRecord {
+        destination: destination.clone(),
+        // Empty until it finishes: that is what marks it unfinished.
+        imported_at: String::new(),
+        file_count: prev.as_ref().map(|r| r.file_count).unwrap_or(0),
+        verified: false,
+        content_hash,
+        copies: prev.map(|r| r.copies).unwrap_or_default(),
+    };
+    cat.import_put(&key, &started).map_err(err)?;
+    let display = if name.trim().is_empty() { ing::pathkey::display_name(&destination) } else { name.trim().to_string() };
+    cat.collection_add(&destination, &display, "import").map_err(err)?;
+    let names = plan_import_rename(cat, &key, &shots, typed, &dest)?;
+    Ok(serde_json::json!({ "names": names }))
+}
+
+/// The copy, set going as the task it is; the row answers now. Every import ends on `ingest://done`.
+fn import_launch(p: Prepared, cat: std::sync::Arc<storylight_catalog::Catalog>) -> Result<serde_json::Value, String> {
+    let app = crate::tasks::app().cloned().ok_or("the app is not ready")?;
+    let destination = p.dest.to_string_lossy().into_owned();
+    let reply = serde_json::json!({ "destination": destination, "extra_copy": p.extra_copy });
+    let Prepared { running, key, name, content_hash, shots, names, dest, extra_copy, verify, auto_color, auto_wb } = p;
+    tauri::async_runtime::spawn(async move {
+        let _running = running; // held until the import has ended
+        let app2 = app.clone();
+        let label = name.clone();
+        let event = match run_import(app, cat, key.clone(), name, content_hash, shots, names, dest, extra_copy, verify).await {
+            Ok(done) => {
+                // Auto color correction (#794 S4): after the copy, as background work, on the photos this run copied.
+                if !extra_copy && (auto_color || auto_wb) {
+                    start_auto_after_import(&label, auto_targets(&done.outcome.copied_files), auto_color, auto_wb);
+                }
+                serde_json::json!({ "key": key, "destination": destination, "extra_copy": extra_copy, "outcome": done.outcome, "record": done.record })
+            }
+            Err(e) => {
+                crate::applog::warn("proc", &format!("import of {destination} failed: {e}"));
+                serde_json::json!({ "key": key, "destination": destination, "extra_copy": extra_copy, "error": e })
+            }
+        };
+        let _ = app2.emit("ingest://done", event);
+    });
+    Ok(reply)
+}
+
 /// The names an import gives its copies (#794): `None` when its copies keep the card's names. An import that renamed before keeps its
 /// base and every name it gave (a file the record names keeps that name; a new one continues from the highest number in the folder),
 /// so Finish import and Import N new go on where it left off; otherwise `typed` starts one. The result is kept on the record.
@@ -1976,5 +2140,143 @@ mod auto_after_import_tests {
         let files = vec![copied("E:/lib/Trip/trip-1.CR3"), copied("E:/lib/Trip/trip-1.JPG"), copied("E:/lib/Trip/clip.MP4"), copied("E:/lib/Trip/note.WAV"), copied("E:/lib/Trip/trip-2.CR3")];
         assert_eq!(auto_targets(&files), vec!["E:/lib/Trip/trip-1.CR3", "E:/lib/Trip/trip-1.JPG", "E:/lib/Trip/trip-2.CR3"]);
         assert!(auto_targets(&[]).is_empty());
+    }
+}
+
+/// #1074: the import as a row. The copy itself (`run_import`) needs the running app's handle and is not run here; these tests cover everything the row does before it:
+/// its place off the command lane, its checks, its one lane step and what that step writes.
+#[cfg(test)]
+mod import_row_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use storylight_catalog::Catalog;
+
+    /// `STALL_MS` is one global: the tests that set it take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn lanes(name: &str) -> (&'static storylight_bus::Bus, Arc<Catalog>, Vec<storylight_bus::Receiver>, PathBuf) {
+        let root = std::env::temp_dir().join(format!("sl-import-row-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("c.slcat"), None).unwrap().0);
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let lanes = crate::commands::init_on(bus, cat.clone());
+        (bus, cat, lanes, root)
+    }
+
+    fn shot(size: u64) -> serde_json::Value {
+        json!({ "path": "x:/card/a.cr3", "filename": "a.cr3", "captured": "2026-12-01 10:00:00", "epoch": 1, "size": size, "is_raw": true })
+    }
+
+    fn request(bus: &storylight_bus::Bus, key: &str, dest: &std::path::Path, extra: serde_json::Value) -> Result<serde_json::Value, String> {
+        let mut p = json!({ "key": key, "name": "Birds", "start": "2026-12-01", "content_hash": "h", "shots": [shot(10)], "dest": dest.to_string_lossy(), "extra_copy": false });
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        bus.call(storylight_bus::Message::backend(IMPORT_RUN, p), Duration::from_secs(20))
+    }
+
+    #[test]
+    fn the_import_is_a_row_off_the_lane_and_its_lane_step_is_not_a_command() {
+        assert!(crate::commands::find(IMPORT_RUN).is_some(), "ingest.import.run is a row");
+        assert!(crate::commands::list::OFF_LANE.contains(&IMPORT_RUN), "its checks read the disk: off the lane");
+        assert!(crate::commands::find(IMPORT_BEGIN).is_none() && !crate::commands::list::OFF_LANE.contains(&IMPORT_BEGIN), "the lane step is not a command");
+        let spec = crate::commands::find(IMPORT_RUN).unwrap();
+        assert_eq!(spec.effects.undo, crate::commands::Undo::Not, "an import is exempt from the history (a copy of new files)");
+    }
+
+    #[test]
+    fn a_request_writes_the_started_record_and_the_collection_and_no_history_step() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        STALL_MS.store(0, Ordering::SeqCst);
+        let (bus, cat, _lanes, root) = lanes("begin");
+        let dest = root.join("Birds");
+        // no running app in a test: the row stops at the copy, after everything it writes first
+        let e = request(bus, "row|begin|1", &dest, json!({})).unwrap_err();
+        assert_eq!(e, "the app is not ready", "{e}");
+        assert!(dest.is_dir(), "the folder exists");
+        let rec = cat.import_get("row|begin|1").unwrap().expect("the record is written, as started");
+        assert!(rec.imported_at.is_empty() && !rec.verified, "{rec:?}");
+        assert!(cat.collections_with_ids().unwrap().iter().any(|(_, p, n)| n == "Birds" && p.contains("Birds")), "the folder is a collection named after the event");
+        assert!(cat.history_list("library", 50).unwrap().is_empty(), "an import records no history step");
+        assert!(ImportingKey::take("row|begin|1").is_some(), "the key is free again once the row has ended");
+    }
+
+    #[test]
+    fn an_extra_copy_makes_no_collection_and_leaves_the_record_alone() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        STALL_MS.store(0, Ordering::SeqCst);
+        let (bus, cat, _lanes, root) = lanes("extra");
+        let dest = root.join("Second");
+        let e = request(bus, "row|extra|1", &dest, json!({ "extra_copy": true })).unwrap_err();
+        assert_eq!(e, "the app is not ready", "{e}");
+        assert!(!dest.exists(), "the copy makes the extra folder itself");
+        assert!(cat.import_get("row|extra|1").unwrap().is_none());
+        assert!(cat.collections_with_ids().unwrap().is_empty());
+    }
+
+    struct Full;
+    impl ImportDisk for Full {
+        fn space(&self, _: &std::path::Path) -> Option<storylight_ingest::diskfree::DiskSpace> {
+            Some(storylight_ingest::diskfree::DiskSpace { avail: 5, total: 1000 })
+        }
+        fn make_dir(&self, dir: &std::path::Path) -> std::io::Result<()> {
+            std::fs::create_dir_all(dir)
+        }
+    }
+
+    #[test]
+    fn a_refused_rename_or_no_room_starts_nothing() {
+        let (bus, cat, _lanes, root) = lanes("refused");
+        let run = |disk: &dyn ImportDisk, extra: serde_json::Value, key: &str, dest: &std::path::Path| {
+            let mut p = json!({ "key": key, "name": "Birds", "start": "2026-12-01", "content_hash": "h", "shots": [shot(500)], "dest": dest.to_string_lossy() });
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let msg = storylight_bus::Message::backend(IMPORT_RUN, p);
+            import_prepare(&crate::commands::Ctx { cat: &cat, msg: &msg, bus }, disk).map(|_| ())
+        };
+        let dest = root.join("Room");
+        let e = run(&Full, json!({}), "row|room|1", &dest).unwrap_err();
+        assert!(e.to_lowercase().contains("room") || e.to_lowercase().contains("free") || e.to_lowercase().contains("space"), "{e}");
+        let bad = root.join("Name");
+        let e = run(&RealDisk, json!({ "rename": "a/b" }), "row|name|1", &bad).unwrap_err();
+        assert!(!e.is_empty());
+        for d in [&dest, &bad] {
+            assert!(!d.exists(), "no folder");
+        }
+        assert!(cat.collections_with_ids().unwrap().is_empty() && cat.import_get("row|room|1").unwrap().is_none() && cat.import_get("row|name|1").unwrap().is_none(), "no collection, no record");
+        assert!(ImportingKey::take("row|room|1").is_some() && ImportingKey::take("row|name|1").is_some(), "a refused import frees its key");
+    }
+
+    #[test]
+    fn a_second_request_with_the_same_key_is_refused_and_a_stalled_disk_does_not_hold_up_another_row() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let (bus, cat, _lanes, root) = lanes("stall");
+        let photo = "c:/shoot/stall1074.cr3";
+        cat.photo_add(&[(photo.into(), 1)]).unwrap();
+        STALL_MS.store(1500, Ordering::SeqCst);
+        let first = {
+            let dest = root.join("Slow");
+            std::thread::spawn(move || request(bus, "row|stall|1", &dest, json!({})))
+        };
+        std::thread::sleep(Duration::from_millis(200)); // the first is now in its stalled make_dir
+        let t = Instant::now();
+        bus.call(storylight_bus::Message::backend("photo.flag.set", json!({ "paths": [photo], "flag": "pick" })), Duration::from_secs(10)).unwrap();
+        let quick = t.elapsed();
+        STALL_MS.store(0, Ordering::SeqCst);
+        assert!(quick < Duration::from_millis(700), "another row was answered in {quick:?} while the import's disk stalled for 1500 ms");
+        assert_eq!(first.join().unwrap().unwrap_err(), "the app is not ready");
+    }
+
+    #[test]
+    fn a_second_request_with_the_key_of_a_running_import_is_refused_and_starts_nothing() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        STALL_MS.store(0, Ordering::SeqCst);
+        let (bus, cat, _lanes, root) = lanes("samekey");
+        let running = ImportingKey::take("row|samekey|1").expect("free"); // the copy of the first request holds it until the import ends
+        let dest = root.join("Twice");
+        assert_eq!(request(bus, "row|samekey|1", &dest, json!({})).unwrap_err(), ALREADY_IMPORTING);
+        assert!(!dest.exists() && cat.import_get("row|samekey|1").unwrap().is_none(), "nothing was started");
+        drop(running);
     }
 }

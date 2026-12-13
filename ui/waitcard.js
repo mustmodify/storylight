@@ -56,6 +56,7 @@ const { WaitCard, waitCardClock } = (() => {
     "ingest.event.edits.reset": "forgetting the edits",
     "ingest.event.folder.set": "finding the moved folder",
     "ingest.card.delete.run": "deleting the copied photos from the card",
+    "ingest.import.run": "starting the import",
     "hdr.mosaic.render": "drawing the HDR draft", // Tech Lead, #1048 step 6
     "stack.reset": "regrouping the stacks",
     "trace.run": "writing a trace",

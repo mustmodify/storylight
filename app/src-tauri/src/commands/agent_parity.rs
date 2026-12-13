@@ -30,6 +30,7 @@ const PERSON_ONLY: &[(&str, &str)] = &[
 /// (row, why it is here): rows the person can press and agents cannot, with NO ruling yet. Each is a to-do for the Tech Lead: offer it (an agent face, `mcp: Some`), or rule
 /// it person-only with a reason. Pinned, so a new row cannot join it unseen.
 const NOT_OFFERED_YET: &[&str] = &[
+    "ingest.import.run", // #1077 (LOW, JW 323) gives it an agent face
     "label.name.set",
     "photo.remove.run",
     "photo.restore.run",
@@ -239,7 +240,7 @@ fn every_row_that_changes_the_library_is_offered_to_agents_or_is_named() {
     for (id, why) in PERSON_ONLY {
         assert!(!why.is_empty() && !NOT_OFFERED_YET.contains(id), "{id}");
     }
-    assert_eq!(NOT_OFFERED_YET.len(), 22, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
+    assert_eq!(NOT_OFFERED_YET.len(), 23, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
 }
 
 #[test]
