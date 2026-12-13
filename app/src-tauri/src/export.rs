@@ -678,7 +678,9 @@ fn develop_photo_edit(
     })?;
     refuse_black(src, &developed.image)?;
     if let Some(le) = long_edge.filter(|le| full_size && *le < developed.image.w.max(developed.image.h)) {
+        let t = std::time::Instant::now();
         developed.image = shrink(developed.image, le).map_err(|e| failed(format!("{e:#}")))?;
+        developed.image.times.shrink_ms = t.elapsed().as_secs_f64() * 1e3;
     }
     Ok(developed)
 }
@@ -2137,7 +2139,7 @@ mod tests {
             }
             runs.sort();
             eprintln!("BENCH1066 {draw:?}: fastest {:?}, median {:?}, slowest {:?} ({}x{})", runs[0], runs[2], runs[4], size.0, size.1);
-            eprintln!("BENCH1066   last run's tiles: {} tiles, draw {:.0} ms, readback {:.0} ms, slowest tile {:.0} ms", times.tiles, times.render_ms, times.readback_ms, times.slowest_tile_ms);
+            eprintln!("BENCH1066   last run: {} tiles, draw {:.0} ms, readback {:.0} ms, slowest tile {:.0} ms, shrink {:.0} ms, total {:?}, so decode+upload+the rest {:.0} ms", times.tiles, times.render_ms, times.readback_ms, times.slowest_tile_ms, times.shrink_ms, runs.last().copied().unwrap_or_default(), runs.last().map_or(0.0, |t| t.as_secs_f64() * 1e3) - times.render_ms - times.readback_ms - times.shrink_ms);
         }
         let _ = std::fs::remove_dir_all(&f.dir);
     }
