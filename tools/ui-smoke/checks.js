@@ -2271,6 +2271,34 @@
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
       ok("nineteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), five face parts (#937), six by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 19 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "lips", "teeth", "eyes", "irises", "face_skin", "luminance", "hue", "linear", "radial", "polygon", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
       ok("every tile has an icon and a word", [...host.querySelectorAll(".mask-tile")].every((t) => !!t.querySelector("svg.mask-ico") && t.querySelector(".mask-tile-word").textContent.trim().length > 0));
+      // #1085: five across, a quieter background, the short tile words, the bar for a kind the photo already has
+      {
+        const rule = (sel) => { for (const sh of document.styleSheets) { try { const r = [...sh.cssRules].find((x) => x.selectorText === sel); if (r) return r; } catch (e) {} } return null; };
+        ok("#1085: the Masks' tile grids are five across (.mask-add), and Export's tiles keep their own columns", host.querySelectorAll(".mask-tiles.mask-add").length === 3 && /repeat\(5,/.test((rule(".mask-tiles.mask-add") || { style: {} }).style.gridTemplateColumns || "") && /repeat\(4,/.test((rule(".mask-tiles.export-sources") || { style: {} }).style.gridTemplateColumns || "") && /repeat\(3,/.test((rule(".mask-tiles") || { style: {} }).style.gridTemplateColumns || ""));
+        const word = (id) => tile(id).querySelector(".mask-tile-word").textContent.trim();
+        ok("#1085: the three long tile words are short ones: Light, Smooth bg, Adv.", word("luminance") === "Light" && word("backdrop") === "Smooth bg" && word("mask") === "Adv.", [word("luminance"), word("backdrop"), word("mask")].join("|"));
+        ok("...and their tooltips name them in full, the palette still offers Smooth backdrop, and the mask's own name is unchanged", ["luminance", "backdrop", "mask"].every((id) => tile(id).title.includes(MASK_TILES.find((t) => t.id === id).label)) && SMOOTH_BACKDROP_LABEL === "Smooth backdrop" && newMaskOfKind("luminance", []).name === "Brightness" && newMaskOfKind("mask", []).name === "Combine masks", tile("mask").title);
+        // each word fits its button at the panel's width (a probe of 256 px: the real panel is hidden here)
+        const probe = document.createElement("div");
+        probe.style.cssText = "position:absolute;left:-9999px;top:0;width:256px";
+        probe.innerHTML = [...host.querySelectorAll(".mask-tiles")].map((g) => g.outerHTML).join("");
+        document.body.appendChild(probe);
+        const tooWide = [...probe.querySelectorAll(".mask-tile-word")].filter((w) => w.scrollWidth > w.clientWidth + 1).map((w) => w.textContent.trim());
+        const across = new Set([...probe.querySelectorAll(".mask-tiles")[0].children].map((b) => Math.round(b.getBoundingClientRect().left))).size;
+        const tb = probe.querySelector(".mask-tile");
+        const quiet = (() => { const d = document.createElement("div"); d.style.cssText = "background:var(--choice-quiet-bg);border:1px solid var(--choice-quiet-line)"; probe.appendChild(d); const c = getComputedStyle(d); return [c.backgroundColor, c.borderTopColor]; })();
+        const tbs = getComputedStyle(tb);
+        ok("#1085: no tile word is wider than its button at 256 px, and the first row of tiles is five across", tooWide.length === 0 && across === 5, `${tooWide.join(",")} / ${across} across`);
+        ok("...the tiles are quieter than the group buttons: --choice-quiet-bg and -line, radius 5 px", quiet[0] !== "rgba(0, 0, 0, 0)" && tbs.backgroundColor === quiet[0] && tbs.borderTopColor === quiet[1] && tbs.borderTopLeftRadius === "5px", `${tbs.backgroundColor} vs ${quiet}`);
+        probe.remove();
+        // a photo with a Sky mask and a brightness mask: the bar on those kinds, not on Subject or Adv.
+        developState.masks = [{ id: "m1", name: "Sky", enabled: true, invert: false, amount: 100, group: "sky", components: [], local: {} }, { ...newMaskOfKind("luminance", []), id: "m2" }];
+        toList();
+        const barred = (id) => tile(id).classList.contains("changed") && /inset/.test(getComputedStyle(tile(id)).boxShadow);
+        ok("#1085: a photo with a Sky mask and a brightness mask shows the bar on Sky and Light, and on no other tile (Subject, Adv.)", barred("sky") && barred("luminance") && !tile("subject").classList.contains("changed") && !tile("mask").classList.contains("changed") && !tile("hue").classList.contains("changed"));
+        developState.masks = [];
+        toList();
+      }
       ok("the list is above the tiles (one constant says which)", MASKS_LIST_FIRST === (host.querySelector(".mask-list").compareDocumentPosition(host.querySelector(".mask-tiles-wrap")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       ok("Combine masks is off while the photo has no mask", tile("mask").disabled);
       // each hand-made tile makes its kind and opens it
