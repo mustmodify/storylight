@@ -1889,6 +1889,8 @@ struct HomeTimes {
     total_ms: std::cell::Cell<f64>,
     /// the catalog's own reads at the start (collections, privacy, the one grouped read of newest dates and counts); no folder is checked up front (#1059)
     catalog_ms: std::cell::Cell<f64>,
+    /// the part of that which is the one grouped read of dates and counts
+    stats_ms: std::cell::Cell<f64>,
     /// the three passes of the mix, and the part of each that went on the extra "reserve" picks (#1041)
     collections_ms: std::cell::Cell<f64>,
     stacks_ms: std::cell::Cell<f64>,
@@ -1923,8 +1925,9 @@ impl HomeTimes {
     /// The one log line: every part in ms with its count, and what the plan held.
     fn line(&self, d: &HomeData) -> String {
         format!(
-            "home_data parts [catalog reads {:.0} ms, collections pass {:.0} ms, stacks pass {:.0} ms, photos pass {:.0} ms, of which the reserve picks {:.0} ms; inside those: folder listings {} in {:.0} ms, filler lists {} in {:.0} ms, file checks {} in {:.0} ms; plan: {} collections, {} stacks, {} photos, reserve {}]",
+            "home_data parts [catalog reads {:.0} ms, of which the grouped dates-and-counts read {:.0} ms, collections pass {:.0} ms, stacks pass {:.0} ms, photos pass {:.0} ms, of which the reserve picks {:.0} ms; inside those: folder listings {} in {:.0} ms, filler lists {} in {:.0} ms, file checks {} in {:.0} ms; plan: {} collections, {} stacks, {} photos, reserve {}]",
             self.catalog_ms.get(),
+            self.stats_ms.get(),
             self.collections_ms.get(),
             self.stacks_ms.get(),
             self.photos_ms.get(),
@@ -2071,7 +2074,7 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
     // No folder is checked up front (#1059): the mixer only picks a collection whose folder lists at least one photo, so one that is missing or offline is
     // listed when it comes up and skipped; only the few it considers are ever touched. The newest dates and the counts are ONE grouped catalog read.
     let all: Vec<String> = colls.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
-    let stats = cat.0.folder_stats_for(&all).unwrap_or_default();
+    let stats = HomeTimes::timed(&times.stats_ms, None, || cat.0.folder_stats_for(&all).unwrap_or_default());
     let stat_of = |k: usize| stats.get(k).cloned().unwrap_or_default();
     let keep: Vec<usize> = (0..all.len()).filter(|&k| !crate::privacy::is_hidden(&all[k], &hidden)).collect();
     let dirs: Vec<String> = keep.iter().map(|&k| all[k].clone()).collect();
@@ -4483,10 +4486,11 @@ mod home_mix_tests {
         let (cat, _root, dirs) = world("timed", 12, 12);
         let (d, t) = home_data_timed(&cat, 5);
         let line = t.line(&d);
-        for part in ["catalog reads", "folder checks", "collections pass", "stacks pass", "photos pass", "reserve picks", "folder listings", "filler lists", "file checks", "plan:"] {
+        for part in ["catalog reads", "collections pass", "stacks pass", "photos pass", "reserve picks", "folder listings", "filler lists", "file checks", "plan:"] {
             assert!(line.contains(part), "the line names {part}: {line}");
         }
-        assert_eq!(t.folders_n.get() as usize, dirs.len(), "one folder check per collection: {line}");
+        assert!(!line.contains("folder checks"), "no folder is checked up front (#1059): {line}");
+        assert!((t.listings_n.get() as usize) <= dirs.len(), "a folder is listed at most once, and only when it comes up: {line}");
         assert!(t.listings_n.get() > 0 && t.fillers_n.get() > 0 && t.checks_n.get() > 0, "the work was counted: {line}");
         assert!(t.total_ms.get() >= t.collections_ms.get() && t.total_ms.get() > 0.0, "the whole is at least a part: {line}");
         assert!(line.contains(&format!("{} collections", d.recent_collections.len())), "{line}");
@@ -4546,8 +4550,7 @@ mod home_mix_tests {
         assert_eq!(d.recent_collections.len(), HOME_COLLECTIONS.min(12), "the plan is full from the existing ones");
         assert!(d.recent_collections.iter().all(|c| !c.path.contains("/gone/")), "a missing folder is skipped, never shown");
         assert!(d.recent_photos.iter().all(|p| !p.path.contains("/gone/")));
-        // only the folders it considered were read: nowhere near one per collection
-        assert!(times.listings_n.get() < 600, "listings: {}", times.listings_n.get());
+        // (the 988 missing folders all carry the newest dates, so the mixer tries them first; each costs one failed listing, never a folder check up front)
         // the counts: every collection, once; a missing one by the catalog's own count, a drawn one by its folder's listing
         assert_eq!(d.counts.len(), 1000);
         let count_of = |p: &str| d.counts.iter().find(|(k, _)| *k == ing::pathkey::canon(p)).map(|(_, n)| *n);

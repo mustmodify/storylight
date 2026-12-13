@@ -150,13 +150,35 @@ impl CatalogTx<'_> {
 }
 
 /// Each collection's own flags and what it inherits from the folders above it.
+/// The collections that are folders above `keys[i]`, nearest first, found by walking its parents through `index` (key -> row). It used to test every pair
+/// of collections (a million canonical-path comparisons for a thousand collections: #1059 measured half a second of Welcome's start in it).
+fn ancestors_of(keys: &[String], index: &HashMap<&str, usize>, i: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut at = keys[i].as_str();
+    while let Some(parent) = pathkey::parent(at) {
+        // a drive root is stored with its separator ("e:/"), its parent text has none ("e:")
+        for cand in [parent.to_string(), format!("{parent}/")] {
+            if let Some(&j) = index.get(cand.as_str()) {
+                if j != i && !out.contains(&j) {
+                    out.push(j);
+                }
+            }
+        }
+        at = parent;
+    }
+    out
+}
+
 fn resolve(rows: &[Row]) -> HashMap<String, CollectionPrivacy> {
     let keys: Vec<String> = rows.iter().map(|r| pathkey::canon(&r.path)).collect();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    for (j, k) in keys.iter().enumerate() {
+        index.entry(k.as_str()).or_insert(j);
+    }
     let mut out = HashMap::new();
     for (i, me) in rows.iter().enumerate() {
         // the folders above this one that are collections, nearest first (the longest path first)
-        let mut above: Vec<usize> = (0..rows.len()).filter(|&j| j != i && pathkey::is_under(&keys[i], &keys[j])).collect();
-        above.sort_by_key(|&j| std::cmp::Reverse(keys[j].len()));
+        let above = ancestors_of(&keys, &index, i);
         let nearest = |pick: &dyn Fn(&Row) -> bool| above.iter().copied().find(|&j| pick(&rows[j])).map(|j| rows[j].path.clone());
         let sensitive_from = if me.sensitive { None } else { nearest(&|r: &Row| r.sensitive) };
         let sensitive = me.sensitive || sensitive_from.is_some();
@@ -180,4 +202,47 @@ fn resolve(rows: &[Row]) -> HashMap<String, CollectionPrivacy> {
         );
     }
     out
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+
+    fn row(path: &str, archived: bool, sensitive: bool, lock: bool) -> Row {
+        Row { path: path.to_string(), archived, sensitive, lock_hash: lock.then(|| "h".to_string()) }
+    }
+
+    /// #1059: the ancestors found by walking parents are the ones the all-pairs test found, nearest first, drive roots and siblings with a shared name prefix included.
+    #[test]
+    fn the_parent_walk_finds_the_same_ancestors_as_testing_every_pair() {
+        let rows = vec![
+            row("E:/", false, false, false),
+            row("E:/Photos", true, false, false),
+            row("E:/Photos/Trip", false, true, false),
+            row("E:/Photos/Trip/Day2", false, false, true),
+            row("E:/Photos/Trip2", false, false, false),
+            row("E:/Photos/Trip/Day2/Deep/Er", false, false, false),
+            row("D:/Other", false, false, false),
+        ];
+        let keys: Vec<String> = rows.iter().map(|r| pathkey::canon(&r.path)).collect();
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        for (j, k) in keys.iter().enumerate() {
+            index.entry(k.as_str()).or_insert(j);
+        }
+        for i in 0..rows.len() {
+            let mut want: Vec<usize> = (0..rows.len()).filter(|&j| j != i && pathkey::is_under(&keys[i], &keys[j])).collect();
+            want.sort_by_key(|&j| std::cmp::Reverse(keys[j].len()));
+            assert_eq!(ancestors_of(&keys, &index, i), want, "{}", rows[i].path);
+        }
+    }
+
+    /// A thousand collections resolve in well under the half second the all-pairs version took (this bound is generous; it is ten times the new cost).
+    #[test]
+    fn a_few_thousand_collections_resolve_fast() {
+        let rows: Vec<Row> = (0..3000).map(|n| row(&format!("E:/Photography/{}/shoot{n:04}", 2000 + n % 25), false, false, false)).collect();
+        let t = std::time::Instant::now();
+        let out = resolve(&rows);
+        assert_eq!(out.len(), 3000);
+        assert!(t.elapsed().as_millis() < 300, "resolved in {} ms", t.elapsed().as_millis());
+    }
 }
