@@ -39,6 +39,10 @@
 /// The canonical key form: forward slashes, ASCII-lowercased, no trailing
 /// separator (so `x/y` and `x/y/` are one key).
 pub fn canon(path: &str) -> String {
+    // a drive or share path is read by the location module (#1070 A1); everything else keeps the text rules below
+    if let Some(key) = crate::location::canon_if_windows_place(path) {
+        return key;
+    }
     let swapped = path.replace('\\', "/");
     let trimmed = swapped.trim_end_matches('/');
     // A bare drive root ("e:") must keep its separator to remain a valid path.
@@ -62,6 +66,9 @@ pub fn canon_grouping_key(key: &str) -> String {
 /// to the user (a collection's folder, an import destination) rather than a
 /// key matched against other keys.
 pub fn canon_keep_case(path: &str) -> String {
+    if let Some(key) = crate::location::keep_case_if_windows_place(path) {
+        return key;
+    }
     let swapped = path.replace('\\', "/");
     let trimmed = swapped.trim_end_matches('/');
     if trimmed.len() == 2 && trimmed.ends_with(':') {
@@ -180,6 +187,112 @@ pub fn parent(path: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1070 bench (run by hand: --ignored --nocapture): what `canon` costs per path through the location module, against the text rules it replaced for drive and share
+    /// paths. Paths are the corpus the env var `SL_PATH_CORPUS` points at (one per line, CSV first column) or a built-in set.
+    #[test]
+    #[ignore]
+    fn bench_canon_through_the_module_against_the_text_rules() {
+        fn old_rules(path: &str) -> String {
+            let swapped = path.replace('\\', "/");
+            let trimmed = swapped.trim_end_matches('/');
+            if trimmed.len() == 2 && trimmed.ends_with(':') {
+                return format!("{}/", trimmed.to_ascii_lowercase());
+            }
+            trimmed.to_ascii_lowercase()
+        }
+        let mut paths: Vec<String> = match std::env::var("SL_PATH_CORPUS") {
+            Ok(p) => std::fs::read_to_string(p).unwrap_or_default().lines().skip(1).filter_map(|l| l.split(',').next()).map(|s| s.trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect(),
+            Err(_) => Vec::new(),
+        };
+        if paths.is_empty() {
+            paths = (0..300).map(|i| format!(r"E:\Photos\2024\Shoot {i}\IMG_{i:04}.CR3")).collect();
+        }
+        let rounds = 200;
+        let time = |f: &dyn Fn(&str) -> String| {
+            let t = std::time::Instant::now();
+            let mut n = 0usize;
+            for _ in 0..rounds {
+                for p in &paths {
+                    n += f(std::hint::black_box(p)).len();
+                }
+            }
+            std::hint::black_box(n);
+            t.elapsed().as_nanos() as f64 / (rounds * paths.len()) as f64
+        };
+        for p in &paths {
+            assert_eq!(canon(p), old_rules(p), "keys must agree: {p}");
+        }
+        let (old1, new1) = (time(&old_rules), time(&canon));
+        let (old2, new2) = (time(&old_rules), time(&canon));
+        println!("canon bench over {} paths: old text rules {:.0} / {:.0} ns, through the module {:.0} / {:.0} ns per path", paths.len(), old1, old2, new1, new2);
+    }
+
+    /// #1070 A2: no hand-written slash handling outside the location module and the text rules in this file. The crates converted so far are scanned (ingest and
+    /// the cli); a crate joins the list when its slice lands. Exempt: `devtools`, the lean dev-tool crate that compares build worktree paths (not photo paths) and
+    /// would otherwise pull ingest in. Test code (items under `#[cfg(test)]`) may spell a path the other way on purpose.
+    #[test]
+    fn no_hand_written_slash_swaps_in_converted_crates() {
+        fn code_outside_tests(src: &str) -> Vec<(usize, &str)> {
+            let mut out = Vec::new();
+            let mut skip_depth: Option<i32> = None;
+            let mut pending = false;
+            for (i, line) in src.lines().enumerate() {
+                let t = line.trim();
+                if skip_depth.is_none() && t.starts_with("#[cfg(test)]") {
+                    pending = true;
+                    continue;
+                }
+                if pending || skip_depth.is_some() {
+                    let d = skip_depth.unwrap_or(0) + line.matches('{').count() as i32 - line.matches('}').count() as i32;
+                    if pending && !line.contains('{') && t.ends_with(';') {
+                        pending = false; // a one-line item (use ...;)
+                        continue;
+                    }
+                    if pending && !line.contains('{') {
+                        continue; // more attributes or the item's head
+                    }
+                    pending = false;
+                    skip_depth = if d <= 0 { None } else { Some(d) };
+                    continue;
+                }
+                out.push((i + 1, line));
+            }
+            out
+        }
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        walk(&here.join("src"), &mut files);
+        walk(&here.join("../cli/src"), &mut files);
+        let mut found = Vec::new();
+        for f in files {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            if name == "pathkey.rs" || name == "location.rs" {
+                continue; // the one home of the text rules
+            }
+            let src = std::fs::read_to_string(&f).unwrap();
+            for (n, line) in code_outside_tests(&src) {
+                let swaps = line.contains(".replace('\\\\', \"/\")")
+                    || line.contains(".replace(\"\\\\\", \"/\")")
+                    || line.contains(".replace('/', \"\\\\\")")
+                    || line.contains("['/', '\\\\']");
+                if swaps {
+                    found.push(format!("{name}:{n}: {}", line.trim()));
+                }
+            }
+        }
+        assert!(found.is_empty(), "hand-written slash handling (use ingest::location / pathkey):\n{}", found.join("\n"));
+    }
 
     #[test]
     fn canon_is_portable_ascii_folded_and_trimmed() {

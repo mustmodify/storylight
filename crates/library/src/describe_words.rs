@@ -4,10 +4,12 @@
 //! image model; [`words_available`]). Without them nothing here does anything: no error, no log line, and the baked words of [`crate::describe`] keep
 //! making the tags exactly as before.
 //!
-//! - **The list** is a JSON file in the app's local data folder (`describe-words.json`): each entry a tag NAME (lower case, hyphens), the CUT its margin
+//! - **The list** is kept in the catalog (the meta row `describe_words`, written by the command `describe.words.set`; #1064) and held in memory here
+//!   ([`set_current`], filled when the catalog opens and on every save): each entry a tag NAME (lower case, hyphens), the CUT its margin
 //!   must reach to make the tag (none: the word is kept for search and the editor, not a tag), and extra phrasings averaged with the three templates
-//!   ("a photo of {w}", "a photograph of {w}", "{w}"). A missing or unreadable file is the default list, which is the baked table's eight words with the
-//!   cuts of the 16-of-20 eye check (board 1973).
+//!   ("a photo of {w}", "a photograph of {w}", "{w}"). No list yet is the default list, which is the baked table's words with the
+//!   cuts of the 16-of-20 eye check (board 1973). The JSON file the list used to be (`describe-words.json`) is read once by [`legacy_file_list`] to
+//!   move a person's list into the catalog, and never written or deleted.
 //! - **The word set** is that list encoded once by the text tower (about 2.5 ms a phrase) and kept until the list changes; a photo's tags are the
 //!   words whose margin over the neutral prompt reaches the cut (`clip::margin`, as for the baked table, so the default list gives the same tags).
 //! - **Search** embeds a typed phrase the same way and ranks the photos by cosine against their STORED image embeddings: no photo is decoded or
@@ -23,7 +25,7 @@ use storylight_vision::clip_text::ClipText;
 
 use crate::describe::Embedding;
 
-/// The list's file name in the local data folder.
+/// The file the list used to be kept in, in the local data folder: read once to migrate, never written.
 pub const WORDS_FILE: &str = "describe-words.json";
 /// How a word's text embedding is made: the mean of these with `{}` replaced, then the extra phrasings.
 pub const TEMPLATES: [&str; 3] = ["a photo of {}", "a photograph of {}", "{}"];
@@ -103,27 +105,40 @@ fn words_path() -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join(WORDS_FILE)
 }
 
-/// The list in force: the file's, or the default one when there is no file or it does not hold a good list.
-pub fn load_words() -> Vec<TagWord> {
-    std::fs::read_to_string(words_path())
-        .ok()
-        .and_then(|t| serde_json::from_str::<Vec<TagWord>>(&t).ok())
-        .and_then(|l| check_words(&l).ok())
-        .unwrap_or_else(default_words)
+/// The list the old file holds, when there is one and it is a good list (the app's data-dir resolver, which a test redirects). Read only: the file is
+/// left as it is.
+pub fn legacy_file_list() -> Option<Vec<TagWord>> {
+    std::fs::read_to_string(words_path()).ok().and_then(|t| serde_json::from_str::<Vec<TagWord>>(&t).ok()).and_then(|l| check_words(&l).ok())
 }
 
-/// Keep `list` as the person's list (checked first: the error says what is wrong). The next use encodes it.
-pub fn save_words(list: &[TagWord]) -> Result<Vec<TagWord>, String> {
-    let list = check_words(list)?;
-    let path = words_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
-    }
-    let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.part");
-    std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    Ok(list)
+/// The list in force, held in memory: the app fills it when the catalog opens (from the catalog's row) and on every save. A process-wide value, so a
+/// test that sets it holds [`TEST_LOCK`] for the whole test (or builds its own set and never touches it).
+static CURRENT: std::sync::RwLock<Option<Vec<TagWord>>> = std::sync::RwLock::new(None);
+
+/// Put `list` in force (already checked), or the default list again with `None`. The next use encodes it.
+pub fn set_current(list: Option<Vec<TagWord>>) {
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = list;
 }
+
+/// The list in force: the one the app set, or the default one.
+pub fn load_words() -> Vec<TagWord> {
+    CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(default_words)
+}
+
+/// "Auto-tag images" (Settings > Images & Analysis, #1064): off, no describe tag is made. The app sets it from the settings at start and on every save.
+static AUTO_TAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_auto_tag(on: bool) {
+    AUTO_TAG.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn auto_tag() -> bool {
+    AUTO_TAG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One test at a time may set the list or the switch (they are process-wide).
+#[cfg(test)]
+pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// The words, encoded: one unit vector each and the neutral one.
 pub struct WordSet {
@@ -253,6 +268,9 @@ pub fn current_set() -> Option<Arc<WordSet>> {
 
 /// A photo's describe tags: the word set's when the text side is installed, else the baked words' (the shipped behaviour).
 pub fn described_tags(e: &Embedding) -> Vec<String> {
+    if !auto_tag() {
+        return Vec::new(); // "Auto-tag images" is off: no automatic tag is made
+    }
     match current_set() {
         Some(set) => set.tags(e),
         None => crate::describe::tags_of(e),
@@ -412,20 +430,40 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_list_is_a_file_in_the_local_data_folder_and_a_bad_file_is_the_default_list() {
-        // The analysis tests hold the one redirect for the whole run (a second would wait forever), so this test shares it
-        // and puts its own file away at both ends.
+    fn the_list_in_force_is_the_one_set_or_the_default_and_the_old_file_is_only_read() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // The analysis tests hold the one redirect for the whole run (a second would wait forever), so this test shares it: the old file is in the
+        // redirected data folder, never JW's own.
         let _cache = crate::analysis::tests::cache();
-        let _ = std::fs::remove_file(words_path());
-        assert_eq!(load_words(), default_words(), "no file: the default list");
+        set_current(None);
+        assert_eq!(load_words(), default_words(), "nothing set: the default list");
         let mine = vec![TagWord { word: "beach".into(), cut: Some(3.0), phrases: vec!["sand and surf".into()] }, TagWord { word: "fog".into(), cut: None, phrases: vec![] }];
-        assert_eq!(save_words(&mine).unwrap(), mine);
-        assert_eq!(load_words(), mine, "what was saved comes back");
-        assert!(save_words(&[]).is_err(), "a bad list is refused and the file is left as it was");
-        assert_eq!(load_words(), mine);
-        std::fs::write(words_path(), "not json at all").unwrap();
-        assert_eq!(load_words(), default_words(), "an unreadable file is the default list, with no error");
-        let _ = std::fs::remove_file(words_path());
+        set_current(Some(mine.clone()));
+        assert_eq!(load_words(), mine, "what was set is in force");
+        set_current(None);
+        assert_eq!(load_words(), default_words(), "and None puts the default list back");
+        let path = words_path();
+        assert!(path.starts_with(std::env::temp_dir()), "the file is in the redirected folder, never JW's own: {}", path.display());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(legacy_file_list(), None, "no file: nothing to migrate");
+        let json = serde_json::to_string_pretty(&mine).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &json).unwrap();
+        assert_eq!(legacy_file_list(), Some(mine), "a good file is read");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), json, "and left exactly as it was");
+        std::fs::write(&path, "not json at all").unwrap();
+        assert_eq!(legacy_file_list(), None, "an unreadable file is nothing to migrate, with no error");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn with_auto_tag_off_no_describe_tag_is_made() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let e = photo_of("waterfall");
+        set_auto_tag(false);
+        assert!(described_tags(&e).is_empty(), "off: none");
+        set_auto_tag(true);
+        assert_eq!(described_tags(&e), crate::describe::tags_of(&e), "on: the baked tags stand without the text side");
     }
 
     #[test]

@@ -524,7 +524,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "develop.auto.run",
-        label: "Auto fix",
+        label: "Auto",
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the sliders (100 when left out). The whole proposal is kept, so it can be raised later."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"parts":{"type":"object","description":"Which parts of Auto to run: { exposure, tone, colour } of booleans, each on when left out. Tone is Contrast, Highlights, Shadows, Whites and Blacks; Colour is Vibrance and Saturation. A part that is off leaves its sliders exactly as they are. `texture` is its own switch.","properties":{"exposure":{"type":"boolean"},"tone":{"type":"boolean"},"colour":{"type":"boolean"}}},"texture":{"type":"boolean","description":"Also put an Auto Texture mask on each photo (default off)."},"source":{"type":"string","description":"Where Auto was asked from, for the record: button, drawer, utilities or tool (the default is button, or tool when Claude asks)."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
@@ -564,7 +564,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "develop.auto.strength.set",
-        label: "Auto fix strength",
+        label: "Auto strength",
         bindings: &[],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos; each must have an Auto proposal."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the eight sliders."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","strength"]}"#,
         enabled: always,
@@ -887,12 +887,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog, Store::Logs], writes: &[Store::Catalog, Store::Logs], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
+        id: "app.link.open",
+        label: "Open a page in the browser",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"url":{"type":"string","description":"One of the pages the app lists (an exact https address)."}},"required":["url"]}"#,
+        enabled: always,
+        // OFF the lane: it starts a process. Effects none: nothing of the catalog, the photos or the settings is read or changed.
+        run: |c| super::saves::link_open(c).map(Run::Done),
+        mcp: None,
+        effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "describe.words.set",
         label: "Save the tag words",
         bindings: &[],
         params: r#"{"type":"object","properties":{"words":{"type":"array","description":"The tag-word list, each {word, cut, phrases}."}},"required":["words"]}"#,
         enabled: always,
-        // OFF the command lane: it checks the model's files and writes the list's file; the tags are written again in a background task
+        // OFF the command lane: it checks the model's files, then sends the lane the catalog write (`describe.words.write`); the tags are written again in a background task.
+        // Undo::Not: a library undo must never revert the words (FPA 4316); Reset to the defaults is the way back.
         run: |c| super::saves::describe_words_set(c).map(Run::Done),
         mcp: None,
         effects: Effects { reads: &[Store::Models], writes: &[Store::Logs, Store::Tasks, Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
@@ -1145,6 +1157,26 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
+        id: "ingest.card.delete.run", // the scrape that checks the page's topics reads this literal; card_delete::ID is the same string (a test pins it)
+        label: "Delete the copied photos from the card",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"key":{"type":"string","description":"The event (its import record)."},"shots":{"type":"array","description":"The card files of the event."},"partial":{"type":"boolean","description":"The person's word that an import not verified as a whole may still delete the files that have an identical copy."}},"required":["key","shots"]}"#,
+        enabled: always,
+        run: super::card_delete::run,
+        mcp: None,
+        effects: Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "ingest.event.step.get",
+        label: "The newest Import step for a card",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"volume_id":{"type":"string","description":"The card or folder."},"redo":{"type":"boolean"}},"required":["volume_id"]}"#,
+        enabled: always,
+        run: event_edits::step_get,
+        mcp: None,
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
         id: "ingest.event.edits.reset",
         label: "Reset an event",
         bindings: &[],
@@ -1215,14 +1247,19 @@ pub fn init(cat: Arc<Catalog>) {
 /// The commands that run OFF the lane, each on its own thread (its requests in the order sent): they read the disk or take seconds, and a read never runs on the
 /// lane (#1048): the gold dot's `photo.pending.list` reads the photo's stored record. Each sends the lane the quick steps that write the catalog.
 pub const OFF_LANE: &[&str] = &[
-    "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "develop.mask.flatten.run", "photo.pending.list",
-    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
+    // the card delete reads every card file and its copy (minutes): the person's own row, on its own thread (#1048 step 6)
+    super::card_delete::ID,
+    "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "app.link.open", "develop.mask.flatten.run", "photo.pending.list",    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
+    // #1025: Auto on up to 3 photos reads them (a second or more) on its own thread and sends the lane one apply step
+    "develop.auto.run", "develop.look.run", "develop.vibe.run",
     // the Import screen's choices (#1048 4d): they scan the card or check a folder, so they run off the lane and send it the write as one step
     "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
     // the export: the folder and room checks read the disk (#1048 4c)
     "photo.export.run",
+    // the Import screen's own Ctrl+Z asks which step is its card's (#1057)
+    "ingest.event.step.get",
 ];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
@@ -1240,7 +1277,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
     // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
     // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE, super::photo_export::REMEMBER]);
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, super::saves::DESCRIBE_WORDS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE, super::photo_export::REMEMBER]);
     super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
@@ -1256,6 +1293,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         hdr::FINISH => hdr::finish(&lane_cat, m),
         crate::ui_writes::INGEST_SETTINGS_WRITE => crate::ui_writes::ingest_settings_write(&lane_cat, m),
         super::saves::DEV_SETTINGS_WRITE => super::saves::dev_settings_write(&lane_cat, m),
+        super::saves::DESCRIBE_WORDS_WRITE => super::saves::describe_words_write(&lane_cat, m),
         mask::WRITE => mask::write(&lane_cat, m),
         super::event_edits::EDITS_WRITE => super::event_edits::edits_write(&lane_cat, m),
         super::event_edits::RELINK_WRITE => super::event_edits::relink_write(&lane_cat, m),

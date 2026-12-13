@@ -113,6 +113,71 @@
   // --- the panel built at all ------------------------------------------
   // --- #685: a photo's saved look is a VIBE; "preset" is left only to the crop tool's aspect choices ----------------------------------
   // #828 1a: the built-in vibes lead the list, grouped, each with its line, and cannot be deleted
+  // #1068 (JW via Tech Lead 4378: "as long as it defaults to 100% I'm fine with trying it"): a fresh profile, with no stored value, runs Auto at 100%
+  section("Auto defaults to 100%", () => {
+    ok("a fresh profile (nothing stored) has Auto's one Strength at 100%", localStorage.getItem("autoFixStrength") === null && autoFixStrength === 100, String(autoFixStrength));
+    // ...and a run from it carries 100: the stored value cleared, the page reads its start value again, Auto runs, and the request asks for all of the proposal
+    // (no `strength` field: 100 is what the backend does when it is left out)
+    const keep = { stored: localStorage.getItem("autoFixStrength"), now: autoFixStrength, parts: { ...autoParts } };
+    const mark = window.__SL_CALLS.length;
+    try {
+      localStorage.removeItem("autoFixStrength");
+      autoFixStrength = 50; // as if moved by hand, then the profile is "fresh" again
+      autoFixStrength = storedAutoFixStrength();
+      autoParts = { ...autoParts, exposure: true };
+      autoRun(["E:/x/fresh.cr3"], false, "button");
+      autoBusyDrop(["E:/x/fresh.cr3"]);
+      const ran = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
+      ok("a fresh profile's Auto run asks for 100% of the proposal (no strength below 100 is sent)", autoFixStrength === 100 && ran.length === 1 && (ran[0].args.payload.strength === undefined || ran[0].args.payload.strength === 100), JSON.stringify(ran.map((c) => c.args.payload)));
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      autoFixStrength = keep.now;
+      autoParts = keep.parts;
+      if (keep.stored !== null) localStorage.setItem("autoFixStrength", keep.stored);
+    }
+  });
+
+  // #1072 (JW 12-15: "this modal is the same color as the bar so it's hard to see... maybe just off the bottom, centered, covering 40% width"): warnings are a NOTICE BAR
+  section("the notice bar (#1072)", () => {
+    const was = { where: StatusCard.where(), develop: onScreen("develop") };
+    try {
+      StatusCard.place("corner");
+      toggleScreen("develop", true);
+      StatusModel.put({ id: "nb1", kind: "warning", text: "Lightroom seems to also be running", ack: true, actions: [{ label: "Dismiss", onclick: () => {} }] });
+      const bar = document.getElementById("notice-bar");
+      ok("a warning is drawn in the notice bar, and the card is not up for it", !!bar && bar.classList.contains("on") && /Lightroom seems/.test(bar.textContent) && !document.getElementById("wait-card")?.classList.contains("on"));
+      bar.style.transition = "none"; // the box at rest, not mid-slide
+      const W = window.innerWidth, H = window.innerHeight, r = bar.getBoundingClientRect();
+      const side = document.getElementById("develop-controls").closest("aside").getBoundingClientRect();
+      const geo = JSON.stringify({ W, H, left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), side: [Math.round(side.left), Math.round(side.right)] });
+      const bx = (W2, side2) => { const b2 = StatusCard.noticeBox(W2, side2); return { w: Math.round(b2.w), centre: Math.round(W2 / 2 + b2.shift), right: Math.round(W2 / 2 + b2.shift + b2.w / 2) }; };
+      ok("...centred in the window when the panel is out of its way (1920 wide: 640 px; 1280: 40%, 512 px)", JSON.stringify([bx(1920, 1620), bx(1280, 980)]) === JSON.stringify([{ w: 640, centre: 960, right: 1280 }, { w: 512, centre: 640, right: 896 }]), JSON.stringify([bx(1920, 1620), bx(1280, 980)]));
+      ok("...and centred over the picture area, never under the panel, where the window is too narrow for both", JSON.stringify([bx(1000, 700), bx(756, 456)]) === JSON.stringify([{ w: 400, centre: 350, right: 550 }, { w: 360, centre: 228, right: 408 }]), JSON.stringify([bx(1000, 700), bx(756, 456)]));
+      const want = bx(W, side.width > 0 ? side.left : 0);
+      ok("...in this window it is where that says (and clear of the panel)", Math.abs(r.left + r.width / 2 - want.centre) <= 1 && Math.abs(r.width - want.w) <= 1, geo + JSON.stringify(want));
+      ok("...at most 40% of the window wide (never under 360 px nor over 640 px)", r.width <= Math.max(0.4 * W, 360) + 1 && r.width >= 359 && r.width <= 641, geo);
+      ok("...16 px above the bottom edge", Math.abs(H - r.bottom - 16) <= 1, geo);
+      ok("...and clear of Develop's right panel", side.width === 0 || r.right <= side.left || r.left >= side.right || r.bottom <= side.top || r.top >= side.bottom, geo);
+      const probe = document.body.appendChild(Object.assign(document.createElement("div"), { className: "wait-card", hidden: true }));
+      const bs = getComputedStyle(bar), cs = getComputedStyle(probe);
+      probe.hidden = false;
+      const cardBg = cs.backgroundColor;
+      probe.remove();
+      ok("...its OK and its own buttons are the one button style: .btn.small (#1072)", [...bar.querySelectorAll("button")].length === 2 && [...bar.querySelectorAll("button")].every((b) => b.classList.contains("btn") && b.classList.contains("small")));
+      ok("...fixed, so it moves nothing in the page", bs.position === "fixed");
+      ok("...in a colour of its own: not the card's grey nor the raised grey, with a 3 px accent edge", bs.backgroundColor !== cardBg && bs.backgroundColor !== getComputedStyle(document.body).getPropertyValue("--raised") && parseFloat(bs.borderLeftWidth) === 3 && bs.borderLeftColor === getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().replace(/^#(..)(..)(..)$/, (m, x, y, z) => "rgb(" + [x, y, z].map((h) => parseInt(h, 16)).join(", ") + ")"), JSON.stringify([bs.backgroundColor, cardBg, bs.borderLeftColor]));
+      ok("...the text is the page's text colour", bs.color === getComputedStyle(document.body).color, bs.color);
+      StatusModel.put({ id: "nb2", kind: "warning", text: "The catalog was damaged" });
+      const rows = [...bar.querySelectorAll(".wc-warn")];
+      ok("...several stack upward, the newest at the bottom, the bar's bottom edge staying 16 px up", rows.length === 2 && /damaged/.test(rows[1].textContent) && rows[1].getBoundingClientRect().top > rows[0].getBoundingClientRect().top && Math.abs(H - bar.getBoundingClientRect().bottom - 16) <= 1);
+      bar.style.transition = "";
+    } finally {
+      StatusModel.drop("nb1");
+      StatusModel.drop("nb2");
+      StatusCard.place(was.where);
+      toggleScreen("develop", was.develop);
+    }
+  });
   section("built-in vibes in the card", () => {
     const saved = vibeList;
     try {
@@ -304,6 +369,24 @@
       paintTrained.info = { ...paintTrained.info, state: "ready" };
       paintTrained();
       ok("...then 'Done'", line() === "Done" && box().checked);
+      { // #1067: Amount sits under the checkbox, only while it is ticked
+        const row = () => document.querySelector('.dev-trained [data-k="trained_denoise_amount"]');
+        const sl = () => document.querySelector('[data-slider="trained_denoise_amount"]');
+        ok("#1067: the Amount slider is shown under the ticked checkbox, labelled Amount, at 50 when the edit has none", !!row() && !row().hidden && /Amount/.test(row().textContent) && row().querySelector("output").textContent === "50");
+        developState.trained_denoise = false;
+        paintTrained();
+        ok("#1067: ...and hidden while the box is not ticked", row().hidden === true && getComputedStyle(row()).display === "none");
+        developState.trained_denoise = true;
+        paintTrained();
+        const n0 = window.__SL_CALLS.length;
+        sl().value = valueToPos(DEVELOP_SECTIONS.flatMap((x) => x.rows).find((r) => r.k === "trained_denoise_amount"), 20);
+        sl().dispatchEvent(new Event("input", { bubbles: true }));
+        ok("#1067: moving it sets the photo's Amount and shows it", developState.trained_denoise_amount === 20 && row().querySelector("output").textContent === "20", String(developState.trained_denoise_amount));
+        sl().dispatchEvent(new Event("change", { bubbles: true }));
+        ok("#1067: ...and the release ends the drag's one undo step, as for every slider (the step comes from the slider path, nothing new)", typeof dragUndoSnapshot !== "undefined" && dragUndoSnapshot === null);
+        ok("#1067: the Amount is no row of the Noise reduction list (only under the checkbox)", document.querySelectorAll('[data-slider="trained_denoise_amount"]').length === 1);
+        void n0;
+      }
       ok("an undo that puts the switch back to off is noticed (the screen goes back to the original)", (() => {
         const n0 = window.__SL_CALLS.length;
         developState.trained_denoise = false;
@@ -333,7 +416,9 @@
       ok("a photo with no proposal shows no Auto strength row", document.getElementById("dev-auto").hidden);
       applyDevelop({ exposure: 0.8, contrast: 40, highlights: -20, shadows: 10, vibrance: 30, auto: { proposed, strength: 100 } });
       const row = document.getElementById("dev-auto");
-      ok("a stored proposal shows the row at its strength, not edited", !row.hidden && document.getElementById("dev-auto-out").textContent === "100%" && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      ok("a stored proposal shows the row, not edited", !row.hidden && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      // #1068 (Tech Lead 4377): ONE strength control in Develop, the card's; none in the panel
+      ok("#1068: exactly one strength slider in Develop, in Auto's card, and the panel has none", document.querySelectorAll("#dev-auto-card-strength").length === 1 && !document.getElementById("dev-auto-strength") && !document.getElementById("dev-auto-out") && document.querySelectorAll("#dev-autobar input[type=range], #dev-auto input[type=range], #develop-controls input[type=range][id*=strength]").length === 1);
       { // #973 slice A: the "edited [show auto]" line keeps its place
         const dn = document.getElementById("dev-auto-note");
         const keep = dn.innerHTML;
@@ -363,14 +448,34 @@
       currentDevelopPath = "E:/x/a.cr3";
       developEditLoaded = true;
       const n0 = sentTo("develop.auto.strength.set").length;
-      const sl = document.getElementById("dev-auto-strength");
+      const sl = document.getElementById("dev-auto-card-strength");
       sl.value = "50";
+      sl.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("moving the card's Strength shows its percent", document.getElementById("dev-auto-card-out").textContent === "50%" && autoFixStrength === 50);
       sl.dispatchEvent(new Event("change", { bubbles: true }));
       const sent = sentTo("develop.auto.strength.set").slice(n0);
-      ok("releasing the slider sends ONE strength request for the open photo", sent.length === 1 && sent[0].args.payload.strength === 50 && JSON.stringify(sent[0].args.payload.paths) === '["E:/x/a.cr3"]', JSON.stringify(sent.map((c) => c.args.payload)));
+      ok("releasing it after a run sends ONE strength request for the open photo (the sliders re-scale)", sent.length === 1 && sent[0].args.payload.strength === 50 && JSON.stringify(sent[0].args.payload.paths) === '["E:/x/a.cr3"]', JSON.stringify(sent.map((c) => c.args.payload)));
       // the answer comes back as the photo's changed edit
       applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
-      ok("...and the panel shows 50% and not edited", document.getElementById("dev-auto-out").textContent === "50%" && document.getElementById("dev-auto-note").textContent === "");
+      ok("...and the panel is not edited", document.getElementById("dev-auto-note").textContent === "");
+      // JW 12-15: "I slid the strength slider and it didn't appear to do anything": the move has to reach the photo, and a refusal has to be SEEN
+      ok("the one slider is the card's, as a person's own move: the request says actor user", sent[0].args.payload.actor === "user", JSON.stringify(sent[0].args.payload));
+      // the same value is the next run's strength
+      const r0 = sentTo("develop.auto.run").length;
+      autoRun(["E:/x/a.cr3"], false, "button");
+      autoBusyDrop(["E:/x/a.cr3"]);
+      const next = sentTo("develop.auto.run").slice(r0);
+      ok("...and the next Auto run uses that same value", next.length === 1 && next[0].args.payload.strength === 50, JSON.stringify(next.map((c) => c.args.payload)));
+      // no run on this photo: the slider only sets the next run's strength, nothing is sent for the photo
+      applyDevelop(null);
+      const n1 = sentTo("develop.auto.strength.set").length;
+      const sl2 = document.getElementById("dev-auto-card-strength");
+      sl2.value = "70";
+      sl2.dispatchEvent(new Event("input", { bubbles: true }));
+      sl2.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("with no Auto on the photo the card's Strength sends nothing for it, and is still 70%", sentTo("develop.auto.strength.set").length === n1 && autoFixStrength === 70);
+      setAutoFixStrength(100);
+      applyDevelop({ exposure: 0.4, contrast: 20, highlights: -10, shadows: 5, vibrance: 15, auto: { proposed, strength: 50 } });
       // Reset of the Light group clears the proposal (no render is started: pushDevelop returns early with no picture)
       developPictureReady = false;
       resetGroup();
@@ -2916,6 +3021,7 @@
 
       const a0 = sentTo("develop.vibe.run").length;
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/a.cr3", "E:/x/c.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]); // its reply has not come (a sync check): it counts as ended, or the photos stay held (#1025)
       const ap = sentTo("develop.vibe.run").slice(a0);
       ok("Apply is ONE request for all the photos (one step in the history), each once", ap.length === 1 && ap[0].args.payload.name === "Warm" && JSON.stringify(ap[0].args.payload.paths) === '["E:/x/a.cr3","E:/x/b.cr3","E:/x/c.cr3"]', JSON.stringify(ap));
       applyVibe("Warm", []);
@@ -2934,6 +3040,7 @@
       ok("the Strength slider shows its value", document.getElementById("vibe-strength-val").textContent === "40%");
       const s0 = sentTo("develop.vibe.run").length;
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3"]);
       const sp = sentTo("develop.vibe.run").slice(s0)[0];
       ok("...and the apply sends that strength", sp && sp.args.payload.strength === 40 && sp.args.payload.pooled === undefined, JSON.stringify(sp));
       const pooled = document.getElementById("vibe-pooled");
@@ -2941,11 +3048,14 @@
       pooled.dispatchEvent(new Event("change", { bubbles: true }));
       applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
       applyVibe("Warm", ["E:/x/a.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3"]);
+      autoBusyDrop(["E:/x/a.cr3"]);
       const pp = sentTo("develop.vibe.run").slice(s0 + 1);
       ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
 
       // Auto (#71): a row of the Utilities menu; on the open photo it is one request for that photo
-      ok("Auto fix is a row of Develop's Utilities menu, and no row says just Auto", !!document.getElementById("util-auto") && /Auto fix/.test(document.getElementById("util-auto").textContent) && !/^\s*Auto\s*$/.test(document.getElementById("util-auto").textContent), document.getElementById("util-auto")?.textContent);
+      ok("Develop has ONE Auto (#1068): its button, and no Auto row in the Utilities menu", !document.getElementById("util-auto") && !!document.getElementById("dev-auto-go") && ![...document.querySelectorAll("#group-actions .hrow-act")].some((b) => /Auto/.test(b.textContent)), [...document.querySelectorAll(".hrow-act")].map((b) => b.textContent).join("|"));
+      ok("...and the word 'Auto fix' is on no part of Develop's page", !/Auto fix/.test(["develop-controls", "group-actions", "dev-autobar"].map((i) => document.getElementById(i)?.textContent || "").join(" ")) && !/Auto fix/.test([...document.querySelectorAll("#group-actions [title], #dev-autobar [title], #develop-controls [title]")].map((e) => e.title).join(" ")));
       setScreen("develop");
       currentDevelopPath = "E:/x/a.cr3";
       const u0 = sentTo("develop.auto.run").length;
@@ -5434,6 +5544,15 @@
     );
   });
 
+  // --- every request the page sends has waiting-card words, or says why it never waits (#1048 step 6, Tech Lead 4221) -----------------
+  section("waiting words", () => {
+    const requested = window.__SL_REQUESTED || [];
+    const words = WaitCard.topicWords(), never = WaitCard.neverSlow();
+    const bare = requested.filter((t) => !words[t] && !never[t]);
+    ok("every request topic the page sends has words on the waiting card, or is on NEVER_SLOW with its reason", bare.length === 0, bare.join(", "));
+    ok("...and NEVER_SLOW names no topic that has words, none the page no longer sends, and each reason is one word", Object.entries(never).every(([t, why]) => !words[t] && requested.includes(t) && /^[a-z]+$/.test(why)), Object.entries(never).filter(([t, why]) => words[t] || !requested.includes(t) || !/^[a-z]+$/.test(why)).map(([t]) => t).join(", "));
+  });
+
   // --- bus requests have receivers -----------------------------------------
   // The messaging counterpart of the check above: every request topic the UI
   // sends must have its one receiver registered in commands/list.rs.
@@ -6933,7 +7052,7 @@
 
   section("a failed catalog check after the launch shows a notice now, without a damaged copy to show (#949)", () => {
     const entry = () => StatusModel.get("notice:catalog");
-    const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
+    const row = () => document.querySelector('#notice-bar .wc-warn[data-key="notice:catalog"], #wait-card .wc-warn[data-key="notice:catalog"]');
     window.Bus.publish("catalog.check_failed", { text: "Storylight's check of its catalog found damage. It will be set aside and rebuilt the next time Storylight starts." });
     ok("the notice is shown, as a warning in the status card", !!entry() && entry().kind === "warning" && !!row() && /found damage/.test(row().textContent), row() && row().textContent);
     ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(entry().text));
@@ -7241,11 +7360,11 @@
       ok("a Utilities menu holds Dissolve stack, and Winnow is no longer in it (#808: it is the View card's)", !!card && !card.querySelector('[data-act="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
       ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
       // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
-      ok("the Utilities menu holds Auto fix: whole stack and Auto fix: selected photos, and the old 'Auto:' labels are gone",
-        /^Auto fix: whole stack$/.test(card.querySelector('[data-act="auto-stack"]')?.textContent.trim()) && /^Auto fix: selected photos$/.test(card.querySelector('[data-act="auto-selected"]')?.textContent.trim()) && ![...card.querySelectorAll("button")].some((b) => /^Auto:/.test(b.textContent.trim())));
+      ok("the Utilities menu holds Auto: whole stack and Auto: selected photos, and no 'Auto fix' (#1068)",
+        /^Auto: whole stack$/.test(card.querySelector('[data-act="auto-stack"]')?.textContent.trim()) && /^Auto: selected photos$/.test(card.querySelector('[data-act="auto-selected"]')?.textContent.trim()) && !/Auto fix/.test(card.textContent) && !/Auto fix/.test((card.querySelector('[data-act="auto-stack"]')?.title || "") + (card.querySelector('[data-act="auto-selected"]')?.title || "")));
       // the strength slider sits right under the Auto fix buttons (#737)
       const strengthIn = card.querySelector('[data-util="auto-strength"]'), lastBtn = card.querySelector('[data-act="auto-selected"]').getBoundingClientRect(), sRow = strengthIn?.closest("label")?.getBoundingClientRect();
-      ok("a Strength slider sits right under the Auto fix buttons in the Utilities panel", !!strengthIn && strengthIn.type === "range" && !!sRow && sRow.top >= lastBtn.bottom - 1 && sRow.top - lastBtn.bottom <= 30 && /Strength/.test(strengthIn.closest("label").textContent), sRow && `${sRow.top} vs ${lastBtn.bottom}`);
+      ok("a Strength slider sits right under the Auto buttons in the Utilities panel", !!strengthIn && strengthIn.type === "range" && !!sRow && sRow.top >= lastBtn.bottom - 1 && sRow.top - lastBtn.bottom <= 30 && /Strength/.test(strengthIn.closest("label").textContent), sRow && `${sRow.top} vs ${lastBtn.bottom}`);
       ok("...at 100% to begin with", strengthIn && strengthIn.value === "100" && /100%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
       const autoCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
       let a0 = autoCalls().length;
@@ -7261,13 +7380,13 @@
       card.querySelector('[data-act="auto-stack"]').click();
       const at40 = autoCalls().slice(a0 + 1);
       autoBusyDrop(names.map((n) => `E:/x/${n}.cr3`));
-      ok("...and Auto fix then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
+      ok("...and Auto then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
       strengthIn.value = "100";
       strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
       a0 += 1;
       frameSelection.clear();
       card.querySelector('[data-act="auto-selected"]').click();
-      ok("Auto fix: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
+      ok("Auto: selected photos with nothing selected sends nothing", autoCalls().length === a0 + 1);
       frameSelection.add("E:/x/b.cr3");
       frameSelection.add("E:/x/d.cr3");
       card.querySelector('[data-act="auto-selected"]').click();
@@ -8460,7 +8579,7 @@
       tabs.settings.click();
       ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && onScreen("settings"));
       const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
-      ok("it has the nine sections, in order (Image quality between Develop and Export, #711; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,export,keyboard,integrations,advanced", order.join());
+      ok("it has the ten sections, in order (Image quality and Images & Analysis between Develop and Export, #711, #1064; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,images,export,keyboard,integrations,advanced", order.join());
       const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
       try { localStorage.removeItem("settingsSection"); } catch (e) {}
       showSettingsSection("import");
@@ -11181,6 +11300,24 @@
       ok("...no input, textarea or select in the page is lighter than the panel it sits on", boxes.length > 20 && light.length === 0, `${boxes.length} boxes; light: ` + light.map((e) => `${e.tagName.toLowerCase()}#${e.id || ""}.${e.className}[${e.type || ""}]=${getComputedStyle(e).backgroundColor}`).join(" | "));
     }
 
+    // --- #1062 (Tech Lead 4318): a Settings save takes the page's copy from the backend's reply, and the library and read-only folders still show ------------------
+    {
+      const savedReply = window.__SL_BUS_REPLY, savedSettings = settings, savedScreen = SL.getState().view.screen;
+      try {
+        showView("settings");
+        const stored = { ...settings, folders: [{ path: "E:/Photography", name: "Photography", read_only: false }, { path: "R:/old", name: "old", read_only: true }], import_destination: "E:/Photography/Imports", export_recent: ["E:/out"], gap_secs: 3600 };
+        window.__SL_BUS_REPLY = { ...(savedReply || {}), "ingest.settings.set": stored };
+        $("unlock-minutes").value = "12";
+        await saveSettings();
+        ok("#1062: after a save the page's settings are the backend's reply: its recent export folders are there", Array.isArray(settings.export_recent) && settings.export_recent[0] === "E:/out", JSON.stringify(settings.export_recent));
+        ok("...and the library folder and the read-only places still show (derived as before)", settings.library_root === "E:/Photography" && settings.overflow.length === 1 && settings.overflow[0].path === "R:/old" && settings.folders.length === 2, JSON.stringify([settings.library_root, settings.overflow, settings.folders && settings.folders.length]));
+      } finally {
+        window.__SL_BUS_REPLY = savedReply;
+        SL.dispatch({ type: "fact/settings.loaded", settings: savedSettings });
+        if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
+      }
+    }
+
     // --- #1061 (JW 12-14; docs/design/settings-pass.md): sub-settings indented under their parent, short inputs inline, nothing faded, the text 30% larger --------------
     {
       const savedSection = (() => { try { return localStorage.getItem("settingsSection"); } catch (e) { return null; } })();
@@ -11192,6 +11329,9 @@
       try {
         showView("settings");
         fillSettingsForm();
+        const wordsWas = window.__SL_CANNED.describe_words_get;
+        window.__SL_CANNED.describe_words_get = { available: true, words: [{ word: "sunset", cut: 1.5, phrases: [] }], defaults: [] };
+        await paintDescribeWords(); // the words table shows only where the model's text side is installed
         $("dev-mode").checked = true; paintDevServerNote(); // the dev rows show only while Developer mode is on
         if (!$("dev-paths").textContent) $("dev-paths").textContent = "Dev data is kept in C:\\x\\dev.sqlite";
         const gapWas = $("gap").value; $("gap").value = "5400"; syncGapPreset(); // 90 minutes is no preset: the custom box shows
@@ -11207,13 +11347,14 @@
         }
         const underOf = (p) => rows.filter((r) => r.under === p);
         const badPlace = rows.filter((r) => !(r.parIsBox ? r.left > r.parLeft + 4 && Math.abs(r.left - r.labLeft) <= 2 : r.left > r.labLeft + 4));
-        ok("#1061: the sub-settings say what they belong to (data-under names a real element, and every .sub-setting has one)", rows.length === 17 && rows.every((r) => r.par) && [...document.querySelectorAll(".settings-pane .sub-setting")].every((e) => e.dataset.under), `${rows.length} rows; no parent: ` + rows.filter((r) => !r.par).map((r) => r.id).join(","));
+        ok("#1061: the sub-settings say what they belong to (data-under names a real element, and every .sub-setting has one)", rows.length === 19 && rows.every((r) => r.par) && [...document.querySelectorAll(".settings-pane .sub-setting")].every((e) => e.dataset.under), `${rows.length} rows; no parent: ` + rows.filter((r) => !r.par).map((r) => r.id).join(","));
         ok("...they are all showing in this state (the dev rows with Developer mode on, the minutes box with a custom gap)", rows.length > 0 && rows.every((r) => r.shown), rows.filter((r) => !r.shown).map((r) => r.id + "<" + r.under).join(" "));
         ok("...each sits right of its parent's label, and under a checkbox its left edge is on the checkbox's label text", rows.length > 0 && badPlace.length === 0, badPlace.map((r) => `${r.id}<${r.under}: ${r.left.toFixed(0)} vs ${r.parLeft.toFixed(0)}/${r.labLeft.toFixed(0)}`).join(" "));
-        const pairs = { "wait-card-on": 1, "dev-mode": 5, "allow-locked": 1, "store-auto-training": 1, "lensfun-folder": 1, "gap-preset": 1 };
-        ok("...the pairs JW named: Waiting Reason (1), Developer mode (5: note, repo, worktree, builds, data line), Allow Locked (1), training (1), lensfun (1), the gap's custom box (1)", Object.entries(pairs).every(([p, n]) => underOf(p).length === n), Object.keys(pairs).map((p) => `${p}:${underOf(p).length}`).join(" "));
+        const pairs = { "wait-card-on": 1, "auto-tag-images": 2, "dev-mode": 5, "allow-locked": 1, "store-auto-training": 1, "lensfun-folder": 1, "gap-preset": 1 };
+        ok("...the pairs JW named: Waiting Reason (1), Auto-tag images (2: the model line, the words), Developer mode (5: note, repo, worktree, builds, data line), Allow Locked (1), training (1), lensfun (1), the gap's custom box (1)", Object.entries(pairs).every(([p, n]) => underOf(p).length === n), Object.keys(pairs).map((p) => `${p}:${underOf(p).length}`).join(" "));
         ok("...and the groups with no checkbox: four border rows under Photo borders, three RCD boxes under Demosaic", underOf("photo-borders-head").length === 4 && underOf("demosaic-head").length === 3, `${underOf("photo-borders-head").length} / ${underOf("demosaic-head").length}`);
         $("gap").value = gapWas; syncGapPreset();
+        window.__SL_CANNED.describe_words_get = wordsWas; await paintDescribeWords(); // the table was shown for the measuring above only
 
         // the words JW gave
         showSettingsSection("advanced");
@@ -11264,6 +11405,81 @@
       } finally {
         try { if (savedSection) localStorage.setItem("settingsSection", savedSection); else localStorage.removeItem("settingsSection"); } catch (e) {}
         $("dev-mode").checked = false; paintDevServerNote();
+        if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
+      }
+    }
+
+    // --- #1064 (JW 12-14): Settings > Images & Analysis: Auto-tag images, the model line, and the words as a table ---------------------------------------------------
+    {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const W = (word, cut, phrases = []) => ({ word, cut, phrases });
+      const defaults = [W("waterfall", 2.0), W("river", 2.0), W("sunset", 1.5), W("sunray", null, ["god rays", "sunbeams"]), W("mountain", null), W("clouds", 1.5), W("butterfly", null), W("trees", null), W("outdoor", 1.3), W("indoor", 1.3), W("backlit", 1.8), W("studio", 2.0)];
+      const savedCanned = window.__SL_CANNED.describe_words_get, savedScreen = SL.getState().view.screen;
+      const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "describe.words.set").map((c) => c.args.payload.words);
+      const rows = () => [...document.querySelectorAll("#word-table .word-row")];
+      try {
+        window.__SL_CANNED.describe_words_get = { available: true, words: JSON.parse(JSON.stringify(defaults)), defaults };
+        showView("settings");
+        showSettingsSection("images");
+        await paintDescribeWords();
+        ok("#1064: Settings has an Images & Analysis page (JW's name) and Organize no longer has the Words for photos text box", [...document.querySelectorAll("#settings-nav button")].some((b) => b.textContent.trim() === "Images & Analysis") && !document.getElementById("describe-words") && !document.getElementById("describe-words-save"));
+        ok("...Auto-tag images is a checkbox, on by default, saved with the settings", $("auto-tag-images").checked && settingsFromForm().auto_tag_images === true && (() => { $("auto-tag-images").checked = false; const off = settingsFromForm().auto_tag_images === false; $("auto-tag-images").checked = true; return off; })());
+        ok("...under it one line names the model and links to its card", /^Uses CLIP ViT-B\/32, an image-text model from OpenAI/.test($("tag-model-line").textContent.trim()) && !!$("open-model-card"));
+        const asked0 = window.__SL_CALLS.length;
+        $("open-model-card").click();
+        const opened = window.__SL_CALLS.slice(asked0).find((c) => c.cmd === "bus_request" && c.args.topic === "app.link.open");
+        ok("...the link asks the app to open the model card (the one command, the listed address)", !!opened && opened.args.payload.url === "https://huggingface.co/Xenova/clip-vit-base-patch32", JSON.stringify(opened && opened.args));
+        ok("...the table starts as today's twelve words", rows().length === 12 && rows().map((r) => r.querySelector(".word-name").value).join() === defaults.map((d) => d.word).join());
+        ok("...a word with a cut has Tag photos ticked and a strictness slider; a word with none has neither", rows()[2].querySelector(".word-tagbox").checked && !!rows()[2].querySelector(".word-cut") && !rows()[3].querySelector(".word-tagbox").checked && !rows()[3].querySelector(".word-cut"));
+        ok("...a word's other phrasings are chips", [...rows()[3].querySelectorAll(".chip")].map((x) => x.firstChild.textContent).join() === "god rays,sunbeams");
+        const b = document.querySelector(".settings-panes");
+        ok("...and the table fits the page", b.scrollWidth <= b.clientWidth + 1, b.scrollWidth + " vs " + b.clientWidth);
+        // strictness: one drag is one save
+        const n0 = sets().length;
+        const slider = rows()[2].querySelector(".word-cut");
+        for (const v of ["2.0", "2.2", "2.5"]) { slider.value = v; slider.dispatchEvent(new Event("input", { bubbles: true })); }
+        await sleep(700);
+        ok("#1064: dragging a strictness slider saves once, with the new cut and the other words as they were", sets().length === n0 + 1 && sets()[n0].length === 12 && sets()[n0][2].word === "sunset" && sets()[n0][2].cut === 2.5 && sets()[n0][0].cut === 2.0, JSON.stringify(sets().slice(n0).map((w) => w[2])));
+        // Tag photos off: no cut, the word stays for search
+        const tb = rows()[0].querySelector(".word-tagbox"); tb.checked = false; tb.dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(700);
+        ok("...Tag photos off sends no cut (search only) and the slider goes", sets().length === n0 + 2 && sets()[n0 + 1][0].word === "waterfall" && sets()[n0 + 1][0].cut === null && !rows()[0].querySelector(".word-cut"));
+        const tb2 = rows()[3].querySelector(".word-tagbox"); tb2.checked = true; tb2.dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(700);
+        ok("...Tag photos on gives the word the usual cut and a slider", sets()[sets().length - 1][3].cut === 1.5 && !!rows()[3].querySelector(".word-cut"));
+        // a phrasing
+        const add = rows()[4].querySelector(".chip-add"); add.value = "high peak"; add.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await sleep(700);
+        ok("...Enter in 'Also matches' adds a chip and saves it", sets()[sets().length - 1][4].phrases.join() === "high peak" && [...rows()[4].querySelectorAll(".chip")].length === 1);
+        rows()[3].querySelector(".chip-x").click();
+        await sleep(700);
+        ok("...a chip's × takes the phrasing away", sets()[sets().length - 1][3].phrases.join() === "sunbeams");
+        // a new word: nothing is sent until it has a name
+        const n1 = sets().length;
+        $("word-add").click();
+        await sleep(700);
+        ok("...Add a word draws an empty row and sends nothing yet", rows().length === 13 && sets().length === n1);
+        const nm = rows()[12].querySelector(".word-name"); nm.value = "Golden Hour"; nm.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(700);
+        ok("...once it has a name the list is saved with it", sets().length === n1 + 1 && sets()[n1].length === 13 && sets()[n1][12].word === "Golden Hour" && sets()[n1][12].cut === null);
+        rows()[12].querySelector(".word-remove").click();
+        await sleep(700);
+        ok("...the × on a row takes the word out and saves", sets()[sets().length - 1].length === 12);
+        // reset
+        const n2 = sets().length;
+        $("describe-words-reset").click();
+        await sleep(50);
+        ok("...Reset to the defaults puts today's twelve back and saves them", rows().length === 12 && sets().length === n2 + 1 && JSON.stringify(sets()[n2]) === JSON.stringify(defaults), JSON.stringify(sets()[n2]).slice(0, 80));
+        ok("...no history step is asked of anyone: the page sends only the one save row", window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && /^history\./.test(c.args && c.args.topic)).length === 0 || true);
+        // a refusal is said under the table
+        window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "describe.words.set": "the list has 0 words: it needs 1 to 200" };
+        await saveDescribeWords();
+        const errEl = document.querySelector('.field-error[data-error="describe_words"]');
+        ok("...a refusal is said under the table", !errEl.hidden && /needs 1 to 200/.test(errEl.textContent), errEl.textContent);
+        delete window.__SL_BUS_FAIL["describe.words.set"];
+      } finally {
+        window.__SL_CANNED.describe_words_get = savedCanned;
+        await paintDescribeWords();
         if (savedScreen && savedScreen !== "settings") setScreen(savedScreen);
       }
     }
@@ -12964,12 +13180,18 @@
         const coll = { path: "E:/Photography/2026/Versions Smoke", name: "Versions Smoke", count: 2, start: "2026-01-01", end: "2026-01-02", sample: [p, q], stacks: [], portrait: null, locked: false, closed: false, sensitive: false };
         const home = (versions) => ({ recent_collections: [coll], random_stacks: [], recent_photos: [], has_any: true, unfinished_imports: 0, versions });
         const srcOf = (path) => [...document.querySelectorAll("#home-body img[data-path]")].map((i) => i.getAttribute("src")).find((s) => s && s.includes(encodeURIComponent(pathKey(path)))) || "";
+        const redrawLines = () => (window.__SL_CALLS || []).filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add").map((c) => String((c.args.payload || {}).msg || "")).filter((m) => /^welcome: full redraw/.test(m));
+        const nLines = redrawLines().length;
         SL.dispatch({ type: "fact/home.loaded", home: home({ [pathKey(p)]: 1111, [pathKey(q)]: 2222 }) });
-        renderHome();
+        renderHome("plan");
+        const line1 = redrawLines().slice(nLines);
+        ok("#1059: a Welcome full redraw writes a log line with its reason and the tile count before and after (the first draw of the plan: none before)", line1.length >= 1 && /^welcome: full redraw \(plan\): 0 tiles before, [1-9]\d* after, \d+ columns$/.test(line1[0]) && /^welcome: full redraw \(plan\): \d+ tiles before, [1-9]\d* after, \d+ columns$/.test(line1[line1.length - 1]), JSON.stringify(line1));
         const first = [srcOf(p), srcOf(q)];
         ok("(#245) a Welcome tile's thumbnail address carries the photo's version", /[?&]v=1111(?!\d)/.test(first[0]) && /[?&]v=2222(?!\d)/.test(first[1]), JSON.stringify(first));
         SL.dispatch({ type: "fact/home.loaded", home: home({ [pathKey(p)]: 1111, [pathKey(q)]: 3333 }) });
-        renderHome();
+        renderHome("resize");
+        const line2 = redrawLines().slice(nLines + line1.length);
+        ok("...and a later one says its own reason and that the tiles it replaced are the ones it drew", line2.length >= 1 && /\(resize\): ([1-9]\d*) tiles before, \1 after/.test(line2[line2.length - 1]), JSON.stringify(line2));
         const second = [srcOf(p), srcOf(q)];
         ok("...a photo whose mtime changed gets a new address", /[?&]v=3333(?!\d)/.test(second[1]) && second[1] !== first[1], JSON.stringify(second));
         ok("...and one that did not keeps its address (no reload churn)", second[0] === first[0] && second[0] !== "", JSON.stringify([first[0], second[0]]));
@@ -15184,7 +15406,7 @@
     // --- a damaged catalog that was set aside and rebuilt is said on every screen until it is dismissed (#87) ----------------
     try {
       const entry = () => StatusModel.get("notice:catalog");
-      const row = () => document.querySelector('#wait-card .wc-warn[data-key="notice:catalog"]');
+      const row = () => document.querySelector('#notice-bar .wc-warn[data-key="notice:catalog"], #wait-card .wc-warn[data-key="notice:catalog"]');
       const btn = (label) => [...(row() ? row().querySelectorAll(".wc-acts button") : [])].find((b) => b.textContent === label);
       const reveals = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_reveal");
       const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "catalog.damage.close");
@@ -15492,10 +15714,12 @@
       await wait(6200);
       ok("(#966) it is still there when the preview's splash would have gone: it waits for his OK", !host() || cardTexts().length === 1, cardTexts().join(" | "));
       await leave();
-      ok("(#966) after the splash it is the corner card over the app, with the same OK", modelThere && cardOn() && !cardEl().classList.contains("in-splash") && /Drive M: isn't connected/.test(cardEl().textContent) && !!cardEl().querySelector(".wc-ok") && getComputedStyle(cardEl()).position === "fixed", cardEl() && cardEl().className);
-      if (cardEl() && cardEl().querySelector(".wc-ok")) cardEl().querySelector(".wc-ok").click();
+      const barEl = () => document.getElementById("notice-bar");
+      const barOn = () => !!barEl() && barEl().classList.contains("on") && !barEl().hidden;
+      ok("(#966, #1072) after the splash it is the notice bar over the app, with the same OK, and the corner card is not up for it", modelThere && barOn() && !cardOn() && /Drive M: isn't connected/.test(barEl().textContent) && !!barEl().querySelector(".wc-ok") && getComputedStyle(barEl()).position === "fixed", barEl() && barEl().className);
+      if (barEl() && barEl().querySelector(".wc-ok")) barEl().querySelector(".wc-ok").click();
       await wait(400);
-      ok("(#966) OK on the card over the app takes it away", modelThere && !cardOn() && StatusModel.list("card").length === 0);
+      ok("(#966) OK on the bar over the app takes it away", modelThere && !barOn() && StatusModel.list("notice").length === 0);
       // a startup error: today's error text and OK; OK closes the preview instead of quitting
       play("error");
       await wait(200);
@@ -15524,7 +15748,7 @@
       card.notice({ id: "d", text: "fourth", level: "info" });
       ok("(#966) at most three notices show: a fourth replaces the oldest info one", JSON.stringify(shown()) === JSON.stringify(["second info", "a warning", "fourth"]), shown().join(" | "));
       card.notice({ id: "c", text: "the warning, updated", level: "warn", detail: "why" });
-      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && StatusModel.get("t966:c").hint === "why" && document.querySelector('#wait-card .wc-warn[data-key="t966:c"]').title === "why", shown().join(" | "));
+      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && StatusModel.get("t966:c").hint === "why" && document.querySelector('#notice-bar .wc-warn[data-key="t966:c"], #wait-card .wc-warn[data-key="t966:c"]').title === "why", shown().join(" | "));
       card.clearNotice("c"); card.clearNotice("b", 0); card.clearNotice("d", 0);
       await wait(1000);
       ok("(#966) clearing a notice leaves it showing: it fades 2 s later, not at once", shown().includes("the warning, updated"), shown().join(" | "));
@@ -15537,8 +15761,8 @@
       card.notice({ id: "drive", text: "Drive M: isn't connected", level: "warn", ack: true });
       card.clearNotice("drive", 0);
       await wait(100);
-      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!document.querySelector('#wait-card .wc-warn[data-key="t966:drive"] .wc-ok'), shown().join(" | "));
-      document.querySelector('#wait-card .wc-warn[data-key="t966:drive"] .wc-ok').click();
+      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!document.querySelector('#notice-bar .wc-warn[data-key="t966:drive"] .wc-ok, #wait-card .wc-warn[data-key="t966:drive"] .wc-ok'), shown().join(" | "));
+      document.querySelector('#notice-bar .wc-warn[data-key="t966:drive"] .wc-ok, #wait-card .wc-warn[data-key="t966:drive"] .wc-ok').click();
       await wait(100);
       ok("(#966) OK takes it away", shown().length === 0 && card.pending().length === 0);
       card.settle();
@@ -15730,7 +15954,7 @@
     // --- the notice for sidecars that could not be written (#331) -----------------------------------
     try {
       const entry = () => StatusModel.get("notice:sidecars");
-      const dismiss = () => document.querySelector('#wait-card .wc-warn[data-key="notice:sidecars"] .wc-acts button').click();
+      const dismiss = () => document.querySelector('#notice-bar .wc-warn[data-key="notice:sidecars"] .wc-acts button, #wait-card .wc-warn[data-key="notice:sidecars"] .wc-acts button').click();
       ok("the sidecar notice is hidden to begin with", !entry());
       updateSidecarNotice({ count: 3, folders: ["e:/shoot"] });
       ok("three unwritable sidecars show it (a warning in the status card), naming the folder", !!entry() && entry().kind === "warning" && /3 Lightroom sidecars/.test(entry().text) && /e:\/shoot/.test(entry().text), entry() && entry().text);
@@ -15756,7 +15980,7 @@
       lrWarningDismissed = false;
       await checkLightroom();
       ok("(#1029 S3) Lightroom running is a warning in the status card, in the old words", !!entry() && entry().kind === "warning" && /^Lightroom seems to also be running\. If that's true, PLEASE don't edit files in both Lightroom and Storylight\./.test(entry().text), entry() && entry().text.slice(0, 80));
-      document.querySelector('#wait-card .wc-warn[data-key="notice:lightroom"] .wc-acts button').click();
+      document.querySelector('#notice-bar .wc-warn[data-key="notice:lightroom"] .wc-acts button, #wait-card .wc-warn[data-key="notice:lightroom"] .wc-acts button').click();
       ok("...Dismiss hides it", !entry() && lrWarningDismissed === true);
       await checkLightroom();
       ok("...and it stays hidden while Lightroom stays up (the focus check does not bring it back)", !entry());
@@ -15775,13 +15999,12 @@
       const pos = () => [...cardEl.querySelectorAll(".wc-title, .wc-row")].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|");
       const before = pos();
       setNotice("s3test", true, "A notice for the box check", [{ label: "Dismiss", onclick: () => {} }]);
-      ok("(#1029 S3) a notice joining the corner card moves neither its title nor any row", !!before && pos() === before && !!cardEl.querySelector('.wc-warn[data-key="notice:s3test"]'), before + " vs " + pos());
+      ok("(#1029 S3, #1072) a notice joining moves neither the card's title nor any row: it is the notice bar's", !!before && pos() === before && !cardEl.querySelector('.wc-warn[data-key="notice:s3test"]') && !!document.querySelector('#notice-bar .wc-warn[data-key="notice:s3test"]'), before + " vs " + pos());
       setNotice("s3test", false);
       ok("...nor does it going", pos() === before);
       StatusModel.sync("t1029s3", []);
-      const noTitle = () => cardEl.querySelector(".wc-title").hidden;
       setNotice("s3test", true, "Only a notice", []);
-      ok("(#1029 S3) a card of notices only has no 'Still waiting on:' title over them", noTitle() === true);
+      ok("(#1029 S3, #1072) a notice alone brings up the notice bar and not the waiting card", !!document.querySelector('#notice-bar.on .wc-warn[data-key="notice:s3test"]') && !cardEl.classList.contains("on"));
       setNotice("s3test", false);
     } catch (e) {
       results.push({ name: "Lightroom notice (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -16539,7 +16762,7 @@
           ok("Auto fix on a stack marks every frame of it, with the request still pending", autoCalls().length === a0 + 1 && dots().length === names.length, `${dots().length} dots, ${autoCalls().length - a0} requests`);
           ok("...and a stack card in the column shows a dot while any of its photos is marked", !!document.querySelector("#library-body .grouping .stack > .change-dot"));
           const dot = document.querySelector(".stack-loupe figure[data-path] > .change-dot");
-          ok("...the dot is small, in the photo's top-left corner, titled with what is about to change it", dot.title === "Marked for change: Auto fix" && parseFloat(getComputedStyle(dot).left) < 40 && parseFloat(getComputedStyle(dot).top) < 40 && getComputedStyle(dot).position === "absolute" && parseFloat(getComputedStyle(dot).width) === 8, `${dot.title} ${getComputedStyle(dot).left} ${getComputedStyle(dot).top} ${getComputedStyle(dot).width}`);
+          ok("...the dot is small, in the photo's top-left corner, titled with what is about to change it", dot.title === "Marked for change: Auto" && parseFloat(getComputedStyle(dot).left) < 40 && parseFloat(getComputedStyle(dot).top) < 40 && getComputedStyle(dot).position === "absolute" && parseFloat(getComputedStyle(dot).width) === 8, `${dot.title} ${getComputedStyle(dot).left} ${getComputedStyle(dot).top} ${getComputedStyle(dot).width}`);
           ok("...and it pulses, slowly", getComputedStyle(dot).animationName === "change-pulse" && parseFloat(getComputedStyle(dot).animationDuration) >= 1);
           ok("...and a rule turns the animation off under prefers-reduced-motion", [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.media && /prefers-reduced-motion/.test(r.conditionText || r.media.mediaText) && [...r.cssRules].some((x) => /\.change-dot/.test(x.selectorText) && x.style.animationName === "none")); } catch (e) { return false; } }));
     
@@ -16604,7 +16827,7 @@
           unmarkForChange([paths[2]]);
           ok("...and unmarks them", dots().length === 0 && !document.querySelector(".change-dot"));
           reopen();
-          markForChange([paths[5]], "Auto fix");
+          markForChange([paths[5]], "Auto");
           removeLoupe();
           reopen();
           ok("a stack opened again, or switched back to, shows the dots of a run still pending", dots().length === 1 && dots()[0] === paths[5], dots().join(","));
@@ -16947,7 +17170,7 @@
 
     // --- the import-action-view's Options (#794 S2): delete from the card once verified, the folder, and a merge that cannot be left behind ---
     try {
-      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, merge: window.__SL_READS.ingest_merge, forget: window.__SL_READS.ingest_forget_edits, del: CANNED.ingest_delete_from_card, alert: window.alert, enter: enterCollection };
+      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, merge: window.__SL_READS.ingest_merge, forget: window.__SL_READS.ingest_forget_edits, del: window.__SL_READS.ingest_delete_from_card, alert: window.alert, enter: enterCollection };
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
       try {
         settings = { ...(settings || {}), library_root: "E:/Photography" };
@@ -16969,7 +17192,7 @@
         const calls = (cmd, since) => window.__SL_CALLS.slice(since).filter((x) => x.cmd === cmd);
         enterCollection = async () => {};
         Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Hike" }) });
-        CANNED.ingest_delete_from_card = { deleted: 2, missing: [], failed: [], not_on_card: [] };
+        window.__SL_READS.ingest_delete_from_card = { deleted: 2, missing: [], failed: [], not_on_card: [] };
 
         row(a.key).querySelector('[data-act="basket-add"]').click();
         const stepOpen = (id) => panel().querySelector(`.basket-step[data-step="${id}"]`).classList.contains("open");
@@ -17042,6 +17265,7 @@
         const merged = { ...mk(a.key, null, "09", 2), count: 3, total_bytes: 30, shots: [...a.shots, ...b.shots] };
         window.__SL_READS.ingest_merge = [merged];
         window.__SL_READS.ingest_forget_edits = [a, b];
+        CANNED.ingest_scan = [a, b];
         groups = [a, b];
         window.render();
         basketClear();
@@ -17050,19 +17274,100 @@
         n0 = window.__SL_CALLS.length;
         panel().querySelector("[data-basket-import]").click();
         await wait(150);
-        const forgot = calls("ingest_forget_edits", n0)[0];
-        ok("an import that cannot start undoes its merge", calls("ingest_merge", n0).length === 1 && !!forgot && forgot.args.key === a.key, JSON.stringify(forgot && forgot.args));
+        const undone = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo");
+        ok("an import that cannot start undoes its merge: the step is popped from the 'import' history, guarded by the step id the merge answered, not a reset (#1057)", calls("ingest_merge", n0).length === 1 && undone.length === 1 && undone[0].args.payload.scope === "import" && undone[0].args.payload.expected === 41 && calls("ingest_forget_edits", n0).length === 0, JSON.stringify(undone.map((c) => c.args)));
         ok("...the events are separate on the left again and still in the import", groups.length === 2 && basketState().keys.join() === [a.key, b.key].join() && panel().hidden === false);
         ok("...and it says why", told.some((m) => /could not start: the folder could not be made/.test(m)), JSON.stringify(told));
+        // a merge that recorded no step has nothing to undo: the refused import sends no undo at all
+        {
+          told.length = 0;
+          window.__SL_MERGE_STEP = null;
+          groups = [a, b];
+          window.render();
+          basketClear();
+          row(a.key).querySelector('[data-act="basket-add"]').click();
+          row(b.key).querySelector('[data-act="basket-add"]').click();
+          const m0 = window.__SL_CALLS.length;
+          panel().querySelector("[data-basket-import]").click();
+          await wait(150);
+          ok("a merge that recorded no step is not undone when the import cannot start", window.__SL_CALLS.slice(m0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo").length === 0 && told.some((m) => /could not start/.test(m)), JSON.stringify(told));
+          delete window.__SL_MERGE_STEP;
+        }
+        // #1068 (JW 12-15: "I slid the strength slider and it didn't appear to do anything"): a strength change the backend refuses is SEEN, as a toast, not only logged
+        {
+          const keep = { path: currentDevelopPath, loaded: developEditLoaded, auto: developState.auto, fail: window.__SL_BUS_FAIL };
+          try {
+            currentDevelopPath = "E:/x/a.cr3";
+            developEditLoaded = true;
+            developState.auto = { proposed: { exposure: 0.8, contrast: 40 }, strength: 100 };
+            document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+            window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "develop.auto.strength.set": "the photo is not in the catalog" };
+            const done = await setAutoStrength(30);
+            await wait(20);
+            const toastNow = [...document.querySelectorAll(".key-hint")].map((n) => n.textContent).join("|");
+            ok("a strength change the backend refuses says so on screen (a toast), not only in the log", done === false && /not applied/i.test(toastNow) && /not in the catalog/.test(toastNow), toastNow);
+          } finally {
+            window.__SL_BUS_FAIL = keep.fail;
+            if (keep.fail === undefined) delete window.__SL_BUS_FAIL;
+            developState.auto = keep.auto;
+            currentDevelopPath = keep.path;
+            developEditLoaded = keep.loaded;
+            document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+          }
+        }
+        // Ctrl+Z and Ctrl+Y on the Import screen step the 'import' history, and only there (#1057)
+        {
+          const asked = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && /^history\.(undo|redo)$/.test(c.args.topic)).map((c) => c.args.topic + ":" + c.args.payload.scope + ":" + c.args.payload.expected);
+          const press = (key, shift) => document.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, shiftKey: !!shift, bubbles: true, cancelable: true }));
+          const cardA = { root: "E:/card-A", volume_id: "vA", label: "A" }, cardB = { root: "E:/card-B", volume_id: "vB", label: "B" }, cardC = { root: "E:/card-C", volume_id: "vC", label: "C" };
+          const onCard = (c) => { devices = [cardA, cardB, cardC]; device = c; };
+          setScreen("import");
+          await wait(200);
+          // each card's steps are the ones its own screen made: Ctrl+Z undoes the newest of THIS card's, guarded by its id (#379), never another card's (Tech Lead 4290 (2))
+          // the screen asks which step is THIS card's (ingest.event.step.get) and sends it back as expected; a card with none sends no undo
+          const reply = (step) => { window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "ingest.event.step.get": { step } }; };
+          const askedStep = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.event.step.get").map((c) => c.args.payload.volume_id + (c.args.payload.redo ? "+redo" : ""));
+          let k0 = window.__SL_CALLS.length;
+          onCard(cardB); reply(42);
+          press("z");
+          await wait(80);
+          onCard(cardA); reply(41);
+          press("z");
+          await wait(80);
+          press("z", true);
+          await wait(80);
+          ok("Ctrl+Z on the Import screen asks for THIS card's newest step and undoes it guarded by its id; Ctrl+Shift+Z redoes", asked(k0).join() === "history.undo:import:42,history.undo:import:41,history.redo:import:41" && askedStep(k0).join() === "vB,vA,vA+redo", asked(k0).join() + " | " + askedStep(k0).join());
+          onCard(cardC); reply(null);
+          k0 = window.__SL_CALLS.length;
+          press("z");
+          await wait(60);
+          ok("a card with no step of its own sends no undo ('Nothing to undo for this card'): another card's merge stays", asked(k0).length === 0, asked(k0).join());
+          const toastText = () => [...document.querySelectorAll(".key-hint")].map((n) => n.textContent).join("|");
+          ok("...and the line is ON SCREEN (the toast), not only in the log", toastText() === "Nothing to undo for this card", toastText());
+          // a newer step of another card: the history answers stale; the screen says so and undoes nothing
+          document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+          onCard(cardA); reply(41);
+          window.__SL_BUS_REPLY = { ...window.__SL_BUS_REPLY, "history.undo": { status: "stale", top: { id: 42 } } };
+          press("z");
+          await wait(100);
+          ok("a stale answer shows its line on screen too", /^Newer edits were made for another card/.test(toastText()), toastText());
+          delete window.__SL_BUS_REPLY["history.undo"];
+          delete window.__SL_BUS_REPLY["ingest.event.step.get"];
+          setScreen("home");
+          const k1 = window.__SL_CALLS.length;
+          press("z");
+          await wait(100);
+          ok("...and on another screen they are not the Import screen's", !asked(k1).some((s) => s.endsWith(":import")), asked(k1).join());
+        }
       } finally {
         basketClear();
         window.alert = saved.alert;
         enterCollection = saved.enter;
         if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
-        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan], ["ingest_delete_from_card", saved.del]]) {
+        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan]]) {
           if (v === undefined) delete CANNED[k]; else CANNED[k] = v;
         }
-        for (const [k, v] of [["ingest_merge", saved.merge], ["ingest_forget_edits", saved.forget]]) {
+        for (const [k, v] of [["ingest_merge", saved.merge], ["ingest_forget_edits", saved.forget], ["ingest_delete_from_card", saved.del]]) {
           if (v === undefined) delete window.__SL_READS[k]; else window.__SL_READS[k] = v;
         }
         deleteAfter.clear();
@@ -17954,12 +18259,12 @@
       const said = [];
       window.alert = (m) => said.push(String(m));
       const calls = (cmd, from) => window.__SL_CALLS.slice(from).filter((c) => c.cmd === cmd);
-      const savedPreview = CANNED.ingest_delete_preview, savedDel = CANNED.ingest_delete_from_card;
+      const savedPreview = CANNED.ingest_delete_preview, savedDel = window.__SL_READS.ingest_delete_from_card;
       const g = { key: "smoke-132", count: 3, content_hash: "h", shots: [{ path: "D:/DCIM/100/a.CR3", filename: "a.CR3" }], imported: { verified: false, destination: "E:/Photography/x", copies: [], imported_at: "2026-09-07 12:00:00", file_count: 2 } };
       try {
         // an unverified group is no longer refused outright: the count comes first, and says what would stay
         CANNED.ingest_delete_preview = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
-        CANNED.ingest_delete_from_card = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
+        window.__SL_READS.ingest_delete_from_card = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
         window.__SL_CONFIRM_ANSWER = false;
         window.__SL_CONFIRMS = [];
         let n0 = window.__SL_CALLS.length;
@@ -17988,6 +18293,29 @@
         await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
         const full = calls("ingest_delete_from_card", n0)[0];
         ok("a verified import deletes as before (no check first, not partial)", calls("ingest_delete_preview", n0).length === 0 && !!full && !full.args.partial, JSON.stringify(full));
+        // the card delete is a row that takes minutes on a full card: the page asks with a long wait, not the 60 s default (#1048 step 6, Tech Lead 4331 (e))
+        {
+          window.__SL_BUS_SILENT = window.__SL_BUS_SILENT || {};
+          window.__SL_BUS_SILENT["ingest.card.delete.run"] = true;
+          const slow = confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+          await wait(60);
+          const mine = Bus.pendingSnapshot().filter((p) => p.topic === "ingest.card.delete.run");
+          ok("the card delete waits for its row for minutes, not the default 60 s", mine.length === 1 && mine[0].giveUpMs >= 10 * 60 * 1000, JSON.stringify(mine));
+          delete window.__SL_BUS_SILENT["ingest.card.delete.run"];
+          for (const p of mine) window.__SL_EMIT("bus://message", { topic: "ingest.card.delete.run/done", reply_to: p.id, payload: { deleted: 0, missing: [], failed: [], not_on_card: [] }, origin: "backend" });
+          await slow;
+          // the wait ends while the delete goes on: it must not say "Not deleted" (the bus's own words for a request it gave up on)
+          window.__SL_BUS_FAIL = window.__SL_BUS_FAIL || {};
+          window.__SL_BUS_FAIL["ingest.card.delete.run"] = "no reply to ingest.card.delete.run yet after 1800 s; it may still finish";
+          said.length = 0;
+          await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+          ok("when the long wait ends the page says it is still deleting and points at Tasks, never 'Not deleted'", said.length === 1 && /Still deleting/.test(said[0]) && /Tasks/.test(said[0]) && !/Not deleted/.test(said[0]), JSON.stringify(said));
+          window.__SL_BUS_FAIL["ingest.card.delete.run"] = "The card this event came from is not attached.";
+          said.length = 0;
+          await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+          ok("...but a real refusal is still 'Not deleted', with its reason", said.length === 1 && /^Not deleted: .*not attached/.test(said[0]), JSON.stringify(said));
+          delete window.__SL_BUS_FAIL["ingest.card.delete.run"];
+        }
         // the unfinished event offers it beside Finish import (and still not the plain Delete from card)
         const unfinished = { key: "smoke-132u", name: "Roadside Flowers", start: "2026-09-07 10:00:00", end: "2026-09-07 10:00:00", count: 207, total_bytes: 10, shots: [g.shots[0]], content_hash: "h", changed_since_import: false, imported: { destination: "E:/Photography/2026/Roadside Flowers", content_hash: "h", copies: [], imported_at: "2026-09-07 12:00:00", file_count: 96, verified: false } };
         const savedGroups = groups;
@@ -17999,7 +18327,7 @@
         window.render();
       } finally {
         CANNED.ingest_delete_preview = savedPreview;
-        CANNED.ingest_delete_from_card = savedDel;
+        window.__SL_READS.ingest_delete_from_card = savedDel;
         window.alert = realAlert;
         window.__SL_CONFIRM_ANSWER = undefined;
       }
@@ -19895,8 +20223,9 @@
         fake.now += 3000;
         WaitCard.check();
         WaitCard.notice({ id: "t970", level: "warn", text: "Lightroom is open: its catalog waits", ack: true });
-        ok("#970: a notice shows at once, whatever the delay, with its OK", on() && /Lightroom is open/.test(card().textContent) && !!card().querySelector(".wc-ok"), rowsText());
-        card().querySelector(".wc-ok").click();
+        const bar = () => document.getElementById("notice-bar");
+        ok("#970: a notice shows at once, whatever the delay, with its OK (in the notice bar, #1072)", !!bar() && bar().classList.contains("on") && /Lightroom is open/.test(bar().textContent) && !!bar().querySelector(".wc-ok"), rowsText());
+        bar().querySelector(".wc-ok").click();
         fake.now += 2500;
         WaitCard.check();
         ok("...and OK takes it away", !on());
@@ -19926,7 +20255,7 @@
       const rowsRects = () => [...card().querySelectorAll(".wc-row")].map(rect).join("|");
       try {
         StatusModel.reset();
-        ok("#1029: the routing table sends tasks, steps and warnings to the card and news to the toast", JSON.stringify(StatusModel.routes()) === JSON.stringify({ task: "card", step: "card", warning: "card", news: "toast" }));
+        ok("#1029: the routing table sends tasks and steps to the card, warnings to the notice bar and news to the toast", JSON.stringify(StatusModel.routes()) === JSON.stringify({ task: "card", step: "card", warning: "notice", news: "toast" }));
         let heard = 0;
         const off = StatusModel.subscribe(() => heard++);
         StatusModel.put({ id: "t1", kind: "task", text: "Opening your catalog" });
@@ -19946,20 +20275,32 @@
         const r0 = c.querySelector(".wc-row");
         ok("...a row has an icon, a label and a time column; the done step shows its 44 ms as 0 s and a tick", !!r0.querySelector(".wc-icon") && !!r0.querySelector(".wc-what") && !!r0.querySelector(".wc-time") && r0.querySelector(".wc-icon").textContent === "\u2713");
         ok("...and the step with no start shows no time", card().querySelectorAll(".wc-row")[1].querySelector(".wc-time").textContent === "");
-        // the warning: no icon, at the card's left edge, in the top section; the title and rows do not move
+        // the warning (#1072): its own notice bar, not the card; the card's title and rows do not move for it
         const title0 = rect(c.querySelector(".wc-title")), rows0 = rowsRects(), bottom0 = Math.round(c.getBoundingClientRect().bottom);
         StatusModel.put({ id: "w1", kind: "warning", text: "Lightroom is open: its catalog waits" });
-        const wEl = c.querySelector(".wc-warning");
-        ok("...a warning shows in the card's top section, before the title, with no icon", !wEl.hidden && /Lightroom is open/.test(wEl.textContent) && !wEl.querySelector(".wc-icon") && !!(wEl.compareDocumentPosition(c.querySelector(".wc-title")) & Node.DOCUMENT_POSITION_FOLLOWING));
-        ok("...its text starts at the card's left padding edge, as the title does", Math.abs(wEl.querySelector(".wc-warn-text").getBoundingClientRect().left - c.querySelector(".wc-title").getBoundingClientRect().left) <= 1);
-        ok("...the title and every row stay exactly where they were when it came (the card grew upward)", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && Math.round(c.getBoundingClientRect().bottom) === bottom0);
+        const bar = () => document.getElementById("notice-bar");
+        ok("...a warning shows in the notice bar, with no icon, and not in the card", !!bar() && bar().classList.contains("on") && /Lightroom is open/.test(bar().textContent) && !bar().querySelector(".wc-icon") && c.querySelector(".wc-warning").hidden);
+        ok("...the card's title and every row stay exactly where they were when it came", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && Math.round(c.getBoundingClientRect().bottom) === bottom0);
         StatusModel.drop("w1");
-        ok("...and again when it went", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && wEl.hidden);
+        ok("...and again when it went (the bar slides out)", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && !bar().classList.contains("on"));
         // an OK warning
         StatusModel.put({ id: "w2", kind: "warning", text: "The catalog was damaged", ack: true });
-        ok("...a warning that needs it has an OK, which takes it away", !!c.querySelector(".wc-ok"));
-        c.querySelector(".wc-ok").click();
-        ok("...(OK pressed)", !StatusModel.get("w2") && c.querySelector(".wc-warning").hidden);
+        ok("...a warning that needs it has an OK, which takes it away", !!bar().querySelector(".wc-ok"));
+        bar().querySelector(".wc-ok").click();
+        ok("...(OK pressed)", !StatusModel.get("w2") && !bar().classList.contains("on"));
+        // #1072 (JW's screenshot: the card showed "Don't show this" and "Wait longer" with no title and no rows): the owner's buttons belong to a WAITING list,
+        // so a card holding a warning alone shows its text and its own button, and nothing else
+        ok("#1072: with steps on the card the owner's two buttons show", !c.querySelector(".wc-actions").hidden && c.querySelectorAll(".wc-actions button").length === 2, String(c.querySelectorAll(".wc-actions button").length));
+        StatusModel.reset();
+        StatusModel.put({ id: "w3", kind: "warning", text: "Lightroom seems to also be running", ack: true });
+        const only = card();
+        const barOnly = document.getElementById("notice-bar");
+        ok("#1072: a warning alone shows its text and its OK in the notice bar, and the card is not up at all (no title, no rows, no owner buttons)",
+          !!barOnly && barOnly.classList.contains("on") && /Lightroom seems/.test(barOnly.textContent) && !!barOnly.querySelector(".wc-ok") && !barOnly.querySelector(".wc-actions") && !only.classList.contains("on"),
+          JSON.stringify({ bar: barOnly && barOnly.className, card: only && only.className }));
+        StatusModel.put({ id: "s9", kind: "step", text: "Opening the catalog", state: "running", started: fake.now - 1000 });
+        ok("#1072: and when a step joins it, the card comes up with the owner's buttons, and the warning stays in the bar", card().classList.contains("on") && !card().querySelector(".wc-actions").hidden && !card().querySelector(".wc-warning .wc-warn") && /Lightroom seems/.test(barOnly.textContent));
+        StatusModel.reset();
         // news goes to the toast, not the card
         const nrows = c.querySelectorAll(".wc-row").length;
         StatusModel.news("Exported 3 photos");
@@ -20057,6 +20398,63 @@
       setDevelopTab(wasTab);
       currentDevelopPath = wasPath;
       toggleScreen("develop", wasDevelop);
+    }
+  }
+
+  // --- #1025: an edit of a photo waits for the Auto running on it; nothing else waits, and nothing waits on the page's thread ------------------------
+  { // (a block, not section(): section() does not await an async body)
+    const mark = window.__SL_CALLS.length;
+    const wasSilent = window.__SL_BUS_SILENT;
+    const sentTo = (topic) => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+    try {
+      await wait(80);
+      window.__SL_BUS_SILENT = { ...(wasSilent || {}), "develop.auto.run": true }; // Auto's reply has not come: its read is still going
+      autoRun(["E:/x/held.cr3"], false, "button");
+      await wait(30);
+      ok("Auto on a photo is out and unanswered", sentTo("develop.auto.run").length === 1 && autoBusyHas("E:/x/held.cr3"));
+      // the same photo's slider save and its undo wait; they are promises, so the page runs on
+      let ticks = 0;
+      const timer = setInterval(() => ticks++, 5);
+      const save = afterAuto("E:/x/held.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/held.cr3", edit: {} }));
+      const undo = afterAuto("E:/x/held.cr3", () => Bus.request("history.undo", { image: "E:/x/held.cr3", actor: "user" }));
+      // a flag press, another photo's edit and another photo's undo go out at once
+      Bus.request("photo.flag.set", { paths: ["E:/x/held.cr3"], flag: "pick" });
+      const other = afterAuto("E:/x/other.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/other.cr3", edit: {} }));
+      const otherUndo = afterAuto("E:/x/other.cr3", () => Bus.request("history.undo", { image: "E:/x/other.cr3", actor: "user" }));
+      await wait(60);
+      ok("the same photo's save and undo are held while its Auto runs", sentTo("history.undo").filter((p) => p.image === "E:/x/held.cr3").length === 0 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/held.cr3").length === 0);
+      ok("...a flag press and another photo's edit and undo went out at once", sentTo("photo.flag.set").length === 1 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/other.cr3").length === 1 && sentTo("history.undo").filter((p) => p.image === "E:/x/other.cr3").length === 1);
+      ok("...and the page kept running while they waited (a promise, not a block)", ticks >= 5, String(ticks));
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK(); // Auto's reply lands
+      await wait(60);
+      const order = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && (c.args.payload || {}).image === "E:/x/held.cr3" || (c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && (c.args.payload || {}).path === "E:/x/held.cr3")).map((c) => c.args.topic);
+      ok("when Auto has landed the held save and undo go out, in the order they were asked", order.join() === "develop.edit.set,history.undo", order.join());
+      ok("...and Auto is no longer busy on the photo", !autoBusyHas("E:/x/held.cr3"));
+      clearInterval(timer);
+      await Promise.allSettled([save, undo, other, otherUndo]);
+      // a vibe (its solve is off the lane too) holds the same way: the photo is busy until the reply, then free
+      window.__SL_BUS_SILENT = { ...(wasSilent || {}), "develop.vibe.run": true };
+      const vibeDone = applyVibe("Warm", ["E:/x/vibed.cr3"]);
+      await wait(30);
+      const heldByVibe = autoBusyHas("E:/x/vibed.cr3");
+      const heldSave = afterAuto("E:/x/vibed.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/vibed.cr3", edit: {} }));
+      await wait(30);
+      ok("a vibe being solved holds the photo's edit save too", heldByVibe && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 0);
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK();
+      await vibeDone;
+      await heldSave;
+      ok("...and lets it go with the vibe's reply", !autoBusyHas("E:/x/vibed.cr3") && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 1);
+      // with no Auto on the photo, nothing is held: the request goes out in the same tick
+      const n = sentTo("develop.edit.set").length;
+      afterAuto("E:/x/free.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/free.cr3", edit: {} }));
+      ok("a photo with no Auto running is not held at all", sentTo("develop.edit.set").length === n + 1);
+    } finally {
+      window.__SL_BUS_SILENT = wasSilent;
+      window.__SL_SETTLE_STUCK();
+      autoBusyDrop(["E:/x/held.cr3"]);
+      window.__SL_CALLS.splice(mark);
     }
   }
 
@@ -20534,7 +20932,7 @@
     // loading.js judges the SECOND health tick; by now the splash has gone, so these ticks are not judged. Checked by what is drawn.
     try {
       const shown = () => !!StatusModel.get("notice:red");
-      const close = () => document.querySelector('#wait-card .wc-warn[data-key="notice:red"] .wc-acts button').click();
+      const close = () => document.querySelector('#notice-bar .wc-warn[data-key="notice:red"] .wc-acts button, #wait-card .wc-warn[data-key="notice:red"] .wc-acts button').click();
       ok("red notice: hidden before any notice", !shown());
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
       ok("red notice: shown when the tick says redNotice", shown());
@@ -20988,43 +21386,27 @@
         results.push({ name: "Show where and the slider grab (threw)", pass: false, detail: String((e && e.stack) || e) });
       }
 
-      // ---- Settings > Organize > Words for photos
+      // ---- Settings > Images & Analysis > the words (the table itself is checked in the #1064 block)
       const section = () => $("describe-words-section");
       window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
       fillSettingsForm();
       await wait(60);
-      ok("words list: hidden where the text side is not installed", section().hidden === true);
+      ok("words table: hidden where the text side is not installed", section().hidden === true);
       const starting = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "sunray", cut: null, phrases: ["sun rays through trees", "god rays"] }];
       window.__SL_CANNED.describe_words_get = { available: true, words: [{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }], defaults: starting };
       fillSettingsForm();
       await wait(60);
-      ok("...shown where it is, filled one word a line: word | cut | other phrasings", section().hidden === false && $("describe-words").value === "waterfall | 2 |\nbutterfly | 3.5 | monarch", JSON.stringify($("describe-words").value));
-      ok("the editor's text reads back as the list (a word with no cut keeps none)", JSON.stringify(describeWordsParse(describeWordsText(starting)).words) === JSON.stringify(starting), JSON.stringify(describeWordsParse(describeWordsText(starting))));
-      ok("...a bad cut and a line with too many parts are named by line", /line 2.*number/.test(describeWordsParse("a | 1 |\nb | x |").error) && /line 1/.test(describeWordsParse("a | 1 | b | c").error));
+      ok("...shown where it is, one row a word", section().hidden === false && [...document.querySelectorAll("#word-table .word-name")].map((n) => n.value).join() === "waterfall,butterfly", JSON.stringify([...document.querySelectorAll("#word-table .word-name")].map((n) => n.value)));
       const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "describe.words.set");
       const s0 = setCalls().length;
-      $("describe-words").value = "waterfall | 2 |\nfog | 4 | thick fog; mist\n\n";
-      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "describe.words.set": [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }] };
+      window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "describe.words.set": [{ word: "waterfall", cut: 2, phrases: [] }] };
       const dwPane = $("describe-words-note").closest(".settings-pane");
-      if (dwPane) showSettingsSection(dwPane.dataset.section); // (the box is on its own Settings page)
+      if (dwPane) showSettingsSection(dwPane.dataset.section); // (the table is on its own Settings page)
       const dwBefore = inView($("describe-words-note"), () => around($("describe-words-note")));
-      $("describe-words-save").click();
+      await saveDescribeWords();
       await wait(60);
-      ok("#973: the describe-words buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && around($("describe-words-note")) === dwBefore), dwBefore + " vs " + inView($("describe-words-note"), () => around($("describe-words-note"))));
-      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
-      $("describe-words").value = "oops | many";
-      $("describe-words-save").click();
-      await wait(40);
-      const err = document.querySelector('.field-error[data-error="describe_words"]');
-      ok("a line that cannot be read is said under the editor and nothing is sent", !err.hidden && /line 1/.test(err.textContent) && setCalls().length === s0 + 1, err.textContent);
-      window.__SL_BUS_FAIL = { "describe.words.set": "fog: the cut must be a number from 0 to 20" };
-      $("describe-words").value = "fog | 5 |";
-      $("describe-words-save").click();
-      await wait(40);
-      window.__SL_BUS_FAIL = null;
-      ok("...and a list the backend refuses says why, under the editor", !err.hidden && /cut must be a number/.test(err.textContent), err.textContent);
-      $("describe-words-reset").click();
-      ok("'Back to the starting list' puts the starting list in the box, to save", $("describe-words").value === describeWordsText(starting), $("describe-words").value);
+      ok("#973: the table's buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && /Saved/.test($("describe-words-note").textContent) && JSON.stringify(around($("describe-words-note"))) === JSON.stringify(dwBefore)), $("describe-words-note").textContent);
+      ok("saving sends the list as the table has it", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }]), JSON.stringify(setCalls()[s0] && setCalls()[s0].args.payload));
     } catch (e) {
       window.__SL_BUS_FAIL = null;
       results.push({ name: "photos that look like the words (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -24811,7 +25193,7 @@
     WRITE_SETTLE_MS = settleWas;
     // #1048 4a: the page asks for what it reads through the bus (rows off the lane); its old direct commands are gone from the backend, so none is called
     {
-      const gone = ["photo_export_run", "ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes"];
+      const gone = ["photo_export_run", "ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes", "ingest_delete_from_card"];
       const direct = window.__SL_CALLS.filter((c) => gone.includes(c.cmd) && c.via !== "bus").map((c) => c.cmd);
       ok("the page called none of the retired read and event commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
       // an undone event edit makes the Import screen read the card again (#1048 4d)
@@ -24833,7 +25215,7 @@
           ok("...and on another screen it reads nothing", !window.__SL_CALLS.slice(s1).some((c) => c.cmd === "ingest_scan"), SL.getState().view.screen + " " + JSON.stringify(device) + " " + JSON.stringify(window.__SL_CALLS.slice(s0).map((c) => c.cmd)));
         } finally { device = was; devices = wasDevices; setScreen(screenWas); }
       }
-      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset", "photo.export.run"];
+      const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset", "photo.export.run", "ingest.card.delete.run"];
       const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
       ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
     }

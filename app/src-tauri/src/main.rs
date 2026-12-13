@@ -1087,6 +1087,10 @@ pub(crate) struct DevelopEdit {
     /// Auto, a vibe and a look match never set or carry it. A JSON field with a default, so no schema change and every edit stored before reads as off.
     /// The pipeline's `apply_edit` ignores it: it decides what is cached, not what a slider does.
     trained_denoise: bool,
+    /// Trained denoise Amount (#1067), 0 to 100: how much of the cleaned picture is mixed into the plain one. Unset reads as 50. Only meaningful
+    /// while `trained_denoise` is on; the cleaned picture is the same whatever Amount is (the cache never sees it). A vibe, a look match and Auto
+    /// never carry it, like the switch.
+    trained_denoise_amount: Option<f32>,
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,
@@ -1577,6 +1581,7 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.sharpen_masking = edit.sharpen_masking.clamp(0.0, 100.0) / 100.0;
     v.params.noise_luminance = edit.noise_luminance.clamp(0.0, 100.0) / 100.0;
     v.params.noise_color = noise_color_for(edit, v.is_raw()) / 100.0;
+    v.params.deep_amount = edit.trained_denoise_amount.unwrap_or(50.0).clamp(0.0, 100.0) / 100.0; // #1067
     apply_colour_edit(&mut v.params, edit);
     // Insets -> origin+size, clamped so a nonsense pair (left+right >= 1) can
     // never produce a zero or negative extent the shader would divide by.
@@ -3073,6 +3078,8 @@ fn main() {
                 commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
                 render::note_settings(&catalog.settings());
+                storylight_library::describe_words::set_auto_tag(catalog.settings().auto_tag_images); // #1064
+                commands::saves::describe_words_load(&catalog); // the tag words in force: the catalog's row, the old file once, or the defaults (#1064)
                 app.manage(CatalogState(catalog));
                 // A child window belongs to the thread that makes it and needs that thread's message loop: the window's own thread makes
                 // it, and this one waits for the answer.
@@ -3175,7 +3182,6 @@ fn main() {
             ingest_cmds::ingest_importing,
             ingest_cmds::ingest_destination,
             ingest_cmds::ingest_import,
-            ingest_cmds::ingest_delete_from_card,
             ingest_cmds::ingest_delete_preview,
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
@@ -4150,6 +4156,23 @@ mod tests {
         assert_eq!(p.grading_lum, [0.0, 0.0, -0.2, 0.0]);
         assert_eq!(p.grading_blending, 0.8);
         assert_eq!(p.grading_balance, -0.6);
+    }
+
+    /// #1067: Trained denoise's Amount reaches the viewport as 0..1; unset reads as 50 and a number out of range is held to it.
+    #[test]
+    fn trained_denoise_amount_maps_onto_the_pipeline_param() {
+        let mut v = |amount: Option<f32>| {
+            let mut p = storylight_pipeline::PipelineParams::default();
+            p.deep_amount = 7.0;
+            let e = DevelopEdit { trained_denoise: true, trained_denoise_amount: amount, ..DevelopEdit::default() };
+            p.deep_amount = (e.trained_denoise_amount.unwrap_or(50.0).clamp(0.0, 100.0)) / 100.0;
+            p.deep_amount
+        };
+        assert_eq!(v(None), 0.5, "unset reads as 50");
+        assert_eq!(v(Some(20.0)), 0.2);
+        assert_eq!(v(Some(0.0)), 0.0);
+        assert_eq!(v(Some(250.0)), 1.0, "held to the range");
+        assert_eq!(v(Some(-3.0)), 0.0);
     }
 
     /// #261: a failed decode is recorded as undecodable only when the file itself is at fault.

@@ -450,8 +450,50 @@ fn search_list(env: Option<&str>, exe: Option<&Path>, user: PathBuf) -> Vec<Path
         if !dirs.contains(&repo) {
             dirs.push(repo);
         }
+        // A test binary (`target\<profile>\deps`) of a git WORKTREE has no models of its own: they are downloaded once, into the main checkout.
+        // Searched last, read-only, and each model in it still has to have its sha256 like any other copy (FPA 4175 a).
+        if exe.and_then(Path::parent).and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("deps")) {
+            if let Some(main) = main_checkout_of(root) {
+                let shared = main.join("models");
+                if !dirs.contains(&shared) {
+                    dirs.push(shared);
+                }
+            }
+        }
     }
     dirs
+}
+
+/// The main checkout a git worktree at `root` belongs to: `root\.git` of a worktree is a file reading `gitdir: <main>\.git\worktrees\<name>`.
+/// None for the main checkout itself (its `.git` is a folder) and for a folder that is not a checkout. Reads one small file; touches nothing.
+fn main_checkout_of(root: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(root.join(".git")).ok()?;
+    let gitdir = PathBuf::from(text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim());
+    let dot_git = gitdir.ancestors().find(|a| a.file_name().is_some_and(|n| n == ".git"))?;
+    dot_git.parent().map(Path::to_path_buf)
+}
+
+/// `STORYLIGHT_REQUIRE_MODELS` is set (the gate command sets it beside `STORYLIGHT_REQUIRE_GPU`, CONTRIBUTING section 3): a model that cannot be found
+/// FAILS the run instead of the test quietly taking the no-model branch and reporting "ok" for something that never ran.
+pub fn models_required() -> bool {
+    required_in(std::env::var("STORYLIGHT_REQUIRE_MODELS").ok().as_deref())
+}
+
+fn required_in(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// A lookup in the folders [`model_dirs`] gives found no `what`. A skip, unless models are required: then it is a failure. A test that means to see the
+/// model absent says so with `STORYLIGHT_MODELS` (a folder of its own) or by passing the folders itself, and is never failed here.
+pub fn missing_model(what: &str) {
+    refuse_skip(models_required(), std::env::var("STORYLIGHT_MODELS").is_ok(), what, &model_dirs());
+}
+
+/// The panic of [`missing_model`], from its inputs: `required` (STORYLIGHT_REQUIRE_MODELS), `own_folder` (the test chose its models folder itself).
+fn refuse_skip(required: bool, own_folder: bool, what: &str, dirs: &[PathBuf]) {
+    if required && !own_folder {
+        panic!("{what} is not installed, and STORYLIGHT_REQUIRE_MODELS is set: the tests that need it cannot be skipped on this machine (looked in {})", folders(dirs));
+    }
 }
 
 /// The folder that holds model file `file`, for a feature that needs only that one model (the AI masks do
@@ -459,6 +501,7 @@ fn search_list(env: Option<&str>, exe: Option<&Path>, user: PathBuf) -> Vec<Path
 pub fn models_dir_for(file: &str) -> Result<PathBuf, String> {
     let dirs = model_dirs();
     find_in(&dirs, file, &check_known).ok_or_else(|| {
+        missing_model(file);
         if std::env::var("STORYLIGHT_MODELS").is_ok() {
             format!("STORYLIGHT_MODELS is {} but it doesn't hold {file}{}", dirs[0].display(), differs_note(&dirs, file))
         } else if file == YUNET_FILE {
@@ -1908,6 +1951,57 @@ mod tests {
         );
         // an environment folder is searched alone
         assert_eq!(search_list(Some(r"D:\m"), Some(dev), user), [PathBuf::from(r"D:\m")]);
+    }
+
+    /// FPA 4175 (a): a test binary of a git worktree (`target\\<profile>\\deps`, `.git` a file naming the main checkout's `.git\\worktrees\\<name>`) also searches
+    /// the main checkout's `models`, last. Nothing else changes: the main checkout itself (its `.git` is a folder), a program that is not a test binary,
+    /// and a folder with no `.git` get the list they had.
+    #[test]
+    fn a_worktrees_test_binary_also_searches_the_main_checkouts_models() {
+        let root = scratch("worktree");
+        let (main, wt) = (root.join("main"), root.join("wt").join("fix"));
+        std::fs::create_dir_all(main.join(".git").join("worktrees").join("fix")).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let gitdir = main.join(".git").join("worktrees").join("fix");
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        let user = root.join("user");
+        let test_exe = wt.join("target").join("debug").join("deps").join("storylight_library-abc.exe");
+        let dirs = search_list(None, Some(&test_exe), user.clone());
+        assert_eq!(dirs.last(), Some(&main.join("models")), "{dirs:?}");
+        assert!(dirs.contains(&wt.join("models")), "the worktree's own folder is still searched, before it");
+        // a program built into target\release is not a test binary
+        let release = wt.join("target").join("release").join("storylight.exe");
+        assert!(!search_list(None, Some(&release), user.clone()).contains(&main.join("models")));
+        // the main checkout has a .git FOLDER: nothing to add
+        let in_main = main.join("target").join("debug").join("deps").join("t.exe");
+        assert_eq!(search_list(None, Some(&in_main), user.clone()), [main.join("target").join("debug").join("deps").join("models"), user.clone(), main.join("models")]);
+        // an environment folder is still searched alone
+        assert_eq!(search_list(Some("D:/m"), Some(&test_exe), user), [PathBuf::from("D:/m")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// FPA 4175 (a): the shared copy is checked like any other: a wrong-content copy in the main checkout is skipped.
+    #[test]
+    fn the_main_checkouts_copy_is_sha_checked_like_any_other() {
+        let root = scratch("sharedsha");
+        let main_models = root.join("main").join("models");
+        std::fs::create_dir_all(&main_models).unwrap();
+        std::fs::write(main_models.join(YUNET_FILE), b"planted, not the face model").unwrap();
+        assert!(find_in(&[main_models.clone()], YUNET_FILE, &check_known).is_none(), "the face model's known hash refuses it");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// FPA 4175 (b): with models required, a lookup that finds none FAILS (the GPU rule's twin); without, it is the skip it was; a test that chose its own
+    /// models folder is never failed; and the value is read like STORYLIGHT_REQUIRE_GPU's.
+    #[test]
+    fn a_missing_model_fails_the_run_when_models_are_required() {
+        let dirs = [PathBuf::from("X:/models")];
+        refuse_skip(false, false, "the face model", &dirs);
+        refuse_skip(true, true, "the face model", &dirs);
+        assert!(required_in(Some("1")) && !required_in(Some("0")) && !required_in(Some("")) && !required_in(None));
+        let failed = std::panic::catch_unwind(|| refuse_skip(true, false, "the face model", &[PathBuf::from("X:/models")]));
+        let why = *failed.expect_err("required and missing: a failure").downcast::<String>().unwrap();
+        assert!(why.contains("STORYLIGHT_REQUIRE_MODELS") && why.contains("the face model") && why.contains("X:/models"), "{why}");
     }
 
     /// #371: a models folder planted above the program is not found.

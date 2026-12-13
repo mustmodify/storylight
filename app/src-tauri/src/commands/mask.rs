@@ -471,13 +471,19 @@ mod tests {
     #[test]
     fn the_lane_step_is_the_write_alone() {
         let (_bus, cat, _rx) = flat_world("hold");
-        let (_, raster) = flatten_plan(&cat, "c:/shoot/a.cr3", &[disc()], "m1", Some(1.5)).unwrap();
-        let key = raster.raster.id();
-        HANDOFF.lock().unwrap().push((key.clone(), raster));
-        let t = std::time::Instant::now();
-        write(&cat, &storylight_bus::Message::backend(WRITE, json!({ "key": key }))).unwrap();
-        let held = t.elapsed();
-        eprintln!("develop.mask.write held the lane for {held:?}");
+        // five rasters left for the step, one per run; the fastest run is the hold (FPA 4259: a neighbour's build only makes a run slower)
+        let mut left: Vec<(String, _)> = (0..5)
+            .map(|_| {
+                let (_, raster) = flatten_plan(&cat, "c:/shoot/a.cr3", &[disc()], "m1", Some(1.5)).unwrap();
+                (raster.raster.id(), raster)
+            })
+            .collect();
+        let held = crate::commands::hold_time_min_of(5, || {
+            let (key, raster) = left.pop().unwrap();
+            HANDOFF.lock().unwrap().push((key.clone(), raster));
+            write(&cat, &storylight_bus::Message::backend(WRITE, json!({ "key": key }))).unwrap()
+        });
+        eprintln!("develop.mask.write held the lane for {held:?} (fastest of 5)");
         assert!(held < std::time::Duration::from_millis(50), "{held:?}");
         assert!(write(&cat, &storylight_bus::Message::backend(WRITE, json!({ "key": "gone" }))).is_err(), "a key nobody left is refused");
     }

@@ -44,22 +44,27 @@ const VIBE_WORDS = {
 };
 
 const AUTO_WORDS = {
-  name: "Auto fix",
-  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto fix on.",
-  running: (n) => `Auto fix on ${n} photos (see Tasks)`,
-  done: (n) => `Auto fix set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
+  name: "Auto",
+  nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto on.",
+  running: (n) => `Auto on ${n} photos (see Tasks)`,
+  done: (n) => `Auto set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
   nothing: "Nothing chosen in Auto",
   working: "Auto is working on this photo",
   failed: (why) => `Auto did not finish: ${why}`,
   strength: "Strength",
-  strengthTitle: "How much of what Auto fix proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto fix strength in Develop.",
+  strengthTitle: "How much of what Auto proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto strength in Develop.",
 };
 
 /// How much of its proposal Auto fix puts on the sliders (percent). One value for the stack drawer's Utilities panel and
 /// Develop's Utilities row; it is a convenience, so it comes back next time.
 // (autoFixStrength is view.prefs.autoFixStrength)
-try { autoFixStrength = Math.min(100, Math.max(0, Number(localStorage.getItem("autoFixStrength") ?? 100))); } catch (e) {}
-if (!Number.isFinite(autoFixStrength)) autoFixStrength = 100;
+/// The strength a profile starts with: what was stored, and 100 (all of Auto's proposal) when nothing is (JW via Tech Lead 4378, #1068).
+function storedAutoFixStrength() {
+  let v = 100;
+  try { v = Math.min(100, Math.max(0, Number(localStorage.getItem("autoFixStrength") ?? 100))); } catch (e) {}
+  return Number.isFinite(v) ? v : 100;
+}
+autoFixStrength = storedAutoFixStrength();
 function setAutoFixStrength(pct) {
   autoFixStrength = Math.min(100, Math.max(0, Math.round(pct)));
   try { localStorage.setItem("autoFixStrength", String(autoFixStrength)); } catch (e) {}
@@ -184,15 +189,24 @@ if (window.Bus) {
 /// The photos Auto fix is working on (the request is out, or its task runs) and the photos whose last Auto did not finish, with why (#1009). Develop's Auto
 /// button shows both for the photo it has open, in place (paintAutoBar): a busy button takes no second press, a failed one says so in its tip until the next press.
 /// The two maps are private to this closure (bookkeeping of what is in flight, not page state); the functions are its whole surface.
-const { autoBusyHas, autoFailedWhy, autoBusyAdd, autoBusyDrop, autoFailedSet } = (() => {
+const { autoBusyHas, autoFailedWhy, autoBusyAdd, autoBusyDrop, autoFailedSet, afterAuto } = (() => {
   const busy = new Map(); // path key -> runs in flight
   const failed = new Map(); // path key -> why the last one did not finish
+  const waiting = new Map(); // path key -> the resolvers of the edits held until its Auto lands (#1025)
   const repaint = () => {
     if (typeof paintAutoBar === "function") paintAutoBar();
   };
   return {
     autoBusyHas: (path) => !!path && busy.has(pathKey(path)),
     autoFailedWhy: (path) => (path && failed.get(pathKey(path))) || null,
+    /// #1025: send an edit of `path` (a slider save, a history step, an undo) once an Auto running on that photo has landed, so an undo pressed during Auto undoes
+    /// Auto's step and an edit never lands under it. Nothing is held when no Auto runs on the photo: `send()` goes out at once, in the same tick. A held send waits
+    /// as a promise only (the page keeps drawing and every other message keeps flowing); a flag press or another photo's edit never comes through here.
+    afterAuto(path, send) {
+      const k = path && pathKey(path);
+      if (!k || !busy.has(k)) return send();
+      return new Promise((resolve) => (waiting.get(k) || waiting.set(k, []).get(k)).push(resolve)).then(send);
+    },
     autoBusyAdd(paths) {
       for (const p of paths) {
         const k = pathKey(p);
@@ -206,7 +220,11 @@ const { autoBusyHas, autoFailedWhy, autoBusyAdd, autoBusyDrop, autoFailedSet } =
         const k = pathKey(p);
         const n = (busy.get(k) || 0) - 1;
         if (n > 0) busy.set(k, n);
-        else busy.delete(k);
+        else {
+          busy.delete(k);
+          for (const go of waiting.get(k) || []) go();
+          waiting.delete(k);
+        }
       }
       repaint();
     },
@@ -224,11 +242,15 @@ async function applyVibe(name, paths) {
     showKeyHint(VIBE_WORDS.nowhere);
     return false;
   }
+  // the vibe's solve runs off the command lane (#1025): the photos count as busy until its reply, so an edit or undo of them waits for it (afterAuto) and Auto is not
+  // started on them meanwhile
+  autoBusyAdd(targets);
   try {
     const req = { name, paths: targets };
     if (vibeStrength !== 100) req.strength = vibeStrength;
     if (vibePooled && targets.length > 1) req.pooled = true;
     const r = await Bus.request("develop.vibe.run", req);
+    autoBusyDrop(targets);
     if (r && r.task) {
       // A vibe that matches a look on many photos solves in the background; the Tasks panel shows it, and its end says the result.
       showKeyHint(VIBE_WORDS.applying(name, r.photos || targets.length));
@@ -238,6 +260,7 @@ async function applyVibe(name, paths) {
     showKeyHint(VIBE_WORDS.applied(name, targets.length) + (r && r.line ? `: ${r.line}` : ""));
     return true;
   } catch (err) {
+    autoBusyDrop(targets);
     showKeyHint(String((err && err.message) || err));
     return false;
   }

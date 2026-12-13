@@ -270,6 +270,7 @@
     "texture",
     "tint",
     "trained_denoise",
+    "trained_denoise_amount",
     "vibrance",
     "vignette_amount",
     "vignette_feather",
@@ -440,7 +441,8 @@
     {
       "id": "trained_denoise",
       "keys": [
-        "trained_denoise"
+        "trained_denoise",
+        "trained_denoise_amount"
       ],
       "name": "Trained denoise",
       "on": false
@@ -685,6 +687,10 @@
     ],
     "tint": [
       -100.0,
+      100.0
+    ],
+    "trained_denoise_amount": [
+      0.0,
       100.0
     ],
     "vibrance": [

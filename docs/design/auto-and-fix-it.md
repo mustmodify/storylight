@@ -148,7 +148,7 @@ there's no table or schema step.
 - After an edit, dragging strength re-applies the proposal to Auto's 8
   sliders only, as one undo step. The other sliders stay as they are, and so does white balance, except Auto WB's own move
   (below). `[show auto]` reveals the proposal without applying it.
-- **Auto WB (#739, JW 160, 2026-11-08, amends the above).** `auto` gains `wb: { shot_k, temp }` on a frame the gate took, and `proposed` gains
+- **Auto WB (#739, JW 160, 2026-11-08, amends the above; its gate is SUPERSEDED by JW 360 of 2026-12-12, #1069: white balance on every photo).** `auto` gains `wb: { shot_k, temp }` on a frame the gate took, and `proposed` gains
   `temp` (the full-strength Temp) and `tint` (0). The gate is a raw of ISO 1600 or more whose reading (`auto::log_mean`) is -1.6 stops or darker;
   an ungated frame's proposal holds no white balance and Auto leaves its white balance alone. On a gated frame Temp is pulled 25% of the way
   from the as-shot light (`shot_k`, from `color::daylight_weight`: 2856 K at 0 to 6504 K at 1, mired-linear) toward 3200 K IN MIRED, Tint 0
@@ -164,6 +164,7 @@ there's no table or schema step.
   Auto fix puts that percent of the proposal on the sliders in the same single request (`develop.auto.run { strength }`,
   100 when left out), and keeps the whole proposal, so Develop's Auto fix strength can raise it later. Develop's
   Utilities row is "Auto fix" too and uses the same value. The value is remembered on this computer.
+  **Superseded 2026-12-12 (JW, #1068: "auto fix and auto both appear in develop which is pretty stupid"):** one name, "Auto", everywhere: Develop has the Auto button and its card (Strength in the card), no Utilities row; the stack drawer says "Auto: whole stack" and "Auto: selected photos"; the history says "Auto on N photos", and Develop has ONE Strength, the card's: moving it after a run re-scales that run, and it is the next run's strength (Tech Lead 4377).
 - Auto again overwrites the field and Reset clears it. Per-stack Auto writes
   the same proposal to every frame.
 - Copy and paste, vibes and the sidecar's crs: mapping all leave it out.
@@ -187,6 +188,9 @@ on ours 10.73 (the floor; the rest is render differences and lens correction); t
   Vibrance 20, Saturation 4): 11.18 in sample against 11.30 for the shipped constants. A gain of 0.1 dE at most.
 
 ## Auto WB measure table (2026-10-11, #734)
+
+**SUPERSEDED 2026-12-12 by JW 360: "Auto should ALWAYS correct both the color AND the light tabs." (#1069).** The ruling below was
+the Tech Lead's, never JW's ("I NEVER said that"); Auto now corrects white balance on every photo, judged against JW's own corrections.
 
 **Ruling (Tech Lead, 2026-10-11): Auto keeps WB as shot; grey world retired; stage frames go to JW's side by side before any estimator.**
 The measuring example (`auto_wb.rs`, with the grey-world estimate in it) was removed after the table was taken; it is in the history of the
