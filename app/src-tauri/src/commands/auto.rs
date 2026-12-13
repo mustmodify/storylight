@@ -1184,8 +1184,11 @@ mod tests {
         let run = std::thread::spawn(move || bus.call(Message::backend("develop.auto.run", json!({ "paths": list, "texture": false })), std::time::Duration::from_secs(30)));
         std::thread::sleep(std::time::Duration::from_millis(300)); // the read is under way
         // the fastest of 3 presses (FPA 4259): a neighbour's build can only make a press slower, and a flag stuck behind Auto's 2 s read fails all three
+        let mut press = 0;
         let waited = crate::commands::hold_time_min_of(3, || {
-            let r = bus.call(Message::backend("photo.flag.set", json!({ "paths": [paths[1]], "flag": "pick" })), wait).unwrap();
+            press += 1;
+            let flag = if press % 2 == 1 { "pick" } else { "reject" }; // each press changes the flag, so each is a real write
+            let r = bus.call(Message::backend("photo.flag.set", json!({ "paths": [paths[1]], "flag": flag })), wait).unwrap();
             assert_eq!(r["count"], 1);
         });
         assert!(waited < std::time::Duration::from_millis(100), "the flag waited for Auto's read: {waited:?}");
