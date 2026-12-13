@@ -27,7 +27,7 @@ fn always(_: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
-const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":["string","null"],"enum":["pick","reject",null],"description":"pick, reject, or null to clear."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
+const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":["string","null"],"enum":["pick","keep","reject",null],"description":"pick, keep, reject, or null to clear (undecided)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
 const STACK_SET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"uuid":{"type":["string","null"],"description":"The stack; null makes a new one."},"images":{"type":["array","null"],"items":{"type":"string"},"description":"Its frames (filenames); null dissolves the stack."},"actor":{"type":"string"}},"required":["path"]}"#;
 const STACK_NAME_PARAMS: &str = r#"{"type":"object","properties":{"key":{"type":"string","description":"The stack key, <collection dir>|<anchor filename>."},"name":{"type":["string","null"],"description":"Empty or null clears the name."},"actor":{"type":"string"}},"required":["key"]}"#;
 const STACK_ORDER_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"order":{"type":"array","items":{"type":"object"},"description":"Top-level elements in their new order: {\"stack\": uuid} or {\"photo\": filename}."},"actor":{"type":"string"}},"required":["path","order"]}"#;
@@ -237,7 +237,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Set flag",
         bindings: &[
             Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":"pick"}"# },
-            Binding { action: "keep", label: "Keep", keys: &["k"], params: r#"{"flag":"keep"}"# },
+            Binding { action: "keep", label: "Keep", keys: &[], params: r#"{"flag":"keep"}"# }, // the key waits for JW (store 370): K is "pick and next" today
             Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":"reject"}"# },
             Binding { action: "unflag", label: "Clear flag", keys: &["u"], params: r#"{"flag":null}"# },
         ],

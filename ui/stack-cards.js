@@ -36,33 +36,34 @@ function stackCardSheets(g0) {
 
 /// The inside of a `.grouping` card — the stack visual and its caption. Factored
 /// out so the full render and the live streaming update build identical cards.
-/// How many of a stack's photos are picked, rejected, and not flagged yet
-/// ("unflagged", JW's word for a photo with no flag, #642).
+/// How many of a stack's photos are picked, kept, rejected, and not decided yet
+/// ("undecided": a photo with no flag, #642, #1073).
 function stackFlagCounts(g) {
-  let pick = 0, rej = 0;
+  let pick = 0, keep = 0, rej = 0;
   for (const f of g.frames) {
     const v = flagOf(f.path);
     if (v === 1) pick++;
+    else if (v === 2) keep++;
     else if (v === -1) rej++;
   }
-  return { pick, rej, unflagged: g.frames.length - pick - rej };
+  return { pick, keep, rej, undecided: g.frames.length - pick - keep - rej };
 }
 
-/// The thin bar under a stack: green picks, red rejects, grey unflagged, each as wide
+/// The thin bar under a stack: green picks, blue keeps, red rejects, grey undecided, each as wide
 /// as its share of the stack.
 function stackBarHtml(c) {
-  const total = c.pick + c.rej + c.unflagged;
+  const total = c.pick + c.keep + c.rej + c.undecided;
   if (!total) return "";
   const seg = (cls, n) => (n ? `<i class="${cls}" style="width:${((n / total) * 100).toFixed(2)}%"></i>` : "");
-  return seg("pk", c.pick) + seg("rj", c.rej) + seg("uf", c.unflagged);
+  return seg("pk", c.pick) + seg("kp", c.keep) + seg("rj", c.rej) + seg("uf", c.undecided);
 }
 
-/// The corner badge says what still needs a decision: how many are unflagged; once
-/// every photo is flagged, a check and the pick count; if every one is rejected,
+/// The corner badge says what still needs a decision: how many are undecided; once
+/// every photo is decided, a check and the pick-and-keep count; if every one is rejected,
 /// a dim x.
 function stackBadge(c) {
-  if (c.unflagged > 0) return { text: `${c.unflagged} unflagged`, cls: "unflagged" };
-  if (c.pick > 0) return { text: `\u2713 ${c.pick}`, cls: "done" };
+  if (c.undecided > 0) return { text: `${c.undecided} undecided`, cls: "unflagged" };
+  if (c.pick + c.keep > 0) return { text: `\u2713 ${c.pick + c.keep}`, cls: "done" };
   return { text: "\u2715", cls: "rejected" };
 }
 
@@ -72,8 +73,9 @@ function stackMetaHtml(g, c, tr) {
   const parts = [];
   if (g.name) parts.push(esc(plural(g.count, "photo")));
   if (c.pick) parts.push(`<span class="pk">${c.pick} picked</span>`);
+  if (c.keep) parts.push(`<span class="kp">${c.keep} kept</span>`);
   if (c.rej) parts.push(`<span class="rj">${c.rej} rejected</span>`);
-  if (c.unflagged) parts.push(`<span class="uf">${c.unflagged} unflagged</span>`);
+  if (c.undecided) parts.push(`<span class="uf">${c.undecided} undecided</span>`);
   if (g.hidden) parts.push(`<span class="hd">${g.hidden} hidden</span>`);
   if (tr) parts.push(esc(tr));
   return parts.join(" \u00b7 ");
@@ -84,11 +86,11 @@ function stackMetaHtml(g, c, tr) {
 /// holding only some of a bracket's frames says `HDR 2/4`, marked split, so a stack
 /// made by hand that divides a bracket is visible without being rewritten. Empty
 /// until the brackets are loaded, and for a stack with none.
-/// A single photo's flag, in the corner a stack's count has (#752): a pick is the green done badge with a flag, a reject the white-on-red cross, an
-/// unflagged photo has none.
+/// A single photo's flag, in the corner a stack's count has (#752): a pick is the green done badge with a flag, a keep the same badge with a check,
+/// a reject the white-on-red cross, an undecided photo has none.
 function singleFlagMark(c) {
-  if (!c.pick && !c.rej) return null;
-  return c.pick ? { text: "⚑", cls: "done", title: "Picked" } : { text: "✕", cls: "rejected", title: "Rejected" };
+  if (!c.pick && !c.keep && !c.rej) return null;
+  return c.pick ? { text: "⚑", cls: "done", title: "Picked" } : c.keep ? { text: "✓", cls: "done", title: "Kept" } : { text: "✕", cls: "rejected", title: "Rejected" };
 }
 function singleFlagMarkHtml(c) {
   const m = singleFlagMark(c);
