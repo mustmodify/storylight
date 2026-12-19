@@ -1658,14 +1658,15 @@ fn shown_settings(cat: &Catalog, path: &str, settings: &serde_json::Map<String, 
     out
 }
 
-/// A list of changed setting names with the four crop insets folded into the one `crop_box` an agent speaks (#1093).
-fn crop_names_to_box<T: serde::Serialize + serde::de::DeserializeOwned>(changed: T) -> Vec<String> {
-    let names: Vec<String> = serde_json::to_value(changed).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-    let mut out: Vec<String> = Vec::new();
-    for n in names {
-        let n = if n.starts_with("crop_") && matches!(n.as_str(), "crop_left" | "crop_top" | "crop_right" | "crop_bottom") { "crop_box".to_string() } else { n };
-        if !out.contains(&n) {
-            out.push(n);
+/// The `changed` map of develop_get with the four crop insets folded into the one `crop_box` an agent speaks (#1093); the crop's own values are
+/// not repeated (the box is in `settings`).
+fn crop_names_to_box(changed: serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    for (k, v) in changed {
+        if matches!(k.as_str(), "crop_left" | "crop_top" | "crop_right" | "crop_bottom") {
+            out.insert("crop_box".into(), Value::Null);
+        } else {
+            out.insert(k, v);
         }
     }
     out
@@ -1985,11 +1986,14 @@ fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Resu
             let path = p.to_string_lossy().into_owned();
             let params = cat.develop_get(&path).ok().flatten().map(|(j, _)| j).unwrap_or_default();
             let (mut settings, changed) = crate::commands::develop::as_shown(&params, storylight_ingest::is_raw_path(&p));
-            let changed = crop_names_to_box(changed);
+            let mut changed = crop_names_to_box(changed);
             // The lens correction as the photo shows it (#688): its own choice, else the setting; and the profile its lens has.
             let own = settings.get("lens_correction").and_then(Value::as_bool);
             settings.insert("lens_correction".into(), json!(crate::lens::wanted(cat, own)));
             masks_to_interface(cat, &path, &mut settings);
+            if changed.contains_key("crop_box") {
+                changed.insert("crop_box".into(), settings.get("crop_box").cloned().unwrap_or(Value::Null));
+            }
             // What Auto proposed (#71): shown with whether a slider has been moved since ("edited").
             let auto_edited = serde_json::from_str::<crate::DevelopEdit>(&params).ok().filter(|e| e.auto.is_some()).map(|e| crate::commands::auto::is_edited(&e));
             let mut photo = json!({ "filename": name, "edited": !changed.is_empty(), "settings": settings, "changed": changed });
@@ -5140,6 +5144,7 @@ mod tests {
 
     /// #1093: what develop_get returns, develop_set's own conversion takes back to the stored edit as it was (within the 9 decimals the unit is
     /// given in): radial, linear and polygon masks, removals and the crop, on a landscape. The old per-edge unit name is refused with the new one named.
+    /// Not byte-identical: places are given to 9 decimals, so the numbers agree within 1e-6 percent, and a get -> set -> get cycle is stable after the first.
     #[test]
     fn develop_get_then_develop_set_leaves_the_stored_edit_as_it_was() {
         let root = std::env::temp_dir().join(format!("sl-mcp-roundtrip-{}", std::process::id()));
@@ -6834,6 +6839,7 @@ mod tests {
     /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,
     /// each an assistant-attributed library-history step, and `undo` walks it
     /// back — against a temp catalog with the real mutation receivers.
+    #[test]
     fn assistant_stack_edits_round_trip_through_history() {
         let root = std::env::temp_dir().join(format!("sl-mcp-stacks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -7067,7 +7073,11 @@ mod tests {
         assert!(e, "filename or filenames, not both: {t}");
 
         // copy and paste (#647): a source photo's settings, by group, on a list of photos, as one step
-        call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "b.jpg", "settings": {"exposure": 1.0, "contrast": 20, "temp": 15, "crop_left": 0.1, "sharpen_amount": 60}}));
+        let p_b = coll.join("b.jpg").to_string_lossy().into_owned();
+        cat.transaction(|tx| tx.set_exif(&p_b, None, None, None, Some(6000), Some(4000))).unwrap();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "b.jpg", "settings": {"exposure": 1.0, "contrast": 20, "temp": 15, "crop_box": [0.1, 0.0, 1.0, 4000.0 / 6000.0], "sharpen_amount": 60}}));
+        assert!(!e, "{t}");
+        assert!((value("b.jpg", "crop_left") - 0.1).abs() < 1e-6, "the crop box is stored as insets inside");
         call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "d.jpg", "settings": {"exposure": 0.2, "highlights": -30}}));
         let steps_before = library();
         let own = || (value("c.jpg", "exposure"), value("c.jpg", "temp"), value("d.jpg", "contrast"), value("d.jpg", "sharpen_amount"));
@@ -7091,7 +7101,7 @@ mod tests {
         // only the chosen groups' settings: Geometry on request, Light left alone
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "groups": ["geometry"], "filenames": ["c.jpg"]}));
         assert!(!e, "{t}");
-        assert!(value("c.jpg", "crop_left") == 0.1f32 as f64 && value("c.jpg", "exposure") == own_before.0, "only Geometry came across");
+        assert!((value("c.jpg", "crop_left") - 0.1).abs() < 1e-6 && value("c.jpg", "exposure") == own_before.0, "only Geometry came across");
         // refusals name what is wrong and change nothing
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "groups": ["sparkle"], "filenames": ["c.jpg"]}));
         assert!(e && t.contains("sparkle") && t.contains("light"), "an unknown group is named, with the known ones: {t}");
@@ -7391,7 +7401,7 @@ mod tests {
         let few = json!([{"id": "f", "name": "Few", "components": [{"op": "add", "kind": "polygon", "points": [[0.1, 0.1], [0.2, 0.2]]}]}]);
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": few}}));
         assert!(e && t.contains("Few") && t.contains("at least 3"), "{t}");
-        let many: Vec<Value> = (0..257).map(|i| json!([(i + 1) as f64 / 300.0, ((i % 7) + 1) as f64 / 10.0])).collect();
+        let many: Vec<Value> = (0..257).map(|i| json!([(i + 1) as f64 / 300.0, ((i % 7) + 1) as f64 / 12.0])).collect();
         let big = json!([{"id": "b", "name": "Big", "components": [{"op": "add", "kind": "polygon", "points": many}]}]);
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": big}}));
         assert!(e && t.contains("Big") && t.contains("at most 256"), "{t}");
