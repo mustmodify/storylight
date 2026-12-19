@@ -115,6 +115,13 @@ pub fn fresh_thumb(cat: &Catalog, path: &str, px: u32) -> Result<(Vec<u8>, bool)
     thumb(cat, path, px).map(|b| (b, made)).ok_or_else(|| "the drawn picture could not be read back".to_string())
 }
 
+/// The tile picture of `path` at `px` as Storylight's own render of the raw with NO edits (#1091 `original: true`, and Develop's whole-photo Before, #1092):
+/// an empty edit through the normal develop path (no crop, Auto, masks or removals), shrunk to `px`. Never cached: it is not "the photo now".
+pub fn original_thumb(cat: &Catalog, path: &str, px: u32, cancel: &storylight_pipeline::CancelFlag) -> Result<Vec<u8>, String> {
+    let d = crate::export::develop_photo_as(cat, path, Some(px), cancel, &mut |_, _| true, false).map_err(|f| f.message())?;
+    thumb_jpeg(&d.image.rgb, d.image.w, d.image.h, px).ok_or_else(|| "the picture could not be encoded".to_string())
+}
+
 /// Keep the tile-size picture Develop read off its own viewport (#699) as `path`'s thumbnail as it is now, and say
 /// so (`rendered/ready`), so its tiles pick it up. The 2560 px render replaces it when it lands. Whether the picture
 /// is the photo with its stored edit is the caller's to know: it asks while Develop shows this photo, after the save.

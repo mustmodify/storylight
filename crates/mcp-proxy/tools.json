@@ -136,6 +136,10 @@
           "description": "Next page: pass the offset the previous sheet's key printed. (It counts frames, not sheets or tiles: for a sample it is the index of the first frame to take.)",
           "type": "integer"
         },
+        "original": {
+          "description": "true = Storylight's own render of the RAW with no edits at all (no crop, Auto, masks or removals), drawn fresh for the call; the key says so. Default false: the photo as it is now.",
+          "type": "boolean"
+        },
         "stack_id": {
           "description": "A stack's id from sheet_list (a uuid). Use this OR collection_id.",
           "type": "string"

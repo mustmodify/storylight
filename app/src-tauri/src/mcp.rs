@@ -1297,7 +1297,7 @@ fn collection_media(cat: &Catalog, dir: &str) -> Result<Vec<std::path::PathBuf>,
     Ok(files)
 }
 
-fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset: usize) -> Result<Value, String> {
+fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset: usize, original: bool) -> Result<Value, String> {
     use base64::Engine;
     let count = count.clamp(1, SHEET_MAX_TILES);
 
@@ -1380,6 +1380,18 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
         }
         call_progress(tiles_done.get(), frames.len());
         tiles_done.set(tiles_done.get() + 1);
+        if original {
+            return match crate::rendered::original_thumb(cat, path, px, &cancel) {
+                Ok(bytes) => {
+                    drawn_now.set(drawn_now.get() + 1);
+                    Some(bytes)
+                }
+                Err(why) => {
+                    failed.borrow_mut().push((path.to_string(), why));
+                    None
+                }
+            };
+        }
         match crate::rendered::fresh_thumb(cat, path, px) {
             Ok((bytes, made)) => {
                 if made {
@@ -1407,7 +1419,7 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     if !sheet.undecodable.is_empty() {
         key.push_str(&format!("\nShown as placeholders, not decodable: {}\n", sheet.undecodable.join(", ")));
     }
-    key.push_str(&pictures_line(&frames, drawn_now.get(), &failed));
+    key.push_str(&pictures_line(&frames, drawn_now.get(), &failed, original));
     if let Some(next) = more {
         key.push_str(&format!(
             "\nMore frames remain ({total} in all): call again with offset {next} for the next sheet.\n"
@@ -1426,10 +1438,13 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
 
 /// The sheet's line about its pictures (#1091): every tile is the photo as it is now (Storylight's own render, edits shown); how many had to be drawn for this
 /// call; and the frames that could not be drawn, named with the reason (their tiles are placeholders, never the camera's JPEG).
-fn pictures_line(frames: &[storylight_library::sheet::SheetFrame], drawn_now: usize, failed: &[(String, String)]) -> String {
+fn pictures_line(frames: &[storylight_library::sheet::SheetFrame], drawn_now: usize, failed: &[(String, String)], original: bool) -> String {
     let shown = frames.len().saturating_sub(failed.len());
     let mut s = String::new();
-    if shown > 0 {
+    if shown > 0 && original {
+        s.push_str(&format!("\nPictures: {shown} ORIGINALS (Storylight's own render of the raw with no edits, drawn fresh for this call; not the photos as they are now)"));
+        s.push_str(".\n");
+    } else if shown > 0 {
         s.push_str(&format!("\nPictures: {shown} as the photos are now (Storylight's own render, edits shown)"));
         if drawn_now > 0 {
             s.push_str(&format!(", {drawn_now} drawn fresh for this call"));
@@ -4051,6 +4066,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             int("tile").unwrap_or(storylight_library::sheet::DEFAULT_TILE as i64).clamp(120, 1024) as u32,
                             int("count").unwrap_or(30).max(1) as usize,
                             int("offset").unwrap_or(0).max(0) as usize,
+                            args.and_then(|a| a.get("original")).and_then(Value::as_bool).unwrap_or(false),
                         )
                     })
                 }
@@ -5948,6 +5964,16 @@ mod tests {
         let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
         let p = img.get_pixel(14 + 30, 44 + 14 + 20);
         assert!(p[1] > 200 && p[0] < 80, "the first tile is the render: {p:?}");
+        // original: true is the raw with no edits, drawn fresh, and says so
+        let a_edit = coll.join("b.png").to_string_lossy().replace('\\', "/");
+        cat.develop_set(&a_edit, &json!({"exposure": 2.0}).to_string()).unwrap();
+        let ask_original = |names: Value| {
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sheet_get","arguments":{"collection_id": cid, "filenames": names, "tile": 120, "original": true}}});
+            respond(&msg, &ctx).unwrap()["result"].clone()
+        };
+        let r = ask_original(json!(["b.png"]));
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("1 ORIGINALS"), "{text}");
         // a photo that can't be drawn is named with its reason
         let r = ask(json!(["a.png", "bad.png"]));
         let text = r["content"][0]["text"].as_str().unwrap();
