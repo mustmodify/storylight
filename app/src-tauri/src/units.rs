@@ -474,6 +474,7 @@ pub fn space_from(name: &str, args: &Value, view: Option<CropView>) -> Result<Sp
         "pixels" => Ok(Space::Pixels),
         "long-edge" | "long_edge" => Ok(Space::LongEdge),
         "percent" => Ok(Space::Percent),
+        "fractions" | "per-edge" | "per_edge" => Err(format!("places are long-edge proportions now (the photo's long side is 1.0, the short side its fraction; a circle is rx = ry): use \"long-edge\" instead of \"{name}\". Systems: {}.", Space::NAMES)),
         "image" => {
             let b = args.get("box").ok_or("image needs box (the left/top of the returned image in full-size pixels) and scale, as the tool that returned it reported them")?;
             let (left, top) = match b {

@@ -5138,6 +5138,64 @@ mod tests {
         (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
     }
 
+    /// #1093: what develop_get returns, develop_set's own conversion takes back to the stored edit as it was (within the 9 decimals the unit is
+    /// given in): radial, linear and polygon masks, removals and the crop, on a landscape. The old per-edge unit name is refused with the new one named.
+    #[test]
+    fn develop_get_then_develop_set_leaves_the_stored_edit_as_it_was() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-roundtrip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        std::fs::write(coll.join("c.png"), b"x").unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p = pathkey::canon(&coll.join("c.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(6000), Some(4000))).unwrap();
+        // the stored form (percent): the edit as the app writes it
+        cat.develop_set(
+            &p,
+            r#"{"crop_left":0.1,"crop_top":0.075,"crop_right":0.1,"crop_bottom":0.1,"removals":[{"kind":"circle","cx":0.25,"cy":0.5,"r":0.02}],"masks":[{"id":"a","name":"A","components":[{"op":"add","kind":"radial","cx":30.0,"cy":40.0,"rx":12.5,"ry":12.5,"radial_feather":20},{"op":"add","kind":"linear","x0":10.0,"y0":20.0,"x1":60.0,"y1":70.0},{"op":"add","kind":"polygon","points":[[10.0,10.0],[50.0,10.0],[50.0,50.0]],"polygon_feather":5.0}]}]}"#,
+        )
+        .unwrap();
+        let before: Value = serde_json::from_str(&cat.develop_get(&p).unwrap().unwrap().0).unwrap();
+        let got = develop_get(&cat, &cid, &["c.png".to_string()]).unwrap();
+        let got: Value = serde_json::from_str(got["content"][0]["text"].as_str().unwrap()).unwrap();
+        let s = &got["photos"][0]["settings"];
+        assert!(s.get("crop_left").is_none() && s["crop_box"].is_array(), "the crop is one box: {s}");
+        let c0 = &s["masks"][0]["components"][0];
+        assert!((c0["rx"].as_f64().unwrap() - c0["ry"].as_f64().unwrap()).abs() < 1e-9, "a circle is rx = ry in the agent's unit: {c0}");
+        // what develop_set does with what it is given
+        let mut back = serde_json::Map::new();
+        for k in ["masks", "removals", "crop_box"] {
+            back.insert(k.into(), s[k].clone());
+        }
+        masks_from_interface(&cat, &p, &mut back).unwrap();
+        fn same(a: &Value, b: &Value, at: &str) {
+            match (a, b) {
+                (Value::Number(x), Value::Number(y)) => assert!((x.as_f64().unwrap() - y.as_f64().unwrap()).abs() < 1e-6, "{at}: {a} vs {b}"),
+                (Value::Array(x), Value::Array(y)) => {
+                    assert_eq!(x.len(), y.len(), "{at}");
+                    x.iter().zip(y).enumerate().for_each(|(i, (a, b))| same(a, b, &format!("{at}[{i}]")));
+                }
+                (Value::Object(x), Value::Object(y)) => {
+                    // the stored edit is what was written; develop_get adds each setting's default, so every key written must come back the same
+                    x.iter().for_each(|(k, a)| same(a, y.get(k).unwrap_or_else(|| panic!("{at}.{k} did not come back")), &format!("{at}.{k}")));
+                }
+                _ => assert_eq!(a, b, "{at}"),
+            }
+        }
+        for k in ["masks", "removals", "crop_left", "crop_top", "crop_right", "crop_bottom"] {
+            same(&before[k], &back[k], k);
+        }
+        let (t, e) = call(&ctx, "units_convert", json!({"collection_id": cid, "filename": "c.png", "from": "fractions", "to": "pixels", "points": [[0.5, 0.5]]}));
+        assert!(e && t.contains("places are long-edge proportions") && t.contains("long-edge"), "{t}");
+        let (t, e) = call(&ctx, "units_convert", json!({"collection_id": cid, "filename": "c.png", "from": "long-edge", "to": "pixels", "points": [[0.5, 1.0 / 3.0]]}));
+        assert!(!e && t.contains("3000") && t.contains("2000"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #625: an out_dir that is a junction into a registered collection is refused, as is a folder
     /// made under it that does not exist yet; a plain folder beside the library is fine.
     #[test]
