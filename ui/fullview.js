@@ -317,7 +317,7 @@ function fullViewShow() {
   el.querySelector(".fv-thumb").src = thumbSrc(f.path, 1024);
   renderPicAsk(pic, renderedSrc(f.path), true);
   renderPillSyncViews();
-  el.querySelector(".fv-name").textContent = f.filename || f.path.split(/[\\/]/).pop();
+  el.querySelector(".fv-name").textContent = f.filename || Places.name(f.path);
   el.querySelector(".fv-pos").textContent = frames.length > 1 ? `${index + 1} of ${frames.length}` : "";
   fullViewPaintFlag();
   Bus.send("recent.photo.add", { path: f.path });

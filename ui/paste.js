@@ -147,7 +147,7 @@ function copySettings(ids) {
     showKeyHint(PASTE_WORDS.nothing);
     return null;
   }
-  const name = currentDevelopPath ? currentDevelopPath.split(/[\\/]/).pop() : "this photo";
+  const name = currentDevelopPath ? Places.name(currentDevelopPath) : "this photo";
   settingsClipboard = { path: currentDevelopPath, name, groups: ids, values };
   showKeyHint(PASTE_WORDS.copied(settingsGroupNames(ids), name));
   updatePasteBar();
