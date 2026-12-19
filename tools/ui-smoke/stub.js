@@ -201,6 +201,44 @@ const CANNED = {
   library_verify_failures: {},
   tasks_list: [],
   keymap_get: null,
+  // keymap_defaults (#1092): every row's bindings and the keys of the actions with no row, the one table the page seeds its keymap from (Rust: commands/keys.rs)
+  keymap_defaults: [
+    { action: "pick", label: "Pick (registry)", keys: ["p"], command: "photo.flag.set" },
+    { action: "reject", label: "Reject", keys: ["x"], command: "photo.flag.set" },
+    { action: "unflag", label: "Unflag", keys: ["u"], command: "photo.flag.set" },
+    { action: "openSettings", label: "Open Settings", keys: ["ctrl+,"], command: null },
+    { action: "red", label: "Red label", keys: ["6"], command: null },
+    { action: "yellow", label: "Yellow label", keys: ["7"], command: null },
+    { action: "green", label: "Green label", keys: ["8"], command: null },
+    { action: "blue", label: "Blue label", keys: ["9"], command: null },
+    { action: "purple", label: "Purple label", keys: [], command: null },
+    { action: "unlabel", label: "Clear color label", keys: [], command: null },
+    { action: "score0", label: "Score 0", keys: ["0"], command: null },
+    { action: "score1", label: "Score 1", keys: ["1"], command: null },
+    { action: "score2", label: "Score 2", keys: ["2"], command: null },
+    { action: "score3", label: "Score 3", keys: ["3"], command: null },
+    { action: "score4", label: "Score 4", keys: ["4"], command: null },
+    { action: "pickNext", label: "Pick and next", keys: ["k"], command: null },
+    { action: "rejectNext", label: "Reject and next", keys: ["n"], command: null },
+    { action: "next", label: "Next frame", keys: ["ArrowRight", "ArrowDown"], command: null },
+    { action: "prev", label: "Previous frame", keys: ["ArrowLeft", "ArrowUp"], command: null },
+    { action: "edit", label: "Open in Develop", keys: ["Enter", "e"], command: null },
+    { action: "back", label: "Back", keys: ["Escape"], command: null },
+    { action: "cover", label: "Set as collection cover", keys: ["c"], command: null },
+    { action: "stack", label: "Open or close the stack", keys: [], command: null },
+    { action: "shortlist", label: "Shortlist", keys: ["s"], command: "photo.shortlist.set" },
+    { action: "winnow", label: "Winnow the stack", keys: ["w"], command: null },
+    { action: "copySettings", label: "Copy settings", keys: ["ctrl+shift+c"], command: null },
+    { action: "pasteSettings", label: "Paste settings", keys: ["ctrl+shift+v"], command: null },
+    { action: "crop", label: "Crop tool", keys: ["r"], command: null },
+    { action: "eyedropper", label: "White balance eyedropper", keys: ["i"], command: null },
+    { action: "nextStack", label: "Next stack", keys: ["ctrl+ArrowRight"], command: null },
+    { action: "prevStack", label: "Previous stack", keys: ["ctrl+ArrowLeft"], command: null },
+    { action: "photoCopy", label: "Copy photo to clipboard", keys: ["ctrl+c"], command: null },
+    { action: "developBefore", label: "Show before / Show after", keys: ["\\"], command: "develop.before.toggle" },
+    { action: "openPalette", label: "Open the command palette", keys: ["/"], command: null },
+  ],
+
   // The command registry's reply (commands::list): bindings only, same keys as
   // the compiled-in table, a different label so the overlay is visible.
   command_list: [
@@ -218,6 +256,7 @@ const CANNED = {
     { id: "trace.run", bindings: [] }, // /trace: Write a trace now (#763)
     { id: "collection.remove", bindings: [] }, // /remove collection (#1049)
     { id: "develop.look.run", bindings: [] }, // /match (#1049)
+    { id: "develop.before.toggle", bindings: [] }, // Show before / Show after (#1092)
     { id: "develop.remove.run", bindings: [] }, // /clear spots (#1049)
   ],
   ui_location_get: null,

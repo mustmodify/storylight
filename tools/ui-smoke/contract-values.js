@@ -188,26 +188,10 @@ function check(root, facts) {
     }
   }
 
-  // The keymap the UI ships so keys work from the first frame is a copy of the registry's default bindings (#258).
-  const block = (start) => {
-    const body = between(libraryJs, start, "};");
-    if (body === null) {
-      problems.push(`${start} not found in ui/library-base.js`);
-      return new Map();
-    }
-    return new Map(body.split("\n").map((l) => l.trim()).filter((l) => l.includes(": ")).map((l) => {
-      const i = l.indexOf(": ");
-      return [l.slice(0, i), l.slice(i + 2).replace(/,$/, "")];
-    }));
-  };
-  const keymap = block("const KEYMAP = {");
-  const labels = block("const KEYMAP_LABELS = {");
-  for (const b of facts.bindings) {
-    const want = `[${b.keys.map((k) => `"${k}"`).join(", ")}]`;
-    if (!keymap.has(b.action)) problems.push(`${b.action} is not in the UI KEYMAP`);
-    else if (keymap.get(b.action) !== want) problems.push(`default keys for ${b.action}: the UI has ${keymap.get(b.action)}, the registry ${want}`);
-    if (!labels.has(b.action)) problems.push(`${b.action} has no UI label`);
-    else if (labels.get(b.action) !== `"${b.label}"`) problems.push(`label for ${b.action}: the UI has ${labels.get(b.action)}, the registry "${b.label}"`);
+  // The default keys have ONE home, Rust (commands/keys.rs, read as `keymap_defaults`): the page ships no table of them (#1092; it was a copy of the registry's, #258).
+  for (const start of ["const KEYMAP = {", "const KEYMAP_LABELS = {"]) {
+    const at = libraryJs.indexOf(start);
+    if (at >= 0 && !/^\s*\/\/[^\n]*\n\};/.test(libraryJs.slice(at + start.length))) problems.push(`ui/library-base.js keeps its own table at \`${start}\`: the default keys are read from Rust (keymap_defaults)`);
   }
 
   // #102: the front end names the DevelopEdit fields too. DevelopEdit is #[serde(default)], so a key the UI sends that the struct does not have

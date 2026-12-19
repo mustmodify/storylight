@@ -3190,6 +3190,23 @@
       ok("pressing it holds the group back, reads After and shows the struck-through eye", bypassTab === "light" && /After/.test(document.getElementById("group-bypass").textContent) && eye() !== before, String(bypassTab));
       document.getElementById("group-bypass").click();
       ok("pressing again brings it back", bypassTab === null && eye() === before);
+      // #1092: the whole-photo Before, an empty edit; view state only
+      ok("#1092: the keymap has the Before key (a backslash) and the palette key (a slash), read from the one table", KEYMAP.developBefore && KEYMAP.developBefore[0] === "\\" && KEYMAP.openPalette && KEYMAP.openPalette[0] === "/" && KEYMAP_LABELS.developBefore === "Show before / Show after");
+      const callsBefore = window.__SL_CALLS.length;
+      ok("Before is off to begin with and the picture is the edit", !beforeAll && effectiveEdit() === developState && $("before-note").hidden);
+      setBeforeAll(true);
+      ok("Before on: the picture is rendered from an EMPTY edit and the note shows", beforeAll && Object.keys(effectiveEdit()).length === 0 && !$("before-note").hidden);
+      ok("...the sliders and the edit still hold what they were", developState !== effectiveEdit() && Object.keys(developState).length > 0);
+      pushDevelop();
+      ok("an edit pushed while Before shows turns it off first, so no edit is made blind", !beforeAll && effectiveEdit() === developState && $("before-note").hidden);
+      setBeforeAll(true);
+      setBeforeAll(false);
+      ok("pressing again ends it", !beforeAll && effectiveEdit() === developState);
+      ok("...and Before makes no saved edit and no history step", !window.__SL_CALLS.slice(callsBefore).some((c) => /develop\.edit\.set|develop\.set|history/.test(JSON.stringify(c))));
+      setBeforeAll(true);
+      setScreen("library");
+      ok("leaving Develop ends it", !beforeAll);
+      setScreen("develop");
       setDevelopTab("info");
       ok("on Info Reset is off and Before / After is gone", document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
     } finally {
@@ -22027,6 +22044,18 @@
         field.remove();
         slash();
         ok("(#831) slash on Welcome opens the palette", isOpen() && document.activeElement === line);
+        // #1092: the palette opens on its keymap key, the one the person can rebind
+        paletteClose();
+        const palWas = KEYMAP.openPalette;
+        KEYMAP.openPalette = ["F2"];
+        slash();
+        ok("#1092: with the palette key moved, a slash opens nothing", !isOpen());
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true }));
+        ok("...and the key it moved to opens it", isOpen());
+        paletteClose();
+        KEYMAP.openPalette = palWas;
+        slash();
+        ok("...and back on its own key it opens again", isOpen());
         await wait(80);
         const tiles = rowList().filter((r) => r.classList.contains("tile"));
         ok("an empty line on Welcome leads with the library's collections as tiles", tiles.length === 2 && /Into The Orchard/.test(tiles[0].textContent) && /Witchy Photo Shoot with Jo/.test(tiles[1].textContent), tiles.map((t) => t.textContent).join(" | "));

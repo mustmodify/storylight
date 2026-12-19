@@ -755,6 +755,20 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
+        id: "develop.before.toggle",
+        label: "Show before / Show after",
+        bindings: &[Binding { action: "developBefore", label: "Show before / Show after", keys: &["\\"], params: "{}" }],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        // the whole-photo Before is the screen's own view state (#1092): the command asks the Develop screen to flip it
+        run: |_| {
+            crate::bus_bridge::publish("develop.before.requested", json!({}));
+            Ok(Run::Done(json!({ "requested": true })))
+        },
+        mcp: None,
+        effects: Effects::WINDOW_ONLY,
+    },
+    CommandSpec {
         id: "develop.eyedropper.toggle",
         label: "White balance eyedropper",
         bindings: &[Binding { action: "eyedropper", label: "White balance eyedropper", keys: &["i"], params: "{}" }],

@@ -40,7 +40,7 @@
       },
       // Develop's screen options: the group of sliders showing, the group held back from the picture (before/after), the crop tool and its guide and
       // aspect, the white-balance eyedropper, and the zoom: the centres of the nested zoom windows, {cx, cy} in frame space, level 0 being the whole frame.
-      develop: { photo: null, from: null, tab: "light", bypassTab: null, cropOn: false, cropGuide: 0, cropAspect: "", wbOn: false, zoomCentres: [],
+      develop: { photo: null, from: null, tab: "light", bypassTab: null, cropOn: false, cropGuide: 0, cropAspect: "", wbOn: false, beforeAll: false, zoomCentres: [],
         // Where Develop was opened from, as it was when it opened: { collection, key, title, frames, index, from*, home, shown }. One value; the arrows
         // walk its frames (the stack as it was), so it is not derived from live data. `photo` (above) is the photo open; `life` is its edit's life.
         context: null,
@@ -199,7 +199,8 @@
   const SCREENS = ["home", "import", "library", "develop", "analysis", "hdr", "export", "settings", "dev", ""];
   def("screen.set", (v, d, { screen }) => {
     if (!SCREENS.includes(screen)) throw new Error(`${screen} is not a screen`);
-    return same(v.screen === screen ? v : Object.assign({}, v, { screen, from: v.screen || v.from }), d);
+    // the whole-photo Before is a look at the picture, not a setting: leaving Develop ends it (#1092)
+    return same(v.screen === screen ? v : Object.assign({}, v, { screen, from: v.screen || v.from }, v.develop.beforeAll ? { develop: Object.assign({}, v.develop, { beforeAll: false }) } : null), d);
   });
 
   // --- view: the library ---
