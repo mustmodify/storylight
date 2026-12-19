@@ -129,7 +129,7 @@ Also covers IMP-47 (localized parsing and the drive-letter key fallback, P-C2).
 **IMP-21 · A first import that fails before copying anything leaves an 'import didn't finish' record pinned to the unreachable destination** — error-handling · CONFIRMED · found by P-C6, U21 (×2)
 - **Where:** `app/src-tauri/src/ingest_cmds.rs:273` (also `ingest_cmds.rs:285-309`, `crates/ingest/src/lib.rs:751-752`, `ui/main.js:604-607`, `ui/main.js:666-675`, `ui/main.js:741`)
 - **What:** The started record (destination set, `imported_at` empty) is written before the copy. If `import_group` fails at `create_dir_all` (drive unplugged, unwritable root, typo), the `?` returns with no rollback. After a rescan the event says "Imported, NOT verified" and "Some photos may be missing", and only offers "Finish import" into the dead path; changing the library root does not help.
-- **Scenario:** Library root E:\Photography with E: unplugged. Import fails with "cannot create …". Later, after changing the root, the event still offers only Finish into E:\…. The way out (Open collection, then "Has this collection moved?", then pick a folder) is not something a user would guess.
+- **Scenario:** Library root <photo library> with E: unplugged. Import fails with "cannot create …". Later, after changing the root, the event still offers only Finish into E:\…. The way out (Open collection, then "Has this collection moved?", then pick a folder) is not something a user would guess.
 - **Fix (recommendation):** Write the started record only after `create_dir_all` succeeds, or roll it back (restore the previous record or delete it) when `import_group` errs with nothing copied. Alternatively, only offer Finish when the destination exists.
 - **Verifier:** Confirmed no rollback; the started-record decision (DECISIONS-TO-REVIEW 2026-08-29) covers imports that die part-way, not this zero-copy case. Right after the failure, before a rescan, the stale Import button still works with current settings.
 
@@ -186,7 +186,7 @@ Also covers IMP-48 (blank gap saves 0, decimal fails silently, P-C3).
 **IMP-32 · imports.destination is stored with native backslashes, contrary to data.md and the pathkey rule** — naming-drift · CONFIRMED · found by U21
 - **Where:** `app/src-tauri/src/ingest_cmds.rs:265` (also `ingest_cmds.rs:173`, `316`, `320`, `crates/ingest/src/lib.rs:878`, `crates/catalog/src/lib.rs:1932`, `docs/architecture/data.md:186`)
 - **What:** data.md says `imports.destination` uses forward slashes with case kept, and pathkey says to use `from_path` for anything stored. Live writes use `to_string_lossy()` or raw `new_path`, and `import_put` does no canonicalisation, so only migrated rows are canonical and the table holds mixed spellings.
-- **Scenario:** New imports show `E:\Photography\2026\Shoot` while migrated events show `E:/Photography/...`; a future equality check against canonical `collections.path` would miss (currently hypothetical, since collection_add/relink canonicalise their inputs).
+- **Scenario:** New imports show `<photo library>\<collection>` while migrated events show `E:/Photography/...`; a future equality check against canonical `collections.path` would miss (currently hypothetical, since collection_add/relink canonicalise their inputs).
 - **Fix (recommendation):** Canonicalise in `import_put` (`pathkey::canon_keep_case` for destination and copies) and use `pathkey::from_path` in `import_group`'s outcome.
 - **Verifier:** Confirmed backslashes reach storage on Windows; the downstream miss is hypothetical.
 

@@ -16,7 +16,7 @@ pub const USAGE: &str = "cost_harness: how much 1,000 of each kind of work slows
   --red-cmd <cmd>       the load for the red condition (#1002), looped like --build-cmd; a run's red steps are labelled red
                         only if its probe-only baseline read red on the processor (else \"notred\")
   --red-burners <n>     shorthand for --red-cmd: n CPU burner threads in a child process of this program (see docs/cost-harness.md)
-  --out <dir>           where results go (default E:\\research\\980); a dated folder is made inside
+  --out <dir>           where results go (default a folder in the temp directory); a dated folder is made inside
   --priority <p>        normal | below-normal | lowest: the priority the kinds' workers run at (default lowest, as the app's chore pool does)
   --frame-priority <p>  normal | above-normal: the thread priority of the frame probes (CPU and GPU reference frame; default normal, #1006)
   --normal-workers <n>  the first n workers of every kind run at normal priority, the rest at --priority (default 0)
@@ -63,7 +63,7 @@ pub struct Args {
 
 pub fn parse(args: &[String]) -> Result<Args, String> {
     let mut red_cmd: Option<String> = None;
-    let (mut photos, mut kinds, mut build_cmd, mut out) = (None, Vec::new(), None, PathBuf::from(r"E:\research\980"));
+    let (mut photos, mut kinds, mut build_cmd, mut out) = (None, Vec::new(), None, std::env::temp_dir().join("storylight-costharness"));
     let (mut runs, mut items, mut baseline) = (None, None, None);
     let (mut quick, mut selftest, mut list) = (false, false, false);
     let mut priority = Priority::Lowest;
@@ -145,7 +145,7 @@ mod tests {
         let a = p(&[]).unwrap();
         assert_eq!((a.runs, a.items, a.baseline_secs), (5, 1000, 20));
         assert!(a.kinds.is_empty() && a.build_cmd.is_none() && a.photos.is_none() && !a.selftest && !a.list);
-        assert_eq!(a.out, PathBuf::from(r"E:\research\980"));
+        assert_eq!(a.out, std::env::temp_dir().join("storylight-costharness"));
     }
 
     #[test]

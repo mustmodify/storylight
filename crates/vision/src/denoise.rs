@@ -1,7 +1,7 @@
 //! Running a fixed-size denoiser over a whole image in blended tiles (#933).
 //!
 //! SCUNet takes exactly 512 x 512. The research run cut a frame into tiles and pasted each tile's inner part with a hard edge; in a
-//! flat dark area every tile settles on a slightly different level, so the tile edges showed as rectangles (E:\research\933,
+//! flat dark area every tile settles on a slightly different level, so the tile edges showed as rectangles (<research>\933,
 //! measured: 0.53 of a level above the measurement noise). Here the tiles overlap by at least [`OVERLAP`] pixels and each tile's
 //! result is weighted by a raised cosine across the overlap, so where two tiles disagree the result moves from one to the other
 //! over 128 pixels instead of stepping (measured: no step above the noise, a 39% longer run than the 32-pixel overlap: 330 tiles for a 45 MP frame with the research run's reflect-padded grid, 294 here, where the edge tiles end at the image's edge).

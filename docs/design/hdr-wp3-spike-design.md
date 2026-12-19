@@ -42,7 +42,7 @@ cargo run -p storylight-pipeline --release --example hdr_spike -- <out_dir> <raw
 - Writes: `<base stem>-SL-HDR.dng`, `report.json`, and PNGs (§5). Appends one
   row per run to `runs.tsv` in `out_dir`.
 
-Test sets, all in `E:\Photography\2026\Juniper Picnic 91, 2026`: the first set
+Test sets, all in `<photo library>\<collection>`: the first set
 `_T1A5811..5813.CR3` (JPG `5814`), then one with water or leaves and one with a
 blown sky, chosen by eye from the camera JPGs; name them in the report.
 

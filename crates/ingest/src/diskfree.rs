@@ -196,10 +196,10 @@ mod tests {
             asked.borrow_mut().push(p.to_path_buf());
             if p.to_string_lossy().starts_with("C:") { space(5 * GB, 100 * GB) } else { space(900 * GB, 1000 * GB) }
         };
-        assert!(check_import_space(&shots, Path::new(r"E:\Photography\x"), false, &probe).is_ok());
-        let why = check_import_space(&shots, Path::new(r"C:\Users\jw\Pictures\x"), false, &probe).unwrap_err();
+        assert!(check_import_space(&shots, Path::new(r"E:\Library\x"), false, &probe).is_ok());
+        let why = check_import_space(&shots, Path::new(r"C:\Users\alex\Pictures\x"), false, &probe).unwrap_err();
         assert!(why.contains("C: has 5.0 GB free"), "{why}");
-        assert_eq!(*asked.borrow(), [PathBuf::from(r"E:\Photography\x"), PathBuf::from(r"C:\Users\jw\Pictures\x")]);
+        assert_eq!(*asked.borrow(), [PathBuf::from(r"E:\Library\x"), PathBuf::from(r"C:\Users\alex\Pictures\x")]);
     }
 
     /// A drive that cannot be read refuses nothing, and an import with nothing to write needs no room.

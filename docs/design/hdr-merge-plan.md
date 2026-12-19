@@ -8,13 +8,13 @@ it conflicts with hdr-merge.md, this document wins (it is newer and carries
 JW's 2026-09-05 decisions).
 
 Rules that apply to every work package: @CONTRIBUTING.md §1 (worktree under
-`C:\Users\jw\storylight-wt\`, branch `wt/<name>`), §2 (claim the todo, take the
+`%USERPROFILE%\storylight-wt\`, branch `wt/<name>`), §2 (claim the todo, take the
 build lease), §5 (run what you changed), §6 (say exactly what is true).
 Build under the landing flow in CONTRIBUTING §1 (two builds at once, cold/warm lease; the one-cargo rule is retired, 2026-09-12).
 
-Test material: `E:\Photography\2026\Juniper Picnic 91, 2026` — 161 files, 40
+Test material: `<photo library>\<collection>` — 161 files, 40
 R5 sets of `CR3, CR3, CR3, JPG` (`_T1A5811..5814`, `5815..5818`, ...). Also
-`E:\Photography\2026\Cedar Market 54` (`_T1A2952..2955`, plus a
+`<photo library>\<collection>` (`_T1A2952..2955`, plus a
 Lightroom `_T1A5937-HDR.dng`-style merged DNG in the folder's parent shoot).
 
 ## Decisions added 2026-09-05 (JW), on top of hdr-merge.md §2
@@ -55,7 +55,7 @@ draft stacks that share a bracket: measured on Juniper Picnic 91 it turns 41
 capped stacks into 3 stacks of 4, 20 and 137.
 
 **Steps.**
-1. **The work is already in a worktree**: `C:\Users\jw\storylight-wt\hdr`,
+1. **The work is already in a worktree**: `%USERPROFILE%\storylight-wt\hdr`,
    branch `wt/hdr` (snapshot a6801aa, plan b92b23c). Main is clean. Work
    there; do **not** stash in main or create a second branch. Claim #513, take
    the build lease (CONTRIBUTING §2).
@@ -357,7 +357,7 @@ screen (hdr-merge.md §4.1): sources column left (mergeable raws only, labelled
 by EV offset relative to Base, e.g. `−2 EV / 0 / +2 EV`), main image, sidebar
 right, three tabs, no page scroll at 1600×900, 1280×720 and 900×1400. Use the
 `.fit` container-query sizing from the prototype
-(`C:\Users\jw\Downloads\hdr_merge_layout_demo.html`; copy it into
+(`%USERPROFILE%\Downloads\hdr_merge_layout_demo.html`; copy it into
 `docs/design/prototypes/` in this WP so it is versioned). Hysteresis on the
 left/top layout switch (±10% of the breakpoint). Before any merge: previews +
 one **Merge HDR** button, nothing computed.

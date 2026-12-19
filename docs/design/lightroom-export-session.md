@@ -19,7 +19,7 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 ## STILL NEEDED (checked 2026-10-24 against the 273 files in `lr-export`): 30 exports
 
 The Tech Lead read the Lightroom settings embedded in every export already in
-`C:\Users\jw\storylight-wt\_pictures\lr-export\`. **Batches A, A+, B, C, D, E, F and G are DONE**,
+`%USERPROFILE%\storylight-wt\_pictures\lr-export\`. **Batches A, A+, B, C, D, E, F and G are DONE**,
 under your own file names (see "What's already there" below). Only two batches are left:
 
 | Batch | What | Exports |
@@ -97,7 +97,7 @@ contains (for example `T1A3847`), with All Photographs selected.
   - No watermark.
   - Export to the batch's folder below, with the file name given (Lightroom's
     "Custom Name" with the raw's name plus the text after it).
-- **Everything goes in one folder**, `C:\Users\jw\storylight-wt\_pictures\lr-export\`
+- **Everything goes in one folder**, `%USERPROFILE%\storylight-wt\_pictures\lr-export\`
   (where your earlier exports are), with no subfolders (JW, 2026-09-20). The
   end of each file name says which batch it belongs to (`blacks -20`,
   `lens on`, `auto`, `sharpening 80`, `nodetail`, ...). Where a batch below
@@ -114,8 +114,8 @@ contains (for example `T1A3847`), with All Photographs selected.
 
 Two raws:
 
-- `E:\Photography\2026\PRHS Prom 2026\_T1A3847.CR3` (ISO 100)
-- `E:\Photography\2026\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3` (the
+- `<photo library>\<collection>\_T1A3847.CR3` (ISO 100)
+- `<photo library>\<collection>\_T1A4849-2.CR3` (the
   bird, ISO 10000)
 
 Start from **exactly the "zeroed" state of your earlier exports of these two
@@ -154,12 +154,12 @@ vignetting:
 
 | Lens | Raw |
 |---|---|
-| RF15-35mm F2.8 L IS USM, at 15 mm | `E:\Photography6\Clover Fair 26\_T1A7428.CR3` (plank walls at the right edge, ceiling at top left, bright stage lights) |
-| RF15-35mm F2.8 L IS USM, at 35 mm | `E:\Photography6\Clover Fair 26\_T1A7405.CR3` (head-on to the plank wall: horizontal boards across the top, vertical wall edges near both sides; for the long end's pincushion) |
-| RF15-35mm F2.8 L IS USM, at 25 mm | `E:\Photography\2026\Clover Fair 26\_T1A7420.CR3` (plank wall across the top, wall edge at the right) |
-| Canon EF 70-200mm f/4L, at 70 mm | `E:\Photography6\Pisgah Walk, Oct 11, 2026\_T1A1176.CR3` (tree trunks at the right edge) |
-| Canon EF 70-200mm f/4L, at 200 mm | `E:\Photography\2026\Pisgah Walk, Oct 11, 2026\_T1A0983.CR3` (a monarch on clover against an even blurred background; for vignetting and CA, there is no straight line and the distortion is small) |
-| optional: RF15-35 at 15 mm, f/16 | `E:\Photography6\Juniper Picnic 91, 2026\_T1A5907.CR3` (even sky, for vignetting) |
+| RF15-35mm F2.8 L IS USM, at 15 mm | `<photo library>\<collection>\_T1A7428.CR3` (plank walls at the right edge, ceiling at top left, bright stage lights) |
+| RF15-35mm F2.8 L IS USM, at 35 mm | `<photo library>\<collection>\_T1A7405.CR3` (head-on to the plank wall: horizontal boards across the top, vertical wall edges near both sides; for the long end's pincushion) |
+| RF15-35mm F2.8 L IS USM, at 25 mm | `<photo library>\<collection>\_T1A7420.CR3` (plank wall across the top, wall edge at the right) |
+| Canon EF 70-200mm f/4L, at 70 mm | `<photo library>\<collection>\_T1A1176.CR3` (tree trunks at the right edge) |
+| Canon EF 70-200mm f/4L, at 200 mm | `<photo library>\<collection>\_T1A0983.CR3` (a monarch on clover against an even blurred background; for vignetting and CA, there is no straight line and the distortion is small) |
+| optional: RF15-35 at 15 mm, f/16 | `<photo library>\<collection>\_T1A5907.CR3` (even sky, for vignetting) |
 
 **Swap any of these** for another photo from the same lens at the same focal
 length if it has no straight line near the edge of the frame (a roofline, a
@@ -197,7 +197,7 @@ Auto optimises on. Storylight's Auto-tone (#71) runs on white-balanced pixels in
 that same order, Auto WB first. Your own names `<raw> auto slider.jpg` and
 `<raw> auto wb auto slider.jpg` are fine too.
 
-| Folder under E:\Photography | Raws |
+| Folder under <photo library> | Raws |
 |---|---|
 | 2026\Juniper Picnic 91, 2026 | _T1A5864, _T1A5917 |
 | 2026\Willow Rally 71 | _T1A7295, _T1A7299 |
@@ -222,7 +222,7 @@ nothing else needs saving.
 
 ## D. Sharpening and noise reduction (#78)
 
-`E:\Photography\2026\Witchy Vibe Test Shoot 1\_T1A8902.CR3` (ISO 800), the
+`<photo library>\<collection>\_T1A8902.CR3` (ISO 800), the
 frame the first calibration used. (Another `_T1A8902.CR3` exists in "DuPond
 Frozen January 2026"; it's not that one.)
 
@@ -241,16 +241,16 @@ so good noise reduction is important"). From zeroed, change Luminance only:
 
 | Raw | Luminance | File name |
 |---|---|---|
-| `E:\Photography\2026\Willow Rally 71\_T1A7296.CR3` | 30 | `_T1A7296 luminance 30.jpg` |
+| `<photo library>\<collection>\_T1A7296.CR3` | 30 | `_T1A7296 luminance 30.jpg` |
 | same | 60 | `_T1A7296 luminance 60.jpg` |
-| `E:\Photography\2026\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3` | 30 | `_T1A4849-2 luminance 30.jpg` |
+| `<photo library>\<collection>\_T1A4849-2.CR3` | 30 | `_T1A4849-2 luminance 30.jpg` |
 | same | 60 | `_T1A4849-2 luminance 60.jpg` |
 
 Also export `_T1A7296` zeroed again with the preset, as
 `_T1A7296 zeroed preset.jpg`: the earlier export has no settings embedded.
 
 And one night shot at zeroed, to check the calibration isn't fitted to one
-frame: `E:\Photography\2025\Willow Ramble 46\_T1A7747.CR3`, exported as
+frame: `<photo library>\<collection>\_T1A7747.CR3`, exported as
 `_T1A7747 zeroed.jpg`.
 
 Eleven files.
@@ -261,18 +261,18 @@ Three raws, from zeroed but with **all sharpening and noise reduction off**
 (Sharpening Amount 0, Luminance 0, Color 0), so only Lightroom's demosaic
 differs from ours. Folder `E-demosaic`, file `<raw> nodetail.jpg`:
 
-- `E:\Photography\2026\Witchy Vibe Test Shoot 1\_T1A8902.CR3` (fine detail,
+- `<photo library>\<collection>\_T1A8902.CR3` (fine detail,
   ISO 800)
-- `E:\Photography\2026\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3`
+- `<photo library>\<collection>\_T1A4849-2.CR3`
   (feathers, ISO 10000)
-- `E:\Photography\2026\Maple Morning 25\_T1A8651.CR3` (building edges and
+- `<photo library>\<collection>\_T1A8651.CR3` (building edges and
   branches against the sky)
 
 Three files.
 
 ## F. Your Lightroom HDR merge (#626, check E3)
 
-One file: `E:\Photography6\Juniper Picnic 91, 2026\_T1A5939-HDR.dng`,
+One file: `<photo library>\<collection>\_T1A5939-HDR.dng`,
 Lightroom's own merge of that bracket. The JPEG exported earlier has Photo
 Merge's Auto Tone baked in, so it can't be compared with Storylight's merge.
 
@@ -319,8 +319,8 @@ the same zeroed start as batch A (their `zeroed` / base exports are in the
 folder). One slider at a time, the others at 0, and each slider at **-100 and
 +100**:
 
-- `E:\Photography6\Meadow Rally 55, 2026\_T1A4597-2.CR3`
-- `E:\Photography6\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3`
+- `<photo library>\<collection>\_T1A4597-2.CR3`
+- `<photo library>\<collection>\_T1A4849-2.CR3`
 
 | Slider | Values | File name |
 |---|---|---|
@@ -343,7 +343,7 @@ Two fixes to how Storylight draws Lightroom's Camera Matching profiles
 compared them with Lightroom yet. One raw, two exports:
 
 - Any Canon R5 raw with colour and a range of tones, for example
-  `E:\Photography\2026\Roadside Flowers\_T1A8270.CR3` (any similar photo is fine;
+  `<photo library>\<collection>\_T1A8270.CR3` (any similar photo is fine;
   keep its own file name).
 
 | State | File name |

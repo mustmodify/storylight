@@ -170,7 +170,7 @@ This area covers the dev-mode store (`devtools.rs`: todos, claims, build leases,
 **DVT-30 · find_blown advertises --top and ranked output, but neither exists; --trace is undocumented** — docs-drift · CONFIRMED · found by U37
 - **Where:** `crates/pipeline/examples/find_blown.rs:158` (also `:9-13`, `:118-120`, `:126`, `:133`)
 - **What:** `--top` is parsed and then discarded, and rows stream out in completion order. `--trace` is not documented. The process-wide silent panic hook (justified by a DNG case that `RAW_EXTS` excludes) also hides the main thread's own panics.
-- **Scenario:** `find_blown M:\media --top 10` prints every candidate, unsorted.
+- **Scenario:** `find_blown <overflow root> --top 10` prints every candidate, unsorted.
 - **Fix (recommendation):** Implement `--top` or remove it. Document `--trace`. Scope the silent hook to the analysis `catch_unwind`.
 - **Verifier:** Confirmed. The live-tests README describes the unsorted rows correctly except for "ranks" at line 18.
 

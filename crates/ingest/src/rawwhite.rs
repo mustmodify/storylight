@@ -8,7 +8,7 @@ pub const WHITE_RULES: u8 = 1;
 
 /// Where a body's data REALLY tops out, as a raw sample value, when it is linear above the white level the file states. The Canon EOS R5
 /// states 14008 (ISO 100) or 14888 (every other ISO) but its samples go on to 16382/16383, and they stay linear on the way: measured on 243 R5 raws
-/// of E:\research\1000 (step1.md; R/G and B/G against each frame's own reference below the stated white, 1.000 = linear). ISO 125 to 12800 (137
+/// of <research>\1000 (step1.md; R/G and B/G against each frame's own reference below the stated white, 1.000 = linear). ISO 125 to 12800 (137
 /// frames): 0.994 to 1.005 through 15500-15999, within 1% to 16000. ISO 100 (59 frames): 1.003 just under the stated white, 1.010 at 14500-14999
 /// (the last bin within 1%), 1.014 at 15000, 1.019 at 15500-15999: so 15000. The stated white tells the band (ISO is not on the decoded raw), so a
 /// raw whose white is neither is not an R5 band we measured. Highlight reconstruction treats a channel as clipped from here, not from the stated

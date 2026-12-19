@@ -27,7 +27,7 @@ pub enum RootKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RootRef {
     pub kind: RootKind,
-    /// The folder, as saved (`M:\media`): what a holding folder or a message is built from.
+    /// The folder, as saved (`D:\photos`): what a holding folder or a message is built from.
     pub path: String,
     /// What the Library calls it ("Library" for the library root).
     pub name: String,
@@ -157,7 +157,7 @@ impl Catalog {
     }
 }
 
-/// A drive-letter path (`M:\media`, `M:/media`) or a share (`\\host\share`).
+/// A drive-letter path (`D:\photos`, `D:/photos`) or a share (`\\host\share`).
 fn is_full_path(p: &str) -> bool {
     let b = p.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) || p.starts_with("\\\\") || p.starts_with("//")
@@ -179,7 +179,7 @@ pub fn validate_folders(s: &Settings) -> Result<(), String> {
     for f in &list {
         let p = f.path.trim();
         if !is_full_path(p) {
-            return Err(format!("folders: {p} is not a full path (like M:/media)"));
+            return Err(format!("folders: {p} is not a full path (like D:/photos)"));
         }
         let key = pathkey::canon(p);
         for other in &seen {
@@ -260,24 +260,24 @@ mod tests {
         let base = std::env::temp_dir().join(format!("sl-overflow-rules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (lib, m) = (base.join("E"), base.join("M").join("media"));
-        for d in [lib.join("2025"), lib.join("2026"), m.join("2024"), m.join("2025"), m.join("2026"), m.join("Nudes Etc"), m.join("1999")] {
+        for d in [lib.join("2025"), lib.join("2026"), m.join("2024"), m.join("2025"), m.join("2026"), m.join("Private"), m.join("1999")] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let o = OverflowRoot { path: m.to_string_lossy().into_owned(), name: "Overflow".into(), read_only: true, exclude: vec![m.join("2026").to_string_lossy().into_owned()], sensitive: vec![m.join("Nudes Etc").to_string_lossy().into_owned()] };
+        let o = OverflowRoot { path: m.to_string_lossy().into_owned(), name: "Overflow".into(), read_only: true, exclude: vec![m.join("2026").to_string_lossy().into_owned()], sensitive: vec![m.join("Private").to_string_lossy().into_owned()] };
         let s = Settings { library_root: lib.to_string_lossy().into_owned(), overflow: vec![o.clone()], ..Settings::default() };
         let rules = walk_rules_for(&s, &o);
         assert!(rules.excludes(&m.join("2026")), "the named exclude");
         assert!(rules.excludes(&m.join("2025")), "a year the library has too: an E/M duplicate");
-        assert!(!rules.excludes(&m.join("2024")) && !rules.excludes(&m.join("1999")) && !rules.excludes(&m.join("Nudes Etc")), "what only M has is walked");
-        let nudes = pathkey::canon(&pathkey::from_path(&m.join("Nudes Etc")));
-        assert!(rules.is_sensitive(&nudes) && rules.is_sensitive(&format!("{nudes}/sub/deeper")), "itself and everything under it");
-        assert!(!rules.is_sensitive(&pathkey::canon(&pathkey::from_path(&m.join("1999")))) && !rules.is_sensitive(&format!("{nudes}2")), "not a sibling that starts the same");
+        assert!(!rules.excludes(&m.join("2024")) && !rules.excludes(&m.join("1999")) && !rules.excludes(&m.join("Private")), "what only M has is walked");
+        let hidden_dir = pathkey::canon(&pathkey::from_path(&m.join("Private")));
+        assert!(rules.is_sensitive(&hidden_dir) && rules.is_sensitive(&format!("{hidden_dir}/sub/deeper")), "itself and everything under it");
+        assert!(!rules.is_sensitive(&pathkey::canon(&pathkey::from_path(&m.join("1999")))) && !rules.is_sensitive(&format!("{hidden_dir}2")), "not a sibling that starts the same");
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn the_settings_refuse_overlapping_or_misplaced_folders_but_not_a_drive_that_is_not_there() {
-        let ok = settings("E:/Photography", &[("M:/media", &["M:/media/2026"], &["M:/media/Nudes Etc"])]);
+        let ok = settings("E:/Photography", &[("M:/media", &["M:/media/2026"], &["M:/media/Private"])]);
         assert!(validate_folders(&ok).is_ok(), "an unplugged drive is saved, not refused");
         assert!(validate_folders(&settings("E:/Photography", &[("E:/Photography/overflow", &[], &[])])).unwrap_err().contains("overlap"));
         assert!(validate_folders(&settings("E:/Photography/x", &[("E:/Photography", &[], &[])])).unwrap_err().contains("overlap"));

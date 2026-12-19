@@ -387,7 +387,7 @@ Where two input findings described the same defect, the lower id is kept and the
 **LIB-65 · Pointing Storylight at an existing photo library registers nothing; "Add collection" adds one folder, not its subfolders** — ux · CONFIRMED · found by P-C6
 - **Where:** `app/src-tauri/src/library_cmds.rs:1411` (1411-1425); `crates/catalog/src/lib.rs:2759-2773`, `:2795`; `ui/main.js:1195-1204`; `ui/library.js:436-439`
 - **What:** Setting a library root only stores the string, and Add collection registers exactly one folder. The recursive walker exists but only runs on corruption rebuild.
-- **Scenario:** First run with the root at `E:\Photography` (200 shoot folders): Welcome and Library are empty; adding `E:\Photography` registers one collection with 0 photos.
+- **Scenario:** First run with the root at `<photo library>` (200 shoot folders): Welcome and Library are empty; adding `<photo library>` registers one collection with 0 photos.
 - **Fix (recommendation):** Offer to run `register_media_dirs` when the root is set or via "Add folder (include subfolders)", as a background chore announcing the count.
 - **Verifier:** Confirmed; a UX gap rather than a code bug.
 
@@ -408,7 +408,7 @@ Where two input findings described the same defect, the lower id is kept and the
 **LIB-69 · recycle(): pFrom passed through unnormalised (forward slashes, more than 260 chars), so SHFileOperationW may refuse it** — error-handling · PLAUSIBLE · found by P-C4
 - **Where:** `app/src-tauri/src/library_cmds.rs:1602`; `ui/library.js:100`, `:142`
 - **What:** The UI sends the forward-slash frame path straight to `SHFileOperationW`, which expects native fully qualified paths and has no long-path support. If it rejects `/` separators, every recycle may fail.
-- **Scenario:** Likely: Recycle on `c:/users/jw/pictures/…/img_0001.cr3` returns "shell error 124" although the file exists.
+- **Scenario:** Likely: Recycle on `~/pictures/…/img_0001.cr3` returns "shell error 124" although the file exists.
 - **Fix (recommendation):** Canonicalise and convert to backslashes (strip `\\?\` under MAX_PATH), or move to `IFileOperation` (which also fixes LIB-18). Test on one real path.
 - **Verifier:** Untested; if it holds, the recycle feature is broken.
 

@@ -6758,6 +6758,87 @@
     } finally { r.done(); }
   });
 
+  // #1094: JW typed 2653 and the list showed 'no command matches "2"': the list is the whole line as typed, key by key and fast.
+  section("the palette's list follows every key of a number (#1094)", () => {
+    const r = paletteRig();
+    try {
+      const errs = [];
+      const onerr = (e) => errs.push(String(e.message || e.error));
+      window.addEventListener("error", onerr);
+      const body = document.getElementById("library-body");
+      groupings = [...groupings, { key: "k9", uuid: "u-k9", count: 1, seed: 1, frames: [{ filename: "_T1A2653.CR3", path: "E:/x/_T1A2653.CR3" }] }];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      const strip = () => r.rows().map((n) => n.textContent).join(" | ") + " // " + r.status();
+      const typeKeys = (text) => {
+        let v = "";
+        for (const ch of text) {
+          r.input.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true }));
+          v += ch;
+          r.input.value = v;
+          r.input.dispatchEvent(new Event("input", { bubbles: true }));
+          r.input.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+        }
+      };
+      const n0 = window.__SL_CALLS.length;
+      r.slash();
+      typeKeys("2653");
+      ok("digits typed in the palette set no score and no label", !window.__SL_CALLS.slice(n0).some((c) => c.cmd === "bus_request" && /^photo\.(score|label)\./.test(c.args.topic)), "");
+      ok("2653 typed key by key lists the photo that holds it", /_T1A2653/.test(strip()), strip());
+      ok("...and never says no command matches \"2\"", !/matches "2"/.test(strip()), strip());
+      ok("...and nothing threw on the way", errs.length === 0, errs.join(";"));
+      r.type("");
+      r.type("2653");
+      ok("2653 set at once lists it too", /_T1A2653/.test(strip()), strip());
+      // the same with a photo open in Develop, and with the library search answering late
+      r.key("Escape");
+      setScreen("develop");
+      currentDevelopPath = "E:/x/_T1A2366.CR3";
+      r.slash();
+      typeKeys("2653");
+      ok("in Develop too the list is for the whole line", /_T1A2653/.test(strip()) && !/matches "2"/.test(strip()), strip());
+      ok("...and nothing threw there", errs.length === 0, errs.join(";"));
+      r.key("Escape");
+      setScreen("library");
+      // a stack is open (the photo in front is in it) and the photo asked for is in another stack of the collection
+      openGrouping = "k1";
+      r.slash();
+      typeKeys("2653");
+      ok("with another stack open the list still follows the whole line", !/matches "2"/.test(strip()) && /2653/.test(strip()), strip());
+      ok("...and nothing threw with a stack open", errs.length === 0, errs.join(";"));
+      r.key("Escape");
+      openGrouping = null;
+      window.removeEventListener("error", onerr);
+    } finally { r.done(); }
+  });
+
+  // #1094 (the freeze): full-view opened on a single from the grid stepped through each stack's cover, and a ranked stack's "winner" is a file NAME,
+  // so a string without a path went into the list and every read of the frames threw. The list is the cards' own faces, every one with a path.
+  section("full-view opened from the grid steps through photos that all have a path (#1094)", () => {
+    const r = paletteRig();
+    try {
+      const q = (rank) => ({ score: 3, rank_score: rank, issues: [] });
+      setQuality({ "_T1A5811.CR3": q(1), "_T1A5812.CR3": q(3), "_T1A5813.CR3": q(2) });
+      const single = groupings[2];
+      const errs = [];
+      const onerr = (e) => errs.push(String(e.message || e.error));
+      window.addEventListener("error", onerr);
+      fullViewOpen("E:/x/_T1A9001.CR3", single, { collection: true });
+      let frames = [], threw = "";
+      try { frames = [...fullView.frames]; } catch (e) { threw = String(e); }
+      ok("the frames can be read", !threw, threw);
+      ok("every frame of the list has a path", frames.length > 0 && frames.every((x) => x && typeof x.path === "string"), JSON.stringify(frames.map((x) => x && x.path)));
+      ok("a ranked stack shows its best photo (what its card shows), once", frames.filter((x) => /_T1A58/.test(x.path)).map((x) => x.path).join() === "E:/x/_T1A5812.CR3", JSON.stringify(frames.map((x) => x && x.path)));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      ok("Esc closes the full-view", !fullViewIsOpen(), "");
+      // ...and a list with a frame that has no path is refused, the viewer stays closed
+      const bad = { key: "kbad", uuid: "u-bad", count: 2, seed: 1, frames: [{ filename: "a.CR3", path: "E:/x/a.CR3" }, { filename: "b.CR3" }] };
+      ok("a list with a frame lacking its path is not opened", fullViewOpen("E:/x/a.CR3", bad, { home: true }) === false && !fullViewIsOpen(), "");
+      window.removeEventListener("error", onerr);
+      ok("nothing threw", errs.length === 0, errs.join(";"));
+    } finally { if (fullViewIsOpen()) fullViewClose(false); r.done(); }
+  });
+
   section("commands are found by id, word and initials", () => {
     const first = (tok) => (paletteRankCommands(tok)[0] || {}).words;
     const cmdOf = (tok) => (paletteRankCommands(tok)[0] || {}).command;
@@ -9461,7 +9542,7 @@
         const savedState = { coll: openCollection, collections, was: CANNED.library_collections, places: CANNED.folder_states, settings, set: currentCollectionSet(), tasks: tasksList, reply: window.__SL_BUS_REPLY, fail: window.__SL_BUS_FAIL, body: $("library-body").innerHTML, confirm: window.__SL_CONFIRM_ANSWER, calls: window.__SL_CALLS.length };
         const keys = ["sl.libraryPlace.library", "sl.libraryPlace.sensitive", "sl.libraryView.library", "sl.libraryView.sensitive"].map((k) => [k, localStorage.getItem(k)]);
         const PHOTO = { path: "E:/Photography", name: "Photography", exclude: [], sensitive: [] };
-        const MEDIA = { path: "M:\\media", name: "media", exclude: ["M:\\media\\2026"], sensitive: ["M:\\media\\Nudes Etc"] };
+        const MEDIA = { path: "M:\\media", name: "media", exclude: ["M:\\media\\2026"], sensitive: ["M:\\media\\Private"] };
         const OLD = { path: "N:\\old", name: "old", exclude: [], sensitive: [] };
         /// the folder list as the settings in force (what the backend derives is derived here the same way)
         const withFolders = (list, dest) => SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders({ ...savedState.settings, folders: list, import_destination: dest === undefined ? (list[0] ? list[0].path : "") : dest }) });
@@ -9534,10 +9615,10 @@
           // Sensitive: a Sensitive collection in a read-in-place folder is blurred in the Sensitive set, like any
           SL.dispatch({ type: "library.collectionSet.set", set: "sensitive" });
           localStorage.setItem("sl.libraryPlace.sensitive", "M:\\media");
-          CANNED.library_collections = [row({ name: "Nudes Etc", path: "M:/media/Nudes Etc", sensitive: true, overflow: true, offline: true, place: "M:\\media", cover: "M:/media/Nudes Etc/a.cr3" })];
+          CANNED.library_collections = [row({ name: "Private", path: "M:/media/Private", sensitive: true, overflow: true, offline: true, place: "M:\\media", cover: "M:/media/Private/a.cr3" })];
           await renderLibraryRoot();
           const img = document.querySelector("#library-body .coll-card img.thumb");
-          ok("a Sensitive collection of another folder is a card of its own set, its cover blurred", !!img && /blur=1/.test(img.getAttribute("src")) && /Nudes Etc/.test(document.querySelector("#library-body .coll-card").textContent), img && img.getAttribute("src"));
+          ok("a Sensitive collection of another folder is a card of its own set, its cover blurred", !!img && /blur=1/.test(img.getAttribute("src")) && /Private/.test(document.querySelector("#library-body .coll-card").textContent), img && img.getAttribute("src"));
           SL.dispatch({ type: "library.collectionSet.set", set: "library" });
 
           // the collection's own header says Offline for an offline collection and nothing for an online one
@@ -9572,7 +9653,7 @@
           const places = () => [...document.querySelectorAll("#folder-list .ov-place")];
           ok("Organize lists each folder, named by its folder, with its path", places().length === 3 && places()[0].querySelector(".ov-name").textContent === "Photography" && places()[1].querySelector(".ov-path").value === "M:\\media" && places()[2].querySelector(".ov-name").textContent === "old", places().map((p) => p.querySelector(".ov-path").value).join());
           ok("...with the word Online or Offline, asked of the backend, and which folder imports go into", places()[0].querySelector(".ov-state").textContent === "Online" && places()[2].querySelector(".ov-state").textContent === "Offline" && places()[0].querySelector(".ov-role").textContent === "imports go here" && places()[1].querySelector(".ov-role").textContent === "" && window.__SL_CALLS.some((c) => c.cmd === "folder_states"));
-          ok("the folders a folder skips and marks Sensitive are shown, and cannot be edited here", /Skipped: M:\\media\\2026/.test(places()[1].textContent) && /Sensitive: M:\\media\\Nudes Etc/.test(places()[1].textContent) && places()[1].querySelectorAll(".ov-list input").length === 0);
+          ok("the folders a folder skips and marks Sensitive are shown, and cannot be edited here", /Skipped: M:\\media\\2026/.test(places()[1].textContent) && /Sensitive: M:\\media\\Private/.test(places()[1].textContent) && places()[1].querySelectorAll(".ov-list input").length === 0);
           ok("the form carries each folder with its skipped and Sensitive folders, and where imports go", JSON.stringify(settingsFromForm().folders.map((f) => [f.path, f.exclude, f.sensitive])) === JSON.stringify(settings.folders.map((f) => [f.path, f.exclude, f.sensitive])) && settingsFromForm().import_destination === "E:/Photography", JSON.stringify(settingsFromForm().folders));
           ok("...and the old library root and Overflow places are not sent (the backend derives them)", !("library_root" in settingsFromForm()) && !("overflow" in settingsFromForm()));
           // Read-only (#896): off for every folder, the ones that came from Overflow too; the folder imports go into cannot be ticked

@@ -2955,7 +2955,7 @@ pub struct Settings {
     pub library_more: Vec<OverflowRoot>,
 }
 
-/// One read-in-place place (#870): `{ path: "M:\media", name: "Overflow", exclude: ["M:\media\2026"], sensitive: ["M:\media\Nudes Etc"] }`.
+/// One read-in-place place (#870): `{ path: "M:\media", name: "Overflow", exclude: ["M:\media\2026"], sensitive: ["M:\media\Private"] }`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct OverflowRoot {
@@ -3577,7 +3577,7 @@ mod settings_tests {
         let old: Settings = serde_json::from_str(r#"{"library_root":"E:/p","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
         assert!(old.overflow.is_empty(), "an older blob has no Overflow place");
         let mut s = Settings::default();
-        s.overflow = vec![OverflowRoot { path: "M:/media".into(), name: "Overflow".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Nudes Etc".into()], read_only: true }];
+        s.overflow = vec![OverflowRoot { path: "M:/media".into(), name: "Overflow".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Private".into()], read_only: true }];
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.overflow, s.overflow);
     }
@@ -6113,7 +6113,7 @@ mod copy_overlap_tests {
     fn a_blob_from_before_the_folder_list_comes_over_with_every_folder_writable_and_named_by_its_folder() {
         let old: Settings = serde_json::from_str(
             r#"{"library_root":"E:/Photography","folder_template":"{yyyy}/{name}","gap_secs":3600,"verify_after_copy":true,
-                "overflow":[{"path":"M:/media","name":"Overflow","exclude":["M:/media/2026"],"sensitive":["M:/media/Nudes Etc"]}]}"#,
+                "overflow":[{"path":"M:/media","name":"Overflow","exclude":["M:/media/2026"],"sensitive":["M:/media/Private"]}]}"#,
         )
         .unwrap();
         assert!(old.folders.is_none(), "an older blob has no list");
@@ -6167,7 +6167,7 @@ mod copy_overlap_tests {
         let d = destination_for(&Settings { folders: Some(vec![f("E:/Photography", false)]), import_destination: "E:/Photography/New".into(), folder_template: "{yyyy}/{name}".into(), ..Settings::default() }.from_folder_list(), "Trip", "2026-07-04 10:00:00");
         assert_eq!(d, PathBuf::from("E:/Photography/New").join("2026").join("Trip"));
         // the excludes of the folder that holds imports are kept with it, and go back with it
-        let rules = OverflowRoot { path: "M:/media".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Nudes Etc".into()], ..OverflowRoot::default() };
+        let rules = OverflowRoot { path: "M:/media".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Private".into()], ..OverflowRoot::default() };
         let m = Settings { folders: Some(vec![f("E:/Photography", false), rules.clone()]), import_destination: "M:/media".into(), ..Settings::default() }.from_folder_list();
         assert_eq!((m.library_exclude.clone(), m.library_sensitive.clone()), (rules.exclude.clone(), rules.sensitive.clone()));
         assert_eq!(m.folders.unwrap()[1].exclude, rules.exclude, "still on its entry in the list");

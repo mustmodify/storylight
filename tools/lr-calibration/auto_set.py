@@ -20,7 +20,7 @@ import re
 import sqlite3
 import sys
 
-D = os.environ.get("LREXPORT", r"C:\Users\jw\storylight-wt\_pictures\lr-export")
+D = os.environ.get("LREXPORT", os.path.join(os.path.expanduser("~"), "storylight-wt", "_pictures", "lr-export"))
 SLIDERS = ["Exposure2012", "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012", "Blacks2012", "Vibrance", "Saturation"]
 DEFAULT_LOOK = [0, 10, -10, 15, -10, -20, 10, 0]
 

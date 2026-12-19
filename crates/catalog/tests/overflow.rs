@@ -30,7 +30,7 @@ fn last(p: &str) -> String {
 }
 
 #[test]
-fn the_walk_skips_the_excluded_and_duplicate_years_and_is_born_sensitive_under_nudes_etc() {
+fn the_walk_skips_the_excluded_and_duplicate_years_and_is_born_sensitive_under_a_hidden_folder() {
     let (base, cat, lib, m) = setup("walk");
     for y in ["2025", "2026"] {
         put(&lib.join(y), "e.cr3");
@@ -39,15 +39,15 @@ fn the_walk_skips_the_excluded_and_duplicate_years_and_is_born_sensitive_under_n
     put(&m.join("2025"), "dup.cr3"); // E has 2025 too: an E/M duplicate
     put(&m.join("2026"), "left.cr3"); // named in exclude
     put(&m.join("1999"), "b.cr3");
-    put(&m.join("Nudes Etc"), "n.cr3");
-    put(&m.join("Nudes Etc").join("sub"), "n2.cr3");
+    put(&m.join("Private"), "n.cr3");
+    put(&m.join("Private").join("sub"), "n2.cr3");
     put(&m.join(".storylight-deleted").join("1000"), "held.cr3"); // the holding folder: a dot folder, never walked
     let o = OverflowRoot {
         path: m.to_string_lossy().into_owned(),
         name: "Overflow".into(),
         read_only: true,
         exclude: vec![m.join("2026").to_string_lossy().into_owned()],
-        sensitive: vec![m.join("Nudes Etc").to_string_lossy().into_owned()],
+        sensitive: vec![m.join("Private").to_string_lossy().into_owned()],
     };
     let s = Settings { library_root: lib.to_string_lossy().into_owned(), overflow: vec![o.clone()], ..Settings::default() };
     cat.save_settings(&s).unwrap();
@@ -55,7 +55,7 @@ fn the_walk_skips_the_excluded_and_duplicate_years_and_is_born_sensitive_under_n
     let added = cat.walk_register_with(&m, true, true, &|| false, &rules).unwrap();
     let mut names: Vec<String> = added.iter().map(|p| last(p)).collect();
     names.sort();
-    assert_eq!(names, vec!["1999", "Nudes Etc", "Trip", "sub"], "2025 (E has it), 2026 (excluded) and the holding folder are not registered: {added:?}");
+    assert_eq!(names, vec!["1999", "Private", "Trip", "sub"], "2025 (E has it), 2026 (excluded) and the holding folder are not registered: {added:?}");
     let mut sensitive: Vec<String> = cat
         .collections_with_ids()
         .unwrap()
@@ -64,7 +64,7 @@ fn the_walk_skips_the_excluded_and_duplicate_years_and_is_born_sensitive_under_n
         .map(|(_, p, _)| last(&p))
         .collect();
     sensitive.sort();
-    assert_eq!(sensitive, vec!["Nudes Etc", "sub"], "Nudes Etc and everything under it was registered Sensitive, nothing else");
+    assert_eq!(sensitive, vec!["Private", "sub"], "Private and everything under it was registered Sensitive, nothing else");
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -98,7 +98,7 @@ fn the_breadcrumb_keeps_the_overflow_places_and_the_librarys_file_is_unchanged()
         name: "Overflow".into(),
         read_only: true,
         exclude: vec![m.join("2026").to_string_lossy().into_owned()],
-        sensitive: vec![m.join("Nudes Etc").to_string_lossy().into_owned()],
+        sensitive: vec![m.join("Private").to_string_lossy().into_owned()],
     };
     cat.save_settings(&Settings { library_root: lib.to_string_lossy().into_owned(), overflow: vec![o.clone()], ..Settings::default() }).unwrap();
     let file = base.join("overflow-roots.json");

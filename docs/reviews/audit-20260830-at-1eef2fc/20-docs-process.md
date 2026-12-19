@@ -29,9 +29,9 @@ The process docs are detailed, and most of their rules match the code, but sever
 
 **PRC-4 · The worktree command, run in Git Bash as its ```bash fence suggests, loses its backslashes and puts the worktree inside the current checkout** — unclear-instruction · CONFIRMED · found by D01
 - **Where:** `CONTRIBUTING.md:24` (also the `devtools.rs:730` refusal text, which is fine in PowerShell)
-- **What:** `git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main` sits in a ```bash block. In Git Bash the unquoted backslashes are escape characters, so the path becomes the drive-relative `C:Usersjwstorylight-wt<name>`. That lands the worktree inside the current checkout, which is exactly what §1 is meant to prevent, and dev_create_claim then refuses it.
-- **Evidence:** In this environment, `echo git worktree add C:\Users\jw\storylight-wt\foo ...` printed `C:Usersjwstorylight-wtfoo`.
-- **Fix (recommendation):** Use forward slashes (`C:/Users/jw/storylight-wt/<name>`), which work in both shells, or quote the path and label the block powershell.
+- **What:** `git worktree add %USERPROFILE%\storylight-wt\<name> -b wt/<name> main` sits in a ```bash block. In Git Bash the unquoted backslashes are escape characters, so the path becomes the drive-relative `<drive>:Users<name>storylight-wt<name>`. That lands the worktree inside the current checkout, which is exactly what §1 is meant to prevent, and dev_create_claim then refuses it.
+- **Evidence:** In this environment, `echo git worktree add %USERPROFILE%\storylight-wt\foo ...` printed the path with every backslash eaten (`<drive>:Users<name>storylight-wtfoo`).
+- **Fix (recommendation):** Use forward slashes (`~/storylight-wt/<name>`), which work in both shells, or quote the path and label the block powershell.
 - **Verifier:** Reproduced with echo in Git Bash.
 
 **PRC-5 · Two cargo queues (build lease and board slot) with no rule for which wins, and the lease allows up to 3 builds where the board allows 1** — contradiction · CONFIRMED · found by D01
@@ -65,7 +65,7 @@ The process docs are detailed, and most of their rules match the code, but sever
 **PRC-9 · TODO.md and CONTRIBUTING say the todo list lives in the dev store, but the store doesn't exist yet and sessions are still editing the 'frozen' file** — contradiction · CONFIRMED · found by D02
 - **Where:** `TODO.md:3` (also `TODO.md:38`; `CONTRIBUTING.md:143`, `:208-210`; `docs/old/TODO-2026-08-29.md:1`)
 - **What:** TODO.md opens by saying the list lives in the dev store and calls the old file "frozen; the app imported it", while lines 30-34 say the old file is still the list until the store exists. There is no store, and three commits on 08-30/10-08 edited the old file. CONTRIBUTING sends found work to dev_add_todo and says "The todo list is no longer a file, so it no longer collides", with no fallback.
-- **Evidence:** There is no storylight-dev.sqlite in `C:/Users/jw/storylight/.git`. `git log -- docs/old/TODO-2026-08-29.md` shows 1eef2fc, 0c76547 and 6e4902a.
+- **Evidence:** There is no storylight-dev.sqlite in `~/storylight/.git`. `git log -- docs/old/TODO-2026-08-29.md` shows 1eef2fc, 0c76547 and 6e4902a.
 - **Fix (recommendation):** Put the current state first: "Today (no dev store yet): edit docs/old/TODO-2026-08-29.md; once dev_list_todo answers, use the tools." Drop "frozen; the app imported it" until it is true. Give CONTRIBUTING's dev_add_todo row the same fallback, and qualify the "no longer collides" line.
 - **Verifier:** Confirmed. TODO.md:30-34 does name the fallback, so a session that reads the whole file finds it. CONTRIBUTING and the "frozen" labels point the other way. Related to PRC-1.
 

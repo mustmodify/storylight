@@ -24,7 +24,7 @@ record of what Lightroom did).
 
 ## 2. Where the exports live
 
-`C:\Users\jw\storylight-wt\_pictures\lr-export\`, one folder for every batch, no
+`%USERPROFILE%\storylight-wt\_pictures\lr-export\`, one folder for every batch, no
 subfolders. Names are JW's: `<raw> <state>.jpg`, for example
 `_T1A3847 black -20 .jpg`, `_T1A4849-2 zeroed.jpg`, `_T1A4849-2-14.jpg` (Lightroom's
 own "-2", "-3" suffixes when a name repeats). **The file name is not trusted**;
@@ -54,7 +54,7 @@ See the session doc for each batch. What it depends on:
 
 ## 4. Picking photos
 
-- **Only photos in JW's Lightroom catalog.** Most of `E:\Photography` is not in
+- **Only photos in JW's Lightroom catalog.** Most of `<photo library>` is not in
   it. Ask which folders are; do not guess. A photo that is not in the catalog
   cannot be exported.
 - To find candidates by lens, focal length or ISO, query Storylight's catalog
@@ -100,11 +100,11 @@ but the *change a slider makes* should agree.
    shader (no approximation of it), at the same size, for each slider:
 
    ```
-   set STORYLIGHT_STRIP_RAW=E:\Photography\...\_T1A4597-2.CR3
+   set STORYLIGHT_STRIP_RAW=<photo library>\<collection>
    set STORYLIGHT_STRIP_SLIDER=whites
    set STORYLIGHT_STRIP_VALUES=-1,-0.6,-0.2,0,0.4,0.8
    set STORYLIGHT_STRIP_WIDTH=1024
-   set STORYLIGHT_STRIP_DIR=C:\Users\jw\storylight-wt\_pictures\calib543\sl\huntsp\whites
+   set STORYLIGHT_STRIP_DIR=%USERPROFILE%\storylight-wt\_pictures\calib543\sl\huntsp\whites
    cargo test -p storylight-pipeline slider_strips -- --ignored --nocapture
    ```
 

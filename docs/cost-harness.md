@@ -4,12 +4,12 @@ How much does a thousand of a kind of background work slow the machine, with and
 FREE, LIGHT or HEAVY? A permanent tool: JW wants to re-measure whenever something big changes (JW 211, 2026-11-21).
 
 It is a headless program (`crates/costharness`, binary `cost_harness`). It never launches Storylight and never opens AppData, the
-catalog or the settings. Its results go to `E:\research\980\<date>`, never into the repo.
+catalog or the settings. Its results go to `<research>\980\<date>`, never into the repo.
 
 ## Run it
 
 ```
-scripts\build.ps1 run --release -p storylight-costharness -- --photos <a folder of photos> --build-cmd "<the build>" --out E:\research\980
+scripts\build.ps1 run --release -p storylight-costharness -- --photos <a folder of photos> --build-cmd "<the build>" --out <research>\980
 ```
 
 Hold a **cold build lease** first (build.ps1 expects its caller to hold one): the run loads the whole machine for an hour or more and
@@ -75,7 +75,7 @@ A cold build lease holds the machine for 40 minutes at most (the lease-run wrapp
 75 minutes. So run it in chunks of 40 minutes or less, each its own cold lease: `--runs 2 --run-offset 3` is a chunk of runs 3 and 4. Chunks
 that do not share run numbers read different slices of the photos (no chunk reads the page cache another warmed) and the kinds' rotation
 carries on. Every chunk writes when it started into its tables.md and run.json, so mixed times are visible. A chunk that was stopped early
-keeps the rows it wrote; its folder name is its start. Then `--merge folder1,folder2,folder3 --out E:\research\980` reads their results.csv
+keeps the rows it wrote; its folder name is its start. Then `--merge folder1,folder2,folder3 --out <research>\980` reads their results.csv
 and writes one `<stamp>-merged` folder with the rows together, one tables.md that lists each chunk, and the classes of the whole.
 
 ## A red condition (#1002)

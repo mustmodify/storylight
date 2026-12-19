@@ -1,6 +1,6 @@
 # Auto Texture (#749): the plan to put it in the app
 
-Status: **plan, nothing built** (Dev-2, 2026-11-07, for the Tech Lead; rulings 2789, 2796, 2798). The research is in `E:\research\749` (not in git):
+Status: **plan, nothing built** (Dev-2, 2026-11-07, for the Tech Lead; rulings 2789, 2796, 2798). The research is in `<research>\749` (not in git):
 `cues\cues.py`, `proto.py`, `nmodel.py`, `nscore.py`, `gain.py`, the pages JW labelled, and `second_path.txt`. It is a look change, so it lands
 only after JW's by-eye pass on the same 20 frames rendered **by the app**, not by the prototype.
 

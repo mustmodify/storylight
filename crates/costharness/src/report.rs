@@ -1,5 +1,5 @@
 //! What the harness writes: every measurement as a CSV row, and from them the class of each kind (#980). Results go to the folder it is
-//! given (E:\research\980\<date>), never into the repo.
+//! given (<out>\<date>), never into the repo.
 
 use crate::class::{classify, delta_p99, Class, Thresholds};
 use crate::plan::{Condition, BASELINE};
