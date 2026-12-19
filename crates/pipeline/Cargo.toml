@@ -50,6 +50,8 @@ storylight-library = { path = "../library" }
 # The Lightroom HDR comparison (examples/hdr_vs_lr.rs) decodes its JPEG XL tiles
 # (the version rawler already pulls in, Cargo.lock).
 jxl-oxide = "0.12.6"
+# The bracket shape probe (examples/bracket_shape_probe.rs, #755) names the cached thumbnails by the same hash the ingest crate uses.
+blake3 = "1"
 
 [dev-dependencies.windows]
 version = "0.61"
