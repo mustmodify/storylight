@@ -85,7 +85,7 @@ function previewViewEl() {
   pic.addEventListener("error", () => {
     pic.classList.remove("shown");
     pic.dataset.failed = pic.getAttribute("src");
-    slog(`preview-view: the rendered picture did not load (${(pvShown || "").split(/[\\/]/).pop()}); the camera's stays`, "warn");
+    slog(`preview-view: the rendered picture did not load (${(pvShown || "")}); the camera's stays`, "warn");
     renderPillSyncViews();
   });
   // A photo whose dimensions the catalog has not given yet: the thumbnail's own shape sizes the box (once).

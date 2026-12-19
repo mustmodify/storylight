@@ -793,7 +793,7 @@ window.addEventListener("keydown", (e) => {
   e.preventDefault();
   const path = currentDevelopPath;
   flagSet([path], flag, "flag set in Develop");
-  slog(`flag ${act} in Develop: ${path.split(/[\\/]/).pop()}`);
+  slog(`flag ${act} in Develop: ${path}`);
 });
 
 /// A photo outside the open collection (a Home filler) has no entry in flagMap

@@ -16,7 +16,7 @@ async function editInDevelop(path, g, flags, still) {
 editInDevelop.seq = 0;
 
 async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false, fromFullViewCollection = false } = {}) {
-  slog(`develop open: ${path.split(/[\\/]/).pop()}`);
+  slog(`develop open: ${path}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {
     // where the user is leaving from, so Back returns to exactly that (#850): a drawer of this stack (and its preview-view) or the grid, and the drawer's sort
@@ -87,7 +87,7 @@ async function loadDevelopPhoto(path) {
         applyPeekedEdit(edit);
         // The timings JW's "progressive" question needs: when the sliders were
         // live, against when the picture was (the next line, at the reply).
-        slog(`open ${path.split(/[\\/]/).pop()}: edit on the sliders after ${(performance.now() - t0).toFixed(0)} ms`);
+        slog(`open ${path}: edit on the sliders after ${(performance.now() - t0).toFixed(0)} ms`);
       }
     })
     .catch(() => {});
@@ -122,7 +122,7 @@ async function loadDevelopPhoto(path) {
     }
     noteProfile(res);
     applyOpenReply(res);
-    slog(`open ${path.split(/[\\/]/).pop()}: picture ready after ${(performance.now() - t0).toFixed(0)} ms`);
+    slog(`open ${path}: picture ready after ${(performance.now() - t0).toFixed(0)} ms`);
     // (The filename is in the Info card and the window title — renderDevelopNav.)
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms` +
