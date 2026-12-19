@@ -1262,14 +1262,24 @@ mod tests {
     }
 
     /// #1028: what the OS says the render thread's priority is, read inside the fake target's calls: (what was called, above normal).
-    static SEEN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+    /// Each entry carries the [`Log`] of the Fake that made it, so a test takes only its own render thread's: another test's render thread, running
+    /// at the same time, never lands in it.
+    static SEEN: Mutex<Vec<(usize, String, bool)>> = Mutex::new(Vec::new());
 
-    fn seen_take() -> Vec<(String, bool)> {
-        std::mem::take(&mut *SEEN.lock().unwrap())
+    fn log_id(log: &Log) -> usize {
+        Arc::as_ptr(&log.0) as usize
     }
 
-    fn seen_push(what: &str) {
-        SEEN.lock().unwrap().push((what.to_string(), storylight_threads::current_thread_is_above_normal()));
+    fn seen_take(log: &Log) -> Vec<(String, bool)> {
+        let id = log_id(log);
+        let mut all = SEEN.lock().unwrap();
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(|(who, _, _)| *who == id);
+        *all = rest;
+        mine.into_iter().map(|(_, what, up)| (what, up)).collect()
+    }
+
+    fn seen_push(log: &Log, what: &str) {
+        SEEN.lock().unwrap().push((log_id(log), what.to_string(), storylight_threads::current_thread_is_above_normal()));
     }
 
     struct Fake {
@@ -1330,7 +1340,7 @@ mod tests {
         }
         fn set_lens(&mut self, _: Option<LensProfile>) {}
         fn load(&mut self, _: &(), path: &str) -> anyhow::Result<u32> {
-            seen_push(&format!("load {path}"));
+            seen_push(&self.log, &format!("load {path}"));
             if path == "panic" {
                 panic!("load panicked");
             }
@@ -1342,7 +1352,7 @@ mod tests {
             Ok(7)
         }
         fn apply(&mut self, edit: &DevelopEdit) {
-            seen_push("apply");
+            seen_push(&self.log, "apply");
             self.log.push(format!("apply {}", edit.exposure));
         }
         fn crop_tool(&mut self, active: bool, _: Option<u32>) {
@@ -1501,10 +1511,10 @@ mod tests {
     fn the_thread_is_raised_for_edits_lowered_for_a_load_and_raised_again_even_after_a_panic() {
         let _g = gen_lock();
         note_settings(&storylight_ingest::Settings::default());
-        let (r, _log) = start(0);
+        let (r, log) = start(0);
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.load(SeqCst);
-        seen_take();
+        seen_take(&log);
         assert!(wait(params(&r, 1.0)).is_ok());
         let (tx, load) = oneshot::channel();
         r.send(Msg::Load { gen, path: "a".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
@@ -1515,7 +1525,7 @@ mod tests {
         let _ = load.blocking_recv();
         after_backoff();
         assert!(wait(params(&r, 3.0)).is_ok());
-        let seen = seen_take();
+        let seen = seen_take(&log);
         let got: Vec<(&str, bool)> = seen.iter().map(|(w, b)| (w.as_str(), *b)).collect();
         // The first edit is drawn above normal. A batch that holds a load runs at normal, the load's own edit with it; the edit sent after it
         // is above normal again. The batch whose load panicked ran at normal too, and everything after it (the replaced viewport's edits and
@@ -1530,14 +1540,14 @@ mod tests {
     #[test]
     fn the_setting_takes_the_raise_away_at_once_and_gives_it_back() {
         let _g = gen_lock();
-        let (r, _log) = start(0);
+        let (r, log) = start(0);
         rect(&r, 10.0, 10.0);
-        seen_take();
+        seen_take(&log);
         note_settings(&storylight_ingest::Settings { render_above_normal: false, ..Default::default() });
         assert!(wait(params(&r, 1.0)).is_ok());
         note_settings(&storylight_ingest::Settings::default());
         assert!(wait(params(&r, 2.0)).is_ok());
-        let got: Vec<bool> = seen_take().into_iter().map(|(_, b)| b).collect();
+        let got: Vec<bool> = seen_take(&log).into_iter().map(|(_, b)| b).collect();
         assert_eq!(got, vec![false, true], "off: drawn at normal; on again: above normal");
     }
 
