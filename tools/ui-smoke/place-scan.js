@@ -9,7 +9,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const PENDING = {"bus.js": 1, "collection-open.js": 1, "collection-scan.js": 1, "frame-actions.js": 1, "frame-flags.js": 1, "fullview.js": 2, "hdr.js": 1, "home.js": 2, "import_basket.js": 1, "library-base.js": 3, "main.js": 6, "open-photo.js": 1, "palette.js": 4, "privacy.js": 2};
+const PENDING = {"bus.js": 1, "collection-scan.js": 1, "frame-actions.js": 1, "frame-flags.js": 1, "fullview.js": 2, "hdr.js": 1, "home.js": 2, "import_basket.js": 1, "library-base.js": 3, "main.js": 6, "open-photo.js": 1, "palette.js": 1};
 
 const RULES = [
   { name: "a regex over both separators", re: /\[\\\\\/\]|\[\/\\\\\]/ },

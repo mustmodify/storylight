@@ -278,7 +278,7 @@ function paletteWordRows(q) {
   if (!w.avail || !q || w.q !== q) return [];
   const plain = w.hits.filter((h) => !h.sensitive && !h.locked);
   if (!plain.length) return [];
-  const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
+  const where = (h) => h.collection_leaf || Places.leaf(h.collection);
   return [{ kind: "divider", label: `photos that look like “${q}”` }, ...plain.slice(0, 6).map((h) => ({ kind: "else", hit: h, label: `${h.name} · ${where(h)}` }))];
 }
 
@@ -326,7 +326,7 @@ function paletteElseRowsBase(q, { divider = true, hereCount = 1, exclude = [] } 
     if (!groups.has(h.collection)) groups.set(h.collection, []);
     groups.get(h.collection).push(h);
   }
-  const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
+  const where = (h) => h.collection_leaf || Places.leaf(h.collection);
   const tileHits = hits.filter(isTile);
   const tilesOpen = palette.expanded.has("else-tiles");
   const tiles = tileHits.slice(0, tilesOpen ? tileHits.length : PALETTE_TILES).map((h) => ({ kind: "else", tile: true, hit: h, label: h.name }));
@@ -356,7 +356,7 @@ function paletteTileLines(hit) {
   // #943: a stack's tile says "stack · N photos"; a photo's says where it is (the words of its row: this image, in this stack, in this collection,
   // else its collection's name)
   if (hit.kind === "stack") counts = `stack · ${paletteCount(f.photos || 0, "photo")}`;
-  if (hit.kind === "photo") counts = (hit.path && palettePlace(hit.path, hit.collection)) || String(hit.collection).split(/[\\/]/).filter(Boolean).pop() || hit.collection;
+  if (hit.kind === "photo") counts = (hit.path && palettePlace(hit.path, hit.collection)) || hit.collection_leaf || Places.leaf(hit.collection);
   return { title: hit.name, date, counts, both: [date, counts].filter(Boolean).join(" \u00b7 ") };
 }
 

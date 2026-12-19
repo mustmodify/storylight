@@ -6861,7 +6861,7 @@
     const savedElse = palette.else, savedExpanded = new Set(palette.expanded);
     try {
       r.open("5098");
-      const hit = (kind, name, collection, extra) => ({ kind, name, path: kind === "photo" ? `${collection}/${name}` : collection, collection, member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
+      const hit = (kind, name, collection, extra) => ({ kind, name, path: kind === "photo" ? `${collection}/${name}` : collection, collection, collection_leaf: String(collection).split("/").pop(), member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
       palette.expanded = new Set();
       palette.else = {
         q: "5098",
@@ -14095,7 +14095,7 @@
     const G = (key, file, start) => ({ key, uuid: null, count: 1, start, end: start, frames: [{ filename: file, path: `E:/g/${file}` }] });
     const P = "E:/g";
     try {
-      openCollection = { path: P, name: "g" };
+      openCollection = { path: P, name: "g", leaf: "g", shown: P }; // a collection row says its leaf
       groupings = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
       scanActive = true;
       heldOrders.clear();
@@ -21003,7 +21003,7 @@
       try {
         palette.searchWideAfterMs = 80;
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
-        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: member || null });
         window.__SL_CANNED.library_search = [
           hit("collection", "Sunset probly dup", "E:/other/sunset"),
           hit("stack", "golden hour", "E:/other/pisgah", "_T1A0001.CR3"),
@@ -21113,7 +21113,7 @@
       const realEnter = window.enterCollection;
       const realWait = palette.searchWideAfterMs;
       const entered = [];
-      const hit = (name, collection) => ({ kind: "photo", name, path: collection + "/" + name, collection, member: null });
+      const hit = (name, collection) => ({ kind: "photo", name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: null });
       const labelsOf = () => r.rows().filter((n) => n.classList.contains("photo") || n.classList.contains("else")).map((n) => n.textContent);
       const rowFor = (re) => r.rows().find((n) => re.test(n.textContent));
       try {
@@ -21213,7 +21213,7 @@
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
         palette.words = { q: null, hits: [], avail: null };
         window.__SL_CANNED.library_words_available = true;
-        const h = (name, coll, score, more) => ({ kind: "photo", name, path: coll + "/" + name, collection: coll, member: null, fuzzy: false, sensitive: false, locked: false, score, ...(more || {}) });
+        const h = (name, coll, score, more) => ({ kind: "photo", name, path: coll + "/" + name, collection: coll, collection_leaf: coll.split("/").pop(), member: null, fuzzy: false, sensitive: false, locked: false, score, ...(more || {}) });
         window.__SL_CANNED.library_words_search = [h("_T1A0170.CR3", "E:/Pisgah", 9.1), h("_T1A0171.CR3", "E:/Pisgah", 8.7), h("hidden.CR3", "E:/Secret", 8.5, { sensitive: true }), h("shut.CR3", "E:/Shut", 8.4, { locked: true })];
         const n0 = asked().length;
         r2.open("search butterfly on a flower");
@@ -21523,7 +21523,7 @@
       const realWait = palette.searchWideAfterMs;
       try {
         palette.searchWideAfterMs = 40;
-        const hit = (kind, name, collection, fuzzy) => ({ kind, name, path: collection + "/" + name, collection, member: null, fuzzy });
+        const hit = (kind, name, collection, fuzzy) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: null, fuzzy });
         window.__SL_CANNED.library_search = [
           hit("collection", "Sunrise with Lisbon", "E:/loose/lisbon", true),
           hit("collection", "Sunrse Beach", "E:/exact/beach", false),
@@ -23226,7 +23226,7 @@
         ok("cancel resolves false", (await cancelled) === false && !dlg.open);
 
         // the Utilities boxes of an open collection
-        CANNED.collection_privacy_get = { archived: true, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: "E:/priv", sensitive_from: null, lock_owner: null, unlocked_secs: null };
+        CANNED.collection_privacy_get = { archived: true, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: "E:/priv", archived_from_leaf: "priv", sensitive_from: null, lock_owner: null, unlocked_secs: null };
         // (the Utilities card of an open collection holds #privacy-rows; here a stand-in host, so no scan starts)
         const host707 = document.createElement("div");
         host707.id = "privacy-rows";
@@ -23284,7 +23284,7 @@
       const savedElse = palette.else;
       const savedExpanded = new Set(palette.expanded);
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const hit = (name, collection, extra) => ({ kind: "photo", name, path: `${collection}/${name}`, collection, member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
+      const hit = (name, collection, extra) => ({ kind: "photo", name, path: `${collection}/${name}`, collection, collection_leaf: String(collection).split("/").pop(), member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
       try {
         const hits = [hit("beach.cr3", "E:/s/Beach", { sensitive: true }), hit("beach2.cr3", "E:/s/Beach", { sensitive: true }), hit("cove.cr3", "E:/s/Cove", { sensitive: true, locked: true }), hit("plain.cr3", "E:/p/Plain")];
         const split = splitSensitiveHits(hits);
@@ -24208,7 +24208,7 @@
         palette.searchWideAfterMs = 120;
         palette.searchImplicitAfterMs = 60;
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
-        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: member || null });
         window.__SL_CANNED.library_search = [
           hit("photo", "_T1A0099.CR3", "E:/other/zoo"),
           hit("collection", "Sunrise Safari", "E:/other/sunrise"),
@@ -25232,6 +25232,9 @@
       loupeFrames = [{ path: "c:/shoot/a.cr3", filename: "A.CR3" }];
       ok("Places names a photo by the row the page holds", Places.leaf("c:/shoot/a.cr3") === "A.CR3" && Places.missed().length === 0, Places.leaf("c:/shoot/a.cr3"));
       ok("...and a key nobody described answers with the key itself and is recorded (never a guess from its slashes)", Places.leaf("d:/other/x.cr3") === "d:/other/x.cr3" && Places.missed().join() === "d:/other/x.cr3");
+      SL.dispatch({ type: "fact/library.collections.loaded", list: [{ path: "d:/shoots/a", name: "My trip", leaf: "a", shown: "D:\\Shoots\\a" }] });
+      ok("Places gives a collection folder's leaf from its row ('name' is the collection's own and is not read)", Places.leaf("d:/shoots/a") === "a" && Places.leaf("d:/shoots/a/") !== "My trip");
+      SL.dispatch({ type: "fact/library.collections.loaded", list: [] });
       loupeFrames = was;
       Places._clear();
     }

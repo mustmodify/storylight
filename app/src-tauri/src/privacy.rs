@@ -287,6 +287,9 @@ pub fn access_words(p: &CollectionPrivacy, state: &PrivacyState, now: Instant) -
 pub struct PrivacyHit {
     #[serde(flatten)]
     pub hit: storylight_catalog::SearchHit,
+    /// The hit's collection folder, in the platform's form and its last part (#1070 A3: a second location, so prefixed). `name` stays the hit's own.
+    pub collection_shown: String,
+    pub collection_leaf: String,
     /// In a Sensitive collection: the page hides it behind "Other Results" and "This content is marked sensitive."
     pub sensitive: bool,
     /// In a Locked collection (open now, or only its name is here).
@@ -306,7 +309,12 @@ pub fn filter_hits(hits: Vec<storylight_catalog::SearchHit>, privs: &HashMap<Str
                 }
                 hit.facts = None;
             }
-            Some(PrivacyHit { hit, sensitive: p.sensitive, locked: p.locked })
+            let place = ing::place::Place::folder_text(&hit.collection);
+            let (collection_shown, collection_leaf) = match place {
+                Some(pl) => (pl.shown, pl.leaf),
+                None => (hit.collection.clone(), hit.collection.clone()),
+            };
+            Some(PrivacyHit { hit, collection_shown, collection_leaf, sensitive: p.sensitive, locked: p.locked })
         })
         .collect()
 }
@@ -347,9 +355,17 @@ pub struct PrivacyInfo {
     pub own_sensitive: bool,
     pub own_locked: bool,
     pub archived_from: Option<String>,
+    /// The last part of that folder (#1070 A3: a second location, so `<field>_leaf`).
+    pub archived_from_leaf: Option<String>,
     pub sensitive_from: Option<String>,
+    pub sensitive_from_leaf: Option<String>,
     pub lock_owner: Option<String>,
     pub unlocked_secs: Option<u64>,
+}
+
+/// The last part of a folder, as the screen names it (the text itself when it is no place).
+fn folder_leaf(text: &str) -> String {
+    ing::place::Place::folder_text(text).map(|p| p.leaf).unwrap_or_else(|| text.to_string())
 }
 
 fn info(p: &CollectionPrivacy, state: &PrivacyState, now: Instant) -> PrivacyInfo {
@@ -362,7 +378,9 @@ fn info(p: &CollectionPrivacy, state: &PrivacyState, now: Instant) -> PrivacyInf
         own_sensitive: p.own_sensitive,
         own_locked: p.own_locked,
         archived_from: p.archived_from.clone(),
+        archived_from_leaf: p.archived_from.as_deref().map(folder_leaf),
         sensitive_from: p.sensitive_from.clone(),
+        sensitive_from_leaf: p.sensitive_from.as_deref().map(folder_leaf),
         lock_owner: p.lock_owner.clone(),
         unlocked_secs: left.map(|d| d.as_secs()),
     }
@@ -853,11 +871,12 @@ mod tests {
         let json = serde_json::to_value(&shut[1]).unwrap();
         assert_eq!(json["sensitive"], true);
         assert_eq!(json["name"], "beach.cr3", "the hit's own fields stay flat");
+        assert!(json["collection_leaf"].is_string() && json["collection_shown"].is_string(), "a hit says its collection folder's shown form and leaf (Tech Lead 4610)");
     }
 
     #[test]
     fn a_locked_tile_has_no_cover_until_it_is_open() {
-        let c = lib::Collection { path: "c:/a".into(), name: "a".into(), count: 3, total_bytes: 9, start: String::new(), end: String::new(), present: true, offline: false, cover: Some("c:/a/1.jpg".into()), unread: false };
+        let c = lib::Collection { path: "c:/a".into(), shown: "c:/a".into(), leaf: "a".into(), name: "a".into(), count: 3, total_bytes: 9, start: String::new(), end: String::new(), present: true, offline: false, cover: Some("c:/a/1.jpg".into()), unread: false };
         let st = PrivacyState::default();
         let t0 = Instant::now();
         let lk = locked("c:/a");
