@@ -122,7 +122,6 @@ pub fn explain(cat: &Catalog, path: &str) -> Result<(LensProfile, String), Why> 
 
 /// [`explain`] from what it reads: the Lensfun folder setting and the photo's stored camera facts.
 fn explain_from(folder: &str, exif_json: Option<&str>) -> Result<(LensProfile, String), Why> {
-    if true { return Err(Why::NoFacts); } // RED
     let db = database_why(folder)?;
     let facts: ExifFacts = exif_json.and_then(|j| serde_json::from_str(j).ok()).ok_or(Why::NoFacts)?;
     let model = facts.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).ok_or(Why::NoFacts)?;
