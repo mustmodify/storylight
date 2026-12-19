@@ -6736,6 +6736,60 @@
     } finally { r.done(); }
   });
 
+  // #1094: JW typed 2653 and the list showed 'no command matches "2"': the list is the whole line as typed, key by key and fast.
+  section("the palette's list follows every key of a number (#1094)", () => {
+    const r = paletteRig();
+    try {
+      const errs = [];
+      const onerr = (e) => errs.push(String(e.message || e.error));
+      window.addEventListener("error", onerr);
+      const body = document.getElementById("library-body");
+      groupings = [...groupings, { key: "k9", uuid: "u-k9", count: 1, seed: 1, frames: [{ filename: "_T1A2653.CR3", path: "E:/x/_T1A2653.CR3" }] }];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      const strip = () => r.rows().map((n) => n.textContent).join(" | ") + " // " + r.status();
+      const typeKeys = (text) => {
+        let v = "";
+        for (const ch of text) {
+          r.input.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true }));
+          v += ch;
+          r.input.value = v;
+          r.input.dispatchEvent(new Event("input", { bubbles: true }));
+          r.input.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+        }
+      };
+      const n0 = window.__SL_CALLS.length;
+      r.slash();
+      typeKeys("2653");
+      ok("digits typed in the palette set no score and no label", !window.__SL_CALLS.slice(n0).some((c) => c.cmd === "bus_request" && /^photo\.(score|label)\./.test(c.args.topic)), "");
+      ok("2653 typed key by key lists the photo that holds it", /_T1A2653/.test(strip()), strip());
+      ok("...and never says no command matches \"2\"", !/matches "2"/.test(strip()), strip());
+      ok("...and nothing threw on the way", errs.length === 0, errs.join(";"));
+      r.type("");
+      r.type("2653");
+      ok("2653 set at once lists it too", /_T1A2653/.test(strip()), strip());
+      // the same with a photo open in Develop, and with the library search answering late
+      r.key("Escape");
+      setScreen("develop");
+      currentDevelopPath = "E:/x/_T1A2366.CR3";
+      r.slash();
+      typeKeys("2653");
+      ok("in Develop too the list is for the whole line", /_T1A2653/.test(strip()) && !/matches "2"/.test(strip()), strip());
+      ok("...and nothing threw there", errs.length === 0, errs.join(";"));
+      r.key("Escape");
+      setScreen("library");
+      // a stack is open (the photo in front is in it) and the photo asked for is in another stack of the collection
+      openGrouping = "k1";
+      r.slash();
+      typeKeys("2653");
+      ok("with another stack open the list still follows the whole line", !/matches "2"/.test(strip()) && /2653/.test(strip()), strip());
+      ok("...and nothing threw with a stack open", errs.length === 0, errs.join(";"));
+      r.key("Escape");
+      openGrouping = null;
+      window.removeEventListener("error", onerr);
+    } finally { r.done(); }
+  });
+
   section("commands are found by id, word and initials", () => {
     const first = (tok) => (paletteRankCommands(tok)[0] || {}).words;
     const cmdOf = (tok) => (paletteRankCommands(tok)[0] || {}).command;
