@@ -1187,7 +1187,7 @@ pub fn measure_look(cat: &Catalog, src: &str, cancel: &CancelFlag, edit_override
 /// The Light and Colour sliders that make `src` measure like `targets`, as an absolute look (what `develop_look_run`
 /// uses: look like another picture; a vibe does not, see [`solve_for_vibe`]): its stored edit with the matched groups
 /// reset, solved on the small render (`look::solve`). One decode and one upload for all the renders.
-pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets) -> Result<storylight_pipeline::look::Solved, Failure> {
+pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets, groups: storylight_pipeline::look::Groups) -> Result<storylight_pipeline::look::Solved, Failure> {
     with_photo(cat, src, cancel, None, &mut |vp| {
         let start = vp.params;
         let mut render = |p: &storylight_pipeline::PipelineParams| {
@@ -1195,7 +1195,7 @@ pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &story
             let img = vp.export_fit_rgb8(LOOK_EDGE)?;
             Ok((img.rgb, img.w, img.h))
         };
-        storylight_pipeline::look::solve(&mut render, &start, targets, None)
+        storylight_pipeline::look::solve_groups(&mut render, &start, targets, None, groups)
     })
 }
 

@@ -691,10 +691,15 @@ function paletteStageB(entry, rest, p, spaced = false) {
     else if (!open) plan = need("open a photo in Develop first");
     else if (pathKey(open) === pathKey(one.frame.path)) plan = need("that is the open photo: name another one");
     else {
-      const given = String(value || "").trim();
+      // after the photo: "light" or "colour" (only that group, #1095) and/or how much, 0 to 100, in either order
+      const parts = String(value || "").trim().split(/\s+/).filter(Boolean);
+      const wordOnly = parts.filter((x) => /^(light|colou?r)$/i.test(x));
+      const nums = parts.filter((x) => !/^(light|colou?r)$/i.test(x));
+      const given = nums.join(" ");
       const strength = given === "" ? null : Number(given);
-      if (given !== "" && !(Number.isFinite(strength) && strength >= 0 && strength <= 100)) plan = need(`${word} takes a photo, then optionally how much, 0 to 100`);
-      else plan = { topic: "develop.look.run", payload: { from: one.frame.path, paths: [open], ...(strength === null ? {} : { strength }), actor: "user" }, what: `Match the look of ${one.frame.filename}`, word };
+      const only = wordOnly.length ? (/^light$/i.test(wordOnly[0]) ? "light" : "colour") : null;
+      if (wordOnly.length > 1 || (given !== "" && !(Number.isFinite(strength) && strength >= 0 && strength <= 100))) plan = need(`${word} takes a photo, then optionally light or colour, then how much, 0 to 100`);
+      else plan = { topic: "develop.look.run", payload: { from: one.frame.path, paths: [open], ...(strength === null ? {} : { strength }), ...(only ? { only } : {}), actor: "user" }, what: `Match the ${only ? only + " " : ""}look of ${one.frame.filename}`, word };
     }
     return { p, rows: palettePhotoRows(paletteMatchPhotos(targetTok, pool)), plan, entry, stage: "target", marks: one.frame ? [one.frame.path] : [] };
   }

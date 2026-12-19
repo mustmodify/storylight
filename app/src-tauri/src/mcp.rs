@@ -3688,6 +3688,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if dry_run {
                 payload["dry_run"] = json!(true);
             }
+            if let Some(only) = args.and_then(|a| a.get("only")) {
+                payload["only"] = only.clone();
+            }
             let reply = bus_request(crate::commands::look_match::RUN, payload)?;
             if let Some(task) = reply.get("task").and_then(Value::as_u64) {
                 return Ok(text_reply(format!(

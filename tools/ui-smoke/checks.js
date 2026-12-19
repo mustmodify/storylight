@@ -7047,6 +7047,12 @@
       r.open("match _T1A5812 60");
       r.key("Enter");
       ok("...with how much, when given", sent("develop.look.run").slice(-1)[0].args.payload.strength === 60);
+      r.open("match _T1A5812 light");
+      r.key("Enter");
+      ok("#1095: /match <photo> light sends only: light and no strength", sent("develop.look.run").slice(-1)[0].args.payload.only === "light" && !("strength" in sent("develop.look.run").slice(-1)[0].args.payload));
+      r.open("match _T1A5812 colour 40");
+      r.key("Enter");
+      ok("...colour with a strength, in either order", sent("develop.look.run").slice(-1)[0].args.payload.only === "colour" && sent("develop.look.run").slice(-1)[0].args.payload.strength === 40);
       const l1 = sent("develop.look.run").length;
       r.open("match");
       r.key("Enter");

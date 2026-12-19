@@ -22,9 +22,55 @@ use crate::export::Failure;
 
 pub const RUN: &str = "develop.look.run";
 
+/// Which of a look's two groups to solve (#1095): both (default), "light" (Exposure, Contrast, Highlights, Shadows, Whites, Blacks; Temp, Tint,
+/// Vibrance and Saturation stay) or "colour" (the reverse). Refused with the allowed words when it is anything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Only {
+    Both,
+    Light,
+    Colour,
+}
+
+impl Only {
+    pub fn parse(v: Option<&Value>) -> Result<Only, String> {
+        match v {
+            None | Some(Value::Null) => Ok(Only::Both),
+            Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                "" | "both" => Ok(Only::Both),
+                "light" => Ok(Only::Light),
+                "colour" | "color" => Ok(Only::Colour),
+                other => Err(format!("only is \"light\" or \"colour\" (or leave it out for both), not \"{other}\".")),
+            },
+            Some(_) => Err("only is \"light\" or \"colour\" (or leave it out for both).".into()),
+        }
+    }
+    fn groups(self) -> Vec<String> {
+        match self {
+            Only::Both => vec!["light".to_string(), "colour".to_string()],
+            Only::Light => vec!["light".to_string()],
+            Only::Colour => vec!["colour".to_string()],
+        }
+    }
+    fn solve(self) -> storylight_pipeline::look::Groups {
+        match self {
+            Only::Both => storylight_pipeline::look::Groups::ALL,
+            Only::Light => storylight_pipeline::look::Groups::LIGHT,
+            Only::Colour => storylight_pipeline::look::Groups::COLOUR,
+        }
+    }
+    /// The words a result line adds.
+    fn said(self) -> &'static str {
+        match self {
+            Only::Both => "",
+            Only::Light => ", light only",
+            Only::Colour => ", colour only",
+        }
+    }
+}
+
 /// The groups a look decides.
 fn groups() -> Vec<String> {
-    vec!["light".to_string(), "colour".to_string()]
+    Only::Both.groups()
 }
 
 /// What a solve of many photos found.
@@ -52,7 +98,7 @@ pub fn line(n: usize, from: &str, weak: usize) -> String {
 }
 
 /// Solve every distinct path of `list` (never `from` itself) to the look of `from`, all or nothing. `step` is told how many are done.
-fn solve_all(cat: &storylight_catalog::Catalog, from: &str, list: &[String], strength: f32, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
+fn solve_all(cat: &storylight_catalog::Catalog, from: &str, list: &[String], strength: f32, only: Only, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
     #[cfg(test)]
     if list.first().is_some_and(|p| p.starts_with("c:/lane1025/")) {
         // a test's slow solve (#1025): two seconds, then a fixed value per photo; no decode
@@ -65,7 +111,7 @@ fn solve_all(cat: &storylight_catalog::Catalog, from: &str, list: &[String], str
         Failure::Failed(e) => format!("Not applied: {path}: {e}"),
     };
     let targets = crate::export::measure_look(cat, from, cancel, None).map_err(|f| fail(from, f))?;
-    let groups = groups();
+    let groups = only.groups();
     let mut seen = std::collections::HashSet::new();
     seen.insert(storylight_catalog::pathkey::canon(from));
     let mut out = Solves { per: Map::new(), results: Vec::new(), weak: 0 };
@@ -73,7 +119,7 @@ fn solve_all(cat: &storylight_catalog::Catalog, from: &str, list: &[String], str
         if !seen.insert(storylight_catalog::pathkey::canon(path)) {
             continue;
         }
-        let solved = crate::export::solve_look(cat, path, cancel, &targets).map_err(|f| fail(path, f))?;
+        let solved = crate::export::solve_look(cat, path, cancel, &targets, only.solve()).map_err(|f| fail(path, f))?;
         let values = solved_settings(&solved, &groups, strength);
         let matched = solved.residual <= MATCH_OK;
         out.weak += usize::from(!matched);
@@ -106,6 +152,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
     let strength = (p.get("strength").and_then(Value::as_f64).unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let only = Only::parse(p.get("only"))?;
     if !c.cat.photo_exists(&from).map_err(|e| e.to_string())? {
         return Err(format!("Not applied: {from} (the photo to match) is not in the catalog."));
     }
@@ -127,7 +174,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         let from_task = from.clone();
         let spec = crate::tasks::Spec {
             kind: "look",
-            label: format!("Match the look of {} on {} photos", short_name(&from), distinct),
+            label: format!("Match the look of {} on {} photos{}", short_name(&from), distinct, only.said()),
             resource: crate::tasks::Resource::GpuDecode,
             class: crate::tasks::Class::Action,
             total: distinct,
@@ -139,7 +186,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
             let snapshot = develop::snapshot_of(cat, &list); // what the photos hold now: a photo the user changes meanwhile is left alone (#977)
-            let solves = solve_all(cat, &from_task, &list, strength, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
+            let solves = solve_all(cat, &from_task, &list, strength, only, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
             let (n, weak) = (solves.results.len(), solves.weak);
@@ -150,19 +197,19 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             for path in &skipped {
                 crate::applog::warn("look-977", &format!("{path}: changed while the look was matched, left as it is"));
             }
-            let said = format!("Applied: {}", line(n.saturating_sub(skipped.len()), &from_task, weak));
+            let said = format!("Applied: {}{}", line(n.saturating_sub(skipped.len()), &from_task, weak), only.said());
             Ok(if skipped.is_empty() { said } else { format!("{said}.{}", develop::left_alone(skipped.len())) })
         });
-        return Ok(Run::Done(json!({ "task": task, "photos": distinct, "strength": strength * 100.0 })));
+        return Ok(Run::Done(json!({ "task": task, "photos": distinct, "strength": strength * 100.0, "only": only.said().trim_start_matches(", ") })));
     }
     // Up to SYNC_MAX photos (#1025): the solve runs on the row's own thread, off the lane; the lane gets ONE apply step with the snapshot of what the photos held
     // before it solved (#977): a photo the user changed meanwhile is left as it is.
     let snapshot = develop::snapshot_of(c.cat, &list);
-    let solves = solve_all(c.cat, &from, &list, strength, &CancelFlag::default(), &mut |_| {})?;
+    let solves = solve_all(c.cat, &from, &list, strength, only, &CancelFlag::default(), &mut |_| {})?;
     let (n, weak) = (solves.results.len(), solves.weak);
-    let line = line(n, &from, weak);
+    let line = format!("{}{}", line(n, &from, weak), only.said());
     if dry {
-        return Ok(Run::Done(json!({ "dry_run": true, "photos": n, "couldnt_match": weak, "line": line, "strength": strength * 100.0, "results": solves.results })));
+        return Ok(Run::Done(json!({ "dry_run": true, "photos": n, "couldnt_match": weak, "line": line, "strength": strength * 100.0, "only": only.said().trim_start_matches(", "), "results": solves.results })));
     }
     let mut payload = apply_payload(&from, solves.per, p.get("actor"), p.get("seq"));
     payload["read"] = snapshot;
@@ -171,6 +218,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     reply["couldnt_match"] = json!(weak);
     reply["line"] = json!(line);
     reply["strength"] = json!(strength * 100.0);
+    reply["only"] = json!(only.said().trim_start_matches(", "));
     reply["results"] = Value::Array(results);
     Ok(Run::Done(reply))
 }
@@ -184,6 +232,26 @@ mod tests {
     fn a_look_match_never_carries_trained_denoise() {
         let keys = crate::commands::develop::group_keys(&groups()).unwrap();
         assert!(!keys.contains(&"trained_denoise") && keys.contains(&"exposure"));
+    }
+
+    /// #1095: `only` is light, colour (or color), or nothing; anything else is refused with the allowed words, and the groups follow.
+    #[test]
+    fn only_picks_light_or_colour_and_nothing_else() {
+        assert_eq!(Only::parse(None), Ok(Only::Both));
+        assert_eq!(Only::parse(Some(&json!("light"))), Ok(Only::Light));
+        assert_eq!(Only::parse(Some(&json!("Colour"))), Ok(Only::Colour));
+        assert_eq!(Only::parse(Some(&json!("color"))), Ok(Only::Colour));
+        assert!(Only::parse(Some(&json!("tone"))).unwrap_err().contains("light"));
+        assert!(Only::parse(Some(&json!(3))).is_err());
+        assert_eq!(Only::Both.groups(), groups());
+        assert_eq!(Only::Light.groups(), vec!["light".to_string()]);
+        // the values a light-only match writes carry no colour key, so Temp, Tint, Vibrance and Saturation are never set
+        let solved = storylight_pipeline::look::Solved { params: Default::default(), residual: 0.0, renders: 0 };
+        let light = solved_settings(&solved, &Only::Light.groups(), 1.0);
+        assert!(["exposure", "contrast", "highlights", "shadows", "whites", "blacks"].iter().all(|k| light.contains_key(*k)));
+        assert!(["temp", "tint", "vibrance", "saturation"].iter().all(|k| !light.contains_key(*k)));
+        let colour = solved_settings(&solved, &Only::Colour.groups(), 1.0);
+        assert!(colour.contains_key("temp") && !colour.contains_key("exposure"));
     }
 
     #[test]
@@ -231,7 +299,7 @@ mod tests {
         let cat = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
         let list = vec![dark.clone(), bright.clone(), dark.clone()];
         let mut steps = Vec::new();
-        let solves = solve_all(&cat, &bright, &list, 1.0, &CancelFlag::default(), &mut |n| steps.push(n)).unwrap_or_else(|e| panic!("{e}"));
+        let solves = solve_all(&cat, &bright, &list, 1.0, Only::Both, &CancelFlag::default(), &mut |n| steps.push(n)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(steps, [1], "the photo to match and a path listed twice are done once");
         assert_eq!(solves.results.len(), 1);
         let ev = solves.per[&dark]["exposure"].as_f64().unwrap();
@@ -239,9 +307,14 @@ mod tests {
         assert!(solves.per[&dark].get("temp").is_some() && solves.per[&dark].get("sharpen_amount").is_none(), "Light and Colour only");
         let payload = apply_payload(&bright, solves.per, None, None);
         develop::check_settings(payload["per_photo"][&dark].as_object().unwrap()).expect("the solved values are valid settings");
-        let half = solve_all(&cat, &bright, &[dark.clone()], 0.5, &CancelFlag::default(), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        let half = solve_all(&cat, &bright, &[dark.clone()], 0.5, Only::Both, &CancelFlag::default(), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
         let half_ev = half.per[&dark]["exposure"].as_f64().unwrap();
         assert!((half_ev - ev / 2.0).abs() < 0.1, "half strength is about half the exposure: {half_ev} against {ev}");
+        // #1095: light only writes the tone sliders and no colour one, and still brightens the photo
+        let light = solve_all(&cat, &bright, &[dark.clone()], 1.0, Only::Light, &CancelFlag::default(), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        let l = light.per[&dark].as_object().unwrap();
+        assert!(["temp", "tint", "vibrance", "saturation"].iter().all(|k| !l.contains_key(*k)), "{l:?}");
+        assert!(l["exposure"].as_f64().unwrap() > 0.3, "{l:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
