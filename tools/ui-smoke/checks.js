@@ -25501,6 +25501,30 @@
         if (c && c.open) c.close();
       }
     }
+    // #1090 the update notice: a found version puts a notice-bar entry with two buttons; "See what's new" opens the page the check found, "Not now" asks the close
+    // row and takes the entry away; the Settings checkbox is on by default and is saved with the settings.
+    {
+      const callsFrom = (n0, topic) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload || {});
+      const n0 = window.__SL_CALLS.length;
+      window.__SL_FACT("update.available", { version: "0.3.1", url: "https://github.com/o/n/releases/tag/v0.3.1" });
+      await wait(100);
+      const entry = StatusModel.get("notice:update");
+      ok("a found version puts one notice in the bar, with its words", !!entry && entry.kind === "warning" && entry.text === "Storylight 0.3.1 is out" && entry.actions.map((a) => a.label).join("|") === "See what's new|Not now", JSON.stringify(entry && entry.text));
+      window.__SL_FACT("update.available", { version: "0.3.1", url: "https://github.com/o/n/releases/tag/v0.3.1" });
+      await wait(50);
+      ok("the same fact again is still one notice", StatusModel.list("notice").filter((e) => e.id === "notice:update").length === 1);
+      entry.actions[0].onclick();
+      await wait(50);
+      ok("See what's new opens the address the check found, through app.link.open", JSON.stringify(callsFrom(n0, "app.link.open")) === JSON.stringify([{ url: "https://github.com/o/n/releases/tag/v0.3.1" }]), JSON.stringify(callsFrom(n0, "app.link.open")));
+      ok("...and the notice stays until the person decides", !!StatusModel.get("notice:update"));
+      StatusModel.get("notice:update").actions[1].onclick();
+      await wait(50);
+      ok("Not now takes the notice away and asks the close row for that version", !StatusModel.get("notice:update") && JSON.stringify(callsFrom(n0, "update.notice.close")) === JSON.stringify([{ version: "0.3.1" }]), JSON.stringify(callsFrom(n0, "update.notice.close")));
+      window.__SL_FACT("update.available", { version: "", url: "" });
+      await wait(30);
+      ok("a fact without a version or a page shows nothing", !StatusModel.get("notice:update"));
+      ok("Check for new versions is a checkbox in Settings, on by default, saved with the settings", $("check-for-updates").checked === true && settingsFromForm().check_for_updates === true && (() => { $("check-for-updates").checked = false; const off = settingsFromForm().check_for_updates === false; $("check-for-updates").checked = true; return off; })());
+    }
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
     document.documentElement.setAttribute("data-sl-end", String(results.length)); // ...and in the DOM, for a runner that only dumps the page (virtual-run.js)

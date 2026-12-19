@@ -25,9 +25,6 @@ use crate::commands::{Ctx, Run};
 
 pub const ID: &str = "problem.report.run";
 
-/// The page that opens a new issue, an exact https address. Empty until the going-public decision names the repository; the card shows its
-/// "Attach this file to a new issue" button only when this is set, and `app.link.open` opens it only then (JW's answer pending; Code Reviewer 2026-12-13).
-pub const ISSUES_NEW_URL: &str = "";
 
 /// How many days of text logs go in, newest first.
 pub const LOG_DAYS: usize = 3;
@@ -495,7 +492,7 @@ fn preview_json(r: &Report, suggested: &str) -> Value {
         "private_replaced": r.redacted,
         "suggested_name": suggested,
         "sent": false,
-        "issue_url": if ISSUES_NEW_URL.is_empty() { Value::Null } else { json!(ISSUES_NEW_URL) },
+        "issue_url": crate::repo::issues_new_url().map_or(Value::Null, |u| json!(u)),
     })
 }
 

@@ -106,6 +106,7 @@ const { WaitCard, waitCardClock } = (() => {
     "label.name.set": "write",
     "library.verify.remove": "write",
     "photo.caption.set": "write",
+    "update.notice.close": "write", // #1090: one small write
     "photo.flag.set": "write",
     "photo.label.set": "write",
     "photo.score.set": "write",

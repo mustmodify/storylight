@@ -63,6 +63,14 @@ const PROBLEM_REPORT_AGENT: Agent = Agent {
     about: "Save a problem report: one .zip with the app's recent logs, the versions, the computer and the settings (folder paths cut to their last name), no photos and no catalog; Sensitive collections' names are replaced. Without path it only shows what the report would hold. It never replaces a file, refuses a place inside the photo folders, and sends nothing anywhere.",
     params: r#"{"type":"object","properties":{"path":{"type":"string","description":"A new .zip file, in a folder outside the photos. Leave out to preview."}},"additionalProperties":false}"#,
 };
+const UPDATE_GET_AGENT: Agent = Agent {
+    about: "The update notice now: { version, url } while a newer Storylight is waiting to be shown, else null. The app asks at most once a day, and only when Settings > Advanced > Check for new versions is on.",
+    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+};
+const UPDATE_CLOSE_AGENT: Agent = Agent {
+    about: "Not now: hide the update notice for that version. A newer version shows it again.",
+    params: r#"{"type":"object","properties":{"version":{"type":"string","description":"The version the notice names."}},"required":["version"],"additionalProperties":false}"#,
+};
 const SYNC_AGENT: Agent = Agent {
     about: "Synchronize the catalog with the library folder: every folder under it that holds photos becomes a collection, and each photo file a catalog row (nothing is decoded, so it takes seconds, not hours). Run it when photos were put on the drive outside Storylight. It runs as a task (progress in the Tasks panel, cancellable) and is safe to run again: existing photos, flags, edits and stacks are never touched, and nothing is deleted or moved; folders and photos that are gone from the disk are only counted (a collection is marked Not found on disk). The reply to the task's end says what was new.",
     params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
@@ -596,6 +604,26 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: super::problem_report::save,
         mcp: Some(PROBLEM_REPORT_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::Logs], writes: &[Store::Outside], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "update.notice.get",
+        label: "Read the update notice",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: super::update_check::get,
+        mcp: Some(UPDATE_GET_AGENT),
+        effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "update.notice.close",
+        label: "Not now (update notice)",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"version":{"type":"string","description":"The version the notice names."}},"required":["version"]}"#,
+        enabled: always,
+        run: super::update_check::close,
+        mcp: Some(UPDATE_CLOSE_AGENT),
+        effects: Effects { reads: &[], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
         id: "models.download.run",
