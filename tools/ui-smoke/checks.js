@@ -6790,6 +6790,33 @@
     } finally { r.done(); }
   });
 
+  // #1094 (the freeze): full-view opened on a single from the grid stepped through each stack's cover, and a ranked stack's "winner" is a file NAME,
+  // so a string without a path went into the list and every read of the frames threw. The list is the cards' own faces, every one with a path.
+  section("full-view opened from the grid steps through photos that all have a path (#1094)", () => {
+    const r = paletteRig();
+    try {
+      const q = (rank) => ({ score: 3, rank_score: rank, issues: [] });
+      setQuality({ "_T1A5811.CR3": q(1), "_T1A5812.CR3": q(3), "_T1A5813.CR3": q(2) });
+      const single = groupings[2];
+      const errs = [];
+      const onerr = (e) => errs.push(String(e.message || e.error));
+      window.addEventListener("error", onerr);
+      fullViewOpen("E:/x/_T1A9001.CR3", single, { collection: true });
+      let frames = [], threw = "";
+      try { frames = [...fullView.frames]; } catch (e) { threw = String(e); }
+      ok("the frames can be read", !threw, threw);
+      ok("every frame of the list has a path", frames.length > 0 && frames.every((x) => x && typeof x.path === "string"), JSON.stringify(frames.map((x) => x && x.path)));
+      ok("a ranked stack shows its best photo (what its card shows), once", frames.filter((x) => /_T1A58/.test(x.path)).map((x) => x.path).join() === "E:/x/_T1A5812.CR3", JSON.stringify(frames.map((x) => x && x.path)));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      ok("Esc closes the full-view", !fullViewIsOpen(), "");
+      // ...and a list with a frame that has no path is refused, the viewer stays closed
+      const bad = { key: "kbad", uuid: "u-bad", count: 2, seed: 1, frames: [{ filename: "a.CR3", path: "E:/x/a.CR3" }, { filename: "b.CR3" }] };
+      ok("a list with a frame lacking its path is not opened", fullViewOpen("E:/x/a.CR3", bad, { home: true }) === false && !fullViewIsOpen(), "");
+      window.removeEventListener("error", onerr);
+      ok("nothing threw", errs.length === 0, errs.join(";"));
+    } finally { if (fullViewIsOpen()) fullViewClose(false); r.done(); }
+  });
+
   section("commands are found by id, word and initials", () => {
     const first = (tok) => (paletteRankCommands(tok)[0] || {}).words;
     const cmdOf = (tok) => (paletteRankCommands(tok)[0] || {}).command;
