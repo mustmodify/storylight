@@ -649,9 +649,9 @@ fn is_bayer_2x2(cfa: &rawler::CFA) -> bool {
 /// collapses 2x2 quads that hold one red, two green and one blue; on an X-Trans (6x6), four-colour or monochrome
 /// sensor that is a wrong picture at every zoom, so none is made. (The camera's embedded preview still shows in the
 /// Library; only the Develop decode is refused.)
-fn check_supported_sensor(cpp: usize, cfa: &rawler::CFA) -> Result<()> {
+fn check_supported_sensor(cpp: usize, cfa: &rawler::CFA, camera: &str) -> Result<()> {
     if cpp != 1 {
-        return Err(anyhow!("unsupported raw layout: {cpp} components per pixel (expected a Bayer mosaic)"));
+        return Err(anyhow!("Storylight can't develop this camera's raw files yet ({camera}): unsupported raw layout, {cpp} components per pixel (expected a Bayer mosaic)"));
     }
     if !is_bayer_2x2(cfa) {
         let what = if cfa.width == 0 {
@@ -664,7 +664,7 @@ fn check_supported_sensor(cpp: usize, cfa: &rawler::CFA) -> Result<()> {
             "a non-Bayer"
         };
         return Err(anyhow!(
-            "this camera's sensor isn't supported yet: this is {what} raw ({}x{} colour pattern), and Storylight can only develop plain Bayer sensors for now",
+            "Storylight can't develop this camera's raw files yet ({camera}): this is {what} raw ({}x{} colour pattern), and Storylight can only develop plain Bayer sensors for now",
             cfa.width,
             cfa.height
         ));
@@ -4276,7 +4276,7 @@ impl Viewport {
         // The compute pass reads a single-component Bayer mosaic; a linear-DNG
         // style RGB raw (cpp > 1) would demosaic to garbage, and so would a sensor
         // whose pattern is not a plain 2x2 Bayer one.
-        check_supported_sensor(raw.cpp, &raw.camera.cfa)?;
+        check_supported_sensor(raw.cpp, &raw.camera.cfa, &format!("{} {}", raw.clean_make, raw.clean_model))?;
 
         // The picture, not the whole sensor: its masked optical-black border (about
         // 160 columns and 122 rows on an R5) is cropped away before anything reads
@@ -12565,12 +12565,13 @@ mod tests {
     #[test]
     fn a_sensor_that_is_not_plain_bayer_is_refused_with_its_reason() {
         for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
-            assert!(check_supported_sensor(1, &rawler::CFA::new(pat)).is_ok(), "{pat}");
+            assert!(check_supported_sensor(1, &rawler::CFA::new(pat), "Canon EOS R5").is_ok(), "{pat}");
         }
         let xtrans = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG";
-        let why = |cpp: usize, pat: &str| check_supported_sensor(cpp, &rawler::CFA::new(pat)).unwrap_err().to_string();
+        let why = |cpp: usize, pat: &str| check_supported_sensor(cpp, &rawler::CFA::new(pat), "Fujifilm X-T5").unwrap_err().to_string();
         let x = why(1, xtrans);
-        assert!(x.contains("isn't supported yet") && x.contains("X-Trans") && x.contains("6x6"), "{x}");
+        // JW 12-17 (#1087): "Storylight can't develop this camera's raw files yet", with the camera named (the layout stays as the reason)
+        assert!(x.starts_with("Storylight can't develop this camera's raw files yet") && x.contains("Fujifilm X-T5") && x.contains("X-Trans") && x.contains("6x6"), "{x}");
         assert!(why(1, "RGBE").contains("four-colour"));
         assert!(why(1, "").contains("monochrome"));
         assert!(why(3, "RGGB").contains("3 components"), "a linear-RGB raw is still refused");
