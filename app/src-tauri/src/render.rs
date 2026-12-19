@@ -435,6 +435,13 @@ async fn await_reply_within<R>(
     }
 }
 
+/// What the page says when the viewport can't be made because the computer has no usable graphics adapter (#1087), or None for any other trouble.
+fn no_graphics_message(why: &str) -> Option<&'static str> {
+    why.contains("no suitable GPU adapter").then_some(
+        "Storylight can't find a graphics adapter it can use on this computer (it needs DirectX 12). The Library still works; Develop needs one.",
+    )
+}
+
 /// Start the render thread for the viewport child window `hwnd`. The
 /// [`Viewport`] is created on the thread as it starts, and never leaves it.
 pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
@@ -616,6 +623,9 @@ where
 
     fn failed(&mut self, why: &str) {
         applog::warn("render", &format!("viewport init failed ({why}); trying again in {:?}", self.backoff));
+        if let Some(message) = no_graphics_message(why) {
+            crate::bus_bridge::publish("render/unavailable", serde_json::json!({ "message": message })); // the page says so (#1087)
+        }
         self.next_try = Instant::now() + self.backoff;
         self.backoff = (self.backoff * 2).min(MAKE_BACKOFF_MAX);
         self.tell = true;
@@ -1231,6 +1241,15 @@ fn apply_batch<T, P>(
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// #1087: no usable graphics adapter becomes a sentence for the page; other trouble does not.
+    #[test]
+    fn no_adapter_is_a_sentence_for_the_page_and_other_trouble_is_not() {
+        let m = no_graphics_message("no suitable GPU adapter").expect("no adapter says so");
+        assert!(m.contains("DirectX 12") && m.contains("graphics"), "{m}");
+        assert!(no_graphics_message("panicked: boom").is_none());
+        assert!(no_graphics_message("the device was lost").is_none());
+    }
 
     /// Records what the render thread did, in order.
     #[derive(Clone, Default)]

@@ -21613,6 +21613,17 @@
       results.push({ name: "first start (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- no usable graphics adapter: the app says so (#1087) ---------------------------------------
+    try {
+      const entry = () => StatusModel.get("notice:gpu");
+      ok("no graphics notice before any trouble", !entry());
+      window.__SL_FACT("render/unavailable", { message: "Storylight can't find a graphics adapter it can use on this computer (it needs DirectX 12). The Library still works; Develop needs one." });
+      ok("the app says so when the viewport can't be made", !!entry() && /graphics adapter/.test(entry().text) && /DirectX 12/.test(entry().text), JSON.stringify(entry()));
+      StatusModel.drop("notice:gpu");
+    } catch (e) {
+      results.push({ name: "no graphics adapter notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #754: collection hits are tiles on the command grid (JW, 2026-10-11: "Let's start with the 3:1") ---
     try {
       const r = paletteRig();

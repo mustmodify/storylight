@@ -657,6 +657,8 @@ function updateSidecarNotice(p) {
   setNotice("sidecars", count !== 0 && count > sidecarNoticeDismissed, text, SIDECAR_ACTIONS, { count });
 }
 Bus.on("sidecars/unwritable", (payload) => updateSidecarNotice(payload));
+// The viewport can't be made because the computer has no usable graphics adapter (#1087): say so, in the app's words, not a blank Develop.
+Bus.on("render/unavailable", (p) => setNotice("gpu", !!(p && p.message), p && p.message, []));
 // A request the app refused for the photos it named (a bare file name, a photo it does not know): say so, naming the entry.
 Bus.on("request/refused", (p) => {
   if (p && p.error) showKeyHint(p.error);
