@@ -28,7 +28,7 @@
 # Done = a session started AFTER this reports the new version; this script cannot see that.
 #
 # The same install serves the storylight-mcp relay (#709 F): `-Exe storylight-mcp -Source <green's
-# target\debug\storylight-mcp.exe>`. Claude Code starts the relay from the command path in C:\Users\jw\.claude.json,
+# target\debug\storylight-mcp.exe>`. Claude Code starts the relay from the command path in %USERPROFILE%\.claude.json,
 # so that path must be an installed copy under Storylight\bin, never a target\ folder (a build stops the processes
 # it would overwrite, and the build script's retention deletes old target\ folders). The relay has no --version:
 # its version is what its initialize answer reports.

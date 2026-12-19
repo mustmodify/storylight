@@ -13,7 +13,7 @@
 //!
 //! To LOG a real load (it only reads counters, and writes only the file named):
 //!
-//!   ... -- "E:/Photography" --minutes 20 --every 2 --csv C:/Users/jw/storylight-wt/_pictures/health-log.csv
+//!   ... -- "E:/Photography" --minutes 20 --every 2 --csv health-log.csv
 //!
 //! takes a sample every `--every` seconds (default 1) for `--minutes` minutes and appends one
 //! row per metric per sample to the CSV: unix seconds, machine score, the metric's kind, its score points, grade, band and

@@ -1,7 +1,7 @@
 //! SCUNet, the denoiser JW picked (#933), on ONNX Runtime and DirectML, and the wrapper that feeds it the right numbers.
 //!
 //! The model was trained on gamma-encoded pictures and takes exactly 512 x 512. Two things were measured on JW's raws
-//! (E:\research\933, input_check3.py and gain_rule.py):
+//! (<research>\933, input_check3.py and gain_rule.py):
 //!
 //! - **Linear in fails.** Fed linear values it crushes the darks to black (mean code 0.6 where the input's was 24) and tints the
 //!   hair. So the wrapper multiplies the sensor values by the as-shot white balance, encodes them with the sRGB curve, runs the
@@ -276,7 +276,7 @@ mod tests {
     /// DirectML (fp16, fixed 512, the Einsum nodes rewritten) against PyTorch fp32 on the same encoded tile: the research measured a mean
     /// of 0.03 to 0.06 codes and a worst of 1.0 on real tiles. Needs the model (`STORYLIGHT_SCUNET_MODEL`), the tile and PyTorch's answer
     /// (`STORYLIGHT_SCUNET_TILE`, `STORYLIGHT_SCUNET_REF`: raw little-endian f32, 512 x 512 x 3 interleaved, made by
-    /// E:\research\933\ref_tile.py) and a free GPU, so it is ignored: run it with `--ignored` (`STORYLIGHT_REQUIRE_GPU=1` makes a CPU
+    /// <research>\933\ref_tile.py) and a free GPU, so it is ignored: run it with `--ignored` (`STORYLIGHT_REQUIRE_GPU=1` makes a CPU
     /// fallback a failure).
     #[test]
     #[ignore = "GPU: needs STORYLIGHT_SCUNET_MODEL, _TILE and _REF"]

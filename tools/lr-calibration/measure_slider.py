@@ -8,7 +8,7 @@ import os, sys
 import numpy as np
 from PIL import Image
 
-ROOT = r"C:\Users\jw\storylight-wt\_pictures"
+ROOT = os.path.join(os.path.expanduser("~"), "storylight-wt", "_pictures")
 LR = os.path.join(ROOT, "lr-compare2", "lr_small")
 SL = os.path.join(ROOT, "calib543", os.environ.get("SLDIR", "sl"))
 PCTS = [2, 10, 25, 50, 75, 90, 98]

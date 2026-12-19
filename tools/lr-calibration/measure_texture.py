@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 Image.MAX_IMAGE_PIXELS = None
-LR_DIR = os.path.join(r"C:\Users\jw\storylight-wt\_pictures", "lr-export")
+LR_DIR = os.path.join(os.path.join(os.path.expanduser("~"), "storylight-wt", "_pictures"), "lr-export")
 # the Lightroom export of each value and the zero of the same raw (found by the embedded settings, #543 ends)
 PHOTOS = {
     "bird": dict(zero="_T1A4849-2-40", texture={100: "_T1A4849-2-54", -100: "_T1A4849-2-55"}),

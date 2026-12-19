@@ -12,7 +12,7 @@ from PIL import Image
 
 SP = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get('SLDIR', os.path.join(SP, 'sl'))
-LR = 'C:/Users/jw/storylight-wt/_pictures/lr-export/'
+LR = os.path.join(os.path.expanduser('~'), 'storylight-wt', '_pictures', 'lr-export') + os.sep
 BOX = float(sys.argv[1]) if len(sys.argv) > 1 else 0.4  # central fraction of each side
 
 
