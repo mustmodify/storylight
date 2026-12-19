@@ -1127,7 +1127,7 @@ Bus.on("task/progress", (p) => {
   Object.assign(hdrState.running, { done: p.done, total: p.total });
   if (hdrRunningFor()) Bus.afterBucket(hdrPaintRunning);
 });
-Bus.on("task/done", async (p) => {
+Bus.on("task/done", (p) => {
   if (!hdrIsRunning(p)) return;
   const was = { ...hdrState.running }; // (a copy: hdrState.running is a view of the store and reads null once it is cleared)
   hdrState.running = null;
@@ -1138,11 +1138,10 @@ Bus.on("task/done", async (p) => {
   const m = hdrState.merge;
   Object.assign(m, { status: "done", result: String(p.detail || ""), message: "" });
   hdrState.shown = m.result;
-  await hdrFetchResult(m); // the merge's own answer names its file (file_leaf) before anything shows it
-  if (hdrState.merge !== m) return;
   hdrRenderSources();
   hdrRenderMain();
   hdrRenderSide();
+  hdrFetchResult(m); // the picture is drawn at once; the merge's own answer names its file (file_leaf) and the names fill in when it arrives
 });
 
 /// What the screen shows beside the picture after a merge: the Problems picture and its shares
@@ -1154,6 +1153,9 @@ async function hdrFetchResult(m) {
     if (hdrState.merge !== m) return; // another merge was started meanwhile
     m.problems = r && r.problems ? r.problems : null;
     m.leaf = r && r.file_leaf ? r.file_leaf : null;
+    hdrRenderSources();
+    hdrRenderSide();
+    hdrRenderMain();
   } catch (e) {
     // The picture is there; the Problems view just has nothing to show.
   }

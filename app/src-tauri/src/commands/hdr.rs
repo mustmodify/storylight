@@ -636,6 +636,12 @@ pub(super) fn read_recipe(by: &str) -> Option<(Request, PathBuf)> {
 pub fn get(msg: &Message) -> Result<Run, String> {
     let by = msg.payload.get("by").and_then(Value::as_str).ok_or("by is required")?;
     let v: Value = serde_json::from_slice(&std::fs::read(recipe_path(by)).map_err(|_| "no such merge".to_string())?).map_err(|e| e.to_string())?;
+    Ok(Run::Done(answer_of(&v)))
+}
+
+/// The answer `hdr.merge.get` gives for a stored recipe: the file, its name (`file_leaf`, so the screen never splits the path to show it, #1070 A3) and the
+/// Problems picture.
+fn answer_of(v: &Value) -> Value {
     let mut problems = v.get("problems").cloned();
     // the tint layer travels as a data address: the picture address the screen uses for photos draws JPEGs, which have no
     // see-through
@@ -647,9 +653,8 @@ pub fn get(msg: &Message) -> Result<Run, String> {
             p.as_object_mut().map(|o| o.remove("layer"));
         }
     }
-    // `file_leaf`: the made file's name, so the screen never splits its path to show it (#1070 A3)
-    let file_leaf = v.get("file").and_then(Value::as_str).and_then(|f| storylight_ingest::place::Place::file_text(f)).map(|p| p.leaf);
-    Ok(Run::Done(json!({ "file": v.get("file"), "file_leaf": file_leaf, "problems": problems })))
+    let file_leaf = v.get("file").and_then(Value::as_str).and_then(storylight_ingest::place::Place::file_text).map(|p| p.leaf);
+    json!({ "file": v.get("file"), "file_leaf": file_leaf, "problems": problems })
 }
 
 /// The file the merge of history entry `by` made, if its recipe is there.
@@ -818,6 +823,18 @@ mod tests {
     fn payload(files: &[&str], base: &str) -> Value {
         json!({ "collection": "E:/shoot", "bracket": "a.cr3", "files": files, "base": base })
     }
+
+    /// #1070 A3: hdr.merge.get names the file it made, from a stored recipe (no merge needed).
+    #[test]
+    fn the_merge_answer_names_its_file() {
+        let v = json!({ "file": "D:\\Shoots\\A\\IMG_1-SL-HDR.dng", "problems": { "clipped": 0.1 } });
+        let a = answer_of(&v);
+        assert_eq!(a["file_leaf"], json!("IMG_1-SL-HDR.dng"), "{a}");
+        assert_eq!(a["file"], v["file"]);
+        assert_eq!(a["problems"]["clipped"], json!(0.1));
+        assert_eq!(answer_of(&json!({}))["file_leaf"], Value::Null, "no file, no name");
+    }
+
 
     /// #716: a merge started by hand on a frame the camera blended is refused, with the reason and the frame's name.
     #[test]
