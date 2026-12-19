@@ -369,7 +369,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "photo.delete.run",
         label: "Delete from disk",
         bindings: &[],
-        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"expect":{"type":"array","items":{"type":"object"},"description":"Each file's size as the dialog showed it."}},"required":["collection","files"]}"#,
+        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"expect":{"type":"array","items":{"type":"object"},"description":"Each file's size as the dialog showed it."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos by their own paths, instead of collection and files (one folder)."}},"required":[]}"#,
         enabled: always,
         run: |c| photo_delete::run(c),
         mcp: None,

@@ -10491,7 +10491,7 @@
         const n2 = window.__SL_CALLS.length;
         await deleteUndecodable("E:/Photography/OpenSeed/sub dir/bad.cr3");
         const del = window.__SL_CALLS.slice(n2).find((c) => c.cmd === "bus_request" && c.args.topic === "photo.delete.run");
-        ok("deleting an undecodable file sends photo.delete.run with its folder and its name", !!del && del.args.payload.collection === "E:/Photography/OpenSeed/sub dir" && del.args.payload.files.join() === "bad.cr3", JSON.stringify(del && del.args.payload));
+        ok("deleting an undecodable file sends photo.delete.run with the photo's own path (the backend reads its folder and name)", !!del && del.args.payload.paths.join() === "E:/Photography/OpenSeed/sub dir/bad.cr3" && del.args.payload.collection === undefined, JSON.stringify(del && del.args.payload));
         ok("...and the old command library_recycle_file is not called", !window.__SL_CALLS.slice(n2).some((c) => c.cmd === "library_recycle_file"));
       } finally {
         document.getElementById("library-body").innerHTML = saved.html;

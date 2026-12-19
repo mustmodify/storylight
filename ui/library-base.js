@@ -192,7 +192,7 @@ document.addEventListener(
 function openVerifyMenu(badge) {
   document.querySelectorAll(".decode-menu").forEach((m) => m.remove());
   const full = badge.dataset.path;
-  const file = String(full || "").split(/[\\/]/).pop();
+  const file = Places.leaf(String(full || ""));
   const menu = document.createElement("div");
   menu.className = "decode-menu";
   menu.innerHTML = `
@@ -275,9 +275,7 @@ It is kept for 30 minutes, so Ctrl+Z brings it back, and then goes to the Recycl
 
 /// Delete one undecodable file the way any photo is deleted: the row photo.delete.run with the folder it is in and its name (the sidecar it owns goes with it).
 function deleteUndecodable(full) {
-  const p = String(full);
-  const file = p.split(/[\\/]/).pop();
-  return Bus.request("photo.delete.run", { collection: p.slice(0, p.length - file.length).replace(/[\\/]+$/, ""), files: [file] });
+  return Bus.request("photo.delete.run", { paths: [String(full)] }); // the backend reads the folder and the name from the path
 }
 
 /// A file was sent to the Recycle Bin (#314). The catalog has dropped it from its

@@ -133,8 +133,21 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     if super::actor_of(p) == Actor::Assistant {
         return Err("Deleting a person's photos from disk is theirs to do: suggest it, and they can delete them from the photo's menu.".into());
     }
-    let collection = p.get("collection").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("collection is required (the folder the photos are in)")?;
-    let files = strings(p, "files");
+    // The photos are named either as a folder and its file names, or by their own paths (`paths`: the page holds a photo's key and never splits it, #1070 A3);
+    // the folder and the names are then read from the paths here.
+    let (collection, files): (String, Vec<String>) = match (p.get("collection").and_then(Value::as_str).filter(|s| !s.trim().is_empty()), strings(p, "paths")) {
+        (Some(folder), _) => (folder.to_string(), strings(p, "files")),
+        (None, paths) if !paths.is_empty() => {
+            let parsed = paths.iter().map(|t| storylight_ingest::location::File::parse(t).map_err(|e| format!("{t}: {e}"))).collect::<Result<Vec<_>, _>>()?;
+            let folder = parsed[0].folder().clone();
+            if parsed.iter().any(|f| f.folder() != &folder) {
+                return Err("paths are in more than one folder: delete one folder's photos at a time".into());
+            }
+            (folder.key_keep_case(), parsed.iter().map(|f| f.name().to_string()).collect())
+        }
+        _ => return Err("collection is required (the folder the photos are in), or paths: the photos to delete".into()),
+    };
+    let collection = collection.as_str();
     if files.is_empty() {
         return Err("files is required: the photos to delete".into());
     }
@@ -375,6 +388,26 @@ mod tests {
     /// #1048 4b: an undecodable file is deleted through the row like any photo (the Recycle Bin handler it had is gone). The sidecar rules the old recycle
     /// had hold: the raw of a pair takes the sidecar it owns and not the JPEG beside it; a JPEG beside a raw owns nothing; and the bytes come back as they
     /// were on undo, the sidecar too.
+    /// #1070 A3: the page names photos by their own paths and never splits one: `paths` is the folder and the names read from them, one folder at a time.
+    #[test]
+    fn photos_can_be_named_by_their_own_paths() {
+        let (lib, shoot, cat) = setup("paths");
+        for n in ["a.CR3", "b.CR3"] {
+            put(&cat, &shoot, n, n.as_bytes());
+        }
+        let key = |n: &str| pathkey::canon(&shoot.join(n).to_string_lossy());
+        let r = send(&cat, "photo.delete.run", json!({ "paths": [key("a.CR3")] })).unwrap();
+        assert_eq!(r["count"], 1, "{r}");
+        assert!(!shoot.join("a.CR3").exists() && shoot.join("b.CR3").exists(), "the named photo is held, the other stays");
+        let other = lib.join("2026").join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("z.CR3"), b"z").unwrap();
+        let both_folders = send(&cat, "photo.delete.run", json!({ "paths": [key("b.CR3"), pathkey::canon(&other.join("z.CR3").to_string_lossy())] }));
+        assert!(both_folders.unwrap_err().contains("more than one folder"));
+        assert!(send(&cat, "photo.delete.run", json!({})).is_err(), "neither a collection nor paths is refused");
+        let _ = std::fs::remove_dir_all(lib.parent().unwrap());
+    }
+
     #[test]
     fn an_undecodable_file_is_held_with_the_sidecar_it_owns_and_undo_restores_both_exactly() {
         let (lib, shoot, cat) = setup("undecodable");
