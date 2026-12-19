@@ -62,6 +62,11 @@ impl Budget {
         }
     }
 
+    /// Count `n` units of running work that was admitted by its own pool's limit (no refusal): how a pool reports what it runs.
+    pub fn add(&self, n: usize) {
+        self.used.fetch_add(n, SeqCst);
+    }
+
     /// Give `n` units back (never below zero).
     pub fn release(&self, n: usize) {
         let _ = self.used.fetch_update(SeqCst, SeqCst, |u| Some(u.saturating_sub(n)));

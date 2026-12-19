@@ -311,6 +311,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         // OTHER programs' load (the machine's busy share less ours): the splash says so when it is over 70% for 3 s (#966)
         let (busy_share, own_share) = mon.cpu_shares();
         let others_share = (busy_share - own_share).max(0.0);
+        crate::tasks::note_processor_share(others_share); // #983 S3: the processor budget's cap follows what other programs use
         if crate::splash::set_others_busy(others.push(Instant::now(), others_share)) && crate::splash::is_up() {
             crate::applog::sys(&format!("splash: other programs are using {others_share:.0}% of the machine (this program {own_share:.0}%): {}", if crate::splash::progress_now().others_busy { "busy" } else { "no longer busy" }));
         }

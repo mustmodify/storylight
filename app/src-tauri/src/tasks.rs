@@ -449,7 +449,23 @@ pub enum Admission {
 /// Cold GPU/raw decodes in flight at once: four permits (the floor), handed to the best-placed waiter, not the first in line (#987). Four keeps a
 /// first-scroll burst of ~40 tiles from saturating disk and CPU; cache hits acquire nothing.
 static GPU_RANKED: crate::ranked_gate::RankedGate =
-    crate::ranked_gate::RankedGate::new_with(DECODE_FLOOR, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP, Some(decode_limit_now));
+    crate::ranked_gate::RankedGate::new_with(DECODE_FLOOR, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP, Some(decode_limit_now)).counted_in(&PROCESSOR);
+
+/// The one budget of running work on the processor (#983 S3): every pool that is wired counts what it runs here, and the permits above a pool's
+/// floor are given only while the others leave room under the cap. The cap starts unbounded (today's behaviour) until the first health sample sets
+/// it from the machine and what other programs use ([`note_processor_share`]).
+pub static PROCESSOR: storylight_metrics::budget::Budget = storylight_metrics::budget::Budget::new(usize::MAX / 2);
+
+/// The health sample says other programs use `others_percent` of the processor: set the cap, and serve waiters when it rose.
+pub fn note_processor_share(others_percent: f32) {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let was = PROCESSOR.cap();
+    let now = storylight_metrics::budget::processor_cap(cores, others_percent / 100.0);
+    PROCESSOR.set_cap(now);
+    if now > was {
+        GPU_RANKED.nudge();
+    }
+}
 
 /// How many graphics jobs (the render fill, `rendered://`, deep denoise) run at once when ranked permits are on (#987 B4). Slice 5 of #980
 /// measured one render fill as HEAVY on the frame stand-in, so more than a couple only fights the frame; a thumbnail is FREE up to four.
@@ -510,12 +526,18 @@ fn drive_measured(photo: &str) -> bool {
 /// How many permits a thumbnail of `photo` may use on the decode gate: the ceiling on a measured drive while the machine is healthy, the floor
 /// otherwise (and at yellow, orange, red or unknown: red behaves as today).
 fn decode_limit(photo: Option<&str>, healthy: bool) -> usize {
+    decode_limit_in(photo, healthy, usize::MAX)
+}
+
+/// [`decode_limit`] with `room` units of the processor budget left for the decode gate (the cap less what the OTHER pools run). The floor is never
+/// cut by the budget (red behaves as today, JW 211); permits above it are given only while there is room.
+fn decode_limit_in(photo: Option<&str>, healthy: bool, room: usize) -> usize {
     // The per-drive table (#983 S2). The drive's kind comes from a cached probe that never blocks (Unknown until it answers), so this is safe on
     // the permit's hot path; today's numbers are unchanged: the ceiling only on a measured drive, the floor everywhere else.
     let Some(photo) = photo else { return DECODE_FLOOR };
     let c = storylight_metrics::drive::counts(storylight_metrics::drive::kind_of(photo), drive_measured(photo));
     if healthy {
-        c.ceiling.max(DECODE_FLOOR)
+        c.ceiling.min(room).max(c.floor).max(DECODE_FLOOR)
     } else {
         c.floor.max(DECODE_FLOOR)
     }
@@ -523,7 +545,8 @@ fn decode_limit(photo: Option<&str>, healthy: bool) -> usize {
 
 /// The decode gate's limit for a request, from the live health.
 fn decode_limit_now(photo: Option<&str>) -> usize {
-    decode_limit(photo, DECODE_HEALTHY.load(std::sync::atomic::Ordering::SeqCst))
+    let others = PROCESSOR.used().saturating_sub(GPU_RANKED.in_flight());
+    decode_limit_in(photo, DECODE_HEALTHY.load(std::sync::atomic::Ordering::SeqCst), PROCESSOR.cap().saturating_sub(others))
 }
 
 /// The health sample says the processor is in `band`: record whether thumbnails may use the ceiling, and serve waiters at once when it rose.
@@ -1768,6 +1791,17 @@ mod decode_limit_tests {
     use super::*;
 
     /// #983 D1: the ceiling only for a thumbnail on a measured drive while healthy; red (and every unmeasured case) is today's four.
+    /// #983 S3: the permits above the floor are given only while the other pools leave room under the processor cap; the floor is never cut.
+    #[test]
+    fn the_budget_limits_the_permits_above_the_floor_and_never_the_floor() {
+        let e = Some("E:\\Photography\\a.arw");
+        assert_eq!(decode_limit_in(e, true, usize::MAX), DECODE_CEILING);
+        assert_eq!(decode_limit_in(e, true, 5), 5, "room for five: five");
+        assert_eq!(decode_limit_in(e, true, 0), DECODE_FLOOR, "no room: the floor, as today");
+        assert_eq!(decode_limit_in(e, false, usize::MAX), DECODE_FLOOR);
+        assert_eq!(decode_limit_in(None, true, usize::MAX), DECODE_FLOOR);
+    }
+
     #[test]
     fn the_ceiling_is_for_a_thumbnail_on_a_measured_drive_while_healthy() {
         assert_eq!(decode_limit(Some("E:\\Photography\\a.arw"), true), DECODE_CEILING);
