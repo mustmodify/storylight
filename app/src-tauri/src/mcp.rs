@@ -2173,7 +2173,7 @@ fn frame_list(
 
 /// One 100% crop for `crop_get` (#646): of the developed photo (`thumb-generated`, edits shown,
 /// through the full-resolution path) when `want` is Generated and the graphics device can draw it,
-/// else of the camera's own JPEG (`thumb-embedded`). Returns the crop, the frame's size, the crop's
+/// never of the camera's own JPEG (#1091). Returns the crop, the frame's size, the crop's
 /// corner, the kind used and, when it is not the kind asked for, why.
 fn crop_one(
     cat: &Catalog,
@@ -2188,30 +2188,27 @@ fn crop_one(
         return Err("A mask overlay needs the developed photo (kind thumb-generated).".into());
     }
     use crate::rendered::ThumbKind;
-    let mut why = None;
     if want == ThumbKind::Generated {
         match crate::export::develop_crop(cat, src, x, y, size, overlay, &call_cancel()) {
             Ok((img, dims, corner)) => {
                 let rgb = image::RgbImage::from_raw(img.w, img.h, img.rgb).ok_or("the developed crop does not match its size")?;
                 return Ok((rgb, dims, corner, ThumbKind::Generated, None));
             }
-            // an overlay is never swapped for the camera's JPEG: it would show no mask and say nothing
-            Err(f) if overlay.is_some() => return Err(f.message()),
-            Err(f) => why = Some(f.message()),
+            // never swapped for the camera's JPEG (#1091, JW: "No camera previews."): the frame is named with the reason and no picture is given
+            Err(f) => return Err(f.message()),
         }
     }
-    let (crop, dims, corner) = storylight_ingest::preview_crop_rgb(src, x, y, size).map_err(|e| e.to_string())?;
-    Ok((crop, dims, corner, ThumbKind::Embedded, why))
+    Err("no picture can be given for this frame".into())
 }
 
-/// `kind` of crop_get: `thumb-generated` (the default) or `thumb-embedded`.
+/// `kind` of crop_get: `thumb-generated` (the default, and the only one).
 fn parse_crop_kind(v: Option<&str>) -> Result<crate::rendered::ThumbKind, String> {
     use crate::rendered::ThumbKind;
     match v {
         None => Ok(ThumbKind::Generated),
         Some(w) if w == ThumbKind::Generated.as_str() => Ok(ThumbKind::Generated),
-        Some(w) if w == ThumbKind::Embedded.as_str() => Ok(ThumbKind::Embedded),
-        Some(w) => Err(format!("kind is 'thumb-generated' or 'thumb-embedded', not '{w}'.")),
+        Some(w) if w == ThumbKind::Embedded.as_str() => Err("kind 'thumb-embedded' is gone: no tool gives the camera's own JPEG. The default (thumb-generated) is the photo as it is now.".into()),
+        Some(w) => Err(format!("kind is 'thumb-generated' (the default), not '{w}'.")),
     }
 }
 
@@ -2220,8 +2217,7 @@ fn crop_source_note(kind: crate::rendered::ThumbKind, why: &Option<String>) -> S
     use crate::rendered::ThumbKind;
     match (kind, why) {
         (ThumbKind::Generated, _) => "Source: thumb-generated at 100%, the developed photo with the user's edits (the full-resolution path, not the camera's JPEG).".to_string(),
-        (ThumbKind::Embedded, Some(w)) => format!("Source: thumb-embedded at full size, the camera's own JPEG (in-camera sharpening, no edits); the developed picture could not be drawn: {w}"),
-        (ThumbKind::Embedded, None) => "Source: thumb-embedded at full size, the camera's own JPEG (in-camera sharpening, no edits), so judge focus from it, not fine raw detail.".to_string(),
+        (ThumbKind::Embedded, _) => String::new(), // never made: crops are only of the developed photo (#1091)
     }
 }
 
@@ -2330,7 +2326,7 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
     let title = format!("{} frames, the same spot (x {:.2}, y {:.2})", panels.len(), x, y);
     let sheet = storylight_library::sheet::render_crops(&panels, &title, cols).map_err(|e| format!("could not render the crops: {e}"))?;
     let head = format!(
-        "{title}\n{} panels, {} columns, reading order. Each panel names its source: thumb-generated is the developed photo at 100% (edits shown), thumb-embedded the camera's own JPEG (in-camera sharpening, no edits).\n",
+        "{title}\n{} panels, {} columns, reading order. Each panel is the developed photo at 100% (edits shown).\n",
         panels.len(),
         sheet.cols
     );
@@ -6019,7 +6015,7 @@ mod tests {
     }
 
     /// #646: `crop_get` cuts from the developed photo (edits shown) and says `thumb-generated`; with
-    /// `kind: thumb-embedded` it is the camera's JPEG; a crop never leaves a window engine kept.
+    /// `kind: thumb-embedded` is gone (#1091); a crop never leaves a window engine kept.
     #[test]
     fn crop_get_shows_the_developed_photo_and_names_its_kind() {
         use base64::Engine;
@@ -6054,9 +6050,10 @@ mod tests {
         let (text, developed) = middle(None);
         assert!(text.contains("thumb-generated") && text.contains("64x64"), "{text}");
         assert!(!crate::export::window_engine_kept(), "a crop does not keep full-view's engine");
-        let (text, plain) = middle(Some("thumb-embedded"));
-        assert!(text.contains("thumb-embedded") && !text.contains("thumb-generated"), "{text}");
-        assert!(developed > plain + 40, "+2 EV shows in the default crop: {developed} vs {plain}");
+        assert!(developed > 60 + 40, "+2 EV shows in the crop (the plain photo is 60): {developed}");
+        let gone = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "kind": "thumb-embedded"}}}), &ctx).unwrap()["result"].clone();
+        assert_eq!(gone["isError"], json!(true), "the camera's JPEG is not a kind any more (#1091): {gone}");
+        assert!(gone["content"][0]["text"].as_str().unwrap().contains("gone"), "{gone}");
         let bad = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "kind": "thumb-raw"}}}), &ctx).unwrap()["result"].clone();
         assert_eq!(bad["isError"], json!(true), "thumb-raw is internal, not a kind to ask for: {bad}");
         let _ = std::fs::remove_dir_all(&root);
@@ -6066,6 +6063,10 @@ mod tests {
     /// middle; and the reply says which one it used.
     #[test]
     fn the_loupe_with_no_xy_centres_on_the_af_point_else_the_largest_face_else_the_middle() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("the_loupe_with_no_xy") {
+            return;
+        }
         use storylight_ingest::afpoint::fixture::{af_info, cr3};
         let root = std::env::temp_dir().join(format!("sl-mcp-loupe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -6109,7 +6110,7 @@ mod tests {
         let plain = coll.join("plain.png").to_string_lossy().into_owned();
         cat.transaction(|tx| tx.set_exif(&plain, None, None, None, Some(256), Some(192))).unwrap();
         let ask = |extra: Value| -> String {
-            let mut args = json!({"collection_id": cid, "filename": "plain.png", "size": 64, "kind": "thumb-embedded"});
+            let mut args = json!({"collection_id": cid, "filename": "plain.png", "size": 64});
             for (k, v) in extra.as_object().unwrap() {
                 args[k] = v.clone();
             }
