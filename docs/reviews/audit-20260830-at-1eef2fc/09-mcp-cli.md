@@ -52,7 +52,7 @@ This area covers the in-app MCP server (`app/src-tauri/src/mcp.rs`), the stdio r
 **MCP-13 · render_frames: a relative out_dir resolves against the app's working directory, not the caller's, and the reply prints it relative** — correctness · CONFIRMED · found by S11
 - **Where:** `app/src-tauri/src/mcp.rs:1107` (plus `crates/mcp-proxy/tools.json:277`, `skills/storylight-photo-album/SKILL.md:42-43`)
 - **What:** The relay forwards `out_dir` verbatim, and the app resolves it against its own working directory, which the MCP caller does not know. A relative path therefore writes somewhere else, and the reply echoes it relative, although tools.json promises "the reply lists the absolute paths".
-- **Scenario:** Following the album skill, an assistant in `C:/Users/jw/albums/june` passes `out_dir: 'images'`. The JPEGs go into an `images` folder under wherever `storylight.exe` was launched. The reply says "into images". The assistant builds `index.html` in its own folder and publishes an album with every image missing.
+- **Scenario:** Following the album skill, an assistant in `~/albums/june` passes `out_dir: 'images'`. The JPEGs go into an `images` folder under wherever `storylight.exe` was launched. The reply says "into images". The assistant builds `index.html` in its own folder and publishes an album with every image missing.
 - **Fix (recommendation):** Reject a relative `out_dir` with a clear message, or canonicalize it and print absolute paths. Say "absolute" in the schema description and the skills.
 - **Verifier:** `PathBuf::from(d)` with no `is_absolute` check or canonicalize; the reply prints the path as given. That a model would miss the misplaced files is an inference; the path behaviour is certain.
 
@@ -224,7 +224,7 @@ This area covers the in-app MCP server (`app/src-tauri/src/mcp.rs`), the stdio r
 **MCP-42 · Project .mcp.json shadows the app's user-scope registration with a relative relay path that is missing in fresh worktrees** — ux · PLAUSIBLE · found by U34
 - **Where:** `.mcp.json:4` (plus `app/src-tauri/src/main.rs:1190-1240`)
 - **What:** Setup registers `storylight` at user scope with an absolute relay path. The repo's `.mcp.json` registers the same name at project scope as `target/debug/storylight-mcp.exe`. If Claude Code prefers project scope (as documented), a session opened in a fresh worktree likely uses that worktree's empty `target/`, and its storylight tools fail to start although the app is fine.
-- **Scenario:** An agent creates `C:\Users\jw\storylight-wt\foo` per CONTRIBUTING and opens Claude Code there. The relay path does not exist until the cold build finishes, the server likely never starts, and the agent cannot use the MCP tools CONTRIBUTING tells it to use.
+- **Scenario:** An agent creates `%USERPROFILE%\storylight-wt\foo` per CONTRIBUTING and opens Claude Code there. The relay path does not exist until the cold build finishes, the server likely never starts, and the agent cannot use the MCP tools CONTRIBUTING tells it to use.
 - **Fix (recommendation):** Drop `.mcp.json`, or rename its entry (e.g. `storylight-dev`) so it cannot shadow the working one.
 - **Verifier:** Both registrations and the empty worktree `target/` confirmed. How Claude Code resolves the relative command and treats unapproved project servers was not verified, so the end-to-end outcome is unconfirmed.
 

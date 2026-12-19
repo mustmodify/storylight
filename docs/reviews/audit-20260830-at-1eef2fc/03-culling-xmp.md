@@ -124,7 +124,7 @@ This area covers picking and rejecting in the Library (grid and stack drawer), t
 **XMP-21 · flag/set accepts any path, and the drain then writes or merges <stem>.xmp beside any existing file, media or not** — security · CONFIRMED · found by S04
 - **Where:** `app/src-tauri/src/mutations/flag.rs:41` (also `app/src-tauri/src/main.rs:188-203`, `crates/catalog/src/xmp.rs:49-51`, 379-402)
 - **What:** `flag/set` does not check that a path is a media file or a catalog photo. The drain then writes `<stem>.xmp` beside any existing file. A path that already ends in `.xmp` is merged in place, or backed up once and replaced.
-- **Scenario:** `flag/set {paths:["C:/Users/jw/Documents/budget.xlsx"], flag:1}` creates `budget.xmp` beside it.
+- **Scenario:** `flag/set {paths:["~/Documents/budget.xlsx"], flag:1}` creates `budget.xmp` beside it.
 - **Fix (recommendation):** Reject non-media paths in `flag::handle`, and drain only media rows under a registered collection.
 - **Verifier:** Confirmed. Needs a local bus or MCP client, so LOW.
 

@@ -20,11 +20,15 @@ const ROOT = path.resolve(__dirname, "../..");
 const MAX_BYTES = 2 * 1024 * 1024;
 
 // A file where fixture drives are fine: tests, fixtures, the UI's stub data, the scan's own samples.
+// Docs whose subject IS drive-letter path handling use generic drive examples (`E:/Shoot`); they are allowed drives by file. The private-words step
+// and the profile and email steps still read them.
+const DRIVE_DOC = [/^docs\/reviews\//, /^docs\/old\//, /^docs\/design\/(overflow-single-root-survey|files-and-folders)\.md$/];
 const TEST_FILE = [/(^|\/)tests?\//, /(^|\/)fixtures?\//, /_tests?\.rs$/, /(^|\/)tests?\.rs$/, /^tools\/(ui-smoke|state-test|public-scan)\//, /^crates\/[^/]+\/examples\//];
 // In a .rs file, everything after the first test module marker is test code.
 const RS_TEST_MARK = /^\s*#\[cfg\(test\)\]/;
 
-const DRIVE = /(?<![A-Za-z0-9_])([A-Za-z]):[\\/]+[A-Za-z0-9_$.\-]/g;
+// a system folder every Windows machine has is not a personal path
+const DRIVE = /(?<![A-Za-z0-9_])([A-Za-z]):[\\/]+(?!(?:ProgramData|Windows|Program Files|Temp)\b)[A-Za-z0-9_$.\-]/g;
 const PROFILE = /[A-Za-z]:[\\/]+Users[\\/]+([^\\/\s"'`<>|*?]+)/gi;
 const PROFILE_OK = new Set(["you", "user", "username", "<user>", "%username%", "public", "default", "all users", "name", "me", "x", "{user}", "$user", "<name>"]);
 const EMAIL = /[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;
@@ -32,7 +36,7 @@ const EMAIL_FILE = [/^LICENSE/, /^NOTICE/, /^THIRD-PARTY/, /(^|\/)licenses?\//, 
 const EMAIL_OK_DOMAIN = new Set(["example.com", "example.org", "anthropic.com"]);
 
 function isTestFile(file) {
-  return TEST_FILE.some((r) => r.test(file));
+  return TEST_FILE.some((r) => r.test(file)) || DRIVE_DOC.some((r) => r.test(file));
 }
 
 // Findings of one file's text: [{ line, kind, n? }]. `words` are the private words, lower case.
@@ -155,6 +159,7 @@ function selfTest() {
   ok("a test file may use fixture drives", kinds("crates/x/src/tests.rs", `p = "${drv("E", "a")}b"`).length === 0);
   ok("a .rs test module may", kinds("crates/x/src/lib.rs", `fn f(){}\n#[cfg(test)]\nmod tests { const P: &str = "${drv("E", "a")}b"; }`).length === 0);
   ok("code before the test module may not", kinds("crates/x/src/lib.rs", `const P: &str = "${drv("E", "a")}b";\n#[cfg(test)]\nmod tests {}`).includes("drive"));
+  ok("a Windows system folder is not personal", kinds("docs/a.md", `see ${drv("C", "ProgramData")}\\x and ${drv("C", "Windows")}\\y`).length === 0);
   ok("a time or a ratio is not a drive", kinds("docs/a.md", "at 10:30 and 3:1 and http://x.y").length === 0);
   ok("a real profile name is found everywhere, tests too", kinds("crates/x/src/tests.rs", `${drv("C", "Users")}\\somebody\\x`).includes("profile"));
   ok("a placeholder profile name is fine", kinds("docs/a.md", `${drv("C", "Users")}\\you\\x and ${drv("C", "Users")}\\<user>\\y`).filter((k) => k === "profile").length === 0);

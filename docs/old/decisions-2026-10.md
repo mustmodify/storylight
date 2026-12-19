@@ -779,7 +779,7 @@ would reverse it:
 ## 2026-08-29 - dev mode session ("devmode")
 
 JW's rulings (dev mode off by default, the dev tools and their rules, the
-todo store replacing TODO.md, worktrees in `C:\Users\jw\storylight-wt`) are in
+todo store replacing TODO.md, worktrees in `%USERPROFILE%\storylight-wt`) are in
 CONTRIBUTING 1-2.
 
 **DECIDED by JW (2026-08-29), recorded by devfollowup:**
@@ -803,7 +803,7 @@ CONTRIBUTING 1-2.
   (never executed) ... program not found", and the install command is in
   CONTRIBUTING 1, README and docs/app.md; `RUSTC_WRAPPER=""` builds without
   it. `CARGO_INCREMENTAL` is left alone. The 1 GiB measurement cache at
-  `C:\Users\jw\AppData\Local\Mozilla\sccache\cache` is now the live cache.
+  `%USERPROFILE%\AppData\Local\Mozilla\sccache\cache` is now the live cache.
   **Cache cap: sccache's default 10 GiB, not set** (devfollowup's call): it
   evicts oldest first, a cold workspace build adds about 1-1.5 GiB, so it
   holds the last several worktrees' dependencies, and C: has ~250 GB free;
@@ -862,7 +862,7 @@ CONTRIBUTING 1-2.
   this checkout's build products unused for 14 days. Reverse: delete those
   lines.
 - **The dev store is `storylight-dev.sqlite` in the repo's shared `.git`
-  folder** (`C:\Users\jw\storylight\.git\`), found with `git rev-parse
+  folder** (`%USERPROFILE%\storylight\.git\`), found with `git rev-parse
   --git-common-dir`. Why: the data is about the repo, every worktree reaches
   the same file, `git clean` never touches `.git`, it is outside `%APPDATA%`
   so an agent-launched app or a shell sees the same file as JW's app, and it
@@ -897,7 +897,7 @@ per-frame they are b1 278 ms, l2 451 ms, m2f 565 ms; the licence notes omit
 the training datasets' terms). Read the list below with that in mind.
 
 AI recommendations from @docs/design/masking-trial.md (31 real frames, crops
-at 100% in `C:\Users\jw\storylight\trial-out\mask\crops\`; JW to rule):
+at 100% in `%USERPROFILE%\storylight\trial-out\mask\crops\`; JW to rule):
 
 - **Small model in the app: EfficientViT-Seg B1 (Apache-2.0, 19 MB, 0.13 s
   CPU)** for sky / foliage / water / ground, **plus a sky colour key and a

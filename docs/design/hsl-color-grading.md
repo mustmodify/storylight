@@ -3,7 +3,7 @@
 **Status:** plan for the Tech Lead's OK, 2026-11-08 (Dev-2). Nothing is built. JW said yes to 171 ("sure"), so #79 is HIGH.
 The data below was read from a **backup copy** of JW's Lightroom catalog (`Backups\pre-fix5-2026-11-08\...-v13-5.lrcat`, a closed file),
 opened `mode=ro&immutable=1` and never written; the live catalog is open in Lightroom and was not touched. The extract and the
-scripts are in `E:\research\79` (outside git). Counts only here: nothing from the sensitive folders is named.
+scripts are in `<research>\79` (outside git). Counts only here: nothing from the sensitive folders is named.
 
 ## 1. How JW used HSL and colour grading in Lightroom
 
@@ -27,7 +27,7 @@ JW barely edits colour by hand. Most of the numbers above are **one preset he ap
 
 **By hand, HSL: 167 photos** (non-zero today, not the 22-slider preset; 181 have an HSL slider step in their history). Where and when:
 2021 66, 2022 53, 2023 15, 2025 10, 2026 16, 2018 5. 142 of the 167 are on the M: archive (counts only; no names or paths here); 25 are
-on `E:\Photography`, mostly one studio shoot (Creative Photo Shoot 2, 10 frames, 2026-03-07).
+on `<photo library>`, mostly one studio shoot (Creative Photo Shoot 2, 10 frames, 2026-03-07).
 
 What he did:
 
@@ -50,7 +50,7 @@ What he did:
   Reading: pull the yellow, green, orange and red saturation down (skin and foliage too hot), darken green, yellow and blue
   (foliage and sky), push blue saturation up, and nudge red hue. That fits what JW found in 2026-11-01: HSL was a **corrective**
   tool, coarser than he expected, not a fine-grained one. (This is my reading of the numbers; he has not been asked.)
-- **Six examples** (non-sensitive, `E:\Photography`; values in Lightroom units):
+- **Six examples** (non-sensitive, `<photo library>`; values in Lightroom units):
   1. Creative Photo Shoot 2, `_T1A9251`: Yellow Sat -20.
   2. Creative Photo Shoot 2, `_T1A9117`: Yellow Sat -15, Green Sat -12.
   3. Creative Photo Shoot 2, `_T1A8997`: Yellow Sat +11, Blue Sat +4, Purple Sat -44, Magenta Sat -8.

@@ -142,7 +142,7 @@ cargo run --release -p storylight-vision --example mask_trial -- --providers cpu
 Per frame: the full embedded preview is decoded once (8192 x 5464, upright),
 shrunk to 2048 px, every model runs on that, then each model's group masks
 are refined. Output (not in git) in
-`C:\Users\jw\storylight\trial-out\mask\` (the main checkout; made in the
+`%USERPROFILE%\storylight\trial-out\mask\` (the main checkout; made in the
 trial worktree and copied):
 
 - `crops\<group>_<frame>_<n>_<kind>.jpg`: **40 crops of 512 x 512 photo
@@ -216,7 +216,7 @@ coverage matched the CPU's to 4 decimals for b1, l2 and m2f.
 
 ## Findings, by my inspection of the crops
 
-Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
+Paths are under `%USERPROFILE%\storylight\trial-out\mask\crops\`.
 
 ### Sky through leaves and branches (JW's example)
 
@@ -323,7 +323,7 @@ multiplies the mask, so it can lower it and never raise it.
 Roadside Flowers, Sunset July 26): Beach Trip, Parkway January 2025, Sunrise April 1 and 9, Abandoned Church, Fall Foliage 1 and 2, Craggy
 Sunset, Juniper Picnic 91 / July 16 / August 7, Sunrise Alderbrook SP, Willow Ramble 46, Sunset April 24, Roan in the Snow, Aruba. Chosen by
 looking at contact sheets of 224 frames, to spread: deep-blue day sky with branches, overcast sky with trees, dusk, night, storm cloud, sunset,
-frost. (List and sheets: `E:\research\176\heldout.json`, `sheet_*.jpg`, outside git. The 100% crops are photo-derived and stay out of git.)
+frost. (List and sheets: `<research>\176\heldout.json`, `sheet_*.jpg`, outside git. The 100% crops are photo-derived and stay out of git.)
 
 **1. Exact numbers on real skies with a drawn twig layer.** There is no ground truth for real twigs, so: 42 sky windows of 512 px taken from
 those frames (where the small model says sky over the whole window), a twig-and-leaf layer drawn at 4x and averaged down (exact alpha; 8 to 40 %
@@ -345,7 +345,7 @@ The old key on a dark sky (0.216) is the raw mask (0.215): it did nothing, as th
 brightness bands. Both matting variants beat every key by a wide margin here: this is a measure of the refinement alone, on a model mask I
 made up, and the matting is handed seeds that are exactly right.
 
-**2. 36 real frames, by eye** (`E:\research\176\real\<frame>.jpg`, one 512 px window per frame where the model is least sure; photo / raw /
+**2. 36 real frames, by eye** (`<research>\176\real\<frame>.jpg`, one 512 px window per frame where the model is least sure; photo / raw /
 old key / new key / closed-form / hybrid; I looked at 10 of the 36 closely; the rest I did not inspect, only their numbers). What I saw:
 
 - **Dark and night skies: the old key = the raw mask; the new key cuts.** Willow Ramble 46 `_T1A7752` (lit bare treetops on a black sky):

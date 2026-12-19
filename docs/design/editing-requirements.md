@@ -286,7 +286,7 @@ talk about editing:
    (A3). A6's per-user choice can still come later.
 5. ~~AI denoise (E3): wanted, and where in the order?~~ **Answered 2026-09-20 (176):**
    "i definitely end up taking high-iso shots see
-   C:\Users\jw\storylight-wt\_pictures\lr-export\_T1A7296*.jpg so good noise
+   %USERPROFILE%\storylight-wt\_pictures\lr-export\_T1A7296*.jpg so good noise
    reduction is important. If we can use context awareness that would probably be
    great maybe as phase 2?" Phase 1 is classical noise reduction calibrated
    against his Lightroom (E0, #78); phase 2 is AI denoise (E3).

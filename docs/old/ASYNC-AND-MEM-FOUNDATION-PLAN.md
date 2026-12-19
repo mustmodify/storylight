@@ -10,7 +10,7 @@
 **For the implementing session.** This plan is self-contained: you do not need the
 conversation that produced it. It was authored by Fable 5 with three deep-dive
 agents that verified every external API claim against the local crate sources in
-`C:\Users\jw\.cargo\registry\src\` (wgpu 25.0.2, tauri 2.11.5, wry 0.55.1,
+`%USERPROFILE%\.cargo\registry\src\` (wgpu 25.0.2, tauri 2.11.5, wry 0.55.1,
 rusqlite 0.32.1, rawler 0.6.0). File:line references were accurate at commit
 `5eb4b23`; re-verify with a quick read before editing — line numbers drift.
 

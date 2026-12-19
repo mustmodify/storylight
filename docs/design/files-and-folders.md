@@ -46,7 +46,7 @@ open file handle). Our code says `File` for ours, and always writes `std::fs::Fi
 1. **Made once, from anything.** `File::parse` and `Folder::parse` accept a path typed or pasted by a person, a
    catalog key or a URL. They take either separator, any case, trailing separators, a drive root, a UNC share
    (`\\server\share`), a `\\?\` long path or a `file://` URL. After that, no code touches the string.
-2. **Shown the platform's way, always.** `Display` gives `D:\Pictures\2026\IMG_0001.CR3` on Windows,
+2. **Shown the platform's way, always.** `Display` gives `<drive>:\Pictures\2026\IMG_0001.CR3` on Windows,
    `/home/name/Photos/2026/IMG_0001.CR3` on Linux and macOS, and the URL as written for a remote store. Display is the
    ONLY way a location becomes text for a person or the page, so a mixed path cannot be produced.
 3. **The catalog key is unchanged.** `key()` gives today's stored form (forward slashes, ASCII lower case where case

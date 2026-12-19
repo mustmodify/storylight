@@ -8,7 +8,7 @@ hands back to Lightroom leans the wrong way or has its crop on the wrong edges. 
 because of this test; it only reads what Lightroom shows.
 
 Use three COPIES of one raw, not your originals (the test writes a sidecar next to each), in a throwaway folder such
-as `C:\Users\jw\storylight-wt\_pictures\lr-crop-test\`: `A.CR3`, `B.CR3`, `C.CR3`. Any landscape-format frame with a
+as `%USERPROFILE%\storylight-wt\_pictures\lr-crop-test\`: `A.CR3`, `B.CR3`, `C.CR3`. Any landscape-format frame with a
 clear horizon or a straight edge works.
 
 ## In Storylight (4 minutes)

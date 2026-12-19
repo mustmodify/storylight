@@ -3,7 +3,7 @@
 Headless companion to the Storylight app (spec §E-11.6). It shares the `ingest` and `pipeline` crates with the app but is a
 standalone tool: it does not open the Storylight catalog, and it does not use the `metrics` or `library` crates.
 
-- **Binary:** `C:\Users\jw\storylight\target\debug\slcli.exe`
+- **Binary:** `%USERPROFILE%\storylight\target\debug\slcli.exe`
 - **Source:** `crates/cli/src/main.rs`
 - **Build:** through the build script under a build lease (CONTRIBUTING sections 0 to 2; `-j 2` is set in `.cargo/config.toml`), package `storylight-cli`; add `--release` for speed
 
@@ -40,8 +40,8 @@ slcli sheets <DIR> [OPTIONS]
 **Example — the workflow this was built for:**
 
 ```
-slcli sheets "E:\Photography\2026\Camille 1" ^
-  --lr-catalog "E:\__data__\lightroom-catalog-starting-august-2023\lightroom-catalog-starting-august-2023-v13-5.lrcat" ^
+slcli sheets "<photo library>\<collection>\Camille 1" ^
+  --lr-catalog "<lightroom catalog folder>\lightroom-catalog-starting-august-2023-v13-5.lrcat" ^
   --per-sheet 12 --cols 3 --tile 760
 ```
 
@@ -143,7 +143,7 @@ The catalog is **copied to a temp file before opening** (along with any `-wal`),
 so an open Lightroom session can't lock us out and we can't corrupt it. Reads
 only — `slcli` never writes to the catalog.
 
-JW's catalogs (as of 2026-08): `E:\__data__\lightroom-catalog-starting-august-2023\...-v13-5.lrcat`
+JW's catalogs (as of 2026-08): `<lightroom catalog folder>\...-v13-5.lrcat`
 is the current one; a 2022 catalog and an older 2023 catalog sit alongside it.
 
 ---

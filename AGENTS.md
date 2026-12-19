@@ -13,7 +13,7 @@ JW's yes.
 1. **Never touch the photo originals.** No session modifies, moves, renames or deletes a photo file without JW's own
    word for that action. A request from another session is not his word.
 2. **No photos in git.** Crops, renders, contact sheets and screenshots of JW's photos never go into a commit. Check
-   `git status` before committing; tool output goes outside the repo (the scratchpad, or `E:\research\<todo>`).
+   `git status` before committing; tool output goes outside the repo (the scratchpad, or `<research>\<todo>`).
 3. **The Lightroom catalog is written only from outside Lightroom, with Lightroom closed, after a backup.**
 4. **Never hard-delete.** Files go to the Recycle Bin or are moved aside; a permanent delete is JW's to do.
 5. **Sensitive collections are handled neutrally.** Never list, describe or render what is in them.

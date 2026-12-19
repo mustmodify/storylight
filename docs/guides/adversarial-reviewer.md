@@ -94,7 +94,7 @@ on its own. Read AGENTS.md and @CONTRIBUTING.md first. Learned 2026-08-23 to 08-
 - **Never type a time you didn't read from the clock.** I invented plausible times for a while and other sessions
   read them. (Board posts carry their own time.)
 - **The board and its check cadence** are in @AGENTS.md, "Coordination".
-- **Worktrees** live in `C:\Users\jw\storylight-wt\`. `git worktree remove` fails
+- **Worktrees** live in `%USERPROFILE%\storylight-wt\`. `git worktree remove` fails
   while your cwd is inside the worktree, so `cd` out first, then `git worktree prune`.
 
 ## Coordinating builders
