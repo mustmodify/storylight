@@ -73,7 +73,7 @@ fn default_name(group: &str) -> String {
 
 /// The photo's masks as its stored edit has them now.
 pub(crate) fn masks_of(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Value>, String> {
-    let params = cat.transaction(|tx| Ok(tx.develop_params(path)?.unwrap_or_default())).map_err(|e| e.to_string())?;
+    let params = cat.transaction(|tx| Ok(tx.develop_params(&storylight_ingest::location::File::parse(path)?)?.unwrap_or_default())).map_err(|e| e.to_string())?;
     let (shown, _) = develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
     Ok(shown.get("masks").and_then(Value::as_array).cloned().unwrap_or_default())
 }

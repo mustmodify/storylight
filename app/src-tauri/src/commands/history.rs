@@ -825,7 +825,7 @@ mod tests {
     }
 
     fn stored(c: &Catalog) -> serde_json::Map<String, Value> {
-        let j = c.transaction(|tx| tx.develop_params(IMG)).unwrap().unwrap_or_default();
+        let j = c.transaction(|tx| tx.develop_params(&storylight_ingest::location::File::parse(IMG).unwrap())).unwrap().unwrap_or_default();
         dev(serde_json::from_str(&j).unwrap_or(Value::Null))
     }
 
@@ -844,7 +844,7 @@ mod tests {
         // The profile changes outside the history (it is saved, not undoable).
         let mut with_profile = stored(&c); // (the first edit also stored the photo's lens choice)
         with_profile.insert("profile".into(), Value::String("Canon EOS R5".into()));
-        c.transaction(|tx| tx.develop_write(IMG, &serde_json::to_string(&with_profile).unwrap())).unwrap();
+        c.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(IMG).unwrap(), &serde_json::to_string(&with_profile).unwrap())).unwrap();
 
         // The library history knows nothing of it: Develop is its own scope.
         assert_eq!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Nothing);
@@ -891,7 +891,7 @@ mod tests {
         develop::set(&c, "d1", IMG, &s0, &s1, Actor::User).unwrap();
         // A live save wrote a newer exposure without a gesture (a lost commit).
         let s_other = dev(serde_json::json!({ "exposure": 1.3 }));
-        c.transaction(|tx| tx.develop_write(IMG, &serde_json::to_string(&s_other).unwrap())).unwrap();
+        c.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(IMG).unwrap(), &serde_json::to_string(&s_other).unwrap())).unwrap();
         assert!(matches!(undo_img(&c, false), Outcome::Conflict { .. }));
         assert_eq!(stored(&c).get("exposure"), s_other.get("exposure"), "not overwritten");
     }
@@ -949,7 +949,7 @@ mod tests {
                 c.positions_of(COLL).unwrap(),
                 c.transaction(|tx| tx.name_of(name::SCOPE, &k)).unwrap(),
                 c.transaction(|tx| tx.cover_of(COLL)).unwrap(),
-                c.transaction(|tx| tx.develop_params(IMG)).unwrap(),
+                c.transaction(|tx| tx.develop_params(&storylight_ingest::location::File::parse(IMG).unwrap())).unwrap(),
             )
         };
         let start = snapshot(&c);

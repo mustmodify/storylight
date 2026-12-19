@@ -76,11 +76,11 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(60)); // the drain comes later than the edit
     drain(&cat, &media);
 
-    let edited = cat.photo_edited_at(&key).unwrap();
+    let edited = cat.photo_edited_at(&storylight_ingest::location::File::parse(&key).unwrap()).unwrap();
     let change = last_change(&cat, &key);
     let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags, edits), (0, 0), "its own sidecar seeds nothing");
-    assert_eq!(cat.photo_edited_at(&key).unwrap(), edited, "the row is not re-stamped");
+    assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(&key).unwrap()).unwrap(), edited, "the row is not re-stamped");
     assert_eq!(last_change(&cat, &key), change, "the history's guard for the flag is left alone");
     assert_eq!(cat.flags_under(&shoot.to_string_lossy()).unwrap().values().next(), Some(&1));
 
@@ -126,15 +126,15 @@ fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
     let caption = |cat: &Catalog| cat.transaction(|tx| tx.caption_of(&storylight_ingest::location::File::parse(&canon).unwrap())).unwrap();
 
     cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
-    cat.transaction(|tx| tx.set_caption(&canon, Some("misty morning"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&canon).unwrap(), Some("misty morning"))).unwrap();
     assert!(cat.sidecar_dirty().unwrap().iter().any(|p| storylight_catalog::canon(p) == canon), "a caption marks the sidecar dirty");
     std::thread::sleep(std::time::Duration::from_millis(60));
     drain(&cat, &media);
     assert_eq!(xmp::read_sidecar(&media).unwrap().caption.as_deref(), Some("misty morning"), "the drain writes dc:description");
 
-    let edited = cat.photo_edited_at(&key).unwrap();
+    let edited = cat.photo_edited_at(&storylight_ingest::location::File::parse(&key).unwrap()).unwrap();
     assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0), "its own sidecar seeds nothing");
-    assert_eq!(cat.photo_edited_at(&key).unwrap(), edited, "the row is not re-stamped");
+    assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(&key).unwrap()).unwrap(), edited, "the row is not re-stamped");
     assert_eq!(caption(&cat).as_deref(), Some("misty morning"));
 
     // Typed in Lightroom (the sidecar is newer than the row): taken in.
@@ -151,7 +151,7 @@ fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
     assert_eq!(caption(&cat), None);
 
     // A caption the catalog changed after the sidecar was written is not overwritten by it.
-    cat.transaction(|tx| tx.set_caption(&canon, Some("newer in the app"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&canon).unwrap(), Some("newer in the app"))).unwrap();
     assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0));
     assert_eq!(caption(&cat).as_deref(), Some("newer in the app"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -187,11 +187,11 @@ fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
 
     // Setting a caption here replaces it; clearing it here removes it; clearing a caption that was never
     // set changes nothing.
-    cat.transaction(|tx| tx.set_caption(&canon, Some("ours"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&canon).unwrap(), Some("ours"))).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(60));
     drain(&cat, &media);
     assert_eq!(xmp::read_sidecar(&media).unwrap().caption.as_deref(), Some("ours"));
-    cat.transaction(|tx| tx.set_caption(&canon, None)).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&canon).unwrap(), None)).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(60));
     drain(&cat, &media);
     assert_eq!(xmp::read_sidecar(&media).unwrap().caption, None, "cleared here, removed there");

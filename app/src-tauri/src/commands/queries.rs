@@ -159,7 +159,7 @@ mod tests {
         let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let path = "c:/queries988/heron.cr3";
         cat.load_images(&[storylight_catalog::LoadedImage { path: path.into(), captured_at: None }]).unwrap();
-        cat.transaction(|tx| tx.set_caption(path, Some("A heron at dawn"))).unwrap();
+        cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(path).unwrap(), Some("A heron at dawn"))).unwrap();
         cat.develop_set(path, r#"{"exposure":0.5}"#).unwrap();
         cat.develop_set("c:/queries988/bad.cr3", "{not json").unwrap();
 

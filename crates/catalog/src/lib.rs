@@ -689,10 +689,10 @@ impl CatalogTx<'_> {
     /// Set (or, with None, clear: stores `''`, which tells the sidecar drain to remove its description) a
     /// photo's caption. The photo must exist: a caption never makes a row (a phantom frame). Marks the sidecar for the drain; the `photos_edited` trigger stamps
     /// `edited_at`.
-    pub fn set_caption(&self, path: &(impl LocationArg + ?Sized), caption: Option<&str>) -> Result<()> {
+    pub fn set_caption(&self, path: &ing::location::File, caption: Option<&str>) -> Result<()> {
         self.tx.execute(
             "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
-            params![path.arg_key(), caption.unwrap_or("")],
+            params![path.key(), caption.unwrap_or("")],
         )?;
         Ok(())
     }
@@ -1157,10 +1157,10 @@ impl CatalogTx<'_> {
     }
 
     /// One photo's stored develop edit (the params JSON), if it has one.
-    pub fn develop_params(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<String>> {
+    pub fn develop_params(&self, path: &ing::location::File) -> Result<Option<String>> {
         Ok(self
             .tx
-            .query_row("SELECT params FROM develop_edits WHERE path=?1", [path.arg_key()], |r| r.get(0))
+            .query_row("SELECT params FROM develop_edits WHERE path=?1", [path.key()], |r| r.get(0))
             .optional()?)
     }
 
@@ -1171,14 +1171,14 @@ impl CatalogTx<'_> {
 
     /// Store one photo's develop edit and mark its sidecar dirty — the same
     /// write as [`Catalog::develop_set`], inside this transaction.
-    pub fn develop_write(&self, path: &(impl LocationArg + ?Sized), params_json: &str) -> Result<()> {
+    pub fn develop_write(&self, path: &ing::location::File, params_json: &str) -> Result<()> {
         // A row the app cannot read is kept before this write replaces it (#267): the gestures and undo write through here,
         // and by the time `develop_set` ran the row was already gone.
-        let old: Option<String> = self.tx.query_row("SELECT params FROM develop_edits WHERE path=?1", [path.arg_key()], |r| r.get(0)).optional()?;
+        let old: Option<String> = self.tx.query_row("SELECT params FROM develop_edits WHERE path=?1", [path.key()], |r| r.get(0)).optional()?;
         if let Some(old) = old.filter(|o| !develop_row_readable(o)) {
             self.tx.execute(
                 "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                params![format!("develop_corrupt_backup:{}", path.arg_key()), old],
+                params![format!("develop_corrupt_backup:{}", path.key()), old],
             )?;
         }
         self.tx.execute(
@@ -1186,7 +1186,7 @@ impl CatalogTx<'_> {
              VALUES(?1, ?2, 1, unixepoch('subsec'), 1)
              ON CONFLICT(path) DO UPDATE SET params=excluded.params,
                edited_at=max(unixepoch('subsec'), edited_at + 0.001), xmp_dirty=1",
-            params![path.arg_key(), params_json],
+            params![path.key(), params_json],
         )?;
         Ok(())
     }
@@ -3986,10 +3986,10 @@ impl Catalog {
     }
 
     /// When the photo's flag/label last changed (the sidecar freshness stamp).
-    pub fn photo_edited_at(&self, path: &(impl LocationArg + ?Sized)) -> Result<f64> {
+    pub fn photo_edited_at(&self, path: &ing::location::File) -> Result<f64> {
         Ok(self
             .reader()
-            .query_row("SELECT edited_at FROM photos WHERE path=?1", [path.arg_key()], |r| r.get(0))?)
+            .query_row("SELECT edited_at FROM photos WHERE path=?1", [path.key()], |r| r.get(0))?)
     }
 
     /// A file that has been recycled leaves its collection (#314), in one

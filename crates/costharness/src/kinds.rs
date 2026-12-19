@@ -238,7 +238,7 @@ pub fn build_catalog(name: &str, cat: &Arc<storylight_catalog::Catalog>) -> Opti
         "flag-write" => ("flag-write", |tx, i| tx.set_flag(&storylight_ingest::location::File::parse(&cat_path(i)).unwrap(), if i % 2 == 0 { 1 } else { -1 }, Actor::User, SeqId::next())),
         "score-write" => ("score-write", |tx, i| tx.set_score(&storylight_ingest::location::File::parse(&cat_path(i))?, Some((i % 100) as u16))),
         "label-write" => ("label-write", |tx, i| tx.set_label(&storylight_ingest::location::File::parse(&cat_path(i))?, Some((i % 4) as u8 + 1))),
-        "caption-write" => ("caption-write", |tx, i| tx.set_caption(&cat_path(i), Some("a caption of the usual length, a sentence or two about the photo"))),
+        "caption-write" => ("caption-write", |tx, i| tx.set_caption(&storylight_ingest::location::File::parse(&cat_path(i)).unwrap(), Some("a caption of the usual length, a sentence or two about the photo"))),
         _ => return None,
     };
     Some(Box::new(CatalogKind { name, cat: cat.clone(), op }))

@@ -357,7 +357,7 @@ impl Op {
                 if before == *caption {
                     return Ok(Op::none());
                 }
-                tx.set_caption(path, caption.as_deref())?;
+                tx.set_caption(&file, caption.as_deref())?;
                 Ok(Op::SetCaption { path: path.clone(), caption: before })
             }
             Op::AddCollection { path, name, source } => {
@@ -517,7 +517,7 @@ impl Op {
                 Ok(Op::SetOrder { collection: collection.clone(), positions: before })
             }
             Op::SetDevelop { path, keys } => {
-                let mut current: Map<String, Value> = match tx.develop_params(path)? {
+                let mut current: Map<String, Value> = match tx.develop_params(&place(path)?)? {
                     Some(j) => match serde_json::from_str::<Value>(&j) {
                         Ok(Value::Object(m)) => m,
                         _ => Map::new(),
@@ -536,7 +536,7 @@ impl Op {
                 if before == *keys {
                     return Ok(Op::none());
                 }
-                tx.develop_write(path, &serde_json::to_string(&current)?)?;
+                tx.develop_write(&place(path)?, &serde_json::to_string(&current)?)?;
                 Ok(Op::SetDevelop { path: path.clone(), keys: before })
             }
             Op::SetExported { files, present } => Ok(Op::SetExported { files: files.clone(), present: !present }),
@@ -891,7 +891,7 @@ impl Op {
                     out.push(Fact::Collection { path: pathkey::canon(path), name, removed });
                 }
                 Op::SetDevelop { path, .. } => {
-                    let edit = match tx.develop_params(path)? {
+                    let edit = match tx.develop_params(&place(path)?)? {
                         Some(j) => match serde_json::from_str::<Value>(&j) {
                             Ok(Value::Object(m)) => m,
                             _ => Map::new(),
@@ -1050,7 +1050,7 @@ mod tests {
                     // Stacks only: removing a stack makes its photos loose entries, which
                     // the stack edit's `ungroup` (not the Op's own inverse) undoes.
                     tx.positions(coll)?.into_iter().filter(|(e, _)| matches!(e, Element::Stack(_))).collect::<Vec<_>>(),
-                    tx.develop_params(A)?.unwrap_or_else(|| "{}".into()),
+                    tx.develop_params(&fl(A))?.unwrap_or_else(|| "{}".into()),
                 ))
             })
             .unwrap()
@@ -1467,7 +1467,7 @@ mod tests {
         let back = c.transaction(|tx| inverse.apply(tx, &by())).unwrap();
         assert!(back.same_effect(&remove(&["c.cr3"])));
         assert_eq!(c.transaction(|tx| tx.flag_of(&fl(C))).unwrap(), 1, "the flag is back");
-        assert!(c.transaction(|tx| tx.develop_params(C)).unwrap().is_some_and(|j| j.contains("0.7")), "and the edit");
+        assert!(c.transaction(|tx| tx.develop_params(&fl(C))).unwrap().is_some_and(|j| j.contains("0.7")), "and the edit");
         assert_eq!(rows(&c, "SELECT count(*) FROM score_edits WHERE path=?1", C), 1);
         assert_eq!(rows(&c, "SELECT count(*) FROM shortlist WHERE path=?1", C), 1);
         assert_eq!(rows(&c, "SELECT count(*) FROM excluded WHERE path=?1", C), 0, "it is off the excluded list");

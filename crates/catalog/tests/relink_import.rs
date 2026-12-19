@@ -67,7 +67,7 @@ fn rows_already_under_the_new_folder_refuse_the_relink() {
 #[test]
 fn a_relink_moves_everything_that_names_the_folder_and_keeps_the_edit_stamps() {
     let cat = shoot();
-    let before = cat.photo_edited_at(r"E:\Photos\Shoot\a.cr3").unwrap();
+    let before = cat.photo_edited_at(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap()).unwrap();
     let change_before = cat.transaction(|tx| tx.last_change(&storylight_catalog::ChangeKey::photo_text("e:/photos/shoot/a.cr3"), "flag")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(30));
 
@@ -84,7 +84,7 @@ fn a_relink_moves_everything_that_names_the_folder_and_keeps_the_edit_stamps() {
     assert_eq!(c.3.as_deref().map(str::to_lowercase), Some("f:/archive/shoot/a.cr3".into()), "the cover follows");
     assert_eq!(cat.recents("collection", 10).unwrap().iter().map(|p| p.to_lowercase()).collect::<Vec<_>>(), vec![NEW.replace('\\', "/").to_lowercase()], "the collection's own recent row follows");
     assert_eq!(cat.transaction(|tx| tx.last_change(&storylight_catalog::ChangeKey::photo_text("f:/archive/shoot/a.cr3"), "flag")).unwrap(), change_before, "the last change of a flag follows");
-    assert_eq!(cat.photo_edited_at(r"F:\Archive\Shoot\a.cr3").unwrap(), before, "a move is not an edit: a sidecar written before it still looks current");
+    assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(r"F:\Archive\Shoot\a.cr3").unwrap()).unwrap(), before, "a move is not an edit: a sidecar written before it still looks current");
 }
 
 /// What still named the old folder after a relink (#660): the history's paths, the grouping names' keys and the

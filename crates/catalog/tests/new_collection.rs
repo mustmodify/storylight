@@ -131,10 +131,10 @@ fn adopting_does_not_restamp_the_edit_time_or_leave_a_stale_cover() {
     let cat = seeded("stamp");
     let old = format!("{SRC}/a.cr3");
     cat.transaction(|tx| tx.set_cover(SRC, Some(&old))).unwrap();
-    let before = cat.photo_edited_at(&old).unwrap();
+    let before = cat.photo_edited_at(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
-    let after = cat.photo_edited_at(&format!("{DST}/a.cr3")).unwrap();
+    let after = cat.photo_edited_at(&storylight_ingest::location::File::parse(&format!("{DST}/a.cr3")).unwrap()).unwrap();
     assert_eq!(before, after, "a move is not an edit: a pending sidecar change must still win its freshness check");
     assert_eq!(cat.transaction(|tx| tx.cover_of(SRC)).unwrap(), None, "the source's cover was a moved photo");
 }
@@ -262,9 +262,9 @@ fn a_moved_photo_is_marked_for_its_sidecar_at_the_new_place() {
     let (_, stamps) = cat.sidecar_state(&old).unwrap();
     cat.sidecar_mark_clean(&old, &stamps).unwrap();
     assert!(cat.sidecar_dirty().unwrap().is_empty(), "clean before the move");
-    let before = cat.photo_edited_at(&old).unwrap();
+    let before = cat.photo_edited_at(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap();
     cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
     let dirty = cat.sidecar_dirty().unwrap();
     assert!(dirty.iter().any(|p| p.eq_ignore_ascii_case(&new)) && !dirty.iter().any(|p| p.eq_ignore_ascii_case(&old)), "{dirty:?}");
-    assert_eq!(cat.photo_edited_at(&new).unwrap(), before, "a move is not an edit");
+    assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(&new).unwrap()).unwrap(), before, "a move is not an edit");
 }

@@ -422,7 +422,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                     if !crate::commands::photo_known_tx(tx, src)? {
                         anyhow::bail!("Not applied: {src} (the photo to copy from) is not in the catalog.");
                     }
-                    let params = tx.develop_params(src)?.unwrap_or_default();
+                    let params = tx.develop_params(&storylight_ingest::location::File::parse(src)?)?.unwrap_or_default();
                     let (shown, _) = as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(src)));
                     settings.keys().filter_map(|k| shown.get(k).map(|v| (k.clone(), v.clone()))).collect()
                 }
@@ -443,7 +443,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 if !crate::commands::photo_known_tx(tx, path)? {
                     anyhow::bail!("Not applied: {path} is not in the catalog.");
                 }
-                let row = tx.develop_params(path)?;
+                let row = tx.develop_params(&storylight_ingest::location::File::parse(path)?)?;
                 let first = row.is_none();
                 let stored = row.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
                 let task_read = read.as_ref().and_then(|r| r.get(&key));
@@ -731,7 +731,7 @@ pub fn set(
     }
     let after = &after;
     super::record_change(cat, TOPIC, msg_id, &scope(path), actor, |tx| {
-        tx.develop_write(path, &serde_json::to_string(after)?)?;
+        tx.develop_write(&storylight_ingest::location::File::parse(path)?, &serde_json::to_string(after)?)?;
         if keys.is_empty() {
             return Ok(((), None));
         }

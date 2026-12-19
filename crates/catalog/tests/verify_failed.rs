@@ -47,12 +47,12 @@ fn a_failed_copy_is_remembered_listed_and_dismissed() {
 fn marking_a_copy_is_not_an_edit() {
     let cat = catalog();
     cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
-    let before = cat.photo_edited_at(r"E:\Photos\Shoot\a.cr3").unwrap();
+    let before = cat.photo_edited_at(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap()).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(30));
     cat.set_verify_failed(&[("E:/Photos/Shoot/a.cr3".into(), "differs".into())]).unwrap();
-    assert_eq!(cat.photo_edited_at(r"E:\Photos\Shoot\a.cr3").unwrap(), before);
+    assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap()).unwrap(), before);
     cat.clear_verify_failed(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap()).unwrap();
-    assert_eq!(cat.photo_edited_at(r"E:\Photos\Shoot\a.cr3").unwrap(), before);
+    assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(r"E:\Photos\Shoot\a.cr3").unwrap()).unwrap(), before);
 }
 
 /// The mark belongs to the file as it was copied: a new mtime (replaced or repaired) forgets it, the same one keeps it.

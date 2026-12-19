@@ -5071,7 +5071,7 @@ mod tests {
         }
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(t.contains("frame | flag | captured | tags\n"), "no caption column while nothing has a caption: {t}");
-        cat.transaction(|tx| tx.set_caption(&a, Some("Em at the cauldron\nmisty morning"))).unwrap();
+        cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&a).unwrap(), Some("Em at the cauldron\nmisty morning"))).unwrap();
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(!e && t.contains("tags | caption\n") && t.contains("Em at the cauldron misty morning"), "{t}");
         let (t, e) = call(&ctx, "photo_search", json!({"caption": "CAULDRON"}));
@@ -5174,7 +5174,7 @@ mod tests {
             cat.collection_add(&pathkey::canon_keep_case(&dir.to_string_lossy()), name, "registered").unwrap();
             let p = pathkey::canon(&dir.join("a.png").to_string_lossy());
             cat.set_flag(&storylight_ingest::location::File::parse(&p).unwrap(), 0, Actor::User, SeqId::next()).unwrap();
-            cat.transaction(|tx| tx.set_caption(&p, Some("a cauldron in the mist"))).unwrap();
+            cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&p).unwrap(), Some("a cauldron in the mist"))).unwrap();
             cat.set_photo_tags(&[(p, "daylight smiling".to_string())]).unwrap(); // the tags line the tag index searches (#530)
         }
         for (uuid, _, name) in cat.collections_with_ids().unwrap() {

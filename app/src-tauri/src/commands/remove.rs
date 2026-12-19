@@ -21,7 +21,7 @@ pub const RUN: &str = "develop.remove.run";
 
 /// The photo's spots as its stored edit has them now.
 pub(crate) fn spots_of(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Value>, String> {
-    let params = cat.transaction(|tx| Ok(tx.develop_params(path)?.unwrap_or_default())).map_err(|e| e.to_string())?;
+    let params = cat.transaction(|tx| Ok(tx.develop_params(&storylight_ingest::location::File::parse(path)?)?.unwrap_or_default())).map_err(|e| e.to_string())?;
     let (shown, _) = develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
     Ok(shown.get("removals").and_then(Value::as_array).cloned().unwrap_or_default())
 }
