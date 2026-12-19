@@ -6584,6 +6584,17 @@ mod tests {
     /// A test that needs a GPU found none. A skip: printed, and the test returns. With `STORYLIGHT_REQUIRE_GPU` set (the staging
     /// run sets it, CONTRIBUTING section 3) it is a FAILURE: a machine with no DX12 adapter must not report "ok" for tests that
     /// never ran (#349).
+    /// How long a test waits for the GPU's answer: `secs` on a real adapter, six times that on the software one (STORYLIGHT_GPU=warp compiles and draws on
+    /// the CPU), so a slow adapter is not a failure (#1087).
+    /// Whether the tests run on the software adapter (STORYLIGHT_GPU=warp): exact pixels pinned from the reference GPU cannot hold there (#1087).
+    pub(crate) fn on_software_adapter() -> bool {
+        software_adapter_requested()
+    }
+
+    pub(crate) fn gpu_wait(secs: u64) -> std::time::Duration {
+        std::time::Duration::from_secs(if software_adapter_requested() { secs * 6 } else { secs })
+    }
+
     pub(crate) fn no_gpu(what: &str) {
         skip_or_fail(what, std::env::var("STORYLIGHT_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0"));
     }
@@ -10377,7 +10388,9 @@ mod tests {
                 }
             }
         }
-        assert!(off * 2_000 <= (fw * fh) as usize, "{off} of {} pixels differ", fw * fh);
+        // the stray pixels are rarer on the reference GPU (1 in 2000) than on the software adapter (about 1 in 700, #1087); the seam check below is the same on both
+        let stray = if crate::tests::on_software_adapter() { 200 } else { 2_000 };
+        assert!(off * stray <= (fw * fh) as usize, "{off} of {} pixels differ", fw * fh);
         assert!(on_an_edge * 100 <= off.max(1) * 5 + 1, "{on_an_edge} of the {off} differing pixels sit on a tile edge");
     }
 
@@ -11186,7 +11199,9 @@ mod tests {
         // the pin (the Code Reviewer's condition 3): with no deep source the raw export is main's, byte for byte (recorded on 70c03628)
         let pin = plain.rgb.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
         eprintln!("PIN raw={pin:#018x}");
-        assert_eq!(pin, 0x89c8a9b5121bdde0, "the flag-off raw export is main's picture");
+        if !crate::tests::on_software_adapter() {
+            assert_eq!(pin, 0x89c8a9b5121bdde0, "the flag-off raw export is main's picture"); // the reference GPU's bytes; the software adapter draws its own
+        }
         vp.set_deep_source(Some(std::sync::Arc::new(ConstCam([f16b(0.2), f16b(0.1), f16b(0.05)], raw.w, raw.h))));
         let deep = vp.export_rgb8(200, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
         assert!(vp.deep_base_applied(), "the working image was the deep one");
