@@ -62,17 +62,17 @@ never ran, because builds went around it.
 ## 1. Work in a worktree, never in the main checkout
 
 **Rule (JW, 2026-08-23):** every change goes on a branch in its own git
-worktree. Never edit the main checkout at `C:\Users\jw\storylight` directly.
+worktree. Never edit the main checkout at `%USERPROFILE%\storylight` directly.
 Another session may be building, testing or committing there right now, and
 JW runs the app from its `target/`.
 
 **Which shell** (commands in this document): JW's own commands run in Windows
 PowerShell 5.1; agents' Bash tool is Git Bash, so a command meant for agents is
-written for Bash, with forward slashes in git paths (`C:/Users/jw/...`), and a
+written for Bash, with forward slashes in git paths (`~/...`), and a
 command meant for JW's PowerShell says so.
 
 **Where (JW, 2026-08-29):** worktrees live *outside* the repo, in
-`C:\Users\jw\storylight-wt\`, each folder named after its branch minus the
+`%USERPROFILE%\storylight-wt\`, each folder named after its branch minus the
 `wt/` prefix:
 
 ```powershell
@@ -87,7 +87,7 @@ changes, and prints the GB it freed. The build lease also refuses to start below
 the same line works from cmd, PowerShell and a session's Bash or PowerShell
 tool (`seed` and `staging` too; #583). `scripts\test-worktree-seed.ps1` checks it.
 
-That is `git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main`
+That is `git worktree add %USERPROFILE%\storylight-wt\<name> -b wt/<name> main`
 plus a seeded `target\` (below). Plain `git worktree add` still works; its
 first build is just cold.
 
@@ -97,7 +97,7 @@ first build is just cold.
   a setting (Settings > Advanced), default `<main checkout>-wt`. Worktrees
   made earlier under `.claude/worktrees/` stay where they are until they land.
 - **A new worktree starts from the seed** (JW asked for faster first builds,
-  2026-08-30). `C:\Users\jw\storylight-wt\_deps` holds the third-party crates
+  2026-08-30). `%USERPROFILE%\storylight-wt\_deps` holds the third-party crates
   already compiled, as hard links into a checkout's `target\` with our own
   crates and the incremental data removed. `worktree.ps1 new` hard-links it
   into the new worktree's `target\` (about 10 s, no extra disk), so the first
@@ -237,7 +237,8 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    --virtual-time-budget=40000 --dump-dom file:///<staging>/target/ui-smoke.html`
    and read "N/M passed" from the dump (every check passes or SKIPs), and the
    view-state tests, `node tools/state-test/run.js` (under a second, no build; it fails
-   a transformation in ui/state/ that has no case). A change to ui/bus.js, ui/state/ or the
+   a transformation in ui/state/ that has no case), and the public scan, `node tools/public-scan/run.js` (about a second; it fails when a tracked file
+   holds a drive path outside a test, a user-profile path, an email, or a word from the private-words file named by STORYLIGHT_PRIVATE_WORDS; #1088). A change to ui/bus.js, ui/state/ or the
    devboard also gets the real-frame run, `node tools/ui-smoke/realframe-run.js <the built
    ui-smoke.html>` (about a minute and a half; the same suite in real time at JW's 2194 x 1234 window,
    where animation frames fire and the layout checks that need that size run, and a SKIP counts as a failure: a check that always skips tests nothing).
@@ -262,7 +263,7 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    `green` too is flaky, not a culprit: file a todo, don't revert.
 7. **JW's exe is built from `green`, never from main's tip.** "Green" is the tag on the last main sha that
    passed the full batch run (step 5), so JW never runs code that hasn't. The build is in the detached
-   worktree `C:/Users/jw/storylight-wt/green` (`git -C C:/Users/jw/storylight-wt/green checkout --detach green`,
+   worktree `~/storylight-wt/green` (`git -C ~/storylight-wt/green checkout --detach green`,
    then `build.ps1 build` there under a lease), and his Start-menu shortcut runs that worktree's exe; the
    build script also installs the MCP relay. The Code Reviewer routes it, because it owns the build queue and
    the tag (@AGENTS.md); never give JW build steps.
@@ -419,7 +420,7 @@ and two sessions can add todos at once.
 
 ## 3. The running app is not your build
 
-JW runs the exe built in the **green worktree** (`C:\Users\jw\storylight-wt\green`, from his Start-menu shortcut;
+JW runs the exe built in the **green worktree** (`%USERPROFILE%\storylight-wt\green`, from his Start-menu shortcut;
 section 1, Landing, step 7), never a build of main or of your branch. Most "my change doesn't work" reports are really
 "that isn't the exe you think it is."
 
@@ -492,8 +493,8 @@ Sections 5 (run the code you changed), 6 (say exactly what is true), 6a (passes 
   each one looked correct in the diff.
 - **Every command you hand JW must run from any folder** (JW: "Add a note
   that git commands should have a cd first"). He ran a git command from
-  `C:\Users\jw` and got "not a git repository" twice. In the block itself
-  use `git -C C:/Users/jw/storylight ...`, or `cd C:/Users/jw/storylight`
+  `%USERPROFILE%` and got "not a git repository" twice. In the block itself
+  use `git -C ~/storylight ...`, or `cd ~/storylight`
   first in the same block. Prose beside the block is not run.
 - **Give every test its own temp folder.** Tests in one binary run in
   parallel, and two that share a folder name delete and reopen each other's

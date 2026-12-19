@@ -6,7 +6,7 @@ Nothing here changes your photos: the screen only reads the bracket and writes o
 can undo.
 
 Use the same bracket as before: the three portrait exposures `_T1A8101`, `_T1A8102`, `_T1A8103` of the waterfall, in
-`E:\Photography\2026\Greenland Creek Falls\`. If a merged `_t1a8101-SL-HDR.dng` is already there from last time, undo
+`<photo library>\<collection>\`. If a merged `_t1a8101-SL-HDR.dng` is already there from last time, undo
 that merge first (the Undo in the stack) so you start from "no merge yet".
 
 ## 1. Open the screen (2 minutes)

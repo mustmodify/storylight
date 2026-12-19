@@ -604,7 +604,7 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   2026-08-23 rule ("no chores at red") in two ways: places 1 and 2 run at red (JW 235; how, decided from measurement
   per JW 211), and FREE and LIGHT kinds in places 3 to 7 run at red, LIGHT paced (JW's point 7). HEAVY kinds in places
   3 to 7 still wait at red.
-  **The determination, from the real-red run** (Tech Lead 2026-11-22, from #1002: E:\research\1002\notes.md, board
+  **The determination, from the real-red run** (Tech Lead 2026-11-22, from #1002: <research>\1002\notes.md, board
   3788). Load: 10 normal-priority burner threads, the machine 98-100% busy, red on the processor score; the harness
   refused the red label to any step whose own baseline was not red. #980's 12-12 run had no red (31% busy) and is read
   for green only. What red showed:
@@ -625,7 +625,7 @@ switches per row either (JW 215): the behaviours below are derived from these fa
     or under it (lowest).** Windows runs threads by strict priority, so against normal-priority load that fills the
     machine, below normal gets the leftovers just as lowest does (FPA 3796; measured: sharpness at below normal at red
     1.45 a second and 48 in 33 s, against 1.2 a second and 40 s at lowest; previews 1.1 against 1.0;
-    E:\research\1002\prio-below-normal\2026-11-22-1057). Below normal differs from lowest only against our own lowest
+    <research>\1002\prio-below-normal\2026-11-22-1057). Below normal differs from lowest only against our own lowest
     work, so the table does not use it.
     - **Place 1: normal.** The photo in front, or one JW is waiting on: one job at a time, bounded.
     - **Place 2: normal, at most 2 at a time; the others wait at lowest** (decided 2026-11-22 from the count test
@@ -649,7 +649,7 @@ switches per row either (JW 215): the behaviours below are derived from these fa
       "normal, at most N at a time" and the others wait at lowest. If no count passes, place 2 stays at lowest.
       The frame-probe measurement below (#1006) does not decide this by itself: it would show what raising our render
       thread could buy, which is a separate change with its own plan and JW's word.
-      **Result (Dev-2 3832; E:\research\1002\workers-1, -2, -5):**
+      **Result (Dev-2 3832; <research>\1002\workers-1, -2, -5):**
       | at normal | probe p99 cost (sharpness / previews) | screenful at red (sharpness / previews) |
       |---|---|---|
       | 1 | +5.4 / +14.2 ms | 22.6 / 28.6 s |
@@ -685,7 +685,7 @@ switches per row either (JW 215): the behaviours below are derived from these fa
     say which frames JW sees come from where: the page's frames are drawn by WebView2's own processes, which our thread
     priorities do not reach, and only Develop's viewport is drawn by our render thread. Any change to the window or
     render thread's priority goes to the Code Reviewer as a plan and to JW before it is built.
-    **Measured (#1006, Dev-1; E:\research\1002\2026-11-22-frameprio, map E:\research\1006\frame-thread-map.md):** at
+    **Measured (#1006, Dev-1; <research>\1002\2026-11-22-frameprio, map <research>\1006\frame-thread-map.md):** at
     red, a frame thread at above normal holds its idle p99 (CPU probe 2.5-4 ms against 33-75 at normal; the GPU
     reference frame about 7 ms against 37-84). What follows, in order:
     1. **Plan: the render thread at above normal** (Develop's viewport, the one frame thread that is ours). The plan

@@ -74,7 +74,7 @@ Concert (crowd, stage), every Nth file; 5 from Roadside Flowers (no people),
 every Nth file. All CR3; all 55 decoded.
 
 Annotated frames and contact sheets (not in git):
-`C:\Users\jw\storylight\trial-out\person\` (the main checkout; copied there from the trial worktree, which is removed) (`sheet_01.jpg` ..
+`%USERPROFILE%\storylight\trial-out\person\` (the main checkout; copied there from the trial worktree, which is removed) (`sheet_01.jpg` ..
 `sheet_05.jpg`, `frames\<group>_<file>.jpg`). Colours: YuNet faces yellow with
 the five landmark dots, faces only the tiled run found orange, RT-DETR persons
 cyan, YOLO persons magenta, each labelled with its confidence. The sheets are

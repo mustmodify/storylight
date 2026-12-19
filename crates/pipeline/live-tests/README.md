@@ -34,7 +34,7 @@ cargo run -p storylight-pipeline --example find_blown --release -- <root> |
   Select-String '^HIT' | Sort-Object { [double](-split $_.Line)[1] } -Descending
 ```
 
-The spread this dir was seeded with (from `M:\media`): an R5 CR3 blown snow-sky, a
+The spread this dir was seeded with (from `<overflow root>`): an R5 CR3 blown snow-sky, a
 5D3 CR2 sunrise, a 40D CR2 sunrise (three cameras / two formats, all neutral
 blown skies), plus a 5D3 CR2 with a warm coloured highlight that must keep its hue.
 

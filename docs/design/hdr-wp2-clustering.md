@@ -228,7 +228,7 @@ Trim at commit time per CONTRIBUTING §5 (keep 1–5 and the two ui-smoke checks
 
 ## 5. Acceptance (from the plan, made concrete)
 
-Run on `E:\Photography\2026\Juniper Picnic 91, 2026` after a Reset (so it is a cold-cache full scan):
+Run on `<photo library>\<collection>` after a Reset (so it is a cold-cache full scan):
 
 - Script over the final `library_groupings` payload (or the `stacks` table): **0 of 40** bracket ids appear in more than one stack; every stack's cover (first frame, or `stackSheets`' pick) is a `Base`; every stack has ≤ 12 units.
 - Before the EXIF pass finishes (watch the log for `exif pass DONE`), the partial stacks already show brackets whole (they come from the scan's own facts, not the catalog).

@@ -171,9 +171,9 @@ The doc no longer works as the queue its header describes. It has become a growi
 
 **DEC-24 · 'A dev build finds the repo's models\' does not hold in a worktree** — missing · CONFIRMED · found by D06
 - **Where:** `docs/DECISIONS-TO-REVIEW.md:637`
-- **What:** models_dir walks up from the exe, so a build in `storylight-wt\<name>\target\debug` never reaches `C:\Users\jw\storylight\models`. Builders work in worktrees, so they get "detector not available" unless they set STORYLIGHT_MODELS or run fetch-models.ps1 there (a large download).
-- **Evidence:** `crates/library/src/subjects.rs:176-203` (ancestors of current_exe only). Models exist only under `C:\Users\jw\storylight\models`.
-- **Fix (recommendation):** Add: "in a worktree, set STORYLIGHT_MODELS=C:\Users\jw\storylight\models (or run fetch-models.ps1 there)".
+- **What:** models_dir walks up from the exe, so a build in `storylight-wt\<name>\target\debug` never reaches `%USERPROFILE%\storylight\models`. Builders work in worktrees, so they get "detector not available" unless they set STORYLIGHT_MODELS or run fetch-models.ps1 there (a large download).
+- **Evidence:** `crates/library/src/subjects.rs:176-203` (ancestors of current_exe only). Models exist only under `%USERPROFILE%\storylight\models`.
+- **Fix (recommendation):** Add: "in a worktree, set STORYLIGHT_MODELS=%USERPROFILE%\storylight\models (or run fetch-models.ps1 there)".
 - **Verifier:** Confirmed. The error names fetch-models.ps1, which limits lost time.
 
 **DEC-25 · Recommendation for JW: sharpening amounts saved before 08-29 have no migration** — reconsider-decision · PLAUSIBLE · found by D04

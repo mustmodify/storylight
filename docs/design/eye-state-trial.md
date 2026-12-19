@@ -168,7 +168,7 @@ one worker): median 21 ms a frame on the Witchy trial frames (one face), 61 ms
 on the oak chorus (5-6 faces), 91-99 ms on Gertrude (up to the 6 largest
 read), about 15 ms a face including the crop; details in DECISIONS.
 
-Annotated crops (not in git): `C:\Users\jw\storylight\trial-out\eyes\`:
+Annotated crops (not in git): `%USERPROFILE%\storylight\trial-out\eyes\`:
 `verdict_1.jpg` .. `verdict_4.jpg` (each labelled face: crop, eye strip with
 the mesh's eye points, my label, the model's verdict and values),
 `labelled.csv` (the 52 labels with values), `faces_all.csv` (all 2883 faces).

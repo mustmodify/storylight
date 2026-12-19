@@ -163,10 +163,10 @@ count toward the three.) First batch run: GREEN at 1648ad8, 2026-09-12; the
 **JW's exe** is built from `green`, not from main's tip, **without touching
 the main checkout's HEAD** (a `git checkout green` there would detach the
 HEAD the reviewer fast-forwards; review): a dedicated detached worktree,
-`git worktree add --detach C:/Users/jw/storylight-wt/green green` once, then
-per build `git -C C:/Users/jw/storylight-wt/green checkout --detach green`
+`git worktree add --detach ~/storylight-wt/green green` once, then
+per build `git -C ~/storylight-wt/green checkout --detach green`
 and `cargo build -j 2 -p storylight` there with
-`CARGO_TARGET_DIR=C:/Users/jw/storylight/target`, so it reuses main's warm
+`CARGO_TARGET_DIR=~/storylight/target`, so it reuses main's warm
 build folder and the exe lands in the same `target/` JW runs from today. The
 main checkout stays on `main` always. So a red stretch never reaches the app
 he runs.

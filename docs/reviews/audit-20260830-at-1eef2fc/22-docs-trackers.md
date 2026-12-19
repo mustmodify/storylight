@@ -228,7 +228,7 @@ The trackers (docs/REVIEWS-WANTED.md, CODE-REVIEW-FINDINGS.md and the frozen-but
 **TRK-32 · #184 is done: the empty storylight-wt\license folder no longer exists** — fixed-but-listed-open · CONFIRMED · found by D10
 - **Where:** `docs/old/TODO-2026-08-29.md:1284`
 - **What:** The folder is gone. storylight-wt now holds only the active worktrees.
-- **Evidence:** `ls C:/Users/jw/storylight-wt/license` returns No such file or directory (2026-08-30).
+- **Evidence:** `ls ~/storylight-wt/license` returns No such file or directory (2026-08-30).
 - **Fix (recommendation):** Strike #184 as done, or drop it before the store imports it as open.
 - **Verifier:** Confirmed.
 
