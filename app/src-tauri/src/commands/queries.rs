@@ -3,6 +3,7 @@
 //!
 //! * `photo.caption.get { path }` -> `{ caption }`: the Info card's caption field (#529).
 //! * `photo.tags.list { paths }` -> `{ tags: { path: [tag] } }`: what the palette's search matches besides filenames (#691).
+//! * `photo.path.shown.get { paths }` -> `{ shown: { path: text } }`: each path as the platform writes it (what "Copy file path" puts on the clipboard, #1070 A3).
 //! * `tag.vocabulary.list` -> `{ words }`: the words the Tags card's "+" chip suggests.
 //! * `crop.hints.get { paths }` -> `{ hints: { path: CropHints } }`: where the eyes, faces and heads are, from detections already stored (#758).
 //! * `develop.edit.get { path }` -> `{ edit }`: a photo's stored edit alone (#251). An unreadable row is an error, not "no edit" (#341).
@@ -54,6 +55,19 @@ pub fn tags_of(cat: &Catalog, paths: &[String]) -> HashMap<String, Vec<String>> 
 
 pub fn tags_list(c: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "tags": tags_of(c.cat, &texts(c, "paths")) })))
+}
+
+/// A path as the platform writes it: a file or a folder read by the location module; text that is no place comes back as it was.
+pub fn shown_of(text: &str) -> String {
+    use storylight_ingest::location::{File, Folder};
+    if let Ok(f) = File::parse(text) {
+        return f.to_string();
+    }
+    Folder::parse(text).map(|f| f.to_string()).unwrap_or_else(|_| text.to_string())
+}
+
+pub fn path_shown_get(c: &Ctx) -> Result<Run, String> {
+    Ok(Run::Done(json!({ "shown": texts(c, "paths").into_iter().map(|p| { let s = shown_of(&p); (p, s) }).collect::<HashMap<_, _>>() })))
 }
 
 pub fn vocabulary_list(_: &Ctx) -> Result<Run, String> {
@@ -129,10 +143,20 @@ mod tests {
 
     /// #1048 step 4a: the page asks every one of these through the bus now (its Tauri twins are gone), and each runs on its own thread, not the command lane:
     /// they read the disk, the catalog or the GPU, and a read never waits behind a write.
+    /// #1070 A3: "Copy file path" asks the backend how the platform writes each path; a file or a folder, either separator; text that is no place stays.
+    #[test]
+    fn a_path_is_shown_the_platforms_way() {
+        let want = |p: &str| storylight_ingest::location::File::parse(p).unwrap().to_string();
+        assert_eq!(shown_of("D:/Shoots/A/IMG_1.CR3"), want("D:\\Shoots\\A\\IMG_1.CR3"), "either separator reads the same place");
+        assert_eq!(shown_of("D:/Shoots/A/"), storylight_ingest::location::Folder::parse("D:/Shoots/A").unwrap().to_string(), "a folder");
+        assert_eq!(shown_of("not a place"), "not a place");
+        assert!(!shown_of("D:/Shoots/A/IMG_1.CR3").contains('/') || !cfg!(windows), "on Windows the shown form uses backslashes");
+    }
+
     #[test]
     fn the_page_reads_are_rows_off_the_lane() {
         for id in [
-            "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
+            "photo.caption.get", "photo.tags.list", "photo.path.shown.get", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
             "photo.export.clashes.get", "develop.wb.eyedropper.get",
         ] {
             let spec = find(id).unwrap_or_else(|| panic!("{id} is a row"));

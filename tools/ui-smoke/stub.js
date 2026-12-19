@@ -360,6 +360,7 @@ window.__SL_SETTLE_STUCK = () => { for (const s of [...STUCK]) { STUCK.delete(s)
 
 const BUS_READS = {
   "photo.caption.get": ["photo_caption_get", (p) => ({ path: p.path }), (v) => ({ caption: v })],
+  "photo.path.shown.get": ["path_shown", (p) => ({ paths: p.paths }), (v) => ({ shown: v })],
   "photo.tags.list": ["frames_tags", (p) => ({ paths: p.paths }), (v) => ({ tags: v })],
   "tag.vocabulary.list": ["tag_vocabulary", () => ({}), (v) => ({ words: v })],
   "crop.hints.get": ["crop_hints", (p) => ({ paths: p.paths }), (v) => ({ hints: v })],
@@ -441,6 +442,8 @@ window.__TAURI__ = {
         return Promise.resolve(args.id);
       }
       // photo_caption_get (the Info card's caption field): window.__SL_CAPTION = text or null.
+      // path_shown: the backend writes each path the platform's way; this stub plays Windows
+      if (cmd === "path_shown") return Promise.resolve(Object.fromEntries(((args && args.paths) || []).map((p) => [p, String(p).replace(/\//g, "\\")])));
       if (cmd === "photo_caption_get") return Promise.resolve(window.__SL_CAPTION === undefined ? null : window.__SL_CAPTION);
       // wb_sample (the white balance eyedropper): the Warmth and Tint of the spot. A check sets
       // window.__SL_WB = { temp, tint }, or makes it reject with __SL_INVOKE_FAIL.

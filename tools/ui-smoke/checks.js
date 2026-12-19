@@ -861,11 +861,15 @@
   // --- the shortlist (#839): S, the mark, the Filter card's Shortlisted box, the header count -----------------------------
 
   // a stand-in for the clipboard (#916): what was written, in order
-  const clipRig = () => {
+  // The platform form of a path is the backend's to say (photo.path.shown.get, asked on the click: async), and a synchronous check cannot wait for it, so by
+  // default the copy is recorded as it is asked for (the paths, one per line); `real` keeps the page's own copy, whose clipboard text the awaited checks read.
+  const clipRig = ({ real = false } = {}) => {
     const was = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     const written = [];
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { written.push(t); } } });
-    return { written, done() { if (was) Object.defineProperty(navigator, "clipboard", was); else delete navigator.clipboard; } };
+    const copyWas = copyPathsToClipboard;
+    if (!real) copyPathsToClipboard = async (paths) => { written.push(paths.join("\n")); };
+    return { written, done() { copyPathsToClipboard = copyWas; if (was) Object.defineProperty(navigator, "clipboard", was); else delete navigator.clipboard; } };
   };
 
   section("the shortlist", () => {
@@ -988,19 +992,19 @@
           showFrameMenu(10, 10, g);
           ok("#916: the frame menu has 'Copy file path' for one photo", !!item() && item().textContent === "Copy file path", item() && item().textContent);
           item().click();
-          ok("...it copies that photo's path as Windows writes it, no trailing line", clip.written.length === 1 && clip.written[0] === "E:\\x\\b.cr3", JSON.stringify(clip.written));
+          ok("...it copies that photo's path, no trailing line", clip.written.length === 1 && clip.written[0] === "E:/x/b.cr3", JSON.stringify(clip.written));
           frameSelection = new Set(["a.cr3", "b.cr3", "c.cr3"]);
           showFrameMenu(10, 10, g);
           ok("...with three selected it says 'Copy 3 file paths'", item().textContent === "Copy 3 file paths", item().textContent);
           item().click();
-          ok("...and copies three lines, one path each, in the drawer's order", clip.written.length === 2 && clip.written[1] === "E:\\x\\a.cr3\nE:\\x\\b.cr3\nE:\\x\\c.cr3", JSON.stringify(clip.written[1]));
+          ok("...and copies three lines, one path each, in the drawer's order", clip.written.length === 2 && clip.written[1] === "E:/x/a.cr3\nE:/x/b.cr3\nE:/x/c.cr3", JSON.stringify(clip.written[1]));
           const was = openCollection;
           openCollection = { ...(openCollection || {}), offline: true };
           frameSelection = new Set(["a.cr3"]);
           showFrameMenu(10, 10, g);
           ok("...in an offline collection the item says so, and still copies", item().textContent === "Copy file path (offline)", item().textContent);
           item().click();
-          ok("...the path is copied all the same", clip.written.length === 3 && clip.written[2] === "E:\\x\\a.cr3", JSON.stringify(clip.written[2]));
+          ok("...the path is copied all the same", clip.written.length === 3 && clip.written[2] === "E:/x/a.cr3", JSON.stringify(clip.written[2]));
           openCollection = was;
         } finally {
           clip.done();
@@ -1024,7 +1028,7 @@
           const it = document.querySelector('#frame-menu [data-mact="copypath"]');
           ok("#916: the preview-view's photo has 'Copy file path' on a right-click", !!it && it.textContent === "Copy file path", it && it.textContent);
           if (it) it.click();
-          ok("...copying the photo shown", clip.written.length === 1 && clip.written[0] === "E:\\x\\b.cr3", JSON.stringify(clip.written));
+          ok("...copying the photo shown", clip.written.length === 1 && clip.written[0] === "E:/x/b.cr3", JSON.stringify(clip.written));
         } finally {
           clip.done();
           hideFrameMenu();
@@ -6921,15 +6925,15 @@
       menuOn("k3");
       ok("a stack card's menu has 'Copy file path' for a single photo", !!item() && item().textContent === "Copy file path", item() && item().textContent);
       item().click();
-      ok("...which copies its path", clip.written.length === 1 && clip.written[0] === "E:\\x\\_T1A9001.CR3", JSON.stringify(clip.written));
+      ok("...which copies its path", clip.written.length === 1 && clip.written[0] === "E:/x/_T1A9001.CR3", JSON.stringify(clip.written));
       selectedGroupings.clear();
       selectedGroupings.add("k1");
       menuOn("k1");
       ok("a stack of three says 'Copy 3 file paths'", item().textContent === "Copy 3 file paths", item().textContent);
       item().click();
       const lines = clip.written[1].split("\n");
-      ok("...three lines, every photo of the stack once", lines.length === 3 && new Set(lines).size === 3 && lines.every((l) => /^E:\\x\\_T1A581[123]\.CR3$/.test(l)), JSON.stringify(clip.written[1]));
-      ok("...and the first line is the stack's cover (the card's face)", "E:/x/" + lines[0].split("\\").pop() === stackCardSheets(groupings[0]).slice(-1)[0], lines[0]);
+      ok("...three lines, every photo of the stack once", lines.length === 3 && new Set(lines).size === 3 && lines.every((l) => /^E:\/x\/_T1A581[123]\.CR3$/.test(l)), JSON.stringify(clip.written[1]));
+      ok("...and the first line is the stack's cover (the card's face)", "E:/x/" + lines[0].split("/").pop() === stackCardSheets(groupings[0]).slice(-1)[0], lines[0]);
       selectedGroupings.add("k2");
       menuOn("k1");
       ok("two stacks selected: five paths", item().textContent === "Copy 5 file paths", item().textContent);
@@ -9249,7 +9253,7 @@
     try {
       // Copy folder path (#916): a right-click on a collection card, and the toast
       const saved = { collections, openCollection, was: CANNED.library_collections };
-      const clip = clipRig();
+      const clip = clipRig({ real: true });
       try {
         CANNED.library_collections = [
           { name: "Here", path: "E:/Photos/2026/Here", count: 1, total_bytes: 2000, start: "", end: "", present: true, cover: "E:/Photos/2026/Here/a.cr3" },
@@ -9267,11 +9271,14 @@
         cards916[1].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
         ok("...an offline collection's item says (offline) and still copies", item().textContent === "Copy folder path (offline)", item().textContent);
         item().click();
+        await new Promise((r) => setTimeout(r, 30));
         ok("...its folder is copied all the same", clip.written.length === 2 && clip.written[1] === "N:\\Away", JSON.stringify(clip.written));
         // a single path's toast
-        await copyPathsToClipboard(["E:/x/a.cr3"]);
+        copyPathsToClipboard(["E:/x/a.cr3"]);
+        await new Promise((r) => setTimeout(r, 30)); // the backend says how the platform writes them, then the toast
         ok("a photo's path says 'Copied path', three say 'Copied 3 paths'", /^Copied path$/.test(document.querySelector(".key-hint").textContent));
-        await copyPathsToClipboard(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]);
+        copyPathsToClipboard(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]);
+        await new Promise((r) => setTimeout(r, 30));
         ok("...three: 'Copied 3 paths'", /^Copied 3 paths$/.test(document.querySelector(".key-hint").textContent), document.querySelector(".key-hint").textContent);
       } finally {
         clip.done();
