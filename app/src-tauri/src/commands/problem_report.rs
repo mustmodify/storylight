@@ -44,6 +44,8 @@ const MIN_NAME: usize = 3;
 #[derive(Default, Clone)]
 pub struct Replacer {
     rules: Vec<(String, String)>,
+    /// Names too short to be replaced inside other words: replaced only as whole words (no letter or digit either side).
+    words: Vec<(String, String)>,
 }
 
 impl Replacer {
@@ -68,8 +70,11 @@ impl Replacer {
 
     /// A name a person sees (a collection's title, or the last name of its folder).
     pub fn add_private_name(&mut self, name: &str) {
-        if name.trim().chars().count() >= MIN_NAME {
-            self.add(name, PRIVATE);
+        let n = name.trim();
+        if n.chars().count() >= MIN_NAME {
+            self.add(n, PRIVATE);
+        } else if !n.is_empty() && !self.words.iter().any(|(k, _)| k.eq_ignore_ascii_case(n)) {
+            self.words.push((n.to_string(), PRIVATE.to_string()));
         }
     }
 
@@ -82,12 +87,15 @@ impl Replacer {
     /// The text with every rule applied, and how many replacements were made.
     pub fn apply(&self, text: &str) -> (String, usize) {
         let rules = self.sorted();
-        if rules.is_empty() {
+        if rules.is_empty() && self.words.is_empty() {
             return (text.to_string(), 0);
         }
         // ASCII lowering keeps every byte offset, so a match in `lower` is the same span in `text`.
         let lower = text.to_ascii_lowercase();
         let needles: Vec<String> = rules.iter().map(|r| r.0.to_ascii_lowercase()).collect();
+        let words: Vec<String> = self.words.iter().map(|r| r.0.to_ascii_lowercase()).collect();
+        let before_ok = |at: usize| text[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = |at: usize| text[at..].chars().next().is_none_or(|c| !c.is_alphanumeric());
         let mut out = String::with_capacity(text.len());
         let (mut i, mut n) = (0usize, 0usize);
         while i < text.len() {
@@ -96,6 +104,13 @@ impl Replacer {
                 continue;
             }
             let hit = needles.iter().position(|nd| lower.as_bytes()[i..].starts_with(nd.as_bytes()));
+            let whole = if hit.is_some() { None } else { words.iter().position(|w| lower.as_bytes()[i..].starts_with(w.as_bytes()) && before_ok(i) && after_ok(i + w.len())) };
+            if let Some(k) = whole {
+                out.push_str(&self.words[k].1);
+                i += words[k].len();
+                n += 1;
+                continue;
+            }
             match hit {
                 Some(k) => {
                     out.push_str(&rules[k].1);
@@ -580,9 +595,19 @@ mod tests {
         assert!(t.contains("scan <private>\\IMG_1.CR3 ok;"), "{t}");
         let (t2, _) = r.apply("the word Hidden alone and \"ab\" stay");
         assert_eq!(t2, "the word Hidden alone and \"ab\" stay");
-        let mut short = Replacer::default();
-        short.add_private_path("M:/media/Z9");
-        assert_eq!(short.apply("a Z9 camera and M:/media/Z9/x").0, "a Z9 camera and <private>/x", "a 2-letter name is not eaten as a substring, its path still goes");
+    }
+
+    #[test]
+    fn a_name_under_three_letters_goes_as_a_whole_word_only() {
+        let mut r = Replacer::default();
+        r.add_private_path("M:/media/Zq");
+        r.add_private_name("Zq");
+        let (t, n) = r.apply("a Zq camera, (zq), ZQ: and \"zq\" at M:/media/Zq/x; but Zqx, azq and zq9 stay");
+        assert_eq!(t, "a <private> camera, (<private>), <private>: and \"<private>\" at <private>/x; but Zqx, azq and zq9 stay", "{t}");
+        assert_eq!(n, 5);
+        let mut one = Replacer::default();
+        one.add_private_name("é");
+        assert_eq!(one.apply("café é cafés").0, "café <private> cafés", "a non-ASCII short name is a whole word too");
     }
 
     #[test]
