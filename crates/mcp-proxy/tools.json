@@ -191,6 +191,10 @@
           "description": "A mask's id from develop_get (one frame, the developed kind): the crop is drawn with that mask shown red where it selects, as Develop's overlay does. Needs filename, not filenames.",
           "type": "string"
         },
+        "original": {
+          "description": "true = Storylight's own render of the RAW with no edits at all (no crop, Auto, masks or removals); the reply says so. Default false: the photo as it is now.",
+          "type": "boolean"
+        },
         "overlay": {
           "description": "With mask: 'red' (default) over the photo, or 'alpha' the mask's own grey values alone (white = fully selected).",
           "enum": [
@@ -500,6 +504,10 @@
         "min_score": {
           "description": "Optional minimum-score check, 0-4: skip frames whose acceptability (the weakest of sharpness, blown area, the main person's and face's light, the face's sharpness and closed eyes) is below this and report them. Omit to render everything.",
           "type": "number"
+        },
+        "original": {
+          "description": "true = Storylight's own render of the RAW with no edits at all (no crop, Auto, masks or removals); the reply says so. Default false: the photo as it is now.",
+          "type": "boolean"
         },
         "out_dir": {
           "description": "An ABSOLUTE directory to write the JPEGs into (created if needed; a relative path is refused, because the app cannot see your working folder). Defaults to a short folder, %USERPROFILE%\\Pictures\\Storylight renders\\<collection name>. Refused when the longest file path would pass 240 characters (Python and other Windows tools stop at 260). Refused when it is inside a collection or the library root (the output could replace an original). A name already taken is never overwritten: the file gets -2, -3 ... before .jpg, so frames with the same stem (IMG_1.CR3 and IMG_1.JPG) become two files. A manifest.json in the folder lists every file's width, height and size (an earlier one is added to, not replaced).",

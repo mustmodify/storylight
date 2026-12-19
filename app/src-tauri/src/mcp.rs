@@ -2235,13 +2235,14 @@ fn crop_one(
     size: u32,
     want: crate::rendered::ThumbKind,
     overlay: Option<(&str, bool)>,
+    original: bool,
 ) -> Result<(image::RgbImage, (u32, u32), (u32, u32), crate::rendered::ThumbKind, Option<String>), String> {
     if overlay.is_some() && want != crate::rendered::ThumbKind::Generated {
         return Err("A mask overlay needs the developed photo (kind thumb-generated).".into());
     }
     use crate::rendered::ThumbKind;
     if want == ThumbKind::Generated {
-        match crate::export::develop_crop(cat, src, x, y, size, overlay, &call_cancel()) {
+        match crate::export::develop_crop(cat, src, x, y, size, overlay, &call_cancel(), original) {
             Ok((img, dims, corner)) => {
                 let rgb = image::RgbImage::from_raw(img.w, img.h, img.rgb).ok_or("the developed crop does not match its size")?;
                 return Ok((rgb, dims, corner, ThumbKind::Generated, None));
@@ -2297,7 +2298,7 @@ fn loupe_centre_from(af: Option<(f32, f32)>, faces: &[[f32; 4]]) -> ((f32, f32),
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
 /// rather than taken from a sharpness grade. With no `x`/`y` it is centred on the AF point, else the largest face, else the
 /// middle ([`default_loupe_centre`]), and the reply says which.
-fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind, overlay: Option<(&str, bool)>) -> Result<Value, String> {
+fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind, overlay: Option<(&str, bool)>, original: bool) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     let Some(src) = frame_file(&dir, filename) else {
@@ -2310,7 +2311,7 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
         }
         (x, y) => ((x.unwrap_or(0.5), y.unwrap_or(0.5)), "Centred where you asked (x/y).".to_string()),
     };
-    let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, overlay)?;
+    let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, overlay, original)?;
     let side = crop.width();
     let mut jpeg = Vec::new();
     image::DynamicImage::ImageRgb8(crop)
@@ -2325,7 +2326,7 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
         (top + side) as f64 / h as f64,
         left + side,
         top + side,
-        crop_source_note(kind, &why),
+        if original { "Source: ORIGINAL, Storylight's own render of the raw with NO edits (no crop, Auto, masks or removals); not the photo as it is now.".to_string() } else { crop_source_note(kind, &why) },
     );
     Ok(json!({ "content": [
         { "type": "text", "text": key },
@@ -2344,7 +2345,7 @@ const CROP_MAX_FRAMES: usize = 8;
 /// frame, so frames of different sizes show the same part of the picture), 100% each, in
 /// one image numbered like `sheet_get`, to compare focus, eyes or a face across a burst
 /// without one call and one image per frame.
-fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f32, y: f32, size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
+fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f32, y: f32, size: u32, want: crate::rendered::ThumbKind, original: bool) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() || filenames.len() > CROP_MAX_FRAMES {
@@ -2359,7 +2360,7 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
     for name in filenames {
         let src = frame_file(&dir, name).expect("checked above");
         // One frame at a time: the picture is dropped once its square is cut.
-        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, None).map_err(|e| format!("{name}: {e}"))?;
+        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, None, original).map_err(|e| format!("{name}: {e}"))?;
         let side = crop.width();
         key.push_str(&format!(
             "{}. {name} - {side}x{side} px at 100% (scale 1) from the {w}x{h} frame, box as per-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} (pixels x {left} to {}, y {top} to {}), {}.\n",
@@ -2528,6 +2529,8 @@ struct RenderRequest<'a> {
     settings: Option<serde_json::Map<String, Value>>,
     /// Draw this mask (its id, and whether as its grey alpha alone) over the one frame, as Develop's overlay does (#935).
     mask: Option<(String, bool)>,
+    /// The raw with no edits at all (#1091 `original`).
+    original: bool,
 }
 
 /// One JPEG `frame_render` wrote.
@@ -2790,6 +2793,9 @@ static RENDER_DEVELOPS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// behind it. Writes files (never the catalog), so it keeps the server's catalog-read-only stance.
 fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Result<Value, String> {
     let (dir, collection_name) = collection_row(cat, collection_id)?;
+    if req.original && (req.settings.is_some() || req.mask.is_some()) {
+        return Err("original is the raw with no edits: it does not go with settings or mask.".into());
+    }
     let names = select_render_frames(cat, &dir, &req.filenames, req.flag, &req.exclude)?;
     // a mask the photo lacks is refused before anything is drawn or written (#935)
     if let Some((id, _)) = &req.mask {
@@ -2859,6 +2865,7 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
             return Err(CANCELLED.into());
         }
         let developed = match (&req.mask, &req.settings) {
+            _ if req.original => crate::export::develop_photo_as(cat, &src_str, Some(big), &cancel, &mut |_, _| true, false),
             (Some((id, alpha)), settings) => crate::export::develop_photo_masked(cat, &src_str, Some(big), &cancel, settings.as_ref(), (id, *alpha)),
             (None, Some(settings)) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
             (None, None) => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
@@ -4234,6 +4241,10 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         }
                         let given = |k: &str| -> Option<f32> { args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 1.0) as f32) };
                         let frac = |k: &str| given(k).unwrap_or(0.5);
+                        let original = args.and_then(|a| a.get("original")).and_then(Value::as_bool).unwrap_or(false);
+                        if original && text("mask").is_some() {
+                            return ok(json!({ "content": [{ "type": "text", "text": "original has no masks: a mask is part of the edit." }], "isError": true }));
+                        }
                         let kind = match parse_crop_kind(text("kind")) {
                             Ok(k) => k,
                             Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
@@ -4250,6 +4261,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     frac("y"),
                                     int("size").unwrap_or(512).clamp(64, 1024) as u32,
                                     kind,
+                                    original,
                                 )
                             }
                         } else {
@@ -4262,6 +4274,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     int("size").unwrap_or(1024).clamp(64, 1600) as u32,
                                     kind,
                                     text("mask").map(|id| (id, text("overlay") == Some("alpha"))),
+                                    original,
                                 ),
                                 None => Err("filename (one frame, e.g. '_T1A7392.CR3') or filenames (up to 8) is required.".into()),
                             }
@@ -4325,6 +4338,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                         verbose: args.and_then(|a| a.get("verbose")).and_then(Value::as_bool).unwrap_or(false),
                                         settings: settings?,
                                         mask: mask?,
+                                        original: args.and_then(|a| a.get("original")).and_then(Value::as_bool).unwrap_or(false),
                                     },
                                 )
                             })
@@ -6180,6 +6194,14 @@ mod tests {
         assert!(text.contains("thumb-generated") && text.contains("64x64"), "{text}");
         assert!(!crate::export::window_engine_kept(), "a crop does not keep full-view's engine");
         assert!(developed > 60 + 40, "+2 EV shows in the crop (the plain photo is 60): {developed}");
+        // original: true is the raw with no edits: the +2 EV is not in it, and the reply says so
+        let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "size": 64, "original": true}}});
+        let r = respond(&msg, &ctx).unwrap()["result"].clone();
+        assert_ne!(r["isError"], json!(true), "{r}");
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("ORIGINAL"), "{r}");
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(r["content"][1]["data"].as_str().unwrap()).unwrap();
+        let orig = image::load_from_memory(&jpeg).unwrap().to_rgb8().get_pixel(32, 32)[0];
+        assert!(developed > orig + 40, "the original shows no edit: edited {developed}, original {orig}");
         let gone = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "kind": "thumb-embedded"}}}), &ctx).unwrap()["result"].clone();
         assert_eq!(gone["isError"], json!(true), "the camera's JPEG is not a kind any more (#1091): {gone}");
         assert!(gone["content"][0]["text"].as_str().unwrap().contains("gone"), "{gone}");
