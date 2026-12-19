@@ -363,6 +363,8 @@ fn verified_event(key: &str, destination: &str, report: &ing::VerifyReport) -> s
         "ok": report.bad.is_empty(),
         "checked": report.checked,
         "bad": report.bad.iter().map(|b| b.dest.as_str()).collect::<Vec<_>>(),
+        // each bad file's name, in the same order (the page names them without splitting a path, #1070 A3)
+        "bad_leaves": report.bad.iter().map(|b| storylight_ingest::place::Place::file_text(&b.dest).map(|p| p.leaf).unwrap_or_else(|| b.dest.clone())).collect::<Vec<_>>(),
         "moved": report.moved,
     })
 }
@@ -1270,6 +1272,7 @@ mod verify_tests {
         let event = finish_verify(&cat, &job, &report(1, &["IMG_0001.CR3"], &[]));
         assert_eq!(event["ok"].as_bool(), Some(false));
         assert_eq!(event["bad"], serde_json::json!([format!("{DEST}/IMG_0001.CR3")]));
+        assert_eq!(event["bad_leaves"], serde_json::json!(["IMG_0001.CR3"]), "the fact names each bad file");
         std::fs::remove_dir_all(dir).ok();
     }
 

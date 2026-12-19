@@ -1798,7 +1798,7 @@ function showDone(g, root, outcome, wasCopy) {
   const problems = outcome.failures.length > 0 || bad.length > 0;
   const verified = !problems && (ended ? (wasCopy ? ended.ok && ended.checked > 0 : !!g.imported?.verified) : outcome.verified);
   const head = problems ? "Imported with problems" : verified ? "Imported and verified" : ended ? "Copied, not verified" : "Copied";
-  const names = bad.map((p) => p.split(/[\\/]/).pop());
+  const names = ended && Array.isArray(ended.bad_leaves) && ended.bad_leaves.length === bad.length ? ended.bad_leaves : bad; // the fact names each file; without, the key whole
   const amber = `style="color:var(--accent)"`;
   const slot = root.querySelector(".done-slot");
   slot.innerHTML = `

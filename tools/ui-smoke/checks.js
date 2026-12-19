@@ -18335,7 +18335,7 @@
       const K2 = "smoke|vf|2";
       const g2 = await freshImport(K2, { outcome: outcome({}), record: rec({}) });
       scanGives(g2, rec({ verified: false }));
-      emitVerified(K2, { ok: false, bad: [`${dest}/_T1A0102.CR3`, `${dest}/_T1A0103.CR3`] });
+      emitVerified(K2, { ok: false, bad: [`${dest}/_T1A0102.CR3`, `${dest}/_T1A0103.CR3`], bad_leaves: ["_T1A0102.CR3", "_T1A0103.CR3"] });
       await wait(30);
       ok("bad copies make it Imported with problems", text(K2, ".done-card b") === "Imported with problems", text(K2, ".done-card"));
       ok("...name them and how many", /2 copies failed verification: _T1A0102\.CR3, _T1A0103\.CR3/.test(text(K2, ".done-card")), text(K2, ".done-card"));
