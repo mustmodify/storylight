@@ -834,6 +834,12 @@ fn verify_job_report(job: &VerifyJob, mut announce: impl FnMut(serde_json::Value
     })
 }
 
+/// What the verify of an import's copies declares about itself: part of the import the person asked for ("If I ask for an import, it's user-initiated.
+/// Better do it slowly but not as a chore", DECISIONS 2026-08-23), so an action: paced under pressure, never parked (#968).
+fn verify_spec(event: &str, total: usize) -> crate::tasks::Spec {
+    crate::tasks::Spec { kind: "verify", label: format!("Verifying {event}"), resource: crate::tasks::Resource::Io, class: crate::tasks::Class::Action, total, writes_disk: false }
+}
+
 /// Verify an import's fresh copies as a background chore: one file at a time on
 /// a thread of its own at the lowest OS priority ([`verify_job_copies`]),
 /// held at red and trickled at orange like the other chores, and waiting on no
@@ -847,14 +853,7 @@ fn start_verify(app: tauri::AppHandle, cat: std::sync::Arc<storylight_catalog::C
         let total = job.files.len();
         let announce_to = app.clone();
         let done = crate::tasks::run_job_task(
-            crate::tasks::Spec {
-                kind: "verify",
-                label: format!("Verifying {event}"),
-                resource: crate::tasks::Resource::Io,
-                class: crate::tasks::Class::Chore,
-                total,
-                writes_disk: false,
-            },
+            verify_spec(&event, total),
             move |task| {
                 // The health throttle runs ahead of each file (#381), progress after.
                 let report = verify_job_report(
@@ -864,7 +863,7 @@ fn start_verify(app: tauri::AppHandle, cat: std::sync::Arc<storylight_catalog::C
                     },
                     |i| {
                         crate::tasks::progress(task, i);
-                        crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task, false); // verify only reads
+                        crate::tasks::pace(); // verify only reads; slower under pressure, never parked: part of the import the person asked for (#968)
                     },
                 );
                 crate::tasks::progress(task, total);
@@ -1997,5 +1996,13 @@ mod chore_968_tests {
         assert!(spec.class == crate::tasks::Class::Action, "asked for with the import, so not held at red");
         assert_eq!((spec.kind, spec.total), ("auto", 21));
         assert!(spec.label.contains("Dad's Christmas Party"));
+    }
+
+    /// #968: so is the verify of the copies.
+    #[test]
+    fn the_verify_of_an_import_is_an_action_not_a_chore() {
+        let spec = verify_spec("Dad's Christmas Party", 21);
+        assert!(spec.class == crate::tasks::Class::Action, "part of the import asked for, so not held at red");
+        assert_eq!((spec.kind, spec.total, spec.label.as_str()), ("verify", 21, "Verifying Dad's Christmas Party"));
     }
 }
