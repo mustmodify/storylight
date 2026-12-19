@@ -49,7 +49,9 @@ function fullViewFrames(g, collection = false, home = false) {
 function collectionCoverFrames() {
   const out = [];
   for (const s of visibleStacks(groupings, flagFilter)) {
-    const cover = s.frames.length > 1 ? rankFrames(s.frames).winner || s.frames[0] : s.frames[0];
+    // the photo the card shows on top (its last sheet): rankFrames() names its winner by FILENAME, so it is looked up here, never used as a frame (#1094)
+    const top = s.frames.length > 1 ? stackCardSheets(s).slice(-1)[0] : null;
+    const cover = (top && s.frames.find((x) => x.path === top)) || s.frames[0];
     if (cover && !isIgnored(cover) && framePasses(cover.path)) out.push(cover);
   }
   return out;
@@ -229,8 +231,13 @@ function fullViewEl() {
 function fullViewOpen(path, g, { fromPreview = false, collection = false, home = false } = {}) {
   if (!g) return false;
   const frames = fullViewFrames(g, collection, home);
-  const index = frames.findIndex((f) => f.path === path);
+  const index = frames.findIndex((f) => f && f.path === path);
   if (index < 0) return false;
+  // one frame without a path would make every read of the list throw and the viewer unleavable: refuse the list and stay closed
+  if (frames.some((f) => !f || typeof f.path !== "string" || !f.path)) {
+    slog(`full-view not opened: a frame of its list has no path (${frames.filter((f) => !f || !f.path).length} of ${frames.length})`, "error");
+    return false;
+  }
   // fromPreview: it was opened from preview-view (level 3), which is where Back returns to (#743)
   // The plumbing (the frames, the decoded pictures, the timers) is this object; where the viewer is (the photo's index, the zoom level
   // and the centre) is in the store, view.library.full, and reads and writes of those four go there.
@@ -249,7 +256,7 @@ function fullViewOpen(path, g, { fromPreview = false, collection = false, home =
       if (fvMemo.g === sg && fvMemo.paths === f.paths) return fvMemo.frames;
       const byPath = new Map(((sg && sg.frames) || []).map((fr) => [fr.path, fr]));
       // a photo that left the stack while full-view is open keeps its place in the list (the index stays right)
-      const frames = (f.paths || []).map((p) => byPath.get(p) || { path: p, filename: p.split(/[\/]/).pop() });
+      const frames = (f.paths || []).map((p) => byPath.get(p) || { path: p, filename: String(p || "").split(/[\\/]/).pop() });
       fvMemo = { g: sg, paths: f.paths, frames };
       return frames;
     },

@@ -15,14 +15,14 @@
 // `info` has no sliders: it is the Info card (filename, path back, crop
 // diagram), which is why it is a tab rather than something pinned above.
 const DEVELOP_TABS = [
-  { id: "info", label: "Info", tip: "Which photo this is" },
-  { id: "color", label: "Color", tip: "White balance and how strong the colours are" },
-  { id: "shape", label: "Shape", tip: "Crop, rotate, straighten, flip" },
-  { id: "light", label: "Light", tip: "Exposure, contrast and the tone curve" },
-  { id: "detail", label: "Detail", tip: "Texture, clarity, haze and sharpening" },
-  { id: "masks", label: "Masks", tip: "Change part of the picture: a selection by brightness, with its own sliders" },
-  { id: "remove", label: "Remove", tip: "Take out dust, a blemish or a wire: click the spot, or brush over it" },
-  { id: "other", label: "Other", tip: "Vignette" },
+  { id: "info", icon: "tabInfo", label: "Info", tip: "Which photo this is" },
+  { id: "color", icon: "tabColor", label: "Color", tip: "White balance and how strong the colours are" },
+  { id: "shape", icon: "tabShape", label: "Shape", tip: "Crop, rotate, straighten, flip" },
+  { id: "light", icon: "tabLight", label: "Light", tip: "Exposure, contrast and the tone curve" },
+  { id: "detail", icon: "tabDetail", label: "Detail", tip: "Texture, clarity, haze and sharpening" },
+  { id: "masks", icon: "tabMasks", label: "Masks", tip: "Change part of the picture: a selection by brightness, with its own sliders" },
+  { id: "remove", icon: "tabRemove", label: "Remove", tip: "Take out dust, a blemish or a wire: click the spot, or brush over it" },
+  { id: "other", icon: "tabOther", label: "Other", tip: "Vignette" },
 ];
 const DEV_TAB_KEY = "sl.develop.tab";
 // (developTab, where you actually start editing, is view.develop.tab; overridden below)
@@ -508,7 +508,7 @@ function noteProfile(res) {
       const out = document.querySelector(`[data-out="${r.k}"]`);
       if (out) out.textContent = String(r.def);
     });
-    updateTabDots();
+    updateTabStates();
   }
   if (res?.display_aspect > 0) baseDisplayAspect = res.display_aspect;
   fullDims = res?.full_width > 0 ? { w: res.full_width, h: res.full_height } : null;
@@ -614,6 +614,23 @@ function applyCropAspect() {
   let h = w / ar;
   if (h > 1) { h = 1; w = h * ar; }
   setCropRect(cx - w / 2, cy - h / 2, w, h);
+}
+
+/// A ratio is chosen, and the crop rectangle is not that shape (more than 0.5 % off, in picture units): make it the largest of the ratio that fits,
+/// keeping its centre (#1082). Runs wherever the rectangle can disagree with the lock: when the crop tool opens and after a quarter turn with it open
+/// (the select's own change does the same through [`applyCropAspect`]). `own` = it is its own undo step; a turn passes false, its step is already open.
+/// Nothing happens when the lock is Free or the rectangle already matches, so a drag from a matching rectangle never jumps.
+function fitCropToLock(own = true) {
+  const ar = lockedUvAspect();
+  if (ar == null) return false;
+  const r = cropRect();
+  if (Math.abs(r.w / r.h / ar - 1) <= 0.005) return false;
+  if (own) commitUndoSnapshot({ ...developState });
+  applyCropAspect();
+  updateCropReadout();
+  pushDevelop();
+  saveDevelop();
+  return true;
 }
 
 /// Rotate the crop with the picture. Turning the photo 90° clockwise makes the
@@ -791,6 +808,7 @@ async function setCropTool(on) {
   cropToolOn = on;
   const b = $("crop-tool");
   if (b) b.classList.toggle("on", on);
+  if (on) fitCropToLock(); // a remembered ratio shows as that shape at once, not on the first drag (#1082)
   updateCropReadout();
   try {
     await invoke("set_crop_tool", { active: on, guide: cropGuide });
@@ -1046,9 +1064,10 @@ function wireGeometry(host) {
     b.onclick = () => {
       commitUndoSnapshot({ ...developState });
       const a = b.dataset.geo;
-      if (a === "cw") rotateGeometry(1);
-      else if (a === "ccw") rotateGeometry(-1);
-      else if (a === "fliph") developState.flip_h = !developState.flip_h;
+      if (a === "cw" || a === "ccw") {
+        rotateGeometry(a === "cw" ? 1 : -1);
+        if (cropToolOn) fitCropToLock(false); // the turned rectangle keeps the ratio (#1082)
+      } else if (a === "fliph") developState.flip_h = !developState.flip_h;
       else if (a === "flipv") developState.flip_v = !developState.flip_v;
       else if (a === "reset") resetGeometry();
       // A turn or a reset changes the frame's shape, which every zoom window
@@ -2067,37 +2086,32 @@ function resetGroup() {
   saveDevelop();
 }
 
-/// Refresh just the dots. Called from the render pump, so it runs on every
-/// drag tick — hence toggling a class on six nodes rather than re-rendering
+/// Refresh just the groups' "changed" bars (#1083). Called from the render pump, so it runs on every
+/// drag tick — hence toggling a class on eight nodes rather than re-rendering
 /// the nav.
-function updateTabDots() {
+function updateTabStates() {
   // the colour mixer's chips and the grading's wheel tabs carry a dot while their values are set (#79)
   document.querySelectorAll("[data-mixer-band]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`hsl_${p}_${c.dataset.mixerBand}`])));
   document.querySelectorAll("[data-grade-wheel]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`grading_${c.dataset.gradeWheel}_${p}`])));
   const nav = $("dev-tabs");
   if (!nav) return;
-  nav.querySelectorAll("[data-tab]").forEach((b) => {
-    const dot = b.querySelector(".tab-dot");
-    if (dot) dot.classList.toggle("on", tabDirty(b.dataset.tab));
-  });
+  nav.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("changed", tabDirty(b.dataset.tab)));
 }
 
 function renderDevelopTabs() {
   const nav = $("dev-tabs");
   if (!nav) return;
-  // Info carries a dot too, for alignment — it has nothing to change, so its
-  // dot is always hollow. That is accurate rather than broken.
+  // An icon above the label; the current group is .on, a group with changes .changed (the choice convention, #1083). Info has nothing to change, so it never has the bar.
   nav.innerHTML = DEVELOP_TABS.map(
     (t) =>
-      `<button type="button" class="nav-tab" role="tab" data-tab="${t.id}" title="${esc(t.tip)}"
-               aria-selected="${t.id === developTab}"
-               class="${t.id === developTab ? "on" : ""}"><span class="tab-dot" aria-hidden="true"></span>${esc(t.label)}</button>`
+      `<button type="button" class="nav-tab choice${t.id === developTab ? " on" : ""}" role="tab" data-tab="${t.id}" title="${esc(t.tip)}"
+               aria-selected="${t.id === developTab}">${HEADER_ICONS[t.icon]}<span>${esc(t.label)}</span></button>`
   ).join("");
   nav.onclick = (e) => {
     const b = e.target.closest("[data-tab]");
     if (b) setDevelopTab(b.dataset.tab);
   };
-  updateTabDots();
+  updateTabStates();
   renderGroupActions();
 }
 
@@ -2761,7 +2775,7 @@ function applyDevelop(edit) {
   // This path deliberately does NOT call pushDevelop (the backend has already
   // rendered with these values), so the dots have to be refreshed here or a
   // photo opened with a stored edit would show every group as untouched.
-  updateTabDots();
+  updateTabStates();
   paintAuto();
   // Nor do they redraw the crop's size and diagram (#352).
   updateCropReadout();
@@ -2915,7 +2929,7 @@ async function pushDevelop() {
   // the nav dots all refresh from one place rather than from each call site.
   updateCropReadout();
   updateCropPreview();
-  updateTabDots();
+  updateTabStates();
   paintAuto();
   if (!developPictureReady) {
     touchedBeforePicture = true; // the open reply renders it

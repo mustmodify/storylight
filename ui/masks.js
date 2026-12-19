@@ -279,15 +279,17 @@ const MASK_TILES = [
   { id: "water", label: "Water", ai: true },
   { id: "building", label: "Building", ai: true },
   { id: "ground", label: "Ground", ai: true },
-  { id: "backdrop", label: SMOOTH_BACKDROP_LABEL, ai: true }, // not a group of the model: one command makes the mask and puts Smooth on it (#908)
+  { id: "backdrop", label: SMOOTH_BACKDROP_LABEL, tile: "Smooth bg", ai: true }, // not a group of the model: one command makes the mask and puts Smooth on it (#908)
   ...MASK_FACE_PARTS.map((f) => ({ id: f.id, label: f.label, ai: true, face: true })), // one mask per face, from the face mesh (#937)
-  { id: "luminance", label: "Brightness" },
+  { id: "luminance", label: "Brightness", tile: "Light" },
   { id: "hue", label: "Colour" },
   { id: "linear", label: "Linear gradient" },
   { id: "radial", label: "Radial gradient" },
   { id: "polygon", label: "Polygon" },
-  { id: "mask", label: "Combine masks" },
+  { id: "mask", label: "Combine masks", tile: "Adv." },
 ];
+// `tile` is the short word on the Add-a-mask tile (JW 12-17: "Light", "Smooth bg", "Adv."), chosen for room: `label` stays the full name (tooltips, the palette, the
+// mask's default name).
 
 /// How long the drill-in and the way back take, in ms: 280 x 1.25 (JW: "maybe 25% slower"), one constant so a later tweak is one line (#853).
 const MASK_MOTION_MS = 440; // 25% slower than 350 (JW 210, #903); 350 was 25% over the mockup's 280
@@ -909,6 +911,18 @@ function renderMasksPanel(host) {
   if (moving) host.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 }); // reduced motion: a cross-fade, no movement
 }
 
+/// The tile ids the photo already has a mask of (#1085): an AI group or face part by the mask's group, Smooth backdrop by the mask it makes, a hand-made kind by
+/// its rules. "Combine masks" is never one: it only combines the others.
+function maskKindsPresent(masks) {
+  const out = new Set();
+  for (const m of masks) {
+    if (m.group) out.add(m.group);
+    if (m.name === SMOOTH_BACKDROP_LABEL) out.add("backdrop");
+    for (const c of m.components || []) if (c.kind !== "mask") out.add(c.kind);
+  }
+  return out;
+}
+
 /// The panel at rest: the list and the tiles, or one mask's settings (and then the histogram and the tabs step aside).
 function paintMasksPanel(host, masks, drill) {
   toolMenuClose();
@@ -927,14 +941,17 @@ function paintMasksPanel(host, masks, drill) {
     .join("");
   const list = `<div class="mask-list"><div class="mask-section-head">${MASK_WORDS.listHead}</div>${masks.length ? maskViewBarHtml() : ""}${rows || `<div class="dev-note">${MASK_WORDS.none}</div>`}</div>`;
   const full = masks.length >= MASK_MAX;
+  const kinds = maskKindsPresent(masks);
   const tile = (t) => {
     const noOther = t.id === "mask" && !masks.length;
-    return `<button type="button" class="mask-tile" data-mask-${t.ai ? "ai" : "new"}="${t.id}" data-tile="${t.id}"${full || noOther ? " disabled" : ""} title="${esc(full ? MASK_WORDS.tileFull : noOther ? MASK_WORDS.needMask : t.id === "backdrop" ? MASK_WORDS.backdropTip : t.face ? MASK_WORDS.faceTip : t.ai ? MASK_WORDS.aiTip : MASK_WORDS.addTip)}">${MASK_ICONS[t.id] || ""}<span class="mask-tile-word">${esc(t.label)}</span><span class="mask-tile-note"></span></button>`;
+    const tip = full ? MASK_WORDS.tileFull : noOther ? MASK_WORDS.needMask : t.id === "backdrop" ? MASK_WORDS.backdropTip : t.face ? MASK_WORDS.faceTip : t.ai ? MASK_WORDS.aiTip : MASK_WORDS.addTip;
+    const title = t.tile ? `${t.label}: ${tip}` : tip; // a short tile word's tooltip names it in full
+    return `<button type="button" class="mask-tile choice${kinds.has(t.id) ? " changed" : ""}" data-mask-${t.ai ? "ai" : "new"}="${t.id}" data-tile="${t.id}"${full || noOther ? " disabled" : ""} title="${esc(title)}">${MASK_ICONS[t.id] || ""}<span class="mask-tile-word">${esc(t.tile || t.label)}</span><span class="mask-tile-note"></span></button>`;
   };
   const tiles = `<div class="mask-tiles-wrap"><div class="mask-section-head">${MASK_WORDS.tilesHead}</div>` +
-    `<div class="mask-tiles-sub">${MASK_WORDS.tilesAi}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.ai && !t.face).map(tile).join("")}</div>` +
-    `<div class="mask-tiles-sub">${MASK_WORDS.tilesFace}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.face).map(tile).join("")}</div>` +
-    `<div class="mask-tiles-sub">${MASK_WORDS.tilesHand}</div><div class="mask-tiles">${MASK_TILES.filter((t) => !t.ai).map(tile).join("")}</div></div>`;
+    `<div class="mask-tiles-sub">${MASK_WORDS.tilesAi}</div><div class="mask-tiles mask-add">${MASK_TILES.filter((t) => t.ai && !t.face).map(tile).join("")}</div>` +
+    `<div class="mask-tiles-sub">${MASK_WORDS.tilesFace}</div><div class="mask-tiles mask-add">${MASK_TILES.filter((t) => t.face).map(tile).join("")}</div>` +
+    `<div class="mask-tiles-sub">${MASK_WORDS.tilesHand}</div><div class="mask-tiles mask-add">${MASK_TILES.filter((t) => !t.ai).map(tile).join("")}</div></div>`;
   host.innerHTML = MASKS_LIST_FIRST ? list + tiles : tiles + list;
   wireMasksPanel(host);
   maskThumbsInto(host);

@@ -18,9 +18,20 @@
       --good: #6fae7a;
       --bad: #cd5a55;
       --line: #333338;
+      /* A choice button's states (docs/design/ui-conventions.md, #1083): .choice inactive, .choice.on active, .choice.changed the bar */
+      --choice-active-bg: color-mix(in srgb, var(--accent) 35%, var(--raised));
+      --choice-active-text: #f0d9a6;
+      --choice-changed-bar: var(--accent);
+      --choice-quiet-bg: #202023; --choice-quiet-line: #2c2c30; /* the quieter choice buttons: the Masks panel's Add-a-mask tiles (#1085) */
       --mask: #39c3d4; --mask-dark: #11343a; --mask-tint: #152a30; /* the open mask's scope (#853) */
     }
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    .choice {
+      cursor: pointer; color: var(--dim); background: var(--raised); border: 1px solid var(--line); border-radius: 5px;
+    }
+    .choice:hover { color: var(--text); border-color: var(--dim); }
+    .choice.on { background: var(--choice-active-bg); border-color: var(--choice-active-bg); color: var(--choice-active-text); font-weight: 500; }
+    .choice.changed { box-shadow: inset 0 -3px 0 var(--choice-changed-bar); }
     html, body { height: 100%; }
     html { background: var(--bg); }
     body {
@@ -505,23 +516,13 @@
     /* A 3x2 grid, not flex-wrap: six items wrapping by content orphan "Other"
        alone on a stretched second row, which reads as a mistake. Equal columns
        make it a deliberate block, and at 300 px each cell still fits "Detail". */
-    .dev-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    /* Develop's groups: four across, two rows (the block is no taller than the old 3x3 was: 89 px), an icon above each label (#1083). */
+    .dev-tabs { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 42.5px; gap: 4px; }
     .dev-tabs button {
-      cursor: pointer; padding: 5px 9px; font: inherit; font-size: 12px;
-      color: var(--dim); background: var(--raised); border: 1px solid var(--line);
-      border-radius: 5px; white-space: nowrap;
-      display: flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 0 2px; font: inherit; font-size: 12px; white-space: nowrap;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
     }
-    /* A dot per group: hollow when the group is at its defaults, solid once
-       anything in it has been changed, so you can see which groups you have
-       touched without opening all six. `currentColor` is what
-       makes it legible both on the dim resting tab and on the accent-filled
-       active one without a second rule. */
-    .dev-tabs .tab-dot {
-      flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%;
-      border: 1px solid currentColor; opacity: .5;
-    }
-    .dev-tabs .tab-dot.on { background: currentColor; opacity: 1; }
+    .dev-tabs button svg { width: 16px; height: 16px; flex: none; }
     /* Reset / Before, directly under the nav and acting on the shown group. */
     .group-actions { display: flex; gap: 4px; margin-top: -8px; }
     .group-actions > .hmenu:last-child { margin-left: auto; } /* Utilities alone at the right end of the row (#804) */
@@ -563,8 +564,6 @@
        the same treatment `.keymap-key.capturing` already uses for "this control
        is live right now". */
     .btn-secondary.on { color: var(--accent); border-color: var(--accent); }
-    .dev-tabs button:hover { color: var(--text); border-color: var(--dim); }
-    .dev-tabs button.on { background: var(--accent); border-color: var(--accent); color: #16130d; font-weight: 600; }
 
     /* Info card — which photo this is, and the way back to it. A real
        `.dev-section`, so it collapses and looks like the panels below it;
@@ -1909,6 +1908,14 @@
     .mask-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .mask-tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px 8px; border: 1px solid var(--line, #444); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
     .mask-tile:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+    /* The Masks panel's Add-a-mask tiles (#1085): five across, quieter than the group buttons, a choice button's "changed" bar for a kind the photo has. Export's tiles (.export-*) keep the grid above. */
+    .mask-tiles.mask-add { grid-template-columns: repeat(5, 1fr); gap: 4px; }
+    .mask-add .mask-tile {
+      grid-row: auto; min-height: 52px; justify-content: center; gap: 3px; padding: 0 2px; font-size: 11px; border-radius: 5px;
+      background: var(--choice-quiet-bg); border-color: var(--choice-quiet-line);
+    }
+    .mask-add .mask-tile .mask-ico { width: 15px; height: 15px; flex: none; }
+    .mask-add .mask-tile:disabled { opacity: .45; }
     .mask-tile:disabled { opacity: .45; cursor: default; }
     .mask-tile-word { text-align: center; line-height: 1.2; }
     .mask-tile-note { font-size: 10px; color: var(--dim); min-height: 0; }

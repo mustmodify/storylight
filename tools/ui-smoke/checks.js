@@ -220,7 +220,25 @@
       JSON.stringify(labels) === JSON.stringify(["Info", "Color", "Shape", "Light", "Detail", "Masks", "Remove", "Other"]),
       labels.join(",")
     );
-    ok("every group has a dot", nav.querySelectorAll(".tab-dot").length === 8);
+    // #1083: an icon above the label on every group, no dot, four across and two rows
+    ok("#1083: every group has an svg icon before its label, and no dot", [...nav.children].every((b) => b.firstElementChild && b.firstElementChild.tagName.toLowerCase() === "svg" && !b.querySelector(".tab-dot")) && nav.querySelectorAll(".tab-dot").length === 0);
+    ok("...each button is a choice button with ONE class attribute", [...nav.children].every((b) => b.classList.contains("choice") && b.getAttributeNames().filter((n) => n === "class").length === 1));
+    const tpl = getComputedStyle(nav).gridTemplateColumns;
+    const cols = /^repeat\((\d+),/.exec(tpl) ? Number(/^repeat\((\d+),/.exec(tpl)[1]) : tpl.split(" ").filter(Boolean).length;
+    ok("#1083: the nav is four columns across", cols === 4, `${cols} columns (${tpl})`);
+    // laid out in a probe of the panel's width (the real nav is in a hidden panel here): four across, two rows, no taller than the old block
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;left:-9999px;top:0;width:256px";
+    probe.innerHTML = `<nav class="dev-tabs">${nav.innerHTML}</nav>`;
+    document.body.appendChild(probe);
+    const pn = probe.firstElementChild, pr = pn.getBoundingClientRect();
+    const lefts = new Set([...pn.children].map((b) => Math.round(b.getBoundingClientRect().left)));
+    const tops = new Set([...pn.children].map((b) => Math.round(b.getBoundingClientRect().top)));
+    const wide = [...pn.children].filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent.trim());
+    probe.remove();
+    ok("#1083: laid out at the panel's width it is four across and two rows, no taller than today's block (about 89 px), no label cut off", lefts.size === 4 && tops.size === 2 && pr.height > 80 && pr.height <= 90 && wide.length === 0, `${lefts.size} across, ${tops.size} rows, ${pr.height} px, cut: ${wide}`);
+    const root = getComputedStyle(document.documentElement);
+    ok("#1083: the shared choice variables are defined", ["--choice-active-bg", "--choice-active-text", "--choice-changed-bar"].every((v) => root.getPropertyValue(v).trim() !== ""));
   });
 
   // --- switching groups -------------------------------------------------
@@ -2253,6 +2271,34 @@
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
       ok("nineteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), five face parts (#937), six by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 19 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "lips", "teeth", "eyes", "irises", "face_skin", "luminance", "hue", "linear", "radial", "polygon", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
       ok("every tile has an icon and a word", [...host.querySelectorAll(".mask-tile")].every((t) => !!t.querySelector("svg.mask-ico") && t.querySelector(".mask-tile-word").textContent.trim().length > 0));
+      // #1085: five across, a quieter background, the short tile words, the bar for a kind the photo already has
+      {
+        const rule = (sel) => { for (const sh of document.styleSheets) { try { const r = [...sh.cssRules].find((x) => x.selectorText === sel); if (r) return r; } catch (e) {} } return null; };
+        ok("#1085: the Masks' tile grids are five across (.mask-add), and Export's tiles keep their own columns", host.querySelectorAll(".mask-tiles.mask-add").length === 3 && /repeat\(5,/.test((rule(".mask-tiles.mask-add") || { style: {} }).style.gridTemplateColumns || "") && /repeat\(4,/.test((rule(".mask-tiles.export-sources") || { style: {} }).style.gridTemplateColumns || "") && /repeat\(3,/.test((rule(".mask-tiles") || { style: {} }).style.gridTemplateColumns || ""));
+        const word = (id) => tile(id).querySelector(".mask-tile-word").textContent.trim();
+        ok("#1085: the three long tile words are short ones: Light, Smooth bg, Adv.", word("luminance") === "Light" && word("backdrop") === "Smooth bg" && word("mask") === "Adv.", [word("luminance"), word("backdrop"), word("mask")].join("|"));
+        ok("...and their tooltips name them in full, the palette still offers Smooth backdrop, and the mask's own name is unchanged", ["luminance", "backdrop", "mask"].every((id) => tile(id).title.includes(MASK_TILES.find((t) => t.id === id).label)) && SMOOTH_BACKDROP_LABEL === "Smooth backdrop" && newMaskOfKind("luminance", []).name === "Brightness" && newMaskOfKind("mask", []).name === "Combine masks", tile("mask").title);
+        // each word fits its button at the panel's width (a probe of 256 px: the real panel is hidden here)
+        const probe = document.createElement("div");
+        probe.style.cssText = "position:absolute;left:-9999px;top:0;width:256px";
+        probe.innerHTML = [...host.querySelectorAll(".mask-tiles")].map((g) => g.outerHTML).join("");
+        document.body.appendChild(probe);
+        const tooWide = [...probe.querySelectorAll(".mask-tile-word")].filter((w) => w.scrollWidth > w.clientWidth + 1).map((w) => w.textContent.trim());
+        const across = new Set([...probe.querySelectorAll(".mask-tiles")[0].children].map((b) => Math.round(b.getBoundingClientRect().left))).size;
+        const tb = probe.querySelector(".mask-tile");
+        const quiet = (() => { const d = document.createElement("div"); d.style.cssText = "background:var(--choice-quiet-bg);border:1px solid var(--choice-quiet-line)"; probe.appendChild(d); const c = getComputedStyle(d); return [c.backgroundColor, c.borderTopColor]; })();
+        const tbs = getComputedStyle(tb);
+        ok("#1085: no tile word is wider than its button at 256 px, and the first row of tiles is five across", tooWide.length === 0 && across === 5, `${tooWide.join(",")} / ${across} across`);
+        ok("...the tiles are quieter than the group buttons: --choice-quiet-bg and -line, radius 5 px", quiet[0] !== "rgba(0, 0, 0, 0)" && tbs.backgroundColor === quiet[0] && tbs.borderTopColor === quiet[1] && tbs.borderTopLeftRadius === "5px", `${tbs.backgroundColor} vs ${quiet}`);
+        probe.remove();
+        // a photo with a Sky mask and a brightness mask: the bar on those kinds, not on Subject or Adv.
+        developState.masks = [{ id: "m1", name: "Sky", enabled: true, invert: false, amount: 100, group: "sky", components: [], local: {} }, { ...newMaskOfKind("luminance", []), id: "m2" }];
+        toList();
+        const barred = (id) => tile(id).classList.contains("changed") && /inset/.test(getComputedStyle(tile(id)).boxShadow);
+        ok("#1085: a photo with a Sky mask and a brightness mask shows the bar on Sky and Light, and on no other tile (Subject, Adv.)", barred("sky") && barred("luminance") && !tile("subject").classList.contains("changed") && !tile("mask").classList.contains("changed") && !tile("hue").classList.contains("changed"));
+        developState.masks = [];
+        toList();
+      }
       ok("the list is above the tiles (one constant says which)", MASKS_LIST_FIRST === (host.querySelector(".mask-list").compareDocumentPosition(host.querySelector(".mask-tiles-wrap")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       ok("Combine masks is off while the photo has no mask", tile("mask").disabled);
       // each hand-made tile makes its kind and opens it
@@ -4972,32 +5018,59 @@
     ok("...the epoch when it has none", thumbSrc("C:/v/b.CR3").endsWith("&v=333"), thumbSrc("C:/v/b.CR3"));
   });
 
-  // --- the dots ---------------------------------------------------------
+  // --- the groups' states: current ("active") and changed (#1083, docs/design/ui-conventions.md) ----------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults
-    updateTabDots();
-    const dot = (id) => document.querySelector(`[data-tab="${id}"] .tab-dot`);
-    ok("no dots filled at defaults", ![...document.querySelectorAll(".tab-dot")].some((d) => d.classList.contains("on")));
+    setDevelopTab("light");
+    updateTabStates();
+    const tab = (id) => document.querySelector(`[data-tab="${id}"]`);
+    const changed = (id) => tab(id).classList.contains("changed");
+    const bar = (id) => { const sh = getComputedStyle(tab(id)).boxShadow; return /inset/.test(sh) && /\b3px\b/.test(sh) && /217, 164, 65/.test(sh); };
+    ok("no group has the bar at defaults", ![...document.querySelectorAll("#dev-tabs [data-tab]")].some((b) => b.classList.contains("changed")) && !bar("light"));
 
     developState.exposure = 0.5;
-    updateTabDots();
-    ok("changing Exposure fills Light's dot", dot("light").classList.contains("on"));
-    ok("...and only Light's", !dot("color").classList.contains("on") && !dot("other").classList.contains("on"));
+    updateTabStates();
+    ok("changing Exposure gives Light the bar (computed: a 3 px inset accent shadow)", changed("light") && bar("light"));
+    ok("...and only Light", !changed("color") && !changed("other") && !bar("color"));
 
     developState.exposure = 0;
-    updateTabDots();
-    ok("returning it to the default empties the dot again", !dot("light").classList.contains("on"));
+    updateTabStates();
+    ok("returning it to the default takes the bar away again", !changed("light") && !bar("light"));
 
     // The non-slider geometry has to count too, or a crop leaves Shape blank.
     developState.crop_left = 0.2;
-    updateTabDots();
-    ok("a crop fills Shape's dot (non-slider state counts)", dot("shape").classList.contains("on"));
+    updateTabStates();
+    ok("a crop gives Shape the bar (non-slider state counts)", changed("shape"));
     developState.crop_left = 0;
     developState.rotate_quarters = 1;
-    updateTabDots();
-    ok("a quarter-turn fills Shape's dot", dot("shape").classList.contains("on"));
+    updateTabStates();
+    ok("a quarter-turn gives Shape the bar", changed("shape"));
     developState.rotate_quarters = 0;
-    updateTabDots();
+    updateTabStates();
+    ok("Info never has the bar", !changed("info"));
+    developState.masks = [{ kind: "luminance" }];
+    developState.removals = [{ x: 0.5, y: 0.5 }];
+    updateTabStates();
+    ok("a mask gives Masks the bar, and a removal gives Remove the bar", changed("masks") && changed("remove"));
+    developState.masks = [];
+    developState.removals = [];
+    updateTabStates();
+    ok("...and taking them out takes the bars away", !changed("masks") && !changed("remove"));
+
+    // the current group: the dark gold mix, no other tab's
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;visibility:hidden;background:var(--choice-active-bg)";
+    document.body.appendChild(probe);
+    const want = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const bg = (id) => getComputedStyle(tab(id)).backgroundColor;
+    ok("the current group's background is the dark gold mix (--choice-active-bg), and no other group's is", bg("light") === want && ["info", "color", "shape", "detail", "masks", "remove", "other"].every((id) => bg(id) !== want), `${bg("light")} vs ${want}`);
+    ok("...its text is the light gold and its weight 500", getComputedStyle(tab("light")).color === "rgb(240, 217, 166)" && getComputedStyle(tab("light")).fontWeight === "500");
+    developState.exposure = 0.5;
+    updateTabStates();
+    ok("the current group with changes shows both the fill and the bar", bg("light") === want && bar("light"));
+    developState.exposure = 0;
+    updateTabStates();
   });
 
   // --- Before (the per-group bypass) ------------------------------------
@@ -5085,6 +5158,83 @@
     } finally {
       applyDevelop(null);
       fullDims = null;
+    }
+  });
+
+  // --- the crop box appears at the chosen ratio (#1082, JW 12-17) ---------------
+  // With a ratio chosen, pressing Crop used to show the stored rectangle as it was (a wrong shape) until the first drag snapped it to the ratio.
+  section("the crop box is at the chosen ratio when the tool opens", () => {
+    const wasActive = onScreen("develop");
+    setScreen("develop");
+    const saved = { path: currentDevelopPath, loaded: developEditLoaded, aspect: cropAspect, hist: historyPath };
+    const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
+    const ratio = () => { const r = cropRect(); return (r.w * displayAspect()) / r.h; }; // the rectangle's shape as a picture
+    const near = (a, b) => Math.abs(a / b - 1) < 0.005;
+    const steps = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "develop.set").length;
+    const open = (path) => {
+      currentDevelopPath = path;
+      historyPath = path;
+      developEditLoaded = true;
+      applyDevelop(null);
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      developEditLoaded = true;
+      gestureBefore = null;
+    };
+    try {
+      // (a) JW's sequence: choose 4:5 on an uncropped 3:2 photo, press Crop
+      open("E:/x/crop-a.cr3");
+      cropAspect = "0.8";
+      setCropTool(true);
+      ok("#1082 a: 4:5 chosen on a 3:2 photo, Crop is pressed: the rectangle is 4:5 before any drag", near(ratio(), 0.8), `ratio ${ratio()}`);
+      setCropTool(false);
+      sendGesture();
+      // (b) 1:1 on photo A, open photo B (uncropped 3:2), press Crop: 1:1 at once, one undo step, undo gives the full frame back
+      open("E:/x/crop-b.cr3");
+      cropAspect = "1";
+      const n0 = steps();
+      setCropTool(true);
+      const fitted = near(ratio(), 1);
+      const before = gestureBefore && { l: gestureBefore.crop_left, t: gestureBefore.crop_top, r: gestureBefore.crop_right, b: gestureBefore.crop_bottom };
+      sendGesture();
+      ok("#1082 b: another photo, 1:1 still chosen, Crop pressed: its rectangle is 1:1 at once", fitted, `ratio ${ratio()}`);
+      ok("#1082 b: it is ONE undo step and the step's 'before' is the full frame", steps() === n0 + 1 && !!before && before.l === 0 && before.t === 0 && before.r === 0 && before.b === 0, `${steps() - n0} steps, before ${JSON.stringify(before)}`);
+      // (c) a 1 px drag of a handle on a matching rectangle moves it by at most 1 px (no jump)
+      const r0 = cropRect();
+      ptr("down", Math.round((r0.x + r0.w) * 1500) - 1, Math.round((r0.y + r0.h / 2) * 1000));
+      ptr("move", Math.round((r0.x + r0.w) * 1500), Math.round((r0.y + r0.h / 2) * 1000));
+      ptr("up", Math.round((r0.x + r0.w) * 1500), Math.round((r0.y + r0.h / 2) * 1000));
+      const r1 = cropRect();
+      ok("#1082 c: a 1 px drag of a handle changes the rectangle by about that 1 px, no jump", Math.abs(r1.w - r0.w) * 1500 <= 3 && Math.abs(r1.h - r0.h) * 1000 <= 3 && Math.abs(r1.x - r0.x) * 1500 <= 3, `${JSON.stringify(r0)} -> ${JSON.stringify(r1)}`);
+      setCropTool(false);
+      sendGesture();
+      // (d) Free: pressing Crop changes nothing and adds no undo step
+      open("E:/x/crop-d.cr3");
+      cropAspect = "";
+      const n1 = steps();
+      setCropTool(true);
+      sendGesture();
+      ok("#1082 d: Free: pressing Crop changes nothing and adds no undo step", cropRect().w === 1 && cropRect().h === 1 && steps() === n1 && gestureBefore === null);
+      setCropTool(false);
+      // (e) 16:9 lock, turn 90 degrees with the tool open: the rectangle is 16:9 of the turned frame
+      open("E:/x/crop-e.cr3");
+      cropAspect = "1.7777777777777777";
+      setCropTool(true);
+      sendGesture();
+      const cw = document.querySelector('[data-geo="cw"]');
+      ok("(the turn button is on the page)", !!cw);
+      if (cw) cw.click();
+      ok("#1082 e: 16:9 locked, turned 90 degrees: the rectangle is 16:9 of the turned frame", developState.rotate_quarters === 1 && near(ratio(), 16 / 9), `quarters ${developState.rotate_quarters} ratio ${ratio()}`);
+    } finally {
+      setCropTool(false);
+      cropAspect = saved.aspect;
+      currentDevelopPath = saved.path;
+      historyPath = saved.hist;
+      developEditLoaded = saved.loaded;
+      gestureBefore = null;
+      resetZoom(false);
+      applyDevelop(null);
+      cropDrag = null;
+      if (!wasActive) setScreen("library");
     }
   });
 
@@ -6585,6 +6735,87 @@
       ok("it does not open over a dialog", !r.isOpen());
       dlg.remove();
     } finally { r.done(); }
+  });
+
+  // #1094: JW typed 2653 and the list showed 'no command matches "2"': the list is the whole line as typed, key by key and fast.
+  section("the palette's list follows every key of a number (#1094)", () => {
+    const r = paletteRig();
+    try {
+      const errs = [];
+      const onerr = (e) => errs.push(String(e.message || e.error));
+      window.addEventListener("error", onerr);
+      const body = document.getElementById("library-body");
+      groupings = [...groupings, { key: "k9", uuid: "u-k9", count: 1, seed: 1, frames: [{ filename: "_T1A2653.CR3", path: "E:/x/_T1A2653.CR3" }] }];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      const strip = () => r.rows().map((n) => n.textContent).join(" | ") + " // " + r.status();
+      const typeKeys = (text) => {
+        let v = "";
+        for (const ch of text) {
+          r.input.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true }));
+          v += ch;
+          r.input.value = v;
+          r.input.dispatchEvent(new Event("input", { bubbles: true }));
+          r.input.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+        }
+      };
+      const n0 = window.__SL_CALLS.length;
+      r.slash();
+      typeKeys("2653");
+      ok("digits typed in the palette set no score and no label", !window.__SL_CALLS.slice(n0).some((c) => c.cmd === "bus_request" && /^photo\.(score|label)\./.test(c.args.topic)), "");
+      ok("2653 typed key by key lists the photo that holds it", /_T1A2653/.test(strip()), strip());
+      ok("...and never says no command matches \"2\"", !/matches "2"/.test(strip()), strip());
+      ok("...and nothing threw on the way", errs.length === 0, errs.join(";"));
+      r.type("");
+      r.type("2653");
+      ok("2653 set at once lists it too", /_T1A2653/.test(strip()), strip());
+      // the same with a photo open in Develop, and with the library search answering late
+      r.key("Escape");
+      setScreen("develop");
+      currentDevelopPath = "E:/x/_T1A2366.CR3";
+      r.slash();
+      typeKeys("2653");
+      ok("in Develop too the list is for the whole line", /_T1A2653/.test(strip()) && !/matches "2"/.test(strip()), strip());
+      ok("...and nothing threw there", errs.length === 0, errs.join(";"));
+      r.key("Escape");
+      setScreen("library");
+      // a stack is open (the photo in front is in it) and the photo asked for is in another stack of the collection
+      openGrouping = "k1";
+      r.slash();
+      typeKeys("2653");
+      ok("with another stack open the list still follows the whole line", !/matches "2"/.test(strip()) && /2653/.test(strip()), strip());
+      ok("...and nothing threw with a stack open", errs.length === 0, errs.join(";"));
+      r.key("Escape");
+      openGrouping = null;
+      window.removeEventListener("error", onerr);
+    } finally { r.done(); }
+  });
+
+  // #1094 (the freeze): full-view opened on a single from the grid stepped through each stack's cover, and a ranked stack's "winner" is a file NAME,
+  // so a string without a path went into the list and every read of the frames threw. The list is the cards' own faces, every one with a path.
+  section("full-view opened from the grid steps through photos that all have a path (#1094)", () => {
+    const r = paletteRig();
+    try {
+      const q = (rank) => ({ score: 3, rank_score: rank, issues: [] });
+      setQuality({ "_T1A5811.CR3": q(1), "_T1A5812.CR3": q(3), "_T1A5813.CR3": q(2) });
+      const single = groupings[2];
+      const errs = [];
+      const onerr = (e) => errs.push(String(e.message || e.error));
+      window.addEventListener("error", onerr);
+      fullViewOpen("E:/x/_T1A9001.CR3", single, { collection: true });
+      let frames = [], threw = "";
+      try { frames = [...fullView.frames]; } catch (e) { threw = String(e); }
+      ok("the frames can be read", !threw, threw);
+      ok("every frame of the list has a path", frames.length > 0 && frames.every((x) => x && typeof x.path === "string"), JSON.stringify(frames.map((x) => x && x.path)));
+      ok("a ranked stack shows its best photo (what its card shows), once", frames.filter((x) => /_T1A58/.test(x.path)).map((x) => x.path).join() === "E:/x/_T1A5812.CR3", JSON.stringify(frames.map((x) => x && x.path)));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      ok("Esc closes the full-view", !fullViewIsOpen(), "");
+      // ...and a list with a frame that has no path is refused, the viewer stays closed
+      const bad = { key: "kbad", uuid: "u-bad", count: 2, seed: 1, frames: [{ filename: "a.CR3", path: "E:/x/a.CR3" }, { filename: "b.CR3" }] };
+      ok("a list with a frame lacking its path is not opened", fullViewOpen("E:/x/a.CR3", bad, { home: true }) === false && !fullViewIsOpen(), "");
+      window.removeEventListener("error", onerr);
+      ok("nothing threw", errs.length === 0, errs.join(";"));
+    } finally { if (fullViewIsOpen()) fullViewClose(false); r.done(); }
   });
 
   section("commands are found by id, word and initials", () => {
