@@ -132,6 +132,9 @@
           },
           "type": "array"
         },
+        "filter": {
+          "description": "The app's Filter card value, as frame_list takes it: a string of flags to show (p picks, u unflagged, r rejects) with an optional s for Shortlisted ('pu', 'ps', 'purs'; or 'all', 'picks', 'keep'), or {flags, shortlisted}. All the frames that pass it, in collection order."
+        },
         "offset": {
           "description": "Next page: pass the offset the previous sheet's key printed. (It counts frames, not sheets or tiles: for a sample it is the index of the first frame to take.)",
           "type": "integer"
@@ -410,12 +413,23 @@
           "description": "The collection's id from collection_list (a uuid).",
           "type": "string"
         },
+        "counts_only": {
+          "description": "true = only the card's counts and how many frames match the filter.",
+          "type": "boolean"
+        },
+        "filter": {
+          "description": "The app's Filter card value, exactly as the page keeps it: a string of the flags to show (p picks, u unflagged, r rejects) with an optional s for Shortlisted, which narrows them: 'pu', 'ps' (picked AND shortlisted), 'purs' (every shortlisted photo); or 'all', 'picks', 'keep'. Also takes {flags:'pu', shortlisted:true}. The listing opens with the card's counts (picks, unflagged, rejects, shortlisted) of the whole collection."
+        },
         "flag": {
-          "description": "Filter: 'pick', 'reject', 'unflagged', or 'any' (default).",
+          "description": "One-flag filter: 'pick', 'reject', 'unflagged', or 'any' (default). Not with filter.",
           "type": "string"
         },
         "limit": {
           "description": "How many frames to list (default 200). The total is always reported.",
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Skip this many matching frames (the reply names the next offset when more remain).",
           "type": "integer"
         },
         "sort": {
@@ -456,6 +470,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "filter": {
+          "description": "The app's Filter card value, as frame_list takes it: a string of flags to show (p picks, u unflagged, r rejects) with an optional s for Shortlisted ('pu', 'ps', 'purs'; or 'all', 'picks', 'keep'), or {flags, shortlisted}. All the frames that pass it, in collection order."
         },
         "flag": {
           "description": "Render every frame with this flag - 'pick', 'reject' or 'unflagged' - instead of typing the filenames (not together with filenames).",

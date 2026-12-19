@@ -2080,6 +2080,20 @@ fn flag_filter_arg(flag: Option<&str>) -> Result<Option<i8>, String> {
     }
 }
 
+/// The filenames of a collection's frames that pass `filter`, in collection order: the one rule (storylight_library::filter) over the stored flags and shortlist.
+fn filtered_names(cat: &Catalog, dir: &str, filter: &storylight_library::filter::Filter) -> Result<Vec<String>, String> {
+    let flags = cat.flags_under(dir).unwrap_or_default();
+    let shortlist = cat.shortlist_under(dir).unwrap_or_default();
+    Ok(collection_media(cat, dir)?
+        .iter()
+        .filter(|p| {
+            let ps = p.to_string_lossy();
+            filter.matches(flag_in(&flags, &ps), shortlist.contains(&pathkey::canon(ps.as_ref())))
+        })
+        .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+        .collect())
+}
+
 /// The frames a tool call asks for: `filter` (the Filter card's value, the page's string or {flags, shortlisted}) and/or the older one-flag `flag`; both
 /// together is refused. `None` is every frame.
 fn filter_arg(args: Option<&Value>, flag: Option<&str>) -> Result<Option<storylight_library::filter::Filter>, String> {
@@ -2499,7 +2513,7 @@ const MAX_RENDER_PATH: usize = 240;
 struct RenderRequest<'a> {
     filenames: Vec<String>,
     /// Render every frame with this flag (1 pick, -1 reject, 0 unflagged) instead of `filenames`.
-    flag: Option<i8>,
+    flag: Option<storylight_library::filter::Filter>,
     exclude: Vec<String>,
     /// The long edges to write, largest first.
     edges: Vec<u32>,
@@ -2533,23 +2547,16 @@ fn select_render_frames(
     cat: &Catalog,
     dir: &str,
     filenames: &[String],
-    flag: Option<i8>,
+    flag: Option<storylight_library::filter::Filter>,
     exclude: &[String],
 ) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = match (filenames.is_empty(), flag) {
-        (false, Some(_)) => return Err("Pass filenames or flag, not both.".into()),
+        (false, Some(_)) => return Err("Pass filenames or flag/filter, not both.".into()),
         (true, None) => {
-            return Err("filenames (one or more frame filenames) or flag ('pick', 'reject' or 'unflagged') is required.".into())
+            return Err("filenames (one or more frame filenames) or flag ('pick', 'reject' or 'unflagged') or filter (the Filter card's value) is required.".into())
         }
         (false, None) => filenames.to_vec(),
-        (true, Some(want)) => {
-            let flags = cat.flags_under(dir).unwrap_or_default();
-            collection_media(cat, dir)?
-                .iter()
-                .filter(|p| flag_in(&flags, &p.to_string_lossy()) == want)
-                .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
-                .collect()
-        }
+        (true, Some(want)) => filtered_names(cat, dir, &want)?,
     };
     let skip: std::collections::HashSet<String> = exclude.iter().map(|n| n.to_ascii_lowercase()).collect();
     names.retain(|n| !skip.contains(&n.to_ascii_lowercase()));
@@ -3328,9 +3335,12 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "photo.export.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let names = strings("filenames");
+            let mut names = strings("filenames");
+            if let (true, Some(f)) = (names.is_empty(), filter_arg(args, None)?) {
+                names = filtered_names(&ctx.catalog, &dir, &f)?;
+            }
             if names.is_empty() {
-                return Err("filenames is required: the photos to export (see frame_list).".into());
+                return Err("filenames (or a filter that matches some frames) is required: the photos to export (see frame_list).".into());
             }
             let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
             if !missing.is_empty() {
@@ -4063,7 +4073,24 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("sheet_get") => {
-                    let names = strings("filenames");
+                    let mut names = strings("filenames");
+                    // a filter (the Filter card's value) is all the frames that pass it, in order, paged by count and offset
+                    let filtered = match filter_arg(args, None) {
+                        Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        Ok(None) => false,
+                        Ok(Some(f)) => match (text("collection_id"), names.is_empty()) {
+                            (Some(id), true) => match collection_dir(&ctx.catalog, id).and_then(|d| filtered_names(&ctx.catalog, &d, &f)) {
+                                Ok(n) if n.is_empty() => return ok(json!({ "content": [{ "type": "text", "text": "No frames pass that filter." }], "isError": true })),
+                                Ok(n) => {
+                                    names = n;
+                                    true
+                                }
+                                Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                            },
+                            _ => return ok(json!({ "content": [{ "type": "text", "text": "filter goes with collection_id and no filenames." }], "isError": true })),
+                        },
+                    };
+                    let _ = filtered;
                     let source = match (text("stack_id"), text("collection_id")) {
                         (Some(_), Some(_)) => Err(
                             "Pass stack_id OR collection_id, not both.".to_string(),
@@ -4243,12 +4270,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("frame_render") => match text("collection_id") {
                     Some(id) => {
-                        let flag = match text("flag") {
-                            None => Ok(None),
-                            Some(w) => parse_flag_filter(w)
-                                .map(Some)
-                                .ok_or_else(|| format!("flag is 'pick', 'reject' or 'unflagged', not '{w}'.")),
-                        };
+                        let flag = filter_arg(args, text("flag"));
                         // `long_edges` (several sizes from one develop) wins over `long_edge`.
                         let listed: Vec<u32> = args
                             .and_then(|a| a.get("long_edges"))
@@ -5546,6 +5568,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #1091: the tools that act on "the frames the app's filter shows" (frame_render, photo_export_run, sheet_get) read the same filter as frame_list: the same
+    /// frames, in collection order, none lost.
+    #[test]
+    fn a_filter_names_the_same_frames_for_every_tool() {
+        let (root, cat, _cid, dir) = flagged_shoot("filter-names");
+        let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
+        cat.set_flag(&path("_T1A9999.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&path("_T1A0001.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.transaction(|tx| tx.set_shortlisted(&path("_T1A9999.png"), true)).unwrap();
+        let f = |s: &str| storylight_library::filter::Filter::parse(s).unwrap();
+        assert_eq!(filtered_names(&cat, &dir, &f("ps")).unwrap(), ["_T1A9999.png"]);
+        assert_eq!(filtered_names(&cat, &dir, &f("picks")).unwrap(), ["_T1A0001.png", "_T1A9999.png"]);
+        assert_eq!(filtered_names(&cat, &dir, &f("u")).unwrap(), ["_T1A0002.png"]);
+        assert_eq!(select_render_frames(&cat, &dir, &[], Some(f("picks")), &[]).unwrap(), ["_T1A0001.png", "_T1A9999.png"], "frame_render takes the same frames");
+        assert!(select_render_frames(&cat, &dir, &["_T1A0001.png".to_string()], Some(f("picks")), &[]).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #639: `flag` renders exactly the frames with that flag, `exclude` takes some away, and
     /// the two ways of naming frames are not mixed.
     #[test]
@@ -5557,18 +5597,19 @@ mod tests {
         cat.set_flag(&path("_T1A0002.png"), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
 
         let names = |v: Result<Vec<String>, String>| v.unwrap();
-        assert_eq!(names(select_render_frames(&cat, &dir, &[], Some(1), &[])), ["_T1A0001.png", "_T1A9999.png"]);
+        let flagf = |w: i8| Some(storylight_library::filter::Filter { picks: w == 1, unflagged: w == 0, rejects: w == -1, shortlisted: false });
+        assert_eq!(names(select_render_frames(&cat, &dir, &[], flagf(1), &[])), ["_T1A0001.png", "_T1A9999.png"]);
         assert_eq!(
-            names(select_render_frames(&cat, &dir, &[], Some(1), &["_t1a0001.PNG".to_string()])),
+            names(select_render_frames(&cat, &dir, &[], flagf(1), &["_t1a0001.PNG".to_string()])),
             ["_T1A9999.png"],
             "exclude matches without regard to case"
         );
-        assert_eq!(names(select_render_frames(&cat, &dir, &[], Some(-1), &[])), ["_T1A0002.png"]);
+        assert_eq!(names(select_render_frames(&cat, &dir, &[], flagf(-1), &[])), ["_T1A0002.png"]);
         let named = ["_T1A0002.png".to_string(), "_T1A9999.png".to_string()];
         assert_eq!(names(select_render_frames(&cat, &dir, &named, None, &["_T1A0002.png".to_string()])), ["_T1A9999.png"]);
-        assert!(select_render_frames(&cat, &dir, &named, Some(1), &[]).unwrap_err().contains("not both"));
+        assert!(select_render_frames(&cat, &dir, &named, flagf(1), &[]).unwrap_err().contains("not both"));
         assert!(select_render_frames(&cat, &dir, &[], None, &[]).unwrap_err().contains("flag"));
-        assert!(select_render_frames(&cat, &dir, &[], Some(0), &[]).is_err(), "nothing unflagged: an error, not an empty render");
+        assert!(select_render_frames(&cat, &dir, &[], flagf(0), &[]).is_err(), "nothing unflagged: an error, not an empty render");
         let _ = std::fs::remove_dir_all(&root);
     }
 
