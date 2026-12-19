@@ -14783,6 +14783,22 @@
       results.push({ name: "superseded open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a raw we can't develop says so, with the camera named (#1087) --------
+    try {
+      const real = CANNED.open_image;
+      const why = "Storylight can't develop this camera's raw files yet (Fujifilm X-T5): this is an X-Trans raw (6x6 colour pattern), and Storylight can only develop plain Bayer sensors for now";
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, get: () => Promise.reject(why) });
+      const stats = document.getElementById("stats");
+      stats.textContent = "";
+      await loadDevelopPhoto(currentDevelopPath || "E:/a.cr3");
+      ok("a refused raw says the sentence with the camera", stats.textContent.startsWith("Storylight can't develop this camera's raw files yet (Fujifilm X-T5)"), stats.textContent);
+      ok("...and not 'Open failed'", !/Open failed/.test(stats.textContent), stats.textContent);
+      stats.textContent = "";
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
+    } catch (e) {
+      results.push({ name: "refused raw (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Detail defaults are per photo (TODO #78) ------------------------
     // Lightroom's 40 sharpening and 25 colour noise reduction for a raw, 0 for
     // a JPEG: the same rule main.rs's per_file has already rendered with, so

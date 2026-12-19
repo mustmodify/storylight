@@ -135,7 +135,8 @@ async function loadDevelopPhoto(path) {
     if (e === OPEN_SUPERSEDED) return;
     if (path === currentDevelopPath) {
       pendingDevelopEdit = null; // this open is over; nothing will apply it
-      statsEl.textContent = `Open failed: ${e}`;
+      // A camera we can't develop yet speaks for itself: the engine's sentence, with the camera named (#1087).
+      statsEl.textContent = String(e).startsWith(CANT_DEVELOP) ? String(e) : `Open failed: ${e}`;
     }
   } finally {
     clearTimeout(slow);
@@ -143,6 +144,9 @@ async function loadDevelopPhoto(path) {
 }
 
 const OPEN_SLOW_MS = 10000;
+
+/// How the engine's refusal of a raw it cannot demosaic begins (pipeline check_supported_sensor): JW's sentence.
+const CANT_DEVELOP = "Storylight can't develop this camera's raw files yet";
 
 /// What `open_image` rejects with when a newer open overtook it (SUPERSEDED
 /// in main.rs). Not a failure; callers drop it silently.
