@@ -238,7 +238,8 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    and read "N/M passed" from the dump (every check passes or SKIPs), and the
    view-state tests, `node tools/state-test/run.js` (under a second, no build; it fails
    a transformation in ui/state/ that has no case), and the public scan, `node tools/public-scan/run.js` (about a second; it fails when a tracked file
-   holds a drive path outside a test, a user-profile path, an email, or a word from the private-words file named by STORYLIGHT_PRIVATE_WORDS; #1088). A change to ui/bus.js, ui/state/ or the
+   holds a drive path outside a test, a user-profile path, an email, or a word from the private-words file named by STORYLIGHT_PRIVATE_WORDS; #1088). A change to Cargo.lock, a model, a font, an icon or vendored code also runs `node tools/licences/gen.js` (it fails when THIRD-PARTY.md or NOTICE is stale, or
+   a licence may not ship; `--write` regenerates them; #1088). A change to ui/bus.js, ui/state/ or the
    devboard also gets the real-frame run, `node tools/ui-smoke/realframe-run.js <the built
    ui-smoke.html>` (about a minute and a half; the same suite in real time at JW's 2194 x 1234 window,
    where animation frames fire and the layout checks that need that size run, and a SKIP counts as a failure: a check that always skips tests nothing).
