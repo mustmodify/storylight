@@ -29,8 +29,8 @@ The process docs are detailed, and most of their rules match the code, but sever
 
 **PRC-4 · The worktree command, run in Git Bash as its ```bash fence suggests, loses its backslashes and puts the worktree inside the current checkout** — unclear-instruction · CONFIRMED · found by D01
 - **Where:** `CONTRIBUTING.md:24` (also the `devtools.rs:730` refusal text, which is fine in PowerShell)
-- **What:** `git worktree add %USERPROFILE%\storylight-wt\<name> -b wt/<name> main` sits in a ```bash block. In Git Bash the unquoted backslashes are escape characters, so the path becomes the drive-relative `C:Usersjwstorylight-wt<name>`. That lands the worktree inside the current checkout, which is exactly what §1 is meant to prevent, and dev_create_claim then refuses it.
-- **Evidence:** In this environment, `echo git worktree add %USERPROFILE%\storylight-wt\foo ...` printed `C:Usersjwstorylight-wtfoo`.
+- **What:** `git worktree add %USERPROFILE%\storylight-wt\<name> -b wt/<name> main` sits in a ```bash block. In Git Bash the unquoted backslashes are escape characters, so the path becomes the drive-relative `<drive>:Users<name>storylight-wt<name>`. That lands the worktree inside the current checkout, which is exactly what §1 is meant to prevent, and dev_create_claim then refuses it.
+- **Evidence:** In this environment, `echo git worktree add %USERPROFILE%\storylight-wt\foo ...` printed the path with every backslash eaten (`<drive>:Users<name>storylight-wtfoo`).
 - **Fix (recommendation):** Use forward slashes (`~/storylight-wt/<name>`), which work in both shells, or quote the path and label the block powershell.
 - **Verifier:** Reproduced with echo in Git Bash.
 
