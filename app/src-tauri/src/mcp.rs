@@ -1368,33 +1368,37 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     let flags = flags_for(cat, &paths);
     let frames = storylight_library::sheet::frames_from_paths(&paths, &|p: &str| flag_in(&flags, p));
     let cols = storylight_library::sheet::default_cols(frames.len());
-    // Each tile is the developed render when there is one for the photo as it is now, else the
-    // camera's own JPEG (#621, #646): the kind used is recorded so the reply can say.
-    let kinds = std::cell::RefCell::new(std::collections::HashMap::<String, crate::rendered::ThumbKind>::new());
+    // Each tile is the photo as it is NOW: the current render, or one drawn here when it is missing or stale (#1091). Never the camera's own JPEG: a photo
+    // that can't be drawn is a placeholder, named with its reason.
+    let drawn_now = std::cell::Cell::new(0usize);
+    let failed = std::cell::RefCell::new(Vec::<(String, String)>::new());
     let cancel = call_cancel();
     let tiles_done = std::cell::Cell::new(0usize);
     let source = |path: &str, px: u32| -> Option<Vec<u8>> {
-        use crate::rendered::ThumbKind;
         if cancel.is_set() {
             return None; // the rest of the tiles are placeholders at once; the call answers "cancelled" below
         }
         call_progress(tiles_done.get(), frames.len());
         tiles_done.set(tiles_done.get() + 1);
-        if crate::rendered::thumb_kind(cat, path) == ThumbKind::Generated {
-            if let Some(b) = crate::rendered::thumb(cat, path, px) {
-                kinds.borrow_mut().insert(path.to_string(), ThumbKind::Generated);
-                return Some(b);
+        match crate::rendered::fresh_thumb(cat, path, px) {
+            Ok((bytes, made)) => {
+                if made {
+                    drawn_now.set(drawn_now.get() + 1);
+                }
+                Some(bytes)
+            }
+            Err(why) => {
+                failed.borrow_mut().push((path.to_string(), why));
+                None
             }
         }
-        kinds.borrow_mut().insert(path.to_string(), ThumbKind::Embedded);
-        storylight_ingest::thumbnail_cached(path, px).ok()
     };
     let sheet = storylight_library::sheet::render_with(&frames, &title, tile, cols, &source)
         .map_err(|e| format!("could not render the sheet: {e}"))?;
     if cancel.is_set() {
         return Err(CANCELLED.into());
     }
-    let kinds = kinds.into_inner();
+    let failed = failed.into_inner();
 
     let mut key = format!("{title}\n{} tiles, {} columns, reading order:\n", frames.len(), sheet.cols);
     for (n, name) in &sheet.index {
@@ -1403,7 +1407,7 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     if !sheet.undecodable.is_empty() {
         key.push_str(&format!("\nShown as placeholders, not decodable: {}\n", sheet.undecodable.join(", ")));
     }
-    key.push_str(&kinds_line(&frames, &kinds));
+    key.push_str(&pictures_line(&frames, drawn_now.get(), &failed));
     if let Some(next) = more {
         key.push_str(&format!(
             "\nMore frames remain ({total} in all): call again with offset {next} for the next sheet.\n"
@@ -1420,35 +1424,23 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     ]}))
 }
 
-/// The sheet's line naming the kind of picture each tile is (#621): `thumb-generated` is Storylight's
-/// render with the edits on it, `thumb-embedded` the camera's own JPEG, which never shows edits.
-fn kinds_line(frames: &[storylight_library::sheet::SheetFrame], kinds: &std::collections::HashMap<String, crate::rendered::ThumbKind>) -> String {
-    use crate::rendered::ThumbKind;
-    let embedded: Vec<&str> = frames
-        .iter()
-        .filter(|f| kinds.get(&f.path) == Some(&ThumbKind::Embedded))
-        .map(|f| f.filename.as_str())
-        .collect();
-    let generated = frames.iter().filter(|f| kinds.get(&f.path) == Some(&ThumbKind::Generated)).count();
+/// The sheet's line about its pictures (#1091): every tile is the photo as it is now (Storylight's own render, edits shown); how many had to be drawn for this
+/// call; and the frames that could not be drawn, named with the reason (their tiles are placeholders, never the camera's JPEG).
+fn pictures_line(frames: &[storylight_library::sheet::SheetFrame], drawn_now: usize, failed: &[(String, String)]) -> String {
+    let shown = frames.len().saturating_sub(failed.len());
     let mut s = String::new();
-    if generated > 0 {
-        s.push_str(&format!("
-Pictures: {generated} {} (Storylight's own render, edits shown)", ThumbKind::Generated.as_str()));
-        if embedded.is_empty() {
-            s.push_str(".
-");
+    if shown > 0 {
+        s.push_str(&format!("\nPictures: {shown} as the photos are now (Storylight's own render, edits shown)"));
+        if drawn_now > 0 {
+            s.push_str(&format!(", {drawn_now} drawn fresh for this call"));
         }
+        s.push_str(".\n");
     }
-    if !embedded.is_empty() {
-        let lead = if generated > 0 { "; " } else { "
-Pictures: " };
-        s.push_str(&format!(
-            "{lead}{} {} (the camera's own JPEG, edits not shown): {}.
-",
-            embedded.len(),
-            ThumbKind::Embedded.as_str(),
-            embedded.join(", ")
-        ));
+    if !failed.is_empty() {
+        let name_of = |p: &str| frames.iter().find(|f| f.path == p).map(|f| f.filename.clone()).unwrap_or_else(|| p.to_string());
+        s.push_str("Not drawn (no picture is given for these): ");
+        s.push_str(&failed.iter().map(|(p, why)| format!("{}: {why}", name_of(p))).collect::<Vec<_>>().join("; "));
+        s.push_str(".\n");
     }
     s
 }
@@ -5923,12 +5915,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// #621: `sheet_get` says which kind of picture each tile is: `thumb-generated` where the
-    /// photo has a render as it is now (and the tile is that render, edits shown), else
-    /// `thumb-embedded`, naming the frames that are.
+    /// #1091: every `sheet_get` tile is the photo as it is NOW: a render that exists is used, a missing one is drawn for the call (and the reply says how many),
+    /// and a photo that can't be drawn is named with the reason and is a placeholder, never the camera's JPEG.
     #[test]
-    fn sheet_get_says_which_kind_of_picture_each_tile_is() {
+    fn sheet_get_draws_what_is_missing_and_names_what_it_cannot_draw() {
         use base64::Engine;
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("sheet_get_draws_what_is_missing") {
+            return;
+        }
         let root = std::env::temp_dir().join(format!("sl-mcp-sheetkind-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
@@ -5937,6 +5932,7 @@ mod tests {
         for f in ["a.png", "b.png"] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([200, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
         }
+        std::fs::write(coll.join("bad.png"), b"not a picture").unwrap();
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
@@ -5945,21 +5941,21 @@ mod tests {
             let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sheet_get","arguments":{"collection_id": cid, "filenames": names, "tile": 120}}});
             respond(&msg, &ctx).unwrap()["result"].clone()
         };
-        let r = ask(json!(["a.png", "b.png"]));
-        let text = r["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("2 thumb-embedded") && text.contains("a.png, b.png") && !text.contains("thumb-generated"), "{text}");
-
-        // a.png gets a render (solid green): its tile is that picture, and the reply says so.
+        // a.png has a render (solid green): its tile is that picture and is not drawn again; b.png has none: it is drawn now.
         let a = coll.join("a.png").to_string_lossy().into_owned();
         let green = storylight_ingest::export_file::encode_jpeg(&[0u8, 255, 0].repeat(64 * 48), 64, 48, 90, &Default::default()).unwrap();
         crate::rendered::put_current_for_test(&cat, &a, &green);
         let r = ask(json!(["a.png", "b.png"]));
         let text = r["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("1 thumb-generated") && text.contains("1 thumb-embedded") && text.contains("(the camera's own JPEG, edits not shown): b.png."), "{text}");
+        assert!(text.contains("2 as the photos are now") && text.contains("1 drawn fresh") && !text.contains("thumb-embedded") && !text.contains("camera's own JPEG"), "{text}");
         let jpeg = base64::engine::general_purpose::STANDARD.decode(r["content"][1]["data"].as_str().unwrap()).unwrap();
         let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
         let p = img.get_pixel(14 + 30, 44 + 14 + 20);
         assert!(p[1] > 200 && p[0] < 80, "the first tile is the render: {p:?}");
+        // a photo that can't be drawn is named with its reason
+        let r = ask(json!(["a.png", "bad.png"]));
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Not drawn") && text.contains("bad.png:") && text.contains("1 as the photos are now"), "{text}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
