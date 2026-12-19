@@ -1658,6 +1658,19 @@ fn shown_settings(cat: &Catalog, path: &str, settings: &serde_json::Map<String, 
     out
 }
 
+/// A list of changed setting names with the four crop insets folded into the one `crop_box` an agent speaks (#1093).
+fn crop_names_to_box<T: serde::Serialize + serde::de::DeserializeOwned>(changed: T) -> Vec<String> {
+    let names: Vec<String> = serde_json::to_value(changed).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        let n = if n.starts_with("crop_") && matches!(n.as_str(), "crop_left" | "crop_top" | "crop_right" | "crop_bottom") { "crop_box".to_string() } else { n };
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
 /// A photo's upright full size in pixels (#935): what every place a tool speaks is measured in. None while its size is not known.
 fn photo_frame(cat: &Catalog, path: &str) -> Option<crate::units::Frame> {
     let dir = std::path::Path::new(path).parent()?.to_string_lossy().into_owned();
@@ -1665,14 +1678,19 @@ fn photo_frame(cat: &Catalog, path: &str) -> Option<crate::units::Frame> {
     Some(crate::units::Frame { w: w as f64, h: h as f64 })
 }
 
-/// A spot as an agent gives it (#935): per-edge proportions, x of the photo's width and y of its height, 0 to 1 from the top-left of the
-/// upright, uncropped photo. Those are the fractions the colour readers take inside, so no photo size is needed. Refused, with the bounds
-/// named, when it is off the photo.
-fn agent_spot(x: f64, y: f64) -> Result<(f64, f64), String> {
-    if !(x.is_finite() && y.is_finite()) || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
-        return Err(format!("x and y are per-edge proportions, 0 to 1: x of the photo's width, y of its height (upright, uncropped, from the top-left). Got ({x}, {y}). units_convert turns pixels into them."));
+/// A spot as an agent gives it (#1093): long-edge proportions, the photo's LONG side is 1.0 and the short side its fraction (x across, y down, from
+/// the top-left of the upright, uncropped photo). Returned as fractions of the photo's width and height, which the colour readers take inside.
+/// Refused, with the bounds and the frame named, when it is off the photo.
+fn agent_spot(cat: &Catalog, path: &str, x: f64, y: f64) -> Result<(f64, f64), String> {
+    let f = photo_frame(cat, path).ok_or_else(|| format!("The size of {path} is not known yet, so a place on it cannot be read (open the collection once)."))?;
+    let (mx, my) = (f.w / f.long(), f.h / f.long());
+    if !(x.is_finite() && y.is_finite()) || x < 0.0 || y < 0.0 || x > mx + 1e-9 || y > my + 1e-9 {
+        return Err(format!(
+            "x and y are long-edge proportions (the photo's long side is 1.0; upright, uncropped, from the top-left). Got ({x}, {y}); on this photo x is 0 to {mx:.6} and y 0 to {my:.6}. The {}. units_convert turns pixels into them.",
+            f.note()
+        ));
     }
-    Ok((x, y))
+    Ok(((x / mx).clamp(0.0, 1.0), (y / my).clamp(0.0, 1.0)))
 }
 
 /// Which picture the proportions are of, for a reply (#935): always the whole UNCROPPED, upright photo, whatever crop the user or an agent has set;
@@ -1691,17 +1709,18 @@ fn frame_note(cat: &Catalog, path: &str) -> String {
     }
 }
 
-/// Where a place is, in both units, for a reply: "(0.500000, 0.250000) = (3000.00, 1000.00) px of the 6000 x 4000 frame". Proportions with 6
-/// decimals (pixel-exact work needs 6 or more); the pixels only when the photo's size is known.
+/// Where a place is, in both units, for a reply, given as FRACTIONS of the photo's width and height (what the readers take inside): "(0.500000, 0.333333)
+/// = (3000.00, 1333.33) px of the 6000 x 4000 frame", the first pair in the agents' long-edge unit (the long side is 1.0). 6 decimals (pixel-exact work
+/// needs 6 or more); the pixels only when the photo's size is known.
 fn place_text(cat: &Catalog, path: &str, x: f64, y: f64) -> String {
     match photo_frame(cat, path) {
-        Some(f) => format!("({x:.6}, {y:.6}) = ({:.2}, {:.2}) px of the {} x {} {}", x * f.w, y * f.h, f.w, f.h, frame_note(cat, path)),
+        Some(f) => format!("({:.6}, {:.6}) = ({:.2}, {:.2}) px of the {} x {} {}; {}", x * f.w / f.long(), y * f.h / f.long(), x * f.w, y * f.h, f.w, f.h, frame_note(cat, path), f.note()),
         None => format!("({x:.6}, {y:.6})"),
     }
 }
 
 /// Where each shape of a photo's masks landed, in both units (#935): a radial's centre and radii, a linear's ends, a polygon's corners, each as
-/// per-edge proportions (6 decimals) and as pixels of the full-size photo. Empty when the photo has no shape or its size is not known. A slip
+/// long-edge proportions (6 decimals) and as pixels of the full-size photo. Empty when the photo has no shape or its size is not known. A slip
 /// (an ellipse where a circle was meant, a place off by a factor of the other edge) shows in the pixels.
 fn shape_echo(cat: &Catalog, path: &str) -> String {
     let Some(frame) = photo_frame(cat, path) else { return String::new() };
@@ -1709,7 +1728,7 @@ fn shape_echo(cat: &Catalog, path: &str) -> String {
         return String::new();
     };
     crate::units::masks_from_stored(&mut masks, frame); // now in full-size pixels
-    let both = |px: f64, side: f64| format!("{:.6} ({:.2} px)", px / side, px);
+    let both = |px: f64, _side: f64| format!("{:.6} ({:.2} px)", px / frame.long(), px);
     let mut lines = Vec::new();
     for m in &masks {
         let name = m.get("name").and_then(Value::as_str).or_else(|| m.get("id").and_then(Value::as_str)).unwrap_or("mask");
@@ -1741,40 +1760,74 @@ fn shape_echo(cat: &Catalog, path: &str) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    format!("\nWhere the shapes landed, as per-edge proportions (x of the width, y of the height) and pixels of the {} x {} {}:\n{}", frame.w, frame.h, frame_note(cat, path), lines.join("\n"))
+    format!("\nWhere the shapes landed, as long-edge proportions (the long side is 1.0) and pixels of the {} x {} {}; {}:\n{}", frame.w, frame.h, frame_note(cat, path), frame.note(), lines.join("\n"))
 }
 
-/// The `masks` of a settings map, stored form -> the agent's per-edge proportions (#935).
+/// The `masks` of a settings map, stored form -> the agent's long-edge proportions (#935).
 fn masks_to_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<String, Value>) {
     if let (Some(Value::Array(masks)), Some(frame)) = (settings.get_mut("masks"), photo_frame(cat, path)) {
         crate::units::masks_stored_to_agent(masks, frame);
     }
+    if let (Some(Value::Array(spots)), Some(frame)) = (settings.get_mut("removals"), photo_frame(cat, path)) {
+        crate::units::spots_stored_to_agent(spots, frame);
+    }
+    // the crop: the stored insets (0..1 of each side of the turned frame) are an internal form; an agent gets ONE box in the long-edge unit (#1093)
+    if ["crop_left", "crop_top", "crop_right", "crop_bottom"].iter().any(|k| settings.contains_key(*k)) {
+        let get = |k: &str| settings.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let view = crate::units::CropView {
+            left: get("crop_left"),
+            top: get("crop_top"),
+            right: get("crop_right"),
+            bottom: get("crop_bottom"),
+            quarters: crate::stored_edit(cat, path).ok().flatten().map(|e| e.rotate_quarters).unwrap_or(0),
+        };
+        for k in ["crop_left", "crop_top", "crop_right", "crop_bottom"] {
+            settings.remove(k);
+        }
+        if let Some(frame) = photo_frame(cat, path) {
+            let a = crate::units::point_to_pixels(crate::units::Space::Cropped(view), frame, [0.0, 0.0]);
+            let b = crate::units::point_to_pixels(crate::units::Space::Cropped(view), frame, [1.0, 1.0]);
+            if let (Ok(a), Ok(b)) = (a, b) {
+                let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
+                let l = |v: f64| (v / frame.long() * 1e9).round() / 1e9;
+                settings.insert("crop_box".into(), json!([l(lo[0]), l(lo[1]), l(hi[0]), l(hi[1])]));
+            }
+        }
+    }
 }
 
-/// The `masks` of a request, the agent's per-edge proportions -> the stored form, for the photo at `path`. Refused by name when the photo's
+/// The `masks` of a request, the agent's long-edge proportions -> the stored form, for the photo at `path`. Refused by name when the photo's
 /// size is not known (a mask in pixels cannot be placed without it).
 fn masks_from_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<String, Value>) -> Result<(), String> {
-    // #935: crop_box [x1, y1, x2, y2] (per-edge proportions of the full-size photo, upright, top-left) is the crop in the same unit as everything
+    // #935: crop_box [x1, y1, x2, y2] (long-edge proportions of the full-size photo, upright, top-left) is the crop in the same unit as everything
     // else; the edit stores insets (0..1 of the turned frame), so it is converted here for this photo, through the photo's pixels (which is
     // where a crop is whole pixels)
     let exact = settings.remove("crop_exact").and_then(|v| v.as_bool()).unwrap_or(false);
+    if let Some(k) = ["crop_left", "crop_top", "crop_right", "crop_bottom"].iter().find(|k| settings.contains_key(**k)) {
+        return Err(format!("{k} is not an agent setting any more: a crop is ONE box, crop_box [x1, y1, x2, y2] in long-edge proportions (the photo's long side is 1.0), the same unit as every place; develop_get shows it. The whole photo is [0, 0, 1, {{short side}}] (see the frame in any reply)."));
+    }
     if let Some(b) = settings.remove("crop_box") {
         let v: Vec<f64> = b.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
         if v.len() != 4 || !(v[0] < v[2] && v[1] < v[3]) {
-            return Err("crop_box is [x1, y1, x2, y2] in per-edge proportions of the full-size photo (x of the width, y of the height, 0 to 1) with x1 < x2 and y1 < y2.".into());
-        }
-        if let Some(bad) = v.iter().find(|n| !(0.0..=1.0).contains(*n)) {
-            return Err(format!("crop_box is per-edge proportions, 0 to 1: {bad} is outside them."));
+            return Err("crop_box is [x1, y1, x2, y2] in long-edge proportions of the full-size photo (the long side is 1.0; x across, y down) with x1 < x2 and y1 < y2.".into());
         }
         let frame = photo_frame(cat, path).ok_or_else(|| format!("Not applied: the size of {path} is not known yet, so crop_box cannot be placed on it."))?;
+        let (mx, my) = (frame.w / frame.long(), frame.h / frame.long());
+        if let Some(bad) = v.iter().enumerate().find(|(i, n)| !(0.0..=if i % 2 == 0 { mx } else { my } + 1e-9).contains(*n)) {
+            return Err(format!("crop_box is long-edge proportions: {} is outside them; x is 0 to {mx:.6} and y 0 to {my:.6}. The {}.", bad.1, frame.note()));
+        }
         let quarters = crate::stored_edit(cat, path).ok().flatten().map(|e| e.rotate_quarters).unwrap_or(0);
         if quarters.rem_euclid(4) != 0 {
             return Err(format!("Not applied: {path} is turned by the user's quarter-turns, which crop_box does not map through yet; set crop_left, crop_top, crop_right and crop_bottom (insets, 0 to 1 of the turned frame), or turn it back first."));
         }
-        let ins = crate::units::crop_box_to_insets(frame, [v[0] * frame.w, v[1] * frame.h, v[2] * frame.w, v[3] * frame.h], exact)?;
+        let ins = crate::units::crop_box_to_insets(frame, [v[0] * frame.long(), v[1] * frame.long(), v[2] * frame.long(), v[3] * frame.long()], exact)?;
         for (k, val) in [("crop_left", ins[0]), ("crop_top", ins[1]), ("crop_right", ins[2]), ("crop_bottom", ins[3])] {
             settings.insert(k.into(), json!(val));
         }
+    }
+    if let Some(Value::Array(spots)) = settings.get_mut("removals") {
+        let frame = photo_frame(cat, path).ok_or_else(|| format!("Not applied: the size of {path} is not known yet, so places cannot be set on it."))?;
+        crate::units::spots_agent_to_stored(spots, frame)?;
     }
     if let Some(Value::Array(masks)) = settings.get_mut("masks") {
         let has_places = masks.iter().any(|m| m["components"].as_array().is_some_and(|c| c.iter().any(|c| matches!(c["kind"].as_str(), Some("radial" | "linear" | "polygon")))));
@@ -1843,16 +1896,17 @@ const REGION_MAX_BOXES: usize = 4;
 
 /// The places of one detected box in a `histogram_get` region reply (#935). `whole` is the box on the full-size photo, `on` the same box on the
 /// developed (cropped) picture, the one that was measured.
-/// - `box`: per-edge proportions of the full-size photo, 6 decimals: the unit every tool takes, so an agent that copies it into another tool
+/// - `box`: long-edge proportions of the full-size photo (the long side is 1.0), 6 decimals; null when the photo's size is not known: the unit every tool takes, so an agent that copies it into another tool
 ///   (a crop_box, a mask's place) gets the right place by default.
 /// - `box_pixels`: the same in pixels of the full-size photo.
 /// - `box_in_crop`: proportions of the DEVELOPED (cropped) picture, for reading the histogram's place only; it is never passed back to a tool.
 fn box_fields(whole: [f32; 4], on: [f32; 4], frame: Option<crate::units::Frame>) -> Value {
-    let photo = whole.map(|v| (v as f64 * 1e6).round() / 1e6);
+    // `whole` is fractions of the photo's width and height (what the detectors store); the agent's unit is long-edge, so it needs the frame
     let px = frame.map(|f| {
-        let (a, z) = (crate::units::fractions_to_spot(f, photo[0], photo[1]), crate::units::fractions_to_spot(f, photo[2], photo[3]));
+        let (a, z) = (crate::units::fractions_to_spot(f, whole[0] as f64, whole[1] as f64), crate::units::fractions_to_spot(f, whole[2] as f64, whole[3] as f64));
         [a[0], a[1], z[0], z[1]].map(|v| (v * 1e3).round() / 1e3)
     });
+    let photo = px.map(|p| p.map(|v| (v / frame.map(|f| f.long()).unwrap_or(1.0) * 1e6).round() / 1e6));
     json!({ "box": photo, "box_pixels": px, "box_in_crop": on.map(|v| (v as f64 * 1e6).round() / 1e6) })
 }
 
@@ -1931,6 +1985,7 @@ fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Resu
             let path = p.to_string_lossy().into_owned();
             let params = cat.develop_get(&path).ok().flatten().map(|(j, _)| j).unwrap_or_default();
             let (mut settings, changed) = crate::commands::develop::as_shown(&params, storylight_ingest::is_raw_path(&p));
+            let changed = crop_names_to_box(changed);
             // The lens correction as the photo shows it (#688): its own choice, else the setting; and the profile its lens has.
             let own = settings.get("lens_correction").and_then(Value::as_bool);
             settings.insert("lens_correction".into(), json!(crate::lens::wanted(cat, own)));
@@ -2040,11 +2095,12 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
         let stored = crate::library_cmds::stored_facts(cat, &path_str);
         let report = storylight_library::presenter::photo_report(&path_str, stored);
         out.push_str(&format!("{name}\n{}\n", report.to_text()));
-        // #935: the boxes and landmarks as per-edge proportions of the full-size photo (6 decimals), the unit every tool takes, with the same place in pixels
+        // #935: the boxes and landmarks as long-edge proportions of the full-size photo (6 decimals), the unit every tool takes, with the same place in pixels
         if let (Some(o), Some(f)) = (&report.overlay, photo_frame(cat, &path_str)) {
             let px = |x: f32, y: f32| {
                 let p = crate::units::fractions_to_spot(f, x as f64, y as f64);
-                format!("({:.6}, {:.6}) [{:.1}, {:.1} px]", x, y, p[0], p[1])
+                let l = crate::units::pixels_to_long(f, p[0], p[1]);
+                format!("({:.6}, {:.6}) [{:.1}, {:.1} px]", l[0], l[1], p[0], p[1])
             };
             let mut lines = Vec::new();
             for b in o.persons.iter().chain(o.faces.iter()) {
@@ -2058,7 +2114,7 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
                 lines.push(format!("  {}: top-left {}, bottom-right {}", b.label, px(b.x1, b.y1), px(b.x2, b.y2)));
             }
             if !lines.is_empty() {
-                out.push_str(&format!("Places as per-edge proportions of the full-size photo (x of the width, y of the height, 0 to 1 from the top-left; the unit crop_get, develop_set and units_convert take), with pixels in brackets; the frame is {} x {} px, {}:\n{}\n\n", f.w, f.h, if f.w >= f.h { "landscape" } else { "portrait" }, lines.join("\n")));
+                out.push_str(&format!("Places as long-edge proportions of the full-size photo (the long side is 1.0, from the top-left; the unit crop_get, develop_set and units_convert take), with pixels in brackets; the frame is {} x {} px, {}:\n{}\n\n", f.w, f.h, f.note(), lines.join("\n")));
             }
         }
     }
@@ -2298,12 +2354,13 @@ fn loupe_centre_from(af: Option<(f32, f32)>, faces: &[[f32; 4]]) -> ((f32, f32),
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
 /// rather than taken from a sharpness grade. With no `x`/`y` it is centred on the AF point, else the largest face, else the
 /// middle ([`default_loupe_centre`]), and the reply says which.
-fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind, overlay: Option<(&str, bool)>, original: bool) -> Result<Value, String> {
+fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f64>, Option<f64>), size: u32, want: crate::rendered::ThumbKind, overlay: Option<(&str, bool)>, original: bool) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     let Some(src) = frame_file(&dir, filename) else {
         return Err(format!("{filename} is not in this collection (see frame_list)."));
     };
+    let at = long_xy_to_fractions(cat, &src.to_string_lossy(), at)?;
     let ((x, y), centred) = match at {
         (None, None) => {
             let (xy, how) = default_loupe_centre(&src);
@@ -2312,6 +2369,7 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
         (x, y) => ((x.unwrap_or(0.5), y.unwrap_or(0.5)), "Centred where you asked (x/y).".to_string()),
     };
     let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, overlay, original)?;
+    let long = w.max(h) as f64;
     let side = crop.width();
     let mut jpeg = Vec::new();
     image::DynamicImage::ImageRgb8(crop)
@@ -2319,13 +2377,14 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
         .map_err(|e| e.to_string())?;
     let key = format!(
         "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) \
-         = per-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} of the full-size photo (pixels x {left} to {}, y {top} to {}; scale 1: one image pixel is one photo pixel). {centred} {} Move with x/y: the centre, as per-edge proportions (x of the width, y of the height, 0 to 1, from the top-left of the upright, uncropped photo).\n",
-        left as f64 / w as f64,
-        (left + side) as f64 / w as f64,
-        top as f64 / h as f64,
-        (top + side) as f64 / h as f64,
+         = long-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} of the full-size photo (pixels x {left} to {}, y {top} to {}; scale 1: one image pixel is one photo pixel; the {}). {centred} {} Move with x/y: the centre, as long-edge proportions (the photo's long side is 1.0; x across, y down, from the top-left of the upright, uncropped photo).\n",
+        left as f64 / long,
+        (left + side) as f64 / long,
+        top as f64 / long,
+        (top + side) as f64 / long,
         left + side,
         top + side,
+        crate::units::Frame { w: w as f64, h: h as f64 }.note(),
         if original { "Source: ORIGINAL, Storylight's own render of the raw with NO edits (no crop, Auto, masks or removals); not the photo as it is now.".to_string() } else { crop_source_note(kind, &why) },
     );
     Ok(json!({ "content": [
@@ -2338,6 +2397,15 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
     ]}))
 }
 
+/// An agent's long-edge x/y (each optional) as fractions of the photo's width and height, for the colour and crop code inside; refused with the bounds named.
+fn long_xy_to_fractions(cat: &Catalog, path: &str, at: (Option<f64>, Option<f64>)) -> Result<(Option<f32>, Option<f32>), String> {
+    if at.0.is_none() && at.1.is_none() {
+        return Ok((None, None));
+    }
+    let (fx, fy) = agent_spot(cat, path, at.0.unwrap_or(0.0), at.1.unwrap_or(0.0))?;
+    Ok((at.0.map(|_| fx as f32), at.1.map(|_| fy as f32)))
+}
+
 /// The most frames `crop_get` lays side by side: one Winnow page.
 const CROP_MAX_FRAMES: usize = 8;
 
@@ -2345,7 +2413,7 @@ const CROP_MAX_FRAMES: usize = 8;
 /// frame, so frames of different sizes show the same part of the picture), 100% each, in
 /// one image numbered like `sheet_get`, to compare focus, eyes or a face across a burst
 /// without one call and one image per frame.
-fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f32, y: f32, size: u32, want: crate::rendered::ThumbKind, original: bool) -> Result<Value, String> {
+fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], at: (Option<f64>, Option<f64>), size: u32, want: crate::rendered::ThumbKind, original: bool) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() || filenames.len() > CROP_MAX_FRAMES {
@@ -2355,6 +2423,10 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
     if !missing.is_empty() {
         return Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")));
     }
+    // x/y are long-edge proportions of the FIRST frame; the same relative spot (fractions of the upright frame) is cut from each
+    let first = frame_file(&dir, &filenames[0]).expect("checked above");
+    let (fx, fy) = long_xy_to_fractions(cat, &first.to_string_lossy(), at)?;
+    let (x, y) = (fx.unwrap_or(0.5), fy.unwrap_or(0.5));
     let mut panels = Vec::with_capacity(filenames.len());
     let mut key = String::new();
     for name in filenames {
@@ -2363,12 +2435,12 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
         let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, None, original).map_err(|e| format!("{name}: {e}"))?;
         let side = crop.width();
         key.push_str(&format!(
-            "{}. {name} - {side}x{side} px at 100% (scale 1) from the {w}x{h} frame, box as per-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} (pixels x {left} to {}, y {top} to {}), {}.\n",
+            "{}. {name} - {side}x{side} px at 100% (scale 1) from the {w}x{h} frame, box as long-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} (pixels x {left} to {}, y {top} to {}), {}.\n",
             panels.len() + 1,
-            left as f64 / w as f64,
-            (left + side) as f64 / w as f64,
-            top as f64 / h as f64,
-            (top + side) as f64 / h as f64,
+            left as f64 / w.max(h) as f64,
+            (left + side) as f64 / w.max(h) as f64,
+            top as f64 / w.max(h) as f64,
+            (top + side) as f64 / w.max(h) as f64,
             left + side,
             top + side,
             kind.as_str(),
@@ -3127,9 +3199,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
             let coord = |k: &str| {
-                args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a per-edge proportion, 0 to 1 (x of the photo's width, y of its height, from the top-left)."))
+                args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a long-edge proportion (the photo's long side is 1.0; x across, y down, from the top-left)."))
             };
-            let (fx, fy) = agent_spot(coord("x")?, coord("y")?)?;
+            let (fx, fy) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x")?, coord("y")?)?;
             let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
             let reply = bus_request(
                 "develop.wb.eyedropper.run",
@@ -3492,13 +3564,13 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let one = strings("filenames");
             let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
-            let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a per-edge proportion, 0 to 1 (x of the photo's width, y of its height, from the top-left)."));
+            let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a long-edge proportion (the photo's long side is 1.0; x across, y down, from the top-left)."));
             // #935: with mask (a mask id of the photo) the answer is the histogram of the colours that mask selects; no spot is needed, and a box narrows it
             if let Some(mask) = text("mask") {
                 let boxed = ["x", "y", "x2", "y2"].iter().any(|k| args.and_then(|a| a.get(k)).is_some());
                 let rect = if boxed {
-                    let (a, b) = agent_spot(coord("x")?, coord("y")?)?;
-                    let (c, d) = agent_spot(coord("x2")?, coord("y2")?)?;
+                    let (a, b) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x")?, coord("y")?)?;
+                    let (c, d) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x2")?, coord("y2")?)?;
                     [a as f32, b as f32, c as f32, d as f32]
                 } else {
                     [0.0, 0.0, 1.0, 1.0]
@@ -3507,11 +3579,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 let what = format!("the mask '{mask}' of {filename}{}", if boxed { ", inside the box given" } else { "" });
                 return Ok(text_reply(hue_histogram_text(&what, &bins, used, of)));
             }
-            let (fx, fy) = agent_spot(coord("x")?, coord("y")?)?;
+            let (fx, fy) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x")?, coord("y")?)?;
             let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
             // #935: with x2 and y2 the answer is the colours in the box (x, y)-(x2, y2): a hue by saturation histogram
             if args.and_then(|a| a.get("x2")).is_some() || args.and_then(|a| a.get("y2")).is_some() {
-                let (fx2, fy2) = agent_spot(coord("x2")?, coord("y2")?)?;
+                let (fx2, fy2) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x2")?, coord("y2")?)?;
                 let at2 = place_text(&ctx.catalog, &file.to_string_lossy(), fx2, fy2);
                 let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], None, &call_cancel()).map_err(|f| f.message())?;
                 let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
@@ -3554,7 +3626,13 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             // said now, not by a job that fails later: a spot stored with no model to fill it would sit unfilled
             crate::fills_job::availability_for(args.and_then(|a| a.get("spots")), &storylight_library::subjects::model_dirs())?;
-            let spots = args.and_then(|a| a.get("spots")).cloned().ok_or("spots is required: a list of circles and brush strokes (an empty list with mode set takes them all away).")?;
+            let mut spots = args.and_then(|a| a.get("spots")).cloned().ok_or("spots is required: a list of circles and brush strokes (an empty list with mode set takes them all away).")?;
+            if let Value::Array(list) = &mut spots {
+                if !list.is_empty() {
+                    let frame = photo_frame(&ctx.catalog, &source.to_string_lossy()).ok_or_else(|| format!("The size of {file} is not known yet, so places cannot be set on it (open the collection once)."))?;
+                    crate::units::spots_agent_to_stored(list, frame)?;
+                }
+            }
             let mut payload = json!({ "path": source.to_string_lossy(), "spots": spots, "actor": Actor::Assistant });
             if let Some(m) = text("mode") {
                 payload["mode"] = json!(m);
@@ -4231,16 +4309,8 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("crop_get") => match text("collection_id") {
                     None => Err("collection_id is required (see collection_list).".into()),
                     Some(id) => {
-                        // #935: x and y are per-edge proportions (0 to 1 of the width and of the height): the fractions the crop works in
-                        for k in ["x", "y"] {
-                            if let Some(v) = args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()) {
-                                if let Err(e) = agent_spot(if k == "x" { v } else { 0.0 }, if k == "y" { v } else { 0.0 }) {
-                                    return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true }));
-                                }
-                            }
-                        }
-                        let given = |k: &str| -> Option<f32> { args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 1.0) as f32) };
-                        let frac = |k: &str| given(k).unwrap_or(0.5);
+                        // #1093: x and y are long-edge proportions (the photo's long side is 1.0); crop_get / crop_get_many convert them with the photo's size
+                        let given = |k: &str| -> Option<f64> { args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()) };
                         let original = args.and_then(|a| a.get("original")).and_then(Value::as_bool).unwrap_or(false);
                         if original && text("mask").is_some() {
                             return ok(json!({ "content": [{ "type": "text", "text": "original has no masks: a mask is part of the edit." }], "isError": true }));
@@ -4257,8 +4327,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     &ctx.catalog,
                                     id,
                                     &strings("filenames"),
-                                    frac("x"),
-                                    frac("y"),
+                                    (given("x"), given("y")),
                                     int("size").unwrap_or(512).clamp(64, 1024) as u32,
                                     kind,
                                     original,
@@ -4784,7 +4853,7 @@ mod tests {
         cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
         // a circle on the red half only (stored form: percent, both radii of the height)
         cat.develop_set(&p_a, r#"{"masks":[{"id":"left","name":"Left","components":[{"op":"add","kind":"radial","cx":25.0,"cy":50.0,"rx":30.0,"ry":30.0}]}]}"#).unwrap();
-        let (all, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.0, "y": 0.0, "x2": 1.0, "y2": 1.0}));
+        let (all, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.0, "y": 0.0, "x2": 1.0, "y2": 0.75}));
         assert!(!e && all.contains("red") && all.contains("green"), "the whole photo has both: {all}");
         let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "left"}));
         assert!(!e, "a mask id needs no spot: {t}");
@@ -5958,7 +6027,7 @@ mod tests {
         assert!(box_on_picture([0.3, 0.3, 0.7, 0.7], [0.6, 0.0, 0.5, 0.0]).is_none(), "a crop with no area has no box");
     }
 
-    /// #935: a region's `box` is in the unit every tool takes (per-edge proportions of the full-size photo), so an agent that copies it into
+    /// #935, #1093: a region's `box` is in the unit every tool takes (long-edge proportions of the full-size photo), so an agent that copies it into
     /// another tool gets the right place; the developed picture's box is `box_in_crop`, and the old `box_photo` is gone.
     #[test]
     fn a_region_box_is_the_unit_every_tool_takes() {
@@ -5978,7 +6047,7 @@ mod tests {
         let fields = box_fields(whole, on, frame);
         assert!(fields.get("box_photo").is_none(), "no old name is kept: {fields}");
         let b: Vec<f64> = fields["box"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-        assert_eq!(b, vec![0.2f32 as f64, 0.25, 0.4f32 as f64, 0.5].iter().map(|v| (v * 1e6).round() / 1e6).collect::<Vec<_>>(), "box is of the full-size photo, 6 decimals: {fields}");
+        assert_eq!(b, vec![0.2, 0.166667, 0.4, 0.333333], "box is long-edge proportions of the full-size photo (6000 px is 1.0), 6 decimals: {fields}");
         let in_crop: Vec<f64> = fields["box_in_crop"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         assert!((in_crop[0] - 0.125).abs() < 1e-5 && (in_crop[2] - 0.375).abs() < 1e-5, "box_in_crop is of the developed picture: {fields}");
         assert_eq!(fields["box_pixels"], json!([1200.0, 1000.0, 2400.0, 2000.0]), "{fields}");
@@ -6166,7 +6235,7 @@ mod tests {
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
 
-        // #935: x and y are per-edge proportions; the photo sizes let the reply say the box in pixels too
+        // #935: x and y are long-edge proportions; the photo sizes let the reply say the box in pixels too
         for (f, w, h) in [("a.png", 320u32, 240u32), ("b.png", 640, 480), ("c.png", 400, 400)] {
             let p = coll.join(f).to_string_lossy().into_owned();
             cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(w), Some(h))).unwrap();
@@ -6175,7 +6244,7 @@ mod tests {
             let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":args}});
             respond(&msg, &ctx).unwrap()["result"].clone()
         };
-        let r = ask(json!({"collection_id": cid, "filenames": ["a.png", "b.png", "c.png"], "x": 0.25, "y": 0.75, "size": 64}));
+        let r = ask(json!({"collection_id": cid, "filenames": ["a.png", "b.png", "c.png"], "x": 0.25, "y": 0.5625, "size": 64}));
         assert_ne!(r["isError"], json!(true), "{r}");
         let text = r["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("1. a.png") && text.contains("2. b.png") && text.contains("3. c.png"), "numbered like a sheet: {text}");
@@ -6298,6 +6367,7 @@ mod tests {
     /// #162: the reply of `crop_get` says what the crop is centred on; x/y given means "where you asked".
     #[test]
     fn crop_get_says_what_it_centred_on() {
+        let _own = crate::export::engine_test_lock();
         let root = std::env::temp_dir().join(format!("sl-mcp-loupe-reply-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
@@ -6321,7 +6391,7 @@ mod tests {
         };
         let none = ask(json!({}));
         assert!(none.contains("Centred on the middle of the frame"), "a PNG has no AF point and nothing found: {none}");
-        let asked = ask(json!({"x": 0.25, "y": 0.75}));
+        let asked = ask(json!({"x": 0.25, "y": 0.5}));
         assert!(asked.contains("Centred where you asked"), "{asked}");
         let one = ask(json!({"x": 0.9}));
         assert!(one.contains("Centred where you asked"), "one of x/y given is still the caller's choice: {one}");
@@ -6340,15 +6410,17 @@ mod tests {
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let a_png = coll.join("a.png").to_string_lossy().into_owned();
+        cat.transaction(|tx| tx.set_exif(&a_png, None, None, None, Some(32), Some(32))).unwrap();
         let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "nope.png", "x": 0.5, "y": 0.5}));
         assert!(e && t.contains("nope.png"), "{t}");
         let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "a.png", "x": 0.5}));
         assert!(e && t.contains("y is required"), "{t}");
-        // #935: a spot is a per-edge proportion, 0 to 1: pixels (or anything off the photo) are refused with the bounds named, before the bus
+        // #935: a spot is a long-edge proportion: pixels (or anything off the photo) are refused with the bounds named, before the bus
         let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "a.png", "x": 16, "y": 16}));
-        assert!(e && t.contains("per-edge proportions, 0 to 1") && t.contains("units_convert"), "{t}");
+        assert!(e && t.contains("long-edge proportions") && t.contains("units_convert"), "{t}");
         let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.5, "y": -0.1}));
-        assert!(e && t.contains("per-edge proportions, 0 to 1"), "{t}");
+        assert!(e && t.contains("long-edge proportions"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -7141,11 +7213,11 @@ mod tests {
         assert_eq!(masks_of("c.jpg").len(), 2, "redo puts both back");
 
         // #934: the limits are 16 masks and 16 components, REFUSED by name past them (never cut), by ONE check for the MCP and the Develop screen alike
-        // #935: agents give per-edge proportions of the full-size photo (6000 x 4000 here); the core is pixels, stored as percent inside
+        // #935, #1093: agents give long-edge proportions of the full-size photo (6000 x 4000 here: 6000 px is 1.0); the core is pixels, stored as percent inside
         let p_dims = coll.join("c.jpg").to_string_lossy().into_owned();
         cat.transaction(|tx| tx.set_exif(&p_dims, None, None, None, Some(6000), Some(4000))).unwrap();
-        // (per-edge proportions of 6000 x 4000: a 120 px circle is rx 0.02 of the width and ry 0.03 of the height)
-        let ring = |n: usize| (0..n).map(|k| json!({"op": "add", "kind": "radial", "cx": (300.0 + 300.0 * k as f64) / 6000.0, "cy": 0.5, "rx": 0.02, "ry": 0.03})).collect::<Vec<_>>();
+        // (long-edge proportions of 6000 x 4000: a 120 px circle is rx = ry = 0.02; the middle down is 0.333333)
+        let ring = |n: usize| (0..n).map(|k| json!({"op": "add", "kind": "radial", "cx": (300.0 + 300.0 * k as f64) / 6000.0, "cy": 1.0 / 3.0, "rx": 0.02, "ry": 0.02})).collect::<Vec<_>>();
         let lips = |n: usize| json!({"id": "lips", "name": "lips", "components": ring(n)});
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [lips(16)]}}));
         assert!(!e, "sixteen components are accepted: {t}");
@@ -7184,21 +7256,23 @@ mod tests {
         assert!(!e2, "develop_get takes filename too, like develop_set: {t2}");
         assert_eq!(serde_json::from_str::<Value>(&t2).unwrap()["photos"][0]["filename"], "c.jpg");
         let got: Value = serde_json::from_str(&t).unwrap();
-        // #935: the crop in per-edge proportions of the full-size photo (c.jpg is 6000 x 4000)
-        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.1, 0.9, 0.9]}}));
+        // #935, #1093: the crop in long-edge proportions of the full-size photo (c.jpg is 6000 x 4000: x 0 to 1, y 0 to 0.666667)
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.05, 0.9, 0.6]}}));
         assert!(!e, "crop_box is accepted: {t}");
         let (t, _) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": "c.jpg"}));
         let g: Value = serde_json::from_str(&t).unwrap();
         let s = &g["photos"][0]["settings"];
-        assert!((s["crop_left"].as_f64().unwrap() - 0.1).abs() < 1e-6 && (s["crop_bottom"].as_f64().unwrap() - 0.1).abs() < 1e-6, "{s}");
-        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.1, 1.1, 0.9]}}));
-        assert!(e && t.contains("per-edge proportions, 0 to 1"), "an out-of-bounds crop is refused with the bounds named: {t}");
+        let cb: Vec<f64> = s["crop_box"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!(cb.iter().zip([0.1, 0.05, 0.9, 0.6]).all(|(a, b)| (a - b).abs() < 1e-6) && s.get("crop_left").is_none(), "develop_get shows the crop as one long-edge box, not four insets: {s}");
+        assert!((cat.develop_get(&p_dims).unwrap().map(|(j, _)| serde_json::from_str::<Value>(&j).unwrap()["crop_top"].as_f64().unwrap()).unwrap() - 0.075).abs() < 1e-6, "stored as insets inside");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.1, 1.1, 0.5]}}));
+        assert!(e && t.contains("long-edge proportions"), "an out-of-bounds crop is refused with the bounds named: {t}");
         let g0 = &got["photos"][0]["settings"]["masks"][0]["components"][0];
-        assert_eq!((g0["cx"].as_f64(), g0["cy"].as_f64(), g0["rx"].as_f64(), g0["ry"].as_f64()), (Some(0.05), Some(0.5), Some(0.02), Some(0.03)), "develop_get speaks per-edge proportions: {g0}");
+        assert_eq!((g0["cx"].as_f64(), g0["cy"].as_f64(), g0["rx"].as_f64(), g0["ry"].as_f64()), (Some(0.05), Some(0.333333333), Some(0.02), Some(0.02)), "develop_get speaks long-edge proportions: {g0}");
         // units_convert: percent <-> pixels for this photo, and a returned image's pixels
         let (t, e) = call(&ctx, "units_convert", json!({"collection_id": cid, "filename": "c.jpg", "from": "percent", "to": "pixels", "points": [[50, 25]]}));
         assert!(!e && serde_json::from_str::<Value>(&t).unwrap()["points"][0] == json!([3000.0, 1000.0]), "{t}");
-        let (t, e) = call(&ctx, "units_convert", json!({"width": 6000, "height": 4000, "from": "image", "to": "fractions", "box": [1631, 1679], "scale": 1, "points": [[0, 0]]}));
+        let (t, e) = call(&ctx, "units_convert", json!({"width": 6000, "height": 4000, "from": "image", "to": "long-edge", "box": [1631, 1679], "scale": 1, "points": [[0, 0]]}));
         assert!(!e, "{t}");
         let (_, e) = call(&ctx, "units_convert", json!({"from": "percent", "to": "pixels", "points": [[1, 1]]}));
         assert!(e, "a photo or its size is needed");
@@ -7233,19 +7307,19 @@ mod tests {
         assert!(!e);
         let why = crate::commands::mask::flatten(&cat, &p, &masks_of("c.jpg"), "c1", Some(1.5)).unwrap_err();
         assert!(why.contains("'Skin' reads the photo's colours"), "a colour range is refused by name: {why}");
-        // #936: a polygon and a turned radial (per-edge proportions) round-trip, and the reply says where each landed in both units; fewer than 3 points and more than 256 are refused by name
+        // #936: a polygon and a turned radial (long-edge proportions) round-trip, and the reply says where each landed in both units; fewer than 3 points and more than 256 are refused by name
         let shapes = json!([{"id": "sh", "name": "Shapes", "components": [
             {"op": "add", "kind": "polygon", "points": [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]], "polygon_feather": 0.05},
-            {"op": "add", "kind": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.25, "ry": 0.125, "radial_feather": 20, "angle": 30}
+            {"op": "add", "kind": "radial", "cx": 0.5, "cy": 1.0 / 3.0, "rx": 0.25, "ry": 0.25, "radial_feather": 20, "angle": 30}
         ], "local": {"exposure": 0.2}}]);
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": shapes}}));
         assert!(!e, "a polygon and a turned radial are accepted: {t}");
-        assert!(t.contains("Where the shapes landed") && t.contains("6000 x 4000") && t.contains("rx 0.250000 (1500.00 px)") && t.contains("ry 0.125000 (500.00 px)") && t.contains("polygon, 3 corners"), "every shape edit echoes where it landed, in both units: {t}");
+        assert!(t.contains("Where the shapes landed") && t.contains("6000 x 4000") && t.contains("rx 0.250000 (1500.00 px)") && t.contains("ry 0.250000 (1500.00 px)") && t.contains("polygon, 3 corners"), "every shape edit echoes where it landed, in both units: {t}");
         // the crop (0.1 to 0.9 on each edge) was set above: the reply says the numbers stay of the UNCROPPED photo, and where the crop is
         assert!(t.contains("uncropped photo; a crop is set") && t.contains("x 0.100000 to 0.900000") && t.contains("not of the crop"), "with a crop set the reply says which picture the proportions are of: {t}");
-        let (t0, e0) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_left": 0.0, "crop_top": 0.0, "crop_right": 0.0, "crop_bottom": 0.0}}));
+        let (t0, e0) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.0, 0.0, 1.0, 4000.0 / 6000.0]}}));
         assert!(!e0, "{t0}");
-        let flat_shape = json!([{"id": "sh2", "name": "Ring", "components": [{"op": "add", "kind": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.1, "ry": 0.15}]}]);
+        let flat_shape = json!([{"id": "sh2", "name": "Ring", "components": [{"op": "add", "kind": "radial", "cx": 0.5, "cy": 1.0 / 3.0, "rx": 0.1, "ry": 0.1}]}]);
         let (t1, e1) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": flat_shape}}));
         assert!(!e1 && t1.contains("uncropped photo (no crop is set)"), "and with no crop it says so: {t1}");
         // put the shapes of the next checks back
