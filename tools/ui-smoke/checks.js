@@ -25520,6 +25520,18 @@
       StatusModel.get("notice:update").actions[1].onclick();
       await wait(50);
       ok("Not now takes the notice away and asks the close row for that version", !StatusModel.get("notice:update") && JSON.stringify(callsFrom(n0, "update.notice.close")) === JSON.stringify([{ version: "0.3.1" }]), JSON.stringify(callsFrom(n0, "update.notice.close")));
+      // a fresh page asks the backend for the notice it already holds (#1090): the fact may have come before the page was there
+      const wasReply = window.__SL_BUS_REPLY;
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "update.notice.get": { version: "0.3.2", url: "https://github.com/o/n/releases/tag/v0.3.2" } };
+      const n1 = window.__SL_CALLS.length;
+      await updateNoticeStart();
+      await wait(50);
+      ok("a fresh page asks update.notice.get and shows the notice the backend already holds", callsFrom(n1, "update.notice.get").length === 1 && !!StatusModel.get("notice:update") && StatusModel.get("notice:update").text === "Storylight 0.3.2 is out", JSON.stringify(StatusModel.get("notice:update") && StatusModel.get("notice:update").text));
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "update.notice.get": null };
+      await updateNoticeStart();
+      await wait(50);
+      ok("...and when it holds none the page shows none", !StatusModel.get("notice:update"));
+      window.__SL_BUS_REPLY = wasReply;
       window.__SL_FACT("update.available", { version: "", url: "" });
       await wait(30);
       ok("a fact without a version or a page shows nothing", !StatusModel.get("notice:update"));

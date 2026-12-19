@@ -27,3 +27,9 @@ function updateNoticeShow(p) {
   ], { version: v });
 }
 if (window.Bus) window.Bus.on("update.available", updateNoticeShow);
+
+/// A page that starts (or reloads) after the backend found a version asks for the notice it holds, so it does not wait for tomorrow's check. Null: none.
+function updateNoticeStart() {
+  return Bus.request("update.notice.get", {}).then(updateNoticeShow, (e) => slog(`the update notice was not read: ${e}`, "warn"));
+}
+window.addEventListener("DOMContentLoaded", () => { if (window.Bus) updateNoticeStart(); });

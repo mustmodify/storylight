@@ -78,6 +78,7 @@ const { WaitCard, waitCardClock } = (() => {
     "hdr.mosaic.get": "read",
     "ingest.event.step.get": "read",
     "models.list": "read",
+    "update.notice.get": "read", // #1090: the notice the backend holds, asked once at start
     "photo.caption.get": "read",
     "photo.export.clashes.get": "read",
     "photo.pending.list": "read",
