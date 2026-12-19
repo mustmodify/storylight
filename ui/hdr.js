@@ -239,8 +239,10 @@ function hdrFitImages(root) {
 }
 
 /// The merged picture's own card at the top of the column, once there is one.
+/// The merged file's name is the merge's own (`file_leaf` of hdr.merge.get); any other file is a photo the page holds a row for.
 function hdrFileName(path) {
-  return String(path).split(/[\\/]/).pop();
+  const m = hdrState.merge;
+  return m && m.leaf && m.result === path ? m.leaf : Places.leaf(path);
 }
 
 function hdrResultHtml(path) {
@@ -1125,7 +1127,7 @@ Bus.on("task/progress", (p) => {
   Object.assign(hdrState.running, { done: p.done, total: p.total });
   if (hdrRunningFor()) Bus.afterBucket(hdrPaintRunning);
 });
-Bus.on("task/done", (p) => {
+Bus.on("task/done", async (p) => {
   if (!hdrIsRunning(p)) return;
   const was = { ...hdrState.running }; // (a copy: hdrState.running is a view of the store and reads null once it is cleared)
   hdrState.running = null;
@@ -1136,22 +1138,22 @@ Bus.on("task/done", (p) => {
   const m = hdrState.merge;
   Object.assign(m, { status: "done", result: String(p.detail || ""), message: "" });
   hdrState.shown = m.result;
+  await hdrFetchResult(m); // the merge's own answer names its file (file_leaf) before anything shows it
+  if (hdrState.merge !== m) return;
   hdrRenderSources();
   hdrRenderMain();
   hdrRenderSide();
-  hdrFetchResult(m);
 });
 
 /// What the screen shows beside the picture after a merge: the Problems picture and its shares
-/// (`hdr.merge.get`, kept with the merge's recipe).
+/// (`hdr.merge.get`, kept with the merge's recipe), and the name of the file it made.
 async function hdrFetchResult(m) {
   if (!m.by) return;
   try {
     const r = await Bus.request("hdr.merge.get", { by: m.by });
     if (hdrState.merge !== m) return; // another merge was started meanwhile
     m.problems = r && r.problems ? r.problems : null;
-    hdrRenderSide();
-    hdrRenderMain();
+    m.leaf = r && r.file_leaf ? r.file_leaf : null;
   } catch (e) {
     // The picture is there; the Problems view just has nothing to show.
   }

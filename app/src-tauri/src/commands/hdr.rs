@@ -647,7 +647,9 @@ pub fn get(msg: &Message) -> Result<Run, String> {
             p.as_object_mut().map(|o| o.remove("layer"));
         }
     }
-    Ok(Run::Done(json!({ "file": v.get("file"), "problems": problems })))
+    // `file_leaf`: the made file's name, so the screen never splits its path to show it (#1070 A3)
+    let file_leaf = v.get("file").and_then(Value::as_str).and_then(|f| storylight_ingest::place::Place::file_text(f)).map(|p| p.leaf);
+    Ok(Run::Done(json!({ "file": v.get("file"), "file_leaf": file_leaf, "problems": problems })))
 }
 
 /// The file the merge of history entry `by` made, if its recipe is there.
@@ -1335,6 +1337,7 @@ mod tests {
             Run::Done(v) => v,
             _ => panic!("hdr.merge.get answers at once"),
         };
+        assert_eq!(got["file_leaf"], json!(dng.file_name().unwrap().to_string_lossy()), "the reply names the file it made");
         let problems = &got["problems"];
         let image = PathBuf::from(problems["image"].as_str().expect("a Problems picture"));
         assert!(image.exists());

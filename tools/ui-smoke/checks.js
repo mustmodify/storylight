@@ -10825,6 +10825,7 @@
         window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 42, by: "req-42" };
         window.__SL_BUS_REPLY["hdr.merge.get"] = {
           file: "C:/p/m1-SL-HDR.dng",
+          file_leaf: "m1-SL-HDR.dng",
           problems: { image: "C:/lib/hdr-recipes/req-42.problems.jpg", layer: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR4nGP4r6HxnwEEABFTAk/1acaNAAAAAElFTkSuQmCC", clipped: 0.00009, crushed: 0, moved: 0.0039, other: 0 },
         };
         $("hdr-merge").click();
