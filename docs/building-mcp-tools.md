@@ -120,6 +120,11 @@ receiver in `commands/` and a row in the command registry; read
 @docs/design/messaging.md and @docs/design/commands-and-ops.md first. Copy
 `photo_flag_set`.
 
+## Pictures and frame choices (#1091)
+
+- **A picture an agent gets is the photo as it is NOW.** Use `rendered::fresh_thumb` (a tile) or the `export::develop_*` functions; never `thumbnail_cached` or the camera's embedded JPEG. A frame that can't be drawn is named with its reason and no picture is given. Take an `original: true` param when the tool returns pictures: `rendered::original_thumb` / `develop_photo_as(.., false)` / `develop_crop(.., original)` (an empty edit through the normal path).
+- **A tool that chooses frames takes `filter`**, the Filter card's value (`filter_arg` in mcp.rs, `storylight_library::filter`). Do not write another flag or shortlist test. A new kind of filter goes into `filter.rs`, `ui/frame-flags.js` and `crates/library/filter_cases.json` in one change.
+
 ## Trying a tool you just added
 
 Your session's MCP tool list was fixed when it started, so a tool you add
