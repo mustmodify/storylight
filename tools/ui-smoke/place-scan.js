@@ -9,12 +9,20 @@
 const fs = require("fs");
 const path = require("path");
 
-const PENDING = {"bus.js": 1, "fullview.js": 2, "import_basket.js": 1, "main.js": 3};
+const PENDING = {"import_basket.js": 1, "main.js": 2};
 
 const RULES = [
   { name: "a regex over both separators", re: /\[\\\\\/\]|\[\/\\\\\]/ },
   { name: "a slash swap", re: /\.replace\(\/\\\\\/g|\.replace\(\/\\\/\/g/ },
   { name: "a last-separator search", re: /lastIndexOf\((["'])(\/|\\\\)\1\)/ },
+];
+
+// Lines that split on a separator but are not about a place a person keeps photos in: each is named here with its reason (so PENDING counts only real sites).
+const NOT_PLACES = [
+  { file: "fullview.js", has: 'EvLog.click("open.fullview"', why: "the usage log's photo label (a name for counting), not a place shown or used" },
+  { file: "fullview.js", has: 'EvLog.ask("fullview"', why: "the usage log's photo label (a name for counting), not a place shown or used" },
+  { file: "bus.js", has: "const fileOf = (u)", why: "the leaf of a script URL in a bus error text, not a place" },
+  { file: "main.js", has: "JS error: ${e.message}", why: "the leaf of the page's own script URL in an error line, not a place" },
 ];
 
 function scan(root) {
@@ -23,6 +31,7 @@ function scan(root) {
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".js")).sort()) {
     fs.readFileSync(path.join(dir, f), "utf8").split(/\r?\n/).forEach((line, i) => {
       if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;
+      if (NOT_PLACES.some((n) => n.file === f && line.includes(n.has))) return;
       for (const r of RULES) if (r.re.test(line)) (found[f] = found[f] || []).push({ line: i + 1, rule: r.name, text: line.trim().slice(0, 110) });
     });
   }
@@ -45,7 +54,7 @@ function check(root, pending = PENDING) {
   return problems;
 }
 
-module.exports = { check, scan, PENDING };
+module.exports = { check, scan, PENDING, NOT_PLACES };
 if (require.main === module) {
   const root = path.resolve(__dirname, "..", "..");
   const counts = {};
