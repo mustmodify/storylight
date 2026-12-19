@@ -878,7 +878,14 @@ function paletteTargets(forSearch = false) {
   }
   if (!develop && !onScreen("library")) return [];
   // Only what the filter leaves on screen: a match must name a photo you can see (#591).
-  if (!develop && paletteOpenStack()) return paletteOpenStack().frames.filter((f) => framePasses(f.path)).map((f) => ({ filename: f.filename, path: f.path }));
+  // A command names a photo of the open stack. A search looks through the whole collection with the open stack's photos first, so a number typed
+  // with a stack open still finds a photo of another stack (#1094; #929: this collection first).
+  if (!develop && paletteOpenStack() && !forSearch) return paletteOpenStack().frames.filter((f) => framePasses(f.path)).map((f) => ({ filename: f.filename, path: f.path }));
+  if (!develop && paletteOpenStack()) {
+    const inStack = paletteOpenStack().frames.filter((f) => framePasses(f.path)).map((f) => ({ filename: f.filename, path: f.path }));
+    const seen = new Set(inStack.map((f) => pathKey(f.path)));
+    return [...inStack, ...visibleStacks(groupings, flagFilter).flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path }))).filter((f) => !seen.has(pathKey(f.path)))];
+  }
   return visibleStacks(groupings, flagFilter).flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path })));
 }
 
