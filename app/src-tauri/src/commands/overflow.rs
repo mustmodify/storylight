@@ -208,7 +208,7 @@ mod tests {
                 name: "Overflow".into(),
                 read_only: true,
                 exclude: vec![m.join("2026").to_string_lossy().into_owned()],
-                sensitive: vec![m.join("Nudes Etc").to_string_lossy().into_owned()],
+                sensitive: vec![m.join("Private").to_string_lossy().into_owned()],
             }],
             ..Settings::default()
         }
@@ -220,7 +220,7 @@ mod tests {
         put(&m.join("2026"), "left.cr3"); // excluded
         put(&m.join("1999").join("Trip"), "a.cr3");
         put(&m.join("1998"), "b.cr3");
-        put(&m.join("Nudes Etc"), "n.cr3");
+        put(&m.join("Private"), "n.cr3");
     }
 
     #[test]
@@ -233,11 +233,11 @@ mod tests {
         let r = read_places(&cat, &s, &|| false, &|n| steps.set(n)).unwrap();
         let mut names: Vec<String> = r.places[0].added.iter().map(|p| last(p)).collect();
         names.sort();
-        assert_eq!(names, vec!["1998", "Nudes Etc", "Trip"], "the duplicate year and the excluded folder are not registered: {r:?}");
+        assert_eq!(names, vec!["1998", "Private", "Trip"], "the duplicate year and the excluded folder are not registered: {r:?}");
         assert!(!r.places[0].offline && !r.cancelled);
-        assert!(r.places[0].folders == 5 && steps.get() == r.places[0].folders, "the progress counted the five folders read (the root, 1999, Trip, 1998, Nudes Etc; 2025 and 2026 not entered): {} {}", steps.get(), r.places[0].folders);
+        assert!(r.places[0].folders == 5 && steps.get() == r.places[0].folders, "the progress counted the five folders read (the root, 1999, Trip, 1998, Private; 2025 and 2026 not entered): {} {}", steps.get(), r.places[0].folders);
         let sensitive: Vec<String> = cat.collections_with_ids().unwrap().into_iter().filter(|(_, p, _)| cat.collection_privacy(p).map(|x| x.sensitive).unwrap_or(false)).map(|(_, p, _)| last(&p)).collect();
-        assert_eq!(sensitive, vec!["Nudes Etc"], "it arrived Sensitive");
+        assert_eq!(sensitive, vec!["Private"], "it arrived Sensitive");
         let again = read_places(&cat, &s, &|| false, &|_| {}).unwrap();
         assert!(again.places[0].added.is_empty(), "a second run adds nothing: {again:?}");
         assert!(report_text(&again).contains("nothing new"), "{}", report_text(&again));
