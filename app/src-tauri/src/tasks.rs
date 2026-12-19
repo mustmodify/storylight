@@ -510,10 +510,14 @@ fn drive_measured(photo: &str) -> bool {
 /// How many permits a thumbnail of `photo` may use on the decode gate: the ceiling on a measured drive while the machine is healthy, the floor
 /// otherwise (and at yellow, orange, red or unknown: red behaves as today).
 fn decode_limit(photo: Option<&str>, healthy: bool) -> usize {
-    if healthy && photo.is_some_and(drive_measured) {
-        DECODE_CEILING
+    // The per-drive table (#983 S2). The drive's kind comes from a cached probe that never blocks (Unknown until it answers), so this is safe on
+    // the permit's hot path; today's numbers are unchanged: the ceiling only on a measured drive, the floor everywhere else.
+    let Some(photo) = photo else { return DECODE_FLOOR };
+    let c = storylight_metrics::drive::counts(storylight_metrics::drive::kind_of(photo), drive_measured(photo));
+    if healthy {
+        c.ceiling.max(DECODE_FLOOR)
     } else {
-        DECODE_FLOOR
+        c.floor.max(DECODE_FLOOR)
     }
 }
 

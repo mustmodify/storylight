@@ -52,32 +52,48 @@ const UNASKED: u8 = 0;
 const SSD: u8 = 1;
 const HDD: u8 = 2;
 const UNKNOWN: u8 = 3;
+const ASKING: u8 = 4;
 static ANSWERS: [AtomicU8; 26] = [const { AtomicU8::new(UNASKED) }; 26];
 
-/// The kind of drive `path` is on, asked once per drive letter for the life of the program (a drive's kind does not change while it runs).
+/// The kind of drive `path` is on, from the answer cached for its letter. NEVER waits: opening a volume can block for seconds on a sleeping
+/// spinning disk or a dead network share, so the first call for a letter starts one probe on its own thread and answers [`DriveKind::Unknown`]
+/// (the floor) until that thread has the answer. Safe to call on a hot path (a permit decision), from any thread.
 pub fn kind_of(path: &str) -> DriveKind {
+    kind_of_with(path, probe)
+}
+
+fn kind_of_with(path: &str, probe_fn: fn(char) -> DriveKind) -> DriveKind {
     let Some(letter) = letter_of(path) else { return DriveKind::Unknown };
     let slot = &ANSWERS[(letter as u8 - b'A') as usize];
-    let code = match slot.load(SeqCst) {
-        UNASKED => {
-            let asked = match probe(letter) {
-                DriveKind::Ssd => SSD,
-                DriveKind::Hdd => HDD,
-                DriveKind::Unknown => UNKNOWN,
-            };
-            slot.store(asked, SeqCst);
-            asked
-        }
-        known => known,
-    };
-    match code {
+    match slot.load(SeqCst) {
         SSD => DriveKind::Ssd,
         HDD => DriveKind::Hdd,
-        _ => DriveKind::Unknown,
+        UNASKED => {
+            if slot.compare_exchange(UNASKED, ASKING, SeqCst, SeqCst).is_ok() {
+                let started = storylight_threads::spawn_named(
+                    "drive-kind-probe",
+                    storylight_threads::Kind::Infrastructure,
+                    storylight_threads::Prio::Lower,
+                    move || {
+                        let code = match probe_fn(letter) {
+                            DriveKind::Ssd => SSD,
+                            DriveKind::Hdd => HDD,
+                            DriveKind::Unknown => UNKNOWN,
+                        };
+                        slot.store(code, SeqCst);
+                    },
+                );
+                if started.is_err() {
+                    slot.store(UNKNOWN, SeqCst);
+                }
+            }
+            DriveKind::Unknown
+        }
+        _ => DriveKind::Unknown, // asking, or asked and unanswered
     }
 }
 
-/// Ask Windows whether the drive has a seek penalty. Needs no administrator: the drive is opened for no access, as `StorageQuery` allows.
+/// Ask Windows whether the drive has a seek penalty. Needs no administrator rights: the volume is opened with 0 desired access (the query asks about the device, it reads and writes nothing). Called only from the probe thread, never inline: it can block.
 #[cfg(windows)]
 fn probe(letter: char) -> DriveKind {
     use windows::core::PCWSTR;
@@ -145,11 +161,33 @@ mod tests {
     }
 
     #[test]
-    fn a_path_with_no_drive_and_a_drive_that_is_not_there_are_unknown_and_never_panic() {
+    fn a_path_with_no_drive_is_unknown_and_never_panics() {
         assert_eq!(kind_of("\\\\server\\share\\a.arw"), DriveKind::Unknown);
         assert_eq!(kind_of("relative.arw"), DriveKind::Unknown);
-        // a letter no machine of ours has mapped: asked once, remembered, the same the second time
-        let first = kind_of("Q:\\nothing\\a.arw");
-        assert_eq!(kind_of("q:/nothing/a.arw"), first);
+    }
+
+    fn slow_ssd(_: char) -> DriveKind {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        DriveKind::Ssd
+    }
+
+    /// A probe that blocks (a sleeping disk, a dead share) never delays the caller: it gets Unknown at once, one probe runs however many ask, and
+    /// the answer is used once it arrives.
+    #[test]
+    fn a_slow_probe_does_not_delay_the_caller_and_its_answer_is_used_when_it_arrives() {
+        let t = std::time::Instant::now();
+        for _ in 0..5 {
+            assert_eq!(kind_of_with("Y:\\a.arw", slow_ssd), DriveKind::Unknown);
+        }
+        assert!(t.elapsed() < std::time::Duration::from_millis(500), "the callers waited {:?}", t.elapsed());
+        let mut got = DriveKind::Unknown;
+        for _ in 0..60 {
+            got = kind_of_with("y:/b.arw", slow_ssd);
+            if got != DriveKind::Unknown {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(got, DriveKind::Ssd, "the cached answer arrives");
     }
 }
