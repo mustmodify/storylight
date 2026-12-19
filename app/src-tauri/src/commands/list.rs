@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, Receiver};
 use storylight_catalog::{Actor, Catalog};
 
-use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
+use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, wb_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
 use super::{event_edits, collection, collection_privacy, collection_status, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
 use super::{Agent, Binding, CommandSpec, Ctx, Effects, Kept, Run, Store, Undo, execute};
 
@@ -111,6 +111,11 @@ const LOOK_MATCH_PARAMS: &str = r#"{"type":"object","properties":{"from":{"type"
 const LOOK_MATCH_AGENT: Agent = Agent {
     about: "Make photos look like another photo: measure the developed picture of `from_filename` (colour cast, colour strength, and the tones from shadow to highlight) and set each of `filenames`' Light and Colour sliders (Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temp, Tint, Vibrance, Saturation) to the values that bring it closest to that picture. The target is the other photo as it looks, not the numbers on its sliders, so the photos may have been shot in different light; nothing else on a photo changes. ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. The answer gives per photo the values put, the residual (mean colour difference from the look; under 5 is a match, `matched`) and a line like \"matched 5 to _T1A2661; 1 couldn't fully match\". `dry_run` (at most three photos) answers without writing; `strength` (0-100) blends from neutral. Changes the user's edits - use it only when they asked.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"from_filename":{"type":"string","description":"The photo to look like (in the same collection)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to change."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"only":{"type":"string","enum":["light","colour"],"description":"\"light\": solve only Exposure, Contrast, Highlights, Shadows, Whites and Blacks, and leave Temp, Tint, Vibrance and Saturation as they are (so a set matched on a backdrop by develop_wb_eyedropper_run keeps it). \"colour\": only Temp, Tint, Vibrance and Saturation. Default both."}},"required":["collection_id","from_filename","filenames"],"additionalProperties":false}"#,
+};
+const WB_MATCH_PARAMS: &str = r#"{"type":"object","properties":{"from":{"type":"string","description":"The photo whose spot to match."},"x":{"type":"number","description":"The spot on it, 0 to 1 of the developed frame across."},"y":{"type":"number","description":"0 to 1 of the developed frame down."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos to change: one change, one undo step in the library history."},"spots":{"type":"object","description":"Per photo path, {x, y}: where to measure it when that is not the same place as on the first photo."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["from","x","y","paths"]}"#;
+const WB_MATCH_AGENT: Agent = Agent {
+    about: "Match white balance: make a spot of each of `paths` look like a spot of the photo `from`, as developed: solves Temp and Tint only (everything else on a photo stays) on each, at the same place unless `spots` names another, as ONE undoable step in the library history, all or nothing. x, y and spots are fractions of the developed frame for now. Answers per photo the Temp and Tint put, where it measured and how far its R/G and B/G still are from the reference's (under 0.01 is a match). `dry_run` writes nothing.",
+    params: WB_MATCH_PARAMS,
 };
 const AUTO_AGENT: Agent = Agent {
     about: "Auto: set photos' Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation to what Lightroom's Auto would give them (a fixed recipe, plus an Exposure that follows how bright the photo is after its lens correction and white balance). White balance is never touched (set it with develop_wb_eyedropper_run or develop_set). Each photo also keeps what Auto proposed (develop_get shows `auto`, and `auto_edited` once a slider has been moved by hand), so the user can change the strength later. Values replace the photo's own for those eight sliders, as ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. `pooled` gives every photo the values of the middle photo, for a stack or burst that must not flicker. `dry_run` (at most three photos) reports the values per photo and writes nothing. Changes the user's edits - use it only when they asked.",
@@ -671,6 +676,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: look_match::run,
         mcp: Some(LOOK_MATCH_AGENT),
+        effects: Effects::EDIT_STEP,
+    },
+    CommandSpec {
+        id: "develop.wb.match.run",
+        label: "Match white balance",
+        bindings: &[],
+        params: WB_MATCH_PARAMS,
+        enabled: always,
+        run: wb_match::run,
+        mcp: Some(WB_MATCH_AGENT), // reached by command_run for now; its named tool and the agents' unit for places come with #1093
         effects: Effects::EDIT_STEP,
     },
     CommandSpec {
@@ -1253,7 +1268,7 @@ pub const OFF_LANE: &[&str] = &[
     "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
     // #1025: Auto on up to 3 photos reads them (a second or more) on its own thread and sends the lane one apply step
-    "develop.auto.run", "develop.look.run", "develop.vibe.run",
+    "develop.auto.run", "develop.look.run", "develop.vibe.run", "develop.wb.match.run",
     // the Import screen's choices (#1048 4d): they scan the card or check a folder, so they run off the lane and send it the write as one step
     "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
     // the export: the folder and room checks read the disk (#1048 4c)

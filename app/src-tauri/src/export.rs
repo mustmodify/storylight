@@ -1199,6 +1199,105 @@ pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &story
     })
 }
 
+/// What a spot of a developed photo looks like (#1095): the mean of the screen's encoded colour of the pixels in the patch the white balance
+/// picker reads (the same patch size), as R/G and B/G, with the photo as Develop shows it now (every slider of the stored edit on).
+#[derive(Clone, Copy, Debug)]
+pub struct SpotColour {
+    pub rg: f32,
+    pub bg: f32,
+}
+
+/// The patch at (`x`, `y`) (fractions of the developed frame) of what `vp` draws now, as R/G and B/G, or why it cannot be judged.
+fn spot_of(vp: &mut storylight_pipeline::Viewport, x: f32, y: f32) -> anyhow::Result<Result<SpotColour, String>> {
+    let (fw, fh) = vp.export_frame_size().ok_or_else(|| anyhow::anyhow!("no image is loaded"))?;
+    let side = (fw.min(fh) / 200).clamp(5, 41);
+    let left = ((x.clamp(0.0, 1.0) * fw as f32) as i64 - side as i64 / 2).clamp(0, (fw - side.min(fw)) as i64) as u32;
+    let top = ((y.clamp(0.0, 1.0) * fh as f32) as i64 - side as i64 / 2).clamp(0, (fh - side.min(fh)) as i64) as u32;
+    let (sw, sh) = (side.min(fw), side.min(fh));
+    let win = [(left as f32 + 0.25) / fw as f32, (top as f32 + 0.25) / fh as f32, (sw as f32 - 0.5) / fw as f32, (sh as f32 - 0.5) / fh as f32];
+    let img = vp.export_window_rgb8(win)?;
+    let (mut sum, mut used) = ([0.0f32; 3], 0usize);
+    for px in img.rgb.chunks_exact(3) {
+        let hi = px[0].max(px[1]).max(px[2]);
+        if hi >= 250 || hi < 4 || px.iter().any(|&v| v == 0) {
+            continue; // blown or black: its colour is not known
+        }
+        for c in 0..3 {
+            sum[c] += px[c] as f32 / 255.0;
+        }
+        used += 1;
+    }
+    let of = (img.w * img.h) as usize;
+    if used * 2 < of || sum[1] <= 0.0 {
+        return Ok(Err(format!("{} of the {} pixels there are clipped (pure white) or black, so the colour cannot be judged", of - used, of)));
+    }
+    Ok(Ok(SpotColour { rg: sum[0] / sum[1], bg: sum[2] / sum[1] }))
+}
+
+/// The colour of a spot of `src` as developed now (its stored edit). Refused with the reason when it cannot be judged.
+pub fn spot_colour(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFlag) -> Result<SpotColour, Failure> {
+    let r = with_photo(cat, src, cancel, None, &mut |vp| spot_of(vp, x, y))?;
+    r.map_err(Failure::Failed)
+}
+
+/// What [`solve_spot_wb`] found.
+#[derive(Clone, Copy, Debug)]
+pub struct SpotWb {
+    /// Temp and Tint, -1..1 (Develop shows them x100).
+    pub temp: f32,
+    pub tint: f32,
+    /// The spot's colour with them.
+    pub got: SpotColour,
+    pub renders: u32,
+}
+
+/// The Temp and Tint that make the spot at (`x`, `y`) of `src`, as developed with its OWN stored edit (every other slider as it is), have the colour
+/// `target` (#1095): Newton on the two log ratios, the Jacobian from finite differences, a few small renders of the one patch. Nothing is written.
+pub fn solve_spot_wb(cat: &Catalog, src: &str, x: f32, y: f32, target: SpotColour, cancel: &CancelFlag) -> Result<SpotWb, Failure> {
+    let r = with_photo(cat, src, cancel, None, &mut |vp| {
+        let (start_t, start_n) = (vp.params.temp, vp.params.tint);
+        let mut renders = 0u32;
+        let mut at = |vp: &mut storylight_pipeline::Viewport, t: f32, n: f32| -> anyhow::Result<Result<SpotColour, String>> {
+            vp.params.temp = t.clamp(-1.0, 1.0);
+            vp.params.tint = n.clamp(-1.0, 1.0);
+            renders += 1;
+            spot_of(vp, x, y)
+        };
+        let want = [target.rg.max(1e-4).ln(), target.bg.max(1e-4).ln()];
+        let ln = |c: &SpotColour| [c.rg.max(1e-4).ln(), c.bg.max(1e-4).ln()];
+        let (mut t, mut n) = (start_t, start_n);
+        let mut cur = match at(vp, t, n)? {
+            Ok(c) => c,
+            Err(why) => return Ok(Err(why)),
+        };
+        for _ in 0..6 {
+            let e = [ln(&cur)[0] - want[0], ln(&cur)[1] - want[1]];
+            if e[0].abs() < 0.002 && e[1].abs() < 0.002 {
+                break;
+            }
+            let h = 0.05;
+            let (ht, hn) = (if t + h > 1.0 { -h } else { h }, if n + h > 1.0 { -h } else { h });
+            let ct = match at(vp, t + ht, n)? { Ok(c) => c, Err(why) => return Ok(Err(why)) };
+            let cn = match at(vp, t, n + hn)? { Ok(c) => c, Err(why) => return Ok(Err(why)) };
+            let (lt, lc, ln_) = (ln(&ct), ln(&cur), ln(&cn));
+            let j = [[(lt[0] - lc[0]) / ht, (ln_[0] - lc[0]) / hn], [(lt[1] - lc[1]) / ht, (ln_[1] - lc[1]) / hn]];
+            let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+            if det.abs() < 1e-6 {
+                break;
+            }
+            let step = [(j[1][1] * e[0] - j[0][1] * e[1]) / det, (-j[1][0] * e[0] + j[0][0] * e[1]) / det];
+            t = (t - step[0]).clamp(-1.0, 1.0);
+            n = (n - step[1]).clamp(-1.0, 1.0);
+            // Develop's sliders are in tenths: land on a value a slider can hold, and judge that
+            t = (t * 1000.0).round() / 1000.0;
+            n = (n * 1000.0).round() / 1000.0;
+            cur = match at(vp, t, n)? { Ok(c) => c, Err(why) => return Ok(Err(why)) };
+        }
+        Ok(Ok(SpotWb { temp: t, tint: n, got: cur, renders }))
+    })?;
+    r.map_err(Failure::Failed)
+}
+
 /// A photo's NEUTRAL look: its stored edit with the sliders a look decides (Light and Colour) at zero, so the white
 /// balance is as shot and nothing of the edit's tone is in it. What a vibe keeps of its source beside the developed
 /// look, and what applying it measures on each target to decide how to treat it (#685).

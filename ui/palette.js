@@ -704,6 +704,31 @@ function paletteStageB(entry, rest, p, spaced = false) {
     return { p, rows: palettePhotoRows(paletteMatchPhotos(targetTok, pool)), plan, entry, stage: "target", marks: one.frame ? [one.frame.path] : [] };
   }
 
+  if (entry.command === "develop.wb.match.run") {
+    // /matchwb <photo | .> (#1095): the open photo's last eyedropper spot is the reference; the named photo (from the whole open collection, like /match) or
+    // the selection takes its colour at the same place: Temp and Tint only, one undo step. Without a pick on this photo it says to pick one.
+    const pool = groupings.flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path })));
+    const dot = targetTok === ".";
+    const one = dot ? null : paletteOnePhoto(targetTok, pool);
+    let paths = [];
+    let plan;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const open = typeof currentDevelopPath === "string" ? currentDevelopPath : "";
+      const pick = window.lastWbPick && open && pathKey(window.lastWbPick.path) === pathKey(open) ? window.lastWbPick : null;
+      paths = paths.filter((q) => pathKey(q) !== pathKey(open));
+      if (!pick) plan = need("pick the spot on this photo with the eyedropper first");
+      else if (!paths.length) plan = need("name another photo: that one is the open photo");
+      else if (value) plan = need(`${word} takes a photo or ".", nothing after it`);
+      else plan = { topic: "develop.wb.match.run", payload: { from: pick.path, x: pick.x, y: pick.y, paths, actor: "user" }, what: `Match white balance of ${paths.length} photo${paths.length === 1 ? "" : "s"} to the spot`, word };
+    }
+    return { p, rows: dot ? [paletteSelectionRow()] : palettePhotoRows(paletteMatchPhotos(targetTok, pool)), plan, entry, stage: "target", marks: one && one.frame ? [one.frame.path] : [] };
+  }
+
   const frames = paletteTargets();
   const dot = targetTok === ".";
   const matches = dot ? [] : paletteMatchPhotos(targetTok, frames);

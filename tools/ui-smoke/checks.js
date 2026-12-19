@@ -7053,6 +7053,22 @@
       r.open("match _T1A5812 colour 40");
       r.key("Enter");
       ok("...colour with a strength, in either order", sent("develop.look.run").slice(-1)[0].args.payload.only === "colour" && sent("develop.look.run").slice(-1)[0].args.payload.strength === 40);
+      // #1095: Match white balance names no reference but the spot picked on the open photo with the eyedropper
+      ok("#1095: Match white balance is in the table and offered in Develop", PALETTE_WORDS.some((w) => w.command === "develop.wb.match.run" && w.label === "Match white balance…") && paletteEntries().some((e) => e.command === "develop.wb.match.run"));
+      const w0 = sent("develop.wb.match.run").length;
+      window.lastWbPick = null;
+      r.open("matchwb _T1A5812");
+      r.key("Enter");
+      ok("...with no pick it sends nothing and says to pick the spot first", sent("develop.wb.match.run").length === w0 && /eyedropper first/.test(r.status()), r.status());
+      window.lastWbPick = { path: "E:/x/_T1A5811.CR3", x: 0.2, y: 0.3 };
+      r.open("matchwb _T1A5812");
+      r.key("Enter");
+      const wm = sent("develop.wb.match.run").slice(w0);
+      ok("...with a pick on the open photo it sends the reference spot and the named photo", wm.length === 1 && wm[0].args.payload.from === "E:/x/_T1A5811.CR3" && wm[0].args.payload.x === 0.2 && wm[0].args.payload.y === 0.3 && JSON.stringify(wm[0].args.payload.paths) === '["E:/x/_T1A5812.CR3"]' && wm[0].args.payload.actor === "user", JSON.stringify(wm));
+      r.open("matchwb _T1A5811");
+      r.key("Enter");
+      ok("...and the open photo itself is refused", sent("develop.wb.match.run").length === w0 + 1 && /open photo/.test(r.status()), r.status());
+      window.lastWbPick = null;
       const l1 = sent("develop.look.run").length;
       r.open("match");
       r.key("Enter");

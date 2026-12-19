@@ -783,6 +783,7 @@ async function wbSample(x, y) {
     return;
   }
   if (path !== currentDevelopPath) return;
+  window.lastWbPick = { path, x, y }; // the reference "Match white balance…" reads (#1095); on window, not a top-level variable
   commitUndoSnapshot({ ...developState });
   for (const k of ["temp", "tint"]) {
     developState[k] = r[k];
