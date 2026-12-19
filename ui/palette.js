@@ -373,7 +373,7 @@ function paletteHitThumb(hit) {
   if (!hit || hit.sensitive || hit.locked) return "";
   let path = "";
   if (hit.kind === "photo") path = hit.path;
-  else if (hit.kind === "stack" && hit.member) path = `${String(hit.collection).replace(/[\\/]+$/, "")}/${hit.member}`;
+  else if (hit.kind === "stack" && hit.member) path = hit.member_path || ""; // the backend joined the folder and the name
   if (!path) return "";
   return `<img class="palette-thumb" alt="" src="${esc(thumbSrc(path))}">`;
 }

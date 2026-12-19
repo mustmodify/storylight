@@ -290,6 +290,8 @@ pub struct PrivacyHit {
     /// The hit's collection folder, in the platform's form and its last part (#1070 A3: a second location, so prefixed). `name` stays the hit's own.
     pub collection_shown: String,
     pub collection_leaf: String,
+    /// A stack hit's first frame, as a path (the collection folder joined with `member` by the location module): the page draws its thumbnail and never joins one.
+    pub member_path: Option<String>,
     /// In a Sensitive collection: the page hides it behind "Other Results" and "This content is marked sensitive."
     pub sensitive: bool,
     /// In a Locked collection (open now, or only its name is here).
@@ -314,7 +316,8 @@ pub fn filter_hits(hits: Vec<storylight_catalog::SearchHit>, privs: &HashMap<Str
                 Some(pl) => (pl.shown, pl.leaf),
                 None => (hit.collection.clone(), hit.collection.clone()),
             };
-            Some(PrivacyHit { hit, collection_shown, collection_leaf, sensitive: p.sensitive, locked: p.locked })
+            let member_path = hit.member.as_deref().and_then(|m| ing::location::Folder::parse(&hit.collection).ok().map(|f| f.file(m).key_keep_case()));
+            Some(PrivacyHit { hit, collection_shown, collection_leaf, member_path, sensitive: p.sensitive, locked: p.locked })
         })
         .collect()
 }
@@ -871,6 +874,7 @@ mod tests {
         let json = serde_json::to_value(&shut[1]).unwrap();
         assert_eq!(json["sensitive"], true);
         assert_eq!(json["name"], "beach.cr3", "the hit's own fields stay flat");
+        assert!(json.get("member_path").is_some(), "a hit carries member_path (null unless a stack hit)");
         assert!(json["collection_leaf"].is_string() && json["collection_shown"].is_string(), "a hit says its collection folder's shown form and leaf (Tech Lead 4610)");
     }
 

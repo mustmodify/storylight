@@ -7098,7 +7098,7 @@
         q: "5098",
         hits: [
           hit("photo", "BH1A5098.CR3", "E:/Safari"),
-          hit("stack", "Lions", "E:/Safari", { member: "BH1A5100.CR3" }),
+          hit("stack", "Lions", "E:/Safari", { member: "BH1A5100.CR3", member_path: "E:/Safari/BH1A5100.CR3" }),
           hit("photo", "secret5098.CR3", "E:/Private", { sensitive: true }),
         ],
         timer: 0,
@@ -7115,7 +7115,7 @@
       ok("a hit in a Sensitive collection stays text: no picture, and no name in the list", !r.rows().some((x) => /secret5098/.test(x.textContent)) && !r.rows().some((x) => x.querySelector("img") && /Private/.test(decodeURIComponent(x.querySelector("img").src))));
       ok("a Go-to-collection row (the Sensitive banner's) has no picture either", paletteHitThumb({ kind: "collection", name: "Private", path: "E:/Private", collection: "E:/Private", member: null, facts: null, sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", locked: true }) === "");
       ok("a stack hit with no first frame, or a collection hit, draws nothing (the tile has its cover)", paletteHitThumb({ kind: "stack", name: "s", path: "E:/c", collection: "E:/c", member: null }) === "" && paletteHitThumb({ kind: "collection", name: "c", path: "E:/c", collection: "E:/c", member: null }) === "");
-      ok("a collection path with a trailing slash joins its member once", /E:\/c\/a\.cr3/i.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3" }))) && !/c\/\/a/.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3" }))));
+      ok("a stack hit draws the first frame the reply names (member_path); the page joins nothing", /E:\/c\/a\.cr3/i.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3", member_path: "E:/c/a.cr3" }))) && paletteHitThumb({ kind: "stack", name: "s", path: "E:/c", collection: "E:/c", member: "a.cr3" }) === "");
     } finally {
       palette.else = savedElse;
       palette.expanded = savedExpanded;
