@@ -7322,6 +7322,23 @@
     }
   });
 
+  // #1070 A3: a Welcome stack tile opens its collection on the sample frame, named by the reply's sample_leaves (the page splits no path).
+  section("a Welcome stack tile opens its collection on the sample frame the reply names", () => {
+    const opened = [];
+    const real = homeOpenColl;
+    homeOpenColl = (path, focus) => { opened.push([path, focus]); };
+    const el = document.createElement("div");
+    el.dataset.t = "stack";
+    el.dataset.i = "0";
+    const sample = ["E:/P/a/s1.jpg"];
+    try {
+      sample.forEach((p) => thumbStatus.set(p, "ok"));
+      homeWireTile(el, { recent_collections: [], recent_photos: [], random_stacks: [{ collection: "E:/P/a", collection_name: "a", name: "a", count: 3, sample, sample_leaves: ["s1.jpg"], tier: "recent" }] }, true);
+      el.onclick();
+      ok("the click opens the collection with the reply's name for the first sample frame", opened.length === 1 && opened[0][0] === "E:/P/a" && opened[0][1] === "s1.jpg", JSON.stringify(opened));
+    } finally { homeOpenColl = real; sample.forEach((p) => thumbStatus.delete(p)); }
+  });
+
   section("/show sets the flag filter (#592)", () => {
     const r = paletteRig();
     try {

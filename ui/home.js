@@ -842,7 +842,8 @@ function homeWireTile(el, d, fixed) {
   } else if (t === "stack") {
     const p = d.random_stacks[i];
     const ps = homeFrames(p.sample);
-    const anchor = ps[0] && ps[0].split(/[\\/]/).pop();
+    const at = ps[0] ? (p.sample || []).indexOf(ps[0]) : -1;
+    const anchor = ps[0] && ((p.sample_leaves || [])[at] || ps[0]); // the reply names each sample frame; without, the key whole
     el.onclick = () => homeOpenColl(p.collection, anchor);
     wireStackScrub(el, ps);
   }

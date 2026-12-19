@@ -1658,8 +1658,15 @@ pub struct StackCard {
     pub count: usize,
     /// A few frame paths to draw the little stack, earliest first.
     pub sample: Vec<String>,
+    /// Each sample frame's file name, in the same order (the page names the anchor frame without splitting a path, #1070 A3).
+    pub sample_leaves: Vec<String>,
     /// The tier of its collection (#919): recent, less_recent or older.
     pub tier: &'static str,
+}
+
+/// The file names of `paths`, one for each, as the place module reads them.
+pub fn leaves_of(paths: &[String]) -> Vec<String> {
+    paths.iter().map(|p| storylight_ingest::place::Place::file_text(p).map(|pl| pl.leaf).unwrap_or_else(|| p.clone())).collect()
 }
 
 #[derive(serde::Serialize)]
@@ -2179,7 +2186,7 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
         // The stack's own name, or the grouping name the user gave it in the library view (keyed by "dir|anchor"; the anchor is one of the
         // stack's files) — older renames only wrote the latter.
         let name = p.name.clone().or_else(|| p.files.iter().find_map(|f| grouping_names.get(&lib::grouping_key(&dir, f)).cloned()));
-        random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample, tier: tier.name() });
+        random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample_leaves: leaves_of(&sample), sample, tier: tier.name() });
         if k >= HOME_STACKS {
             times.reserve_ms.set(times.reserve_ms.get() + step.elapsed().as_secs_f64() * 1000.0);
         }
@@ -2945,6 +2952,17 @@ fn recycle_refusal(native: &str, drive_type: u32) -> Option<String> {
         return Some("the path is too long for the Recycle Bin (260 characters or more)".into());
     }
     None
+}
+
+#[cfg(test)]
+mod leaves_tests {
+    /// #1070 A3: Welcome's stack tile names each sample frame, so the page never splits a path to find the anchor.
+    #[test]
+    fn a_stack_card_names_its_sample_frames() {
+        let sample = vec!["D:/Shoots/A/IMG_1.CR3".to_string(), "D:/Shoots/A/IMG_2.CR3".to_string()];
+        assert_eq!(super::leaves_of(&sample), vec!["IMG_1.CR3".to_string(), "IMG_2.CR3".to_string()]);
+        assert!(super::leaves_of(&[]).is_empty());
+    }
 }
 
 #[cfg(test)]
