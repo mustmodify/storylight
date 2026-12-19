@@ -1220,7 +1220,7 @@ pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) 
     let paths: Vec<String> = groupings.iter().flat_map(|g| g.frames.iter().map(|f| f.path.clone())).collect();
     // Only ever called on a background thread: a sl-work worker (the subject merge's last job) or the open pass's own thread; never the command lane
     // or a window thread. Waits (at most ROOM_WAIT_CAP) while the processor budget is full, so the batch starts when there is room (#983 S3).
-    crate::tasks::wait_for_room("late subject merge");
+    crate::tasks::wait_for_room("late subject merge", storylight_library::work::on_worker()); // a sl-work worker counts its own job already
     let sigs = lib::signatures_of(&paths);
     let found = lib::subject_merge::find(&groupings, &sigs, mergeable, lib::subject_merge::stored_boxes);
     if found.joins.is_empty() {

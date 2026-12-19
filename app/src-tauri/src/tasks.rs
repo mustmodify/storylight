@@ -463,9 +463,10 @@ pub const ROOM_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(5)
 /// Wait, on a thread that is already background, until the processor budget has room, for at most `cap`; then go on anyway (never starve a batch).
 /// Returns how long it waited when it had to run anyway (the baseline run reads this), None when there was room. NEVER call this on the command
 /// lane, a Tauri command thread, or the window or render thread.
-fn wait_for_room_in(budget: &storylight_metrics::budget::Budget, poll: std::time::Duration, cap: std::time::Duration) -> Option<std::time::Duration> {
+fn wait_for_room_in(budget: &storylight_metrics::budget::Budget, counted_self: bool, poll: std::time::Duration, cap: std::time::Duration) -> Option<std::time::Duration> {
     let t = Instant::now();
-    while budget.used() >= budget.cap() {
+    // a caller that already counts itself (a sl-work worker, inside its job) must not wait on its own unit
+    while budget.used().saturating_sub(counted_self as usize) >= budget.cap() {
         if t.elapsed() >= cap {
             return Some(t.elapsed());
         }
@@ -475,8 +476,8 @@ fn wait_for_room_in(budget: &storylight_metrics::budget::Budget, poll: std::time
 }
 
 /// [`wait_for_room_in`] on the one processor budget, logging when the cap expired ("ran anyway after N s").
-pub fn wait_for_room(what: &str) {
-    if let Some(waited) = wait_for_room_in(&PROCESSOR, ROOM_POLL, ROOM_WAIT_CAP) {
+pub fn wait_for_room(what: &str, counted_self: bool) {
+    if let Some(waited) = wait_for_room_in(&PROCESSOR, counted_self, ROOM_POLL, ROOM_WAIT_CAP) {
         applog::sys(&format!("{what}: ran anyway after {:.1} s, the processor budget stayed full", waited.as_secs_f32()));
     }
 }
@@ -1827,7 +1828,7 @@ mod decode_limit_tests {
         use std::time::Duration;
         let ms = Duration::from_millis;
         let free = storylight_metrics::budget::Budget::new(2);
-        assert_eq!(wait_for_room_in(&free, ms(10), ms(500)), None, "room: no wait");
+        assert_eq!(wait_for_room_in(&free, false, ms(10), ms(500)), None, "room: no wait");
         let full: &'static storylight_metrics::budget::Budget = Box::leak(Box::new(storylight_metrics::budget::Budget::new(1)));
         full.add(1);
         std::thread::spawn(move || {
@@ -1835,11 +1836,17 @@ mod decode_limit_tests {
             full.release(1);
         });
         let t = Instant::now();
-        assert_eq!(wait_for_room_in(full, ms(10), ms(3000)), None, "the budget freed up");
+        assert_eq!(wait_for_room_in(full, false, ms(10), ms(3000)), None, "the budget freed up");
         assert!(t.elapsed() >= ms(100) && t.elapsed() < ms(2000), "{:?}", t.elapsed());
         full.add(1);
-        let waited = wait_for_room_in(full, ms(10), ms(200)).expect("still full: runs anyway");
+        let waited = wait_for_room_in(full, false, ms(10), ms(200)).expect("still full: runs anyway");
         assert!(waited >= ms(200) && waited < ms(1500), "{waited:?}");
+        // a worker that counts itself, alone in a cap-1 budget, does not wait on its own unit
+        let t = Instant::now();
+        assert_eq!(wait_for_room_in(full, true, ms(10), ms(3000)), None);
+        assert!(t.elapsed() < ms(100), "{:?}", t.elapsed());
+        full.add(1);
+        assert!(wait_for_room_in(full, true, ms(10), ms(100)).is_some(), "another unit besides itself: it waits");
     }
 
     /// #983 S3: the permits above the floor are given only while the other pools leave room under the processor cap; the floor is never cut.
