@@ -3681,7 +3681,22 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "develop.vibe.list" => {
             let reply = bus_request(crate::commands::vibe::LIST, json!({}))?;
-            let vibes = reply.get("vibes").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut vibes = reply.get("vibes").and_then(Value::as_array).cloned().unwrap_or_default();
+            // a vibe is not tied to a photo, so its places (masks, removals, the crop) have no frame to be long-edge proportions of: they are named, not listed (#1093)
+            for v in vibes.iter_mut() {
+                let mut hidden: Vec<String> = Vec::new();
+                if let Some(settings) = v.get_mut("settings").and_then(Value::as_object_mut) {
+                    for k in ["masks", "removals", "crop_left", "crop_top", "crop_right", "crop_bottom"] {
+                        if settings.remove(k).is_some() {
+                            hidden.push(if k.starts_with("crop_") { "crop".to_string() } else { k.to_string() });
+                        }
+                    }
+                }
+                hidden.dedup();
+                if !hidden.is_empty() {
+                    v["places_not_listed"] = json!(format!("{}: places depend on the photo, so they are not listed here; develop_vibe_run puts them on a photo in that photo's own frame", hidden.join(", ")));
+                }
+            }
             // the built-ins first (built_in: true, with their group and a line), then the user's own
             serde_json::to_string_pretty(&vibes).map(text_reply).map_err(|e| e.to_string())
         }
@@ -5199,6 +5214,69 @@ mod tests {
         let (t, e) = call(&ctx, "units_convert", json!({"collection_id": cid, "filename": "c.png", "from": "long-edge", "to": "pixels", "points": [[0.5, 1.0 / 3.0]]}));
         assert!(!e && t.contains("3000") && t.contains("2000"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1093: ONE unit for every place an agent gives or gets. Every tool's input schema is walked: a property that looks like a place (cx cy rx ry
+    /// x y x0 y0 x1 y1 x2 y2 w h width height left top right bottom points box rects sizes, crop_*) may only be on a tool that takes it through
+    /// units.rs, and says the unit once, in the same words. The list may only GROW with a tool that converts through units.rs; a tool that adds a
+    /// place property without being listed fails here, which is the point. No description keeps the old per-edge words.
+    #[test]
+    fn every_place_an_agent_gives_goes_through_units_rs_and_says_the_unit() {
+        // (tool, property): each of these converts through crate::units (agent_spot, units::*) before it reaches the core
+        const THROUGH_UNITS: &[(&str, &str)] = &[
+            ("crop_get", "x"),
+            ("crop_get", "y"),
+            ("develop_hue_get", "x"),
+            ("develop_hue_get", "y"),
+            ("develop_hue_get", "x2"),
+            ("develop_hue_get", "y2"),
+            ("develop_wb_eyedropper_run", "x"),
+            ("develop_wb_eyedropper_run", "y"),
+            ("develop_remove_run", "spots"),
+            ("units_convert", "box"),
+            ("units_convert", "crop"),
+            ("units_convert", "height"),
+            ("units_convert", "points"),
+            ("units_convert", "rects"),
+            ("units_convert", "sizes"),
+            ("units_convert", "width"),
+        ];
+        fn place_like(k: &str) -> bool {
+            matches!(k, "cx" | "cy" | "rx" | "ry" | "x" | "y" | "x0" | "y0" | "x1" | "y1" | "x2" | "y2" | "w" | "h" | "width" | "height" | "left" | "top" | "right" | "bottom" | "points" | "box" | "rects" | "sizes" | "spots")
+                || k.starts_with("crop")
+                || k.ends_with("_box")
+        }
+        fn walk(tool: &str, schema: &Value, path: &str, found: &mut Vec<(String, String)>) {
+            if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+                for (k, v) in props {
+                    if place_like(k) {
+                        found.push((tool.to_string(), format!("{path}{k}")));
+                    }
+                    walk(tool, v, &format!("{path}{k}."), found);
+                }
+            }
+            if let Some(items) = schema.get("items") {
+                walk(tool, items, path, found);
+            }
+        }
+        let listed = listed_tools();
+        let mut found: Vec<(String, String)> = Vec::new();
+        for t in listed.as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            walk(name, &t["inputSchema"], "", &mut found);
+            let d = t["description"].as_str().unwrap_or("").to_lowercase();
+            assert!(!d.contains("per-edge") && !d.contains("per edge") && !d.contains("fractions of its width"), "{name} still says the old unit: {d}");
+        }
+        let allowed: Vec<(String, String)> = THROUGH_UNITS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let stray: Vec<&(String, String)> = found.iter().filter(|f| !allowed.contains(f)).collect();
+        assert!(stray.is_empty(), "these tools take a place that does not go through units.rs (add the conversion, then list it): {stray:?}");
+        for (tool, prop) in &allowed {
+            let t = listed.as_array().unwrap().iter().find(|t| t["name"] == tool.as_str());
+            let Some(t) = t else { continue }; // a tool that is only a command (not listed on its own) is checked by its own tests
+            let text = serde_json::to_string(&t["inputSchema"]).unwrap().to_lowercase() + &t["description"].as_str().unwrap_or("").to_lowercase();
+            assert!(found.contains(&(tool.clone(), prop.clone())) || text.contains(prop.as_str()), "{tool}.{prop} is listed but not in its schema");
+            assert!(text.contains("long-edge") || tool == "units_convert", "{tool} takes places but never says the unit (long-edge proportions)");
+        }
     }
 
     /// #625: an out_dir that is a junction into a registered collection is refused, as is a folder

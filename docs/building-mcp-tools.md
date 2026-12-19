@@ -166,3 +166,13 @@ Read to see them); exit 1 = tool error, 3 = app not running. `list <tool>` print
 - [ ] Smoke-tested with `storylight-mcp call` against a running build.
 - [ ] Tool table in `skills/storylight/SKILL.md` updated if a user of the
       tools needs to know; @docs/app.md's MCP paragraph if it's a new capability.
+
+## Places on a photo (#1093)
+
+An agent gives and gets every place in ONE unit: **long-edge proportions** of the full-size, upright, uncropped photo. The photo's LONG side is 1.0 and
+the short side is its fraction (a 3:2 landscape: x 0 to 1, y 0 to 0.666667), from the top-left; a size is in the same unit, so a circle is `rx = ry`.
+Inside the app the core stays in full-size pixels and the stored edit in percent: the conversion is done at the MCP edge only, in `units.rs`, and a
+tool that takes or returns a place calls it there and nowhere else. A tool that adds a place (a property named x, y, box, points, crop_* and the like)
+must be added to the list in the test `every_place_an_agent_gives_goes_through_units_rs_and_says_the_unit`, and its description says the unit in the
+same words as every other. Every reply that carries places names the frame ("frame 1.000000 x 0.666667, landscape"), an out-of-bounds value is refused with the
+bounds named, and a shape edit echoes where it landed in this unit and in pixels. The crop is one `crop_box` [x1, y1, x2, y2], never four insets.
