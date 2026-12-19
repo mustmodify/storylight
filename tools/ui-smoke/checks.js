@@ -7056,11 +7056,11 @@
       // #1095: Match white balance names no reference but the spot picked on the open photo with the eyedropper
       ok("#1095: Match white balance is in the table and offered in Develop", PALETTE_WORDS.some((w) => w.command === "develop.wb.match.run" && w.label === "Match white balance…") && paletteEntries().some((e) => e.command === "develop.wb.match.run"));
       const w0 = sent("develop.wb.match.run").length;
-      window.lastWbPick = null;
+      wbPick = null;
       r.open("matchwb _T1A5812");
       r.key("Enter");
       ok("...with no pick it sends nothing and says to pick the spot first", sent("develop.wb.match.run").length === w0 && /eyedropper first/.test(r.status()), r.status());
-      window.lastWbPick = { path: "E:/x/_T1A5811.CR3", x: 0.2, y: 0.3 };
+      wbPick = { path: "E:/x/_T1A5811.CR3", x: 0.2, y: 0.3 };
       r.open("matchwb _T1A5812");
       r.key("Enter");
       const wm = sent("develop.wb.match.run").slice(w0);
@@ -7068,7 +7068,7 @@
       r.open("matchwb _T1A5811");
       r.key("Enter");
       ok("...and the open photo itself is refused", sent("develop.wb.match.run").length === w0 + 1 && /open photo/.test(r.status()), r.status());
-      window.lastWbPick = null;
+      wbPick = null;
       const l1 = sent("develop.look.run").length;
       r.open("match");
       r.key("Enter");

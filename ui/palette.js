@@ -719,7 +719,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
     else paths = [one.frame.path];
     if (!plan) {
       const open = typeof currentDevelopPath === "string" ? currentDevelopPath : "";
-      const pick = window.lastWbPick && open && pathKey(window.lastWbPick.path) === pathKey(open) ? window.lastWbPick : null;
+      const pick = wbPick && open && pathKey(wbPick.path) === pathKey(open) ? wbPick : null;
       paths = paths.filter((q) => pathKey(q) !== pathKey(open));
       if (!pick) plan = need("pick the spot on this photo with the eyedropper first");
       else if (!paths.length) plan = need("name another photo: that one is the open photo");
