@@ -386,7 +386,7 @@ function renderAnalysis() {
   }
   const path = frame.path;
   const { collection, frames, index } = developContext;
-  const fname = Places.name(path);
+  const fname = Places.leaf(path);
   setWindowTitle(collection && collection.name, frames.length > 1 ? `${fname} (${index + 1} of ${frames.length})` : fname);
   if (path !== analysisPath) {
     analysisPath = path;

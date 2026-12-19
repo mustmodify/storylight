@@ -25230,8 +25230,8 @@
       const was = loupeFrames;
       Places._clear();
       loupeFrames = [{ path: "c:/shoot/a.cr3", filename: "A.CR3" }];
-      ok("Places names a photo by the row the page holds", Places.name("c:/shoot/a.cr3") === "A.CR3" && Places.missed().length === 0, Places.name("c:/shoot/a.cr3"));
-      ok("...and a key nobody described answers with the key itself and is recorded (never a guess from its slashes)", Places.name("d:/other/x.cr3") === "d:/other/x.cr3" && Places.missed().join() === "d:/other/x.cr3");
+      ok("Places names a photo by the row the page holds", Places.leaf("c:/shoot/a.cr3") === "A.CR3" && Places.missed().length === 0, Places.leaf("c:/shoot/a.cr3"));
+      ok("...and a key nobody described answers with the key itself and is recorded (never a guess from its slashes)", Places.leaf("d:/other/x.cr3") === "d:/other/x.cr3" && Places.missed().join() === "d:/other/x.cr3");
       loupeFrames = was;
       Places._clear();
     }

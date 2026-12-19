@@ -207,7 +207,7 @@ function renderDevelopNav() {
   // The window title carries the identity instead: filename first (the taskbar
   // truncates from the right), then the position, then the collection.
   const { collection, frames } = developContext;
-  const fname = (frames[index] && frames[index].filename || Places.name(frames[index].path)) || "";
+  const fname = (frames[index] && frames[index].filename || Places.leaf(frames[index].path)) || "";
   setWindowTitle(collection && collection.name, frames.length > 1 ? `${fname} (${index + 1} of ${frames.length})` : fname);
 }
 

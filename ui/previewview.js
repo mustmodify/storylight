@@ -650,7 +650,7 @@ function frameOf(path) {
 /// so the name is read from the frame, and only falls back to the path's last part (#699).
 function frameNameOf(path) {
   const f = frameOf(path);
-  return f && f.filename ? f.filename : Places.name(String(path));
+  return f && f.filename ? f.filename : Places.leaf(String(path));
 }
 
 /// Show `path` in the open preview-view: the thumbnail at once, the rendered picture over it.

@@ -90,7 +90,7 @@ function exportCurrentPaths() {
 }
 
 function exportThumbHtml(p) {
-  return `<img class="export-thumb" alt="" draggable="false" loading="lazy" src="${esc(thumbSrc(p, 160))}" title="${esc(Places.name(p))}">`;
+  return `<img class="export-thumb" alt="" draggable="false" loading="lazy" src="${esc(thumbSrc(p, 160))}" title="${esc(Places.leaf(p))}">`;
 }
 
 /// The rest of a long strip, one piece a frame; a newer draw (the tile changed, the screen left) stops the old one.
@@ -139,7 +139,7 @@ function exportHtml(st, recent) {
 
 /// The progress and the end: photo n of N with the current one's thumbnail and Cancel; then "N exported" with the failures, Open folder and Back.
 function exportProgressHtml(s) {
-  const name = (p) => esc(Places.name(p));
+  const name = (p) => esc(Places.leaf(p));
   if (!s.done) {
     const pct = s.total ? Math.round(((Math.max(s.index, 1) - 1) / s.total) * 100) : 0;
     return `<div class="export-wrap export-progress"><h3 class="export-h">Exporting photo ${Math.max(s.index, 1)} of ${s.total}</h3>
