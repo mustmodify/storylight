@@ -9543,7 +9543,7 @@
         const MEDIA = { path: "M:\\media", name: "media", exclude: ["M:\\media\\2026"], sensitive: ["M:\\media\\Nudes Etc"] };
         const OLD = { path: "N:\\old", name: "old", exclude: [], sensitive: [] };
         /// the folder list as the settings in force (what the backend derives is derived here the same way)
-        const withFolders = (list, dest) => SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders({ ...savedState.settings, folders: list, import_destination: dest === undefined ? (list[0] ? list[0].path : "") : dest }) });
+        const withFolders = (list, dest) => SL.dispatch({ type: "fact/settings.loaded", settings: storedSettings({ settings: { ...savedState.settings, folders: list, import_destination: dest === undefined ? (list[0] ? list[0].path : "") : dest } }) });
         const row = (o) => ({ name: "x", path: "E:/x", count: 3, total_bytes: 1, start: "", end: "", present: true, cover: "E:/x/a.cr3", place: "E:/Photography", ...o });
         try {
           for (const [k] of keys) localStorage.removeItem(k);
@@ -9693,12 +9693,14 @@
           await sleep(100);
           const sentRm = requests("ingest.settings.set").slice(beforeRm);
           ok("Remove asks, then saves the other folders", sentRm.length === 1 && sentRm[0].settings.folders.map((f) => f.path).join() === "E:/Photography,M:\\media,N:\\old" && places().length === 3, JSON.stringify(sentRm.map((s) => s.settings.folders.map((f) => f.path))));
-          // the folder imports go into cannot be removed while it is the import folder's
+          // the folder imports go into cannot be removed while it is the import folder's: the backend refuses, and the rows come back as they were
+          window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "ingest.settings.set": "import_destination: the import folder E:/Photography is not inside one of the listed folders" };
           const beforeHold = requests("ingest.settings.set").length;
           places()[0].querySelector(".ov-remove").click();
-          await sleep(60);
-          const errHold = document.querySelector('.field-error[data-error="folders"]');
-          ok("the folder that holds the import folder is not removed: it says so, and nothing is sent", !errHold.hidden && /Imports go into this folder/.test(errHold.textContent) && requests("ingest.settings.set").length === beforeHold && places().length === 3);
+          await sleep(100);
+          const errHold = document.querySelector('.field-error[data-error="import_destination"]');
+          ok("the folder that holds the import folder: the backend refuses, it is said, and the row is back", requests("ingest.settings.set").length === beforeHold + 1 && !!errHold && !errHold.hidden && /import folder/.test(errHold.textContent) && places().length === 3 && settings.folders.length === 3, `${requests("ingest.settings.set").length - beforeHold} ${errHold && errHold.textContent} ${places().length}`);
+          window.__SL_BUS_FAIL = savedState.fail;
 
           // Read now for each folder: the import folder's is Synchronize, another's is the read with its path; progress, Cancel and the one-line report
           window.__SL_BUS_REPLY = { ...(savedState.reply || {}), "library.overflow.run": { task: 61, by: "req-61" }, "library.sync.run": { task: 63, by: "req-63" }, "task.cancel": { cancelled: true } };
@@ -9751,7 +9753,7 @@
           $("lib-root").value = "E:/Photography";
           ok("with no folder listed, the import folder typed is listed with it", JSON.stringify(settingsFromForm().folders.map((f) => f.path)) === '["E:/Photography"]');
         } catch (e) {
-          ok("Folders page checks did not throw", false, String((e && e.stack) || e));
+          ok("Folders page checks did not throw " + String((e && e.stack) || e).slice(0, 300), false);
         } finally {
           for (const [k, v] of keys) v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v);
           libraryGridStop();
@@ -11557,12 +11559,12 @@
       const savedReply = window.__SL_BUS_REPLY, savedSettings = settings, savedScreen = SL.getState().view.screen;
       try {
         showView("settings");
-        const stored = { ...settings, folders: [{ path: "E:/Photography", name: "Photography", read_only: false }, { path: "R:/old", name: "old", read_only: true }], import_destination: "E:/Photography/Imports", export_recent: ["E:/out"], gap_secs: 3600 };
+        const stored = { ...settings, folders: [{ path: "E:/Photography", name: "Photography", read_only: false }, { path: "R:/old", name: "old", read_only: true }], library_root: "E:/Photography", library_more: [], overflow: [{ path: "R:/old", name: "old", read_only: true }], import_destination: "E:/Photography/Imports", export_recent: ["E:/out"], gap_secs: 3600 }; // as the backend answers: normalized
         window.__SL_BUS_REPLY = { ...(savedReply || {}), "ingest.settings.set": stored };
         $("unlock-minutes").value = "12";
         await saveSettings();
         ok("#1062: after a save the page's settings are the backend's reply: its recent export folders are there", Array.isArray(settings.export_recent) && settings.export_recent[0] === "E:/out", JSON.stringify(settings.export_recent));
-        ok("...and the library folder and the read-only places still show (derived as before)", settings.library_root === "E:/Photography" && settings.overflow.length === 1 && settings.overflow[0].path === "R:/old" && settings.folders.length === 2, JSON.stringify([settings.library_root, settings.overflow, settings.folders && settings.folders.length]));
+        ok("...and the library folder and the read-only places show as the reply derived them", settings.library_root === "E:/Photography" && settings.overflow.length === 1 && settings.overflow[0].path === "R:/old" && settings.folders.length === 2, JSON.stringify([settings.library_root, settings.overflow, settings.folders && settings.folders.length]));
       } finally {
         window.__SL_BUS_REPLY = savedReply;
         SL.dispatch({ type: "fact/settings.loaded", settings: savedSettings });

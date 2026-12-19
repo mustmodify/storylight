@@ -2572,26 +2572,6 @@ function folderTaskSet(id) {
   else $("folder-list").dataset.task = String(id);
 }
 
-/// The last part of a path, as the Library names a place (the folder's own name).
-const folderLeaf = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-/// Is `path` the folder `root` or inside it (whatever the slashes and the case)?
-function pathInside(path, root) {
-  const norm = (x) => String(x || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  const [p, r] = [norm(path), norm(root)];
-  return r !== "" && (p === r || p.startsWith(r + "/"));
-}
-/// The settings with what the backend derives from the folder list (`Settings::normalized`): the library root (the writable folder that holds the import
-/// destination), the other writable folders, the Read-only ones (`overflow`) and the import destination, so the screen's copy of what it just saved reads as
-/// the backend's.
-function withDerivedFolders(s) {
-  const folders = (s.folders || []).filter((f) => (f.path || "").trim() !== "").map((f) => ({ ...f, path: f.path.trim(), name: (f.name || "").trim() || folderLeaf(f.path), read_only: !!f.read_only }));
-  const writable = folders.filter((f) => !f.read_only);
-  let dest = (s.import_destination || "").trim();
-  const holder = writable.find((f) => pathInside(dest, f.path)) || writable[0] || null;
-  if (!holder) dest = "";
-  else if (!pathInside(dest, holder.path)) dest = holder.path;
-  return { ...s, folders, import_destination: dest, library_root: holder ? holder.path : "", library_more: writable.filter((f) => f !== holder), overflow: folders.filter((f) => f.read_only) };
-}
 /// Where an import goes by default: the import destination, else the old library root (a screen not yet filled).
 const importBase = () => ((settings && (settings.import_destination || settings.library_root)) || "").trim();
 
@@ -2599,7 +2579,7 @@ function folderRowHtml(f, i) {
   const list = (a) => (a && a.length ? a.map((p) => esc(p)).join("; ") : "none");
   return (
     `<div class="ov-place" data-ov="${i}">` +
-    `<div class="ov-top"><b class="ov-name">${esc(f.name || folderLeaf(f.path) || "New folder")}</b><span class="ov-state"></span><span class="ov-role"></span>` +
+    `<div class="ov-top"><b class="ov-name">${esc(f.name || "New folder")}</b><span class="ov-state"></span><span class="ov-role"></span>` +
     `<button type="button" class="btn ov-read">Read now</button><button type="button" class="btn ov-remove">Remove</button></div>` +
     `<div class="row"><input type="text" class="ov-path" value="${esc(f.path || "")}" placeholder="M:\\media" aria-label="Folder"><button type="button" class="btn ov-browse">Browse&hellip;</button></div>` +
     `<label class="ov-ro" title="Storylight writes nothing in a Read-only folder: no sidecars, no moves, no HDR output, and imports cannot go into it."><input type="checkbox" class="ov-readonly"${f.read_only ? " checked" : ""}> Read-only</label>` +
@@ -2689,16 +2669,12 @@ function wireFolderRow(row) {
   row.querySelector(".ov-remove").onclick = async () => {
     const saved = Number(row.dataset.ov) >= 0;
     const path = row.querySelector(".ov-path").value.trim();
-    if (saved && pathInside(importBase(), path)) {
-      // the folder imports go into: it stays until another import folder is chosen (the backend refuses it too)
-      const at = document.querySelector('.field-error[data-error="folders"]');
-      at.textContent = "Imports go into this folder. Choose another import folder under Settings > Import first.";
-      at.hidden = false;
-      return;
-    }
-    if (saved && !(await askUser(`Remove the folder “${folderLeaf(path) || path}”? Its collections stay in Storylight; the photos are not touched.`, { okLabel: "Remove", cancelLabel: "Keep" }))) return;
+    if (saved && !(await askUser(`Remove the folder “${((settings.folders || [])[Number(row.dataset.ov)] || {}).name || path}”? Its collections stay in Storylight; the photos are not touched.`, { okLabel: "Remove", cancelLabel: "Keep" }))) return;
     row.remove();
-    if (saved) await changed();
+    if (saved) {
+      await changed();
+      if ((settings.folders || []).some((f) => f.path === path)) paintFolders(); // the backend refused (the import folder is in it): the row comes back
+    }
     else if (!document.querySelector("#folder-list .ov-place")) paintFolders();
   };
   row.querySelector(".ov-read").onclick = () => readFolder(row.querySelector(".ov-path").value.trim(), Number(row.dataset.ov));
@@ -2841,7 +2817,7 @@ function saveSettings() {
       showSettingsProblem(e);
       return;
     }
-    SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders(stored && typeof stored === "object" ? stored : { ...settings, ...next }) }); // the page's copy is the backend's reply, with the folder fields derived as before
+    SL.dispatch({ type: "fact/settings.loaded", settings: stored && typeof stored === "object" ? stored : { ...settings, ...next } }); // the page's copy is the backend's reply, already normalized (its derived folder fields too) derived as before
     applyBorderSettings();
     if (settings.gap_secs !== prevGap) await scan();
     else render();
