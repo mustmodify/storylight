@@ -710,6 +710,20 @@ fn auto_targets(copied: &[ing::CopiedFile]) -> Vec<String> {
     copied.iter().filter(|c| ing::is_media_path(std::path::Path::new(&c.dest))).map(|c| c.dest.clone()).collect()
 }
 
+/// What the Auto pass over an import's photos declares about itself. The person asked for it when they started the import ("auto color on import"), so
+/// it is part of that import: an action, slowed under pressure and never parked (JW 2026-08-23: "If I ask for an import, it's user-initiated. Better do it
+/// slowly but not as a chore", #968).
+fn auto_after_import_spec(label: &str, total: usize) -> crate::tasks::Spec {
+    crate::tasks::Spec {
+        kind: "auto",
+        label: format!("Auto color on {total} photos of {}", if label.trim().is_empty() { "the import" } else { label.trim() }),
+        resource: crate::tasks::Resource::GpuDecode,
+        class: crate::tasks::Class::Action,
+        total,
+        writes_disk: false,
+    }
+}
+
 /// Auto color correction after an import (#794 S4): as a background chore (paced and held at red like the other chores) that starts once
 /// the copy has ended, Auto is read for each photo and put on all of them as ONE history step ("Auto on import: <name>, N photos"), so
 /// one Undo takes it off the import and the history is not buried. A photo that already has an edit is skipped (its edit wins). It only
@@ -719,14 +733,7 @@ fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: boo
         return;
     }
     let total = paths.len();
-    let spec = crate::tasks::Spec {
-        kind: "auto",
-        label: format!("Auto color on {total} photos of {}", if label.trim().is_empty() { "the import" } else { label.trim() }),
-        resource: crate::tasks::Resource::GpuDecode,
-        class: crate::tasks::Class::Chore,
-        total,
-        writes_disk: false,
-    };
+    let spec = auto_after_import_spec(label, total);
     let name = label.to_string();
     // These photos are waiting for their Auto from now to the end of the task, however it ends (#995); announced now, so an open photo says so.
     let waiting = crate::auto_pending::Pending::begin(&paths);
@@ -736,7 +743,7 @@ fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: boo
         crate::tasks::register_cancel(task, cancel.clone());
         crate::tasks::progress(task, 0);
         let mut tick = |i: usize| {
-            crate::tasks::throttle_for_item(crate::tasks::Resource::GpuDecode, task, false);
+            crate::tasks::pace(); // slower under pressure, never parked: the person asked for it with the import (#968)
             crate::tasks::progress(task, i);
         };
         match crate::commands::auto::apply_to_import(&name, paths, color, wb, &cancel, &mut tick) {
@@ -1976,5 +1983,19 @@ mod auto_after_import_tests {
         let files = vec![copied("E:/lib/Trip/trip-1.CR3"), copied("E:/lib/Trip/trip-1.JPG"), copied("E:/lib/Trip/clip.MP4"), copied("E:/lib/Trip/note.WAV"), copied("E:/lib/Trip/trip-2.CR3")];
         assert_eq!(auto_targets(&files), vec!["E:/lib/Trip/trip-1.CR3", "E:/lib/Trip/trip-1.JPG", "E:/lib/Trip/trip-2.CR3"]);
         assert!(auto_targets(&[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod chore_968_tests {
+    use super::*;
+
+    /// #968: the Auto pass of an import the person asked for is an action, not a chore.
+    #[test]
+    fn the_auto_pass_of_an_import_is_an_action_not_a_chore() {
+        let spec = auto_after_import_spec("Dad's Christmas Party", 21);
+        assert!(spec.class == crate::tasks::Class::Action, "asked for with the import, so not held at red");
+        assert_eq!((spec.kind, spec.total), ("auto", 21));
+        assert!(spec.label.contains("Dad's Christmas Party"));
     }
 }
