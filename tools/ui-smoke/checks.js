@@ -1099,6 +1099,28 @@
       ok("...unticked when the filter has no s", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pur", flagCounts()); return h.querySelector('input[data-flag="s"]').checked === false; })());
       ok("flagCounts counts the shortlisted photos of the collection, not what the filter shows", flagCounts().s === 4 && flagCounts().p === 2);
 
+      // the shared cases (#1091): the tools' Rust filter (crates/library/src/filter.rs) is run against the same file
+      {
+        const fc = window.__SL_FILTER_CASES;
+        const savedGroupings = groupings, savedFlags = { ...flagMap }, savedShortlist = { ...shortlistMap };
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+        groupings = [{ key: "kc", uuid: "u-kc", count: fc.frames.length, seed: 1, frames: fc.frames.map((f) => ({ filename: `${f.id}.cr3`, path: `E:/x/${f.id}.cr3` })) }];
+        setFlags(Object.fromEntries(fc.frames.filter((f) => f.flag).map((f) => [`e:/x/${f.id}.cr3`, f.flag])));
+        for (const f of fc.frames) if (f.shortlisted) shortlistMap[pathKey(`E:/x/${f.id}.cr3`)] = true;
+        ok("the filter's fields are the shared cases' fields", Object.keys(filterParts("all")).join() === fc.fields.join(), Object.keys(filterParts("all")).join());
+        const parseBad = fc.parse.filter((p) => { const r = filterParts(p.filter); return r.flags !== p.flags || r.shortlisted !== p.shortlisted; });
+        ok("filterParts agrees with every shared parse case", parseBad.length === 0, JSON.stringify(parseBad));
+        const passBad = fc.passing.filter((p) => groupings[0].frames.filter((f) => framePassesFilter(p.filter, f.path)).map((f) => f.filename.replace(".cr3", "")).join("") !== p.frames);
+        ok("framePassesFilter agrees with every shared passing case", passBad.length === 0, JSON.stringify(passBad));
+        const n = flagCounts();
+        ok("flagCounts agrees with the shared counts", n.p === fc.counts.picks && n.u === fc.counts.unflagged && n.r === fc.counts.rejects && n.s === fc.counts.shortlisted, JSON.stringify(n));
+        groupings = savedGroupings;
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        Object.assign(flagMap, savedFlags);
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+        Object.assign(shortlistMap, savedShortlist);
+      }
+
       // the header count
       openCollection = { name: "x", path: "E:/x", count: 5 };
       flagFilter = "all";

@@ -2080,6 +2080,19 @@ fn flag_filter_arg(flag: Option<&str>) -> Result<Option<i8>, String> {
     }
 }
 
+/// The frames a tool call asks for: `filter` (the Filter card's value, the page's string or {flags, shortlisted}) and/or the older one-flag `flag`; both
+/// together is refused. `None` is every frame.
+fn filter_arg(args: Option<&Value>, flag: Option<&str>) -> Result<Option<storylight_library::filter::Filter>, String> {
+    use storylight_library::filter::Filter;
+    let given = args.and_then(|a| a.get("filter")).filter(|v| !v.is_null());
+    match (given, flag_filter_arg(flag)?) {
+        (Some(_), Some(_)) => Err("Pass filter or flag, not both.".into()),
+        (Some(v), None) => Filter::from_value(v).map(Some),
+        (None, Some(w)) => Ok(Some(Filter { picks: w == 1, unflagged: w == 0, rejects: w == -1, shortlisted: false })),
+        (None, None) => Ok(None),
+    }
+}
+
 fn parse_flag_filter(s: &str) -> Option<i8> {
     match s.trim().to_ascii_lowercase().as_str() {
         "pick" | "picked" | "p" => Some(1),
@@ -2095,9 +2108,11 @@ fn parse_flag_filter(s: &str) -> Option<i8> {
 fn frame_list(
     cat: &Catalog,
     collection_id: &str,
-    flag_filter: Option<i8>,
+    filter: Option<storylight_library::filter::Filter>,
     sort_time: bool,
     limit: usize,
+    offset: usize,
+    counts_only: bool,
 ) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
     let files = collection_media(cat, &dir)?;
@@ -2121,15 +2136,19 @@ fn frame_list(
     let captions = cat.captions_under(&dir).unwrap_or_default();
     let shortlist = cat.shortlist_under(&dir).unwrap_or_default();
     let mut rows: Vec<(String, i8, String, Option<i64>, String)> = Vec::new(); // name, flag, canonical key, captured, caption
+    // the Filter card's counts over the whole collection (not what the filter shows): the one rule, storylight_library::filter (#1091)
+    let mut card = Vec::with_capacity(files.len());
     for p in &files {
         let ps = p.to_string_lossy();
         let flag = flag_in(&flags, &ps);
-        if let Some(w) = flag_filter {
-            if flag != w {
+        let key = pathkey::canon(ps.as_ref());
+        let on_list = shortlist.contains(&key);
+        card.push((flag, on_list));
+        if let Some(f) = &filter {
+            if !f.matches(flag, on_list) {
                 continue;
             }
         }
-        let key = pathkey::canon(ps.as_ref());
         let name = p
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
@@ -2144,26 +2163,30 @@ fn frame_list(
         rows.sort_by(|a, b| (a.3.is_none(), a.3, &a.0).cmp(&(b.3.is_none(), b.3, &b.0)));
     }
 
-    let scope = match flag_filter {
-        Some(1) => " flagged pick",
-        Some(-1) => " flagged reject",
-        Some(0) => " unflagged",
-        _ => "",
+    let c = storylight_library::filter::counts(card);
+    let counts_line = format!("Filter card counts (the whole collection): {} picks, {} unflagged, {} rejects, {} shortlisted.\n", c.picks, c.unflagged, c.rejects, c.shortlisted);
+    let scope_owned = match &filter {
+        Some(f) => format!(" matching filter '{}{}'", f.flags(), if f.shortlisted { "s" } else { "" }),
+        None => String::new(),
     };
+    let scope = scope_owned.as_str();
     let total = rows.len();
+    if counts_only {
+        return Ok(text_reply(format!("{} - {} media files.\n{counts_line}{total} match the filter.\n", pathkey::display(&dir), files.len())));
+    }
     let order = if sort_time { ", in capture-time order" } else { "" };
     // A caption column only when a frame of the folder has one (photo_caption_set writes them).
     let with_captions = !captions.is_empty();
     // A shortlist column only when the collection has a shortlist (photo_shortlist_set writes it, #839).
     let with_shortlist = !shortlist.is_empty();
     let mut out = format!(
-        "{} - {total}{scope} frame(s) (of {} media files){order}\n\nframe | flag | captured | tags{}{}\n",
+        "{} - {total}{scope} frame(s) (of {} media files){order}\n{counts_line}\nframe | flag | captured | tags{}{}\n",
         pathkey::display(&dir),
         files.len(),
         if with_captions { " | caption" } else { "" },
         if with_shortlist { " | shortlist" } else { "" }
     );
-    let tag_map = tags_of_shown(&facts, rows.iter().take(limit).map(|r| r.2.clone()), |p, exif, stats| {
+    let tag_map = tags_of_shown(&facts, rows.iter().skip(offset).take(limit).map(|r| r.2.clone()), |p, exif, stats| {
         let f = frame_tags_for(p, exif, stats, &edits);
         // Claude can tell a correction from a detection: a hand-added tag reads `bird (yours)`, a removed one is
         // listed as `removed: bear` (#691).
@@ -2171,14 +2194,14 @@ fn frame_list(
         t.extend(f.removed.iter().map(|r| format!("removed: {r}")));
         t
     });
-    for (name, flag, key, at, caption) in rows.iter().take(limit) {
+    for (name, flag, key, at, caption) in rows.iter().skip(offset).take(limit) {
         let tags = tag_map.get(key).map(|t| t.join(", ")).unwrap_or_default();
         let cap = if with_captions { format!(" | {}", caption.replace('\n', " ")) } else { String::new() };
         let sl = if with_shortlist { if shortlist.contains(key) { " | shortlisted" } else { " | " } } else { "" };
         out.push_str(&format!("{name} | {} | {} | {tags}{cap}{sl}\n", flag_word(*flag), fmt_stamp(*at)));
     }
-    if total > limit {
-        out.push_str(&format!("... and {} more\n", total - limit));
+    if total > offset + limit {
+        out.push_str(&format!("... and {} more (next offset {})\n", total - offset - limit, offset + limit));
     }
     out.push_str(
         "\nPer-frame quality is in frame_metrics_get / stack_rank_get. Flags and tags come from the app's index pass - open the collection once if they are blank.\n",
@@ -4154,13 +4177,15 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     Some(id) => {
                         let sort = text("sort").map(|s| s.trim().to_ascii_lowercase());
                         match sort.as_deref() {
-                            None | Some("name" | "time") => match flag_filter_arg(text("flag")) {
-                                Ok(flag) => frame_list(
+                            None | Some("name" | "time") => match filter_arg(args, text("flag")) {
+                                Ok(filter) => frame_list(
                                     &ctx.catalog,
                                     id,
-                                    flag,
+                                    filter,
                                     sort.as_deref() == Some("time"),
                                     int("limit").unwrap_or(200).clamp(1, 5000) as usize,
+                                    int("offset").unwrap_or(0).max(0) as usize,
+                                    args.and_then(|a| a.get("counts_only")).and_then(Value::as_bool).unwrap_or(false),
                                 ),
                                 Err(e) => Err(e),
                             },
@@ -5482,6 +5507,43 @@ mod tests {
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         (root, cat, cid, dir)
+    }
+
+    /// #1091: `frame_list` takes the Filter card's filter (the page's string, or {flags, shortlisted}), opens with the card's counts, pages by `offset` with the
+    /// next offset named, and `counts_only` gives the counts alone.
+    #[test]
+    fn frame_list_takes_the_filter_cards_value_and_pages() {
+        let (root, cat, cid, dir) = flagged_shoot("list-filter");
+        let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
+        cat.set_flag(&path("_T1A9999.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&path("_T1A0001.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&path("_T1A0002.png"), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.transaction(|tx| tx.set_shortlisted(&path("_T1A0001.png"), true)).unwrap();
+        cat.transaction(|tx| tx.set_shortlisted(&path("_T1A0002.png"), true)).unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let names = |t: &str| -> Vec<String> { t.lines().filter(|l| l.starts_with("_T1A")).map(|l| l.split(" | ").next().unwrap().to_string()).collect() };
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid}));
+        assert!(!e && t.contains("2 picks, 0 unflagged, 1 rejects, 2 shortlisted"), "the listing opens with the card's counts: {t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "ps"}));
+        assert!(!e && names(&t) == ["_T1A0001.png"], "picks that are shortlisted: {t}");
+        let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": {"flags": "p", "shortlisted": true}}));
+        assert!(names(&t) == ["_T1A0001.png"], "the object is the same filter: {t}");
+        let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "purs"}));
+        assert!(names(&t) == ["_T1A0001.png", "_T1A0002.png"], "{t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "picks", "counts_only": true}));
+        assert!(!e && names(&t).is_empty() && t.contains("2 match") && t.contains("2 picks"), "{t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "pick"}));
+        assert!(e && t.contains("filter"), "a mistyped filter is refused: {t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "p", "flag": "pick"}));
+        assert!(e && t.contains("not both"), "{t}");
+        // paging: nothing lost across pages
+        let (p1, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "limit": 2}));
+        assert!(names(&p1).len() == 2 && p1.contains("next offset 2"), "{p1}");
+        let (p2, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "limit": 2, "offset": 2}));
+        let mut all = names(&p1);
+        all.extend(names(&p2));
+        assert_eq!(all, ["_T1A0001.png", "_T1A0002.png", "_T1A9999.png"], "{p1} {p2}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// #639: `flag` renders exactly the frames with that flag, `exclude` takes some away, and

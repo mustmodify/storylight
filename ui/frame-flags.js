@@ -26,6 +26,8 @@ const filterParts = (filter) => {
   const l = String(FILTER_LETTERS[filter] || filter);
   return { flags: l.replace(/s/g, ""), shortlisted: l.includes("s") };
 };
+/// The tools (MCP) take this same filter and apply it in Rust, `storylight_library::filter`. The two copies of the rule are run against one case file,
+/// crates/library/filter_cases.json (Rust tests; tools/ui-smoke checks.js). A new filter kind goes into both and the cases in ONE change.
 /// Is no flag chosen (nothing shown)? The empty filter lasts seconds (below); with Shortlisted on it is "s".
 const emptyFlagFilter = (filter) => filter === "" || filter === "s";
 // `flagFilter` is an accessor over view.library.flagFilter (ui/state/page.js), "all" to start

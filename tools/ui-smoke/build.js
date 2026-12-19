@@ -204,6 +204,8 @@ const preamble =
   `window.__SL_INVOKED = ${JSON.stringify(invoked)};\n` +
   `window.__SL_RECEIVERS = ${JSON.stringify(receivers)};\n` +
   `window.__SL_REQUESTED = ${JSON.stringify(requested)};\n` +
+  // the Filter card's rule as the tools state it (#1091): crates/library/filter_cases.json, which storylight_library::filter's tests run too
+  `window.__SL_FILTER_CASES = ${fs.readFileSync(path.join(root, "crates/library/filter_cases.json"), "utf8")};\n` +
   `window.__SL_DEVELOP_EDIT_KEYS = ${JSON.stringify(developEditKeys)};\n</script>\n`;
 const splashAt = inlined.indexOf('<div id="sl-loading"');
 inlined = splashAt >= 0 && splashAt < inlined.indexOf("<script data-from=")
