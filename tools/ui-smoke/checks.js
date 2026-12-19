@@ -10227,6 +10227,50 @@
       results.push({ name: "dev tab (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+  // --- a never-opened folder builds itself up on screen (#1044 step 2, JW 382) ---------------------------
+  {
+    const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED } };
+    const dir = "E:/Photography/NeverOpened";
+    const files = Array.from({ length: 40 }, (_, i) => ({ path: `${dir}/IMG_${String(i + 1).padStart(3, "0")}.cr3`, name: `IMG_${String(i + 1).padStart(3, "0")}.cr3`, taken: 1000 + i }));
+    let finish;
+    try {
+      window.__SL_CALLS.length = 0;
+      window.__SL_CANNED.library_open = [];
+      window.__SL_CANNED["library.listing"] = files;
+      window.__SL_CANNED["stacking.ensure"] = new Promise((r) => { finish = r; });
+      const entering = enterCollection({ path: dir, name: "NeverOpened", count: 40 });
+      const tiles = () => [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key);
+      const counts = [];
+      for (let i = 0; i < 40; i++) { await wait(60); const n = tiles().length; if (n > 0 && counts[counts.length - 1] !== n) counts.push(n); if (n >= 40) break; }
+      ok("the folder is listed once, by the row (not a Tauri command)", window.__SL_CALLS.filter((c) => c.cmd === "library.listing.get").length === 1);
+      ok("the first tiles are drawn before the scan answers (3 at first)", counts[0] === 3 && scanActive, JSON.stringify(counts));
+      ok("...then grow in steps of 2 to 5, never more", counts.slice(1).every((n, i) => n - counts[i] >= 1 && n - counts[i] <= 5) && counts.length > 4, JSON.stringify(counts));
+      // (the steps are seen by polling, so a step can be seen cut across two polls: 1 to 5)
+      ok("...in capture order, every one a single", tiles().join("|") === files.map((f) => `${dir.toLowerCase()}|${f.name}`).slice(0, tiles().length).join("|") && groupings.every((g) => g.count === 1), `${tiles().slice(0, 3).join(",")} / ${groupings.length} / ${files.slice(0,2).map((f)=>f.name)}`);
+      // appending moves nothing: the nodes already there are the same ones
+      const before = [...document.querySelectorAll("#library-body .grouping")].slice(0, 6);
+      const tops = before.map((n) => n.offsetTop), lefts = before.map((n) => n.offsetLeft);
+      await wait(400);
+      const after = [...document.querySelectorAll("#library-body .grouping")].slice(0, 6);
+      ok("a group appended leaves the tiles already shown in place (the same elements, the same layout positions)", before.every((n, i) => n === after[i] && n.offsetTop === tops[i] && n.offsetLeft === lefts[i]));
+      // the scan's partial gathers singles into a stack on the same elements
+      const first = document.querySelector("#library-body .grouping");
+      const two = [files[0], files[1]].map((f) => ({ filename: f.name, path: f.path }));
+      window.__SL_FACT("stacking/partial", { path: dir, job: (window.__SL_JOBS || {})[dir] || 1, groupings: [{ key: "k-pair", uuid: null, count: 2, seed: 1, name: null, start: "", end: "", anchor_file: files[0].name, is_stack: false, frames: two }] });
+      await wait(600);
+      ok("the scan's first answer stops the build-up and gathers the two photos into one stack, without a rebuild of the grid", !currentBuildUp() && !!first.isConnected && groupings.some((g) => g.count === 2), `${!!currentBuildUp()} ${first.isConnected}`);
+    } catch (e) {
+      results.push({ name: "open: a never-opened folder builds up (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      if (finish) finish([]);
+      await wait(100);
+      stopBuildUp();
+      for (const k of Object.keys(window.__SL_CANNED)) delete window.__SL_CANNED[k];
+      Object.assign(window.__SL_CANNED, saved.canned);
+      openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+    }
+  }
+
   // --- a Home stack tile opens its drawer once (#218) ---------------------
   // enterCollection(c, focusFrame) expanded the focus stack after library_open
   // and again after the scan; expandStack toggles, so the second shut the first.

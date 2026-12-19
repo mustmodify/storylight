@@ -306,8 +306,10 @@ function applyPartialLive(next0) {
   const next = visibleStacks(next0, flagFilter);
   const container = document.querySelector("#library-body .groupings");
   if (!container) {
-    // No grid yet (first partial): establish it with a normal render.
+    // No grid yet (first partial): establish it with a normal render. While a scan runs that render is plain markup, so the cards are tagged with
+    // their frames here, or the next partial would find no card to match and draw every one again (#1044).
     renderCollection();
+    tagGroupingFrames();
     return;
   }
   releaseGrid(container);
