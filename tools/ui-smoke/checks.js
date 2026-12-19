@@ -10258,7 +10258,7 @@
       const two = [files[0], files[1]].map((f) => ({ filename: f.name, path: f.path }));
       window.__SL_FACT("stacking/partial", { path: dir, job: (window.__SL_JOBS || {})[dir] || 1, groupings: [{ key: "k-pair", uuid: null, count: 2, seed: 1, name: null, start: "", end: "", anchor_file: files[0].name, is_stack: false, frames: two }] });
       await wait(600);
-      ok("the scan's first answer stops the build-up and gathers the two photos into one stack, without a rebuild of the grid", !currentBuildUp() && !!first.isConnected && groupings.some((g) => g.count === 2), `${!!currentBuildUp()} ${first.isConnected}`);
+      ok("the scan's first answer stops the build-up and gathers the two photos into one stack, without a rebuild of the grid", buildUpNow().path === null && !!first.isConnected && groupings.some((g) => g.count === 2), `${buildUpNow().path} ${first.isConnected}`);
     } catch (e) {
       results.push({ name: "open: a never-opened folder builds up (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {

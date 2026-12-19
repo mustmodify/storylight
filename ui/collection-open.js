@@ -236,7 +236,7 @@ async function enterCollection(c, focusFrame) {
       focusStack();
       slog(`opened ${c.name} from storage — ${groupings.length} stacks`);
     } else {
-      startBuildUp(c, here); // a folder never opened builds itself up on screen while the scan works (#1044)
+      startBuildUp(c); // a folder never opened builds itself up on screen while the scan works (#1044)
       showScanPhase("sidecars"); // nothing to show yet: the bar says what the wait is (#113)
     }
     await invoke("library_seed_sidecars", { path: c.path });
@@ -503,20 +503,19 @@ const BUILD_UP_MIN = 2;
 const BUILD_UP_MAX = 5;
 const BUILD_UP_EVERY_MS = 150;
 const BUILD_UP_PRELOAD_MS = 400; // a thumbnail not decoded by then does not hold the step: it is drawn and fills in
-// the one sequence running hangs on the grid's own element (like a card's __frames), so it is no module state
-const buildUpHost = () => document.getElementById("library-body");
-const currentBuildUp = () => (buildUpHost() && buildUpHost().__buildUp) || null;
+// The sequence's state is view.library.buildUp (ui/state/transforms.js): start, listed, shown, stop. A step is a timer that reads it and dispatches.
+const buildUpNow = () => SL.getState().view.library.buildUp;
 
-function startBuildUp(c, here) {
-  stopBuildUp();
-  if (buildUpHost()) buildUpHost().__buildUp = { path: c.path, here, files: null, next: 0, timer: 0 };
+/// Still this folder, on screen, with its scan running?
+const buildUpLive = (gen) => { const b = buildUpNow(); return b.gen === gen && b.path !== null && !!openCollection && samePath(openCollection.path, b.path) && scanActive; };
+
+function startBuildUp(c) {
+  SL.dispatch({ type: "library.buildUp.start", path: c.path });
   Promise.resolve(Bus.send("library.listing.get", { path: c.path })).catch(() => {});
 }
 
 function stopBuildUp() {
-  const b = currentBuildUp();
-  if (b) clearTimeout(b.timer);
-  if (buildUpHost()) buildUpHost().__buildUp = null;
+  if (buildUpNow().path !== null) SL.dispatch({ type: "library.buildUp.stop" });
 }
 
 /// The single-photo tile a listed photo is drawn as, the shape of a stored singleton, until the scan places it.
@@ -538,33 +537,31 @@ function preloadThumbs(files) {
 }
 
 function buildUpStep() {
-  const b = currentBuildUp();
-  if (!b) return;
-  if (!b.here() || !scanActive || b.next >= b.files.length) return stopBuildUp();
-  b.steps = (b.steps || 0) + 1;
-  const n = b.next === 0 ? BUILD_UP_FIRST : [4, 2, 5, 3][b.steps % 4]; // 2 to 5, the same every time
-  const batch = b.files.slice(b.next, b.next + n);
-  b.next += batch.length;
+  const b = buildUpNow();
+  if (b.path === null || !b.files || !buildUpLive(b.gen) || b.shown >= b.files.length) return stopBuildUp();
+  const n = b.shown === 0 ? BUILD_UP_FIRST : [4, 2, 5, 3][b.shown % 4]; // 2 to 5, the same every time
+  const batch = b.files.slice(b.shown, b.shown + n);
+  const gen = b.gen;
   preloadThumbs(batch).then(() => {
-    if (currentBuildUp() !== b || !b.here() || !scanActive) return;
+    const now = buildUpNow();
+    if (!buildUpLive(gen)) return;
     const known = new Set((groupings || []).flatMap((g) => g.frames.map((f) => f.filename)));
-    const fresh = batch.filter((f) => !known.has(f.name)).map((f) => provisionalSingle(b.path, f));
+    const fresh = batch.filter((f) => !known.has(f.name)).map((f) => provisionalSingle(now.path, f));
+    SL.dispatch({ type: "library.buildUp.shown", n: now.shown + batch.length });
     if (fresh.length) {
       groupings = [...(groupings || []), ...fresh];
       if (openCollection) groupingsCache.set(openCollection.path, groupings);
       if (stackOpen() || dragState) pendingRegroup = true; // not under the user's hands: the grid catches up when they let go
       else applyPartialLive(groupings);
     }
-    b.timer = setTimeout(buildUpStep, BUILD_UP_EVERY_MS);
+    setTimeout(buildUpStep, BUILD_UP_EVERY_MS);
   });
 }
 
 Bus.on("library/", (p, m) => {
-  const b = currentBuildUp();
-  if (m.topic !== "library/listing" || !b || !p || !Array.isArray(p.files)) return;
-  if (!samePath(b.path, p.path) || b.files) return;
-  b.files = p.files;
-  buildUpStep();
+  if (m.topic !== "library/listing" || !p || !Array.isArray(p.files)) return;
+  SL.dispatch({ type: "library.buildUp.listed", path: p.path, files: p.files });
+  if (buildUpNow().files) buildUpStep();
 });
 
 // Partial groupings streamed while the scan runs: stacks appear and merge live,
