@@ -14783,6 +14783,18 @@
       results.push({ name: "superseded open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a tile says a refused camera can't be developed yet (#1087) ---------
+    try {
+      const g0 = { key: "e:/x|a.raf", name: "", seed: 1, start: 1700000000, end: 1700000000, frames: [{ path: "E:/x/a.raf", filename: "a.raf", captured: 1700000000 }] };
+      const one = { ...g0, count: 1, hidden: 0 };
+      ok("a tile says nothing before a refusal", !/cant-develop/.test(groupingInnerHtml(one)));
+      const why = "Storylight can't develop this camera's raw files yet (Fujifilm X-T5): an X-Trans raw";
+      window.__SL_FACT("library/undevelopable", { path: g0.frames[0].path, why });
+      ok("...and its note after the fact, with the engine's sentence on hover", /class="cant-develop" title="Storylight can&#39;t develop this camera&#39;s raw files yet \(Fujifilm X-T5\)|class="cant-develop" title="Storylight can't develop this camera's raw files yet \(Fujifilm X-T5\)/.test(groupingInnerHtml(one)), groupingInnerHtml(one).slice(-300));
+    } catch (e) {
+      results.push({ name: "refused-camera tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a raw we can't develop says so, with the camera named (#1087) --------
     try {
       const real = CANNED.open_image;

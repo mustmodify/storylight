@@ -523,6 +523,13 @@
     delete cache[k];
     return same(v, with_(d, { cache }));
   });
+  // A decode refused this photo's camera (#1087): the engine's sentence rides on the photo, for its tile. The same sentence again changes nothing.
+  def("fact/photo.undevelopable", (v, d, { path, why }) => {
+    const k = keyOf(path);
+    const cur = d.photos[k];
+    if (!k || !why || (cur && cur.undevelopable === why)) return same(v, d);
+    return same(v, with_(d, { photos: Object.assign({}, d.photos, { [k]: Object.assign({}, cur, { undevelopable: why }) }) }));
+  });
   def("fact/photo.flag.changed", (v, d, { changes }) => {
     // each change is { path, after }: 0 clears the flag. Idempotent: a change to what the mirror holds is not a change.
     let photos = d.photos;

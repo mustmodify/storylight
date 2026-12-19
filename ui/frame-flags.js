@@ -443,6 +443,11 @@ async function applyGridFlag(flag, keys) {
 // a redo — arrives as one photo.flag.changed fact. Repaint from it, so the screen
 // always shows what the catalog now holds. Keys are canonical paths, the same
 // keys library_flags returns.
+// A decode refused a camera we can't develop yet (#1087): its tile says so, in the engine's words.
+if (window.Bus) window.Bus.on("library/undevelopable", (p) => {
+  if (p && p.path && p.why) SL.dispatch({ type: "fact/photo.undevelopable", path: p.path, why: p.why });
+});
+
 if (window.Bus) window.Bus.on("photo.flag.changed", (p) => {
   if (!p || !Array.isArray(p.changes)) return;
   SL.dispatch({ type: "fact/photo.flag.changed", changes: p.changes });
@@ -455,7 +460,7 @@ SL.render((next, prev) => {
   for (const k of new Set([...Object.keys(next.data.photos), ...Object.keys(prev.data.photos)])) {
     const a = next.data.photos[k] || {}, b = prev.data.photos[k] || {};
     // the shortlist (#839) repaints through the same pass: its mark sits beside the flag's, and a filter on it moves photos like a flag does
-    if ((a.flag || 0) !== (b.flag || 0) || !!a.shortlisted !== !!b.shortlisted) changed.push(k);
+    if ((a.flag || 0) !== (b.flag || 0) || !!a.shortlisted !== !!b.shortlisted || (a.undevelopable || "") !== (b.undevelopable || "")) changed.push(k);
   }
   if (!changed.length) return;
   syncGridDrawer(); // the Grid view with Shortlisted ticked: a photo that came on or off the shortlist comes into or leaves it (first: it reads the order the drawer was settled in, which a re-rank below would replace)

@@ -511,6 +511,9 @@ impl State {
             Err(e) if e == SUPERSEDED => {}
             Err(e) => {
                 applog::warn("open", &format!("decode of {} failed: {e}", applog::base(&done.key)));
+                if let Some(fact) = undevelopable_fact(&done.key, e) {
+                    crate::bus_bridge::publish("library/undevelopable", fact); // the tile says it too (#1087)
+                }
                 if done.profile.is_none() {
                     self.failed.insert(done.key.clone());
                 } else {
@@ -535,6 +538,12 @@ impl State {
             available / MB
         )
     }
+}
+
+/// The fact a tile needs when a decode was refused because this camera's raw files can't be developed yet (#1087): the photo's key and the
+/// engine's sentence (pipeline `check_supported_sensor`), nothing for any other failure.
+fn undevelopable_fact(key: &str, error: &str) -> Option<serde_json::Value> {
+    error.starts_with("Storylight can't develop this camera's raw files yet").then(|| serde_json::json!({ "path": key, "why": error }))
 }
 
 struct Shared {
@@ -1771,6 +1780,17 @@ mod tests {
         let err = answer(h.pool.open(&photo(5), None, 1)).err().expect("the open of a bad file fails");
         assert!(err.contains("bad file"), "{err}");
         assert_eq!(h.fake.starts_of(5).len(), 2, "...but asking for it tries it again");
+    }
+
+    /// #1087: a refusal for an unsupported camera becomes a fact for the tile; an ordinary failure does not.
+    #[test]
+    fn a_refused_camera_is_a_fact_for_the_tile_and_other_failures_are_not() {
+        let sentence = "Storylight can't develop this camera's raw files yet (Fujifilm X-T5): this is an X-Trans raw (6x6 colour pattern)";
+        let fact = undevelopable_fact("e:/shoot/dscf0001.raf", sentence).expect("a refusal is a fact");
+        assert_eq!(fact["path"], "e:/shoot/dscf0001.raf");
+        assert_eq!(fact["why"], sentence);
+        assert!(undevelopable_fact("e:/shoot/a.cr3", "the decoder crashed on this file").is_none());
+        assert!(undevelopable_fact("e:/shoot/a.cr3", "superseded").is_none());
     }
 
     /// A decoder that panics fails that open only: the worker goes on to the next.
