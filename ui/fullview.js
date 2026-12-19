@@ -256,7 +256,7 @@ function fullViewOpen(path, g, { fromPreview = false, collection = false, home =
       if (fvMemo.g === sg && fvMemo.paths === f.paths) return fvMemo.frames;
       const byPath = new Map(((sg && sg.frames) || []).map((fr) => [fr.path, fr]));
       // a photo that left the stack while full-view is open keeps its place in the list (the index stays right)
-      const frames = (f.paths || []).map((p) => byPath.get(p) || { path: p, filename: String(p || "").split(/[\\/]/).pop() });
+      const frames = (f.paths || []).map((p) => byPath.get(p) || { path: p, filename: Places.leaf(String(p || "")) });
       fvMemo = { g: sg, paths: f.paths, frames };
       return frames;
     },

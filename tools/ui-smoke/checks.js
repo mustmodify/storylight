@@ -18072,7 +18072,7 @@
       const landed = (names, t0 = 1000) =>
         window.__SL_EMIT("bus://message", {
           topic: "photo.added",
-          payload: { collection: A.path, paths: names.map((n) => `${A.path}/${n}`), mtimes: names.map((_, i) => t0 + i) },
+          payload: { collection: A.path, paths: names.map((n) => `${A.path}/${n}`), leaves: names, mtimes: names.map((_, i) => t0 + i) },
           origin: "backend",
         });
       const tiles = () => [...document.querySelectorAll("#library-body .groupings > .grouping")];
@@ -18096,6 +18096,7 @@
         landed(names(1, 2));
         await wait(30);
         ok("a photo.added fact appends a tile for each new photo", tiles().length === 2, String(tiles().length));
+        ok("...each landed frame is named by the fact's leaf, with no split of its path", groupings.slice(-2).every((g) => g.frames[0].filename === g.frames[0].path.slice(A.path.length + 1)), JSON.stringify(groupings.slice(-2).map((g) => g.frames[0].filename)));
         const first = tiles()[0];
         const at = first.getBoundingClientRect();
         landed(names(3, 4));
