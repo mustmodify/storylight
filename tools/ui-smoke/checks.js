@@ -9520,7 +9520,7 @@
         const savedState = { coll: openCollection, collections, was: CANNED.library_collections, places: CANNED.folder_states, settings, set: currentCollectionSet(), tasks: tasksList, reply: window.__SL_BUS_REPLY, fail: window.__SL_BUS_FAIL, body: $("library-body").innerHTML, confirm: window.__SL_CONFIRM_ANSWER, calls: window.__SL_CALLS.length };
         const keys = ["sl.libraryPlace.library", "sl.libraryPlace.sensitive", "sl.libraryView.library", "sl.libraryView.sensitive"].map((k) => [k, localStorage.getItem(k)]);
         const PHOTO = { path: "E:/Photography", name: "Photography", exclude: [], sensitive: [] };
-        const MEDIA = { path: "M:\\media", name: "media", exclude: ["M:\\media\\2026"], sensitive: ["M:\\media\\Nudes Etc"] };
+        const MEDIA = { path: "M:\\media", name: "media", exclude: ["M:\\media\\2026"], sensitive: ["M:\\media\\Private"] };
         const OLD = { path: "N:\\old", name: "old", exclude: [], sensitive: [] };
         /// the folder list as the settings in force (what the backend derives is derived here the same way)
         const withFolders = (list, dest) => SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders({ ...savedState.settings, folders: list, import_destination: dest === undefined ? (list[0] ? list[0].path : "") : dest }) });
@@ -9593,10 +9593,10 @@
           // Sensitive: a Sensitive collection in a read-in-place folder is blurred in the Sensitive set, like any
           SL.dispatch({ type: "library.collectionSet.set", set: "sensitive" });
           localStorage.setItem("sl.libraryPlace.sensitive", "M:\\media");
-          CANNED.library_collections = [row({ name: "Nudes Etc", path: "M:/media/Nudes Etc", sensitive: true, overflow: true, offline: true, place: "M:\\media", cover: "M:/media/Nudes Etc/a.cr3" })];
+          CANNED.library_collections = [row({ name: "Private", path: "M:/media/Private", sensitive: true, overflow: true, offline: true, place: "M:\\media", cover: "M:/media/Private/a.cr3" })];
           await renderLibraryRoot();
           const img = document.querySelector("#library-body .coll-card img.thumb");
-          ok("a Sensitive collection of another folder is a card of its own set, its cover blurred", !!img && /blur=1/.test(img.getAttribute("src")) && /Nudes Etc/.test(document.querySelector("#library-body .coll-card").textContent), img && img.getAttribute("src"));
+          ok("a Sensitive collection of another folder is a card of its own set, its cover blurred", !!img && /blur=1/.test(img.getAttribute("src")) && /Private/.test(document.querySelector("#library-body .coll-card").textContent), img && img.getAttribute("src"));
           SL.dispatch({ type: "library.collectionSet.set", set: "library" });
 
           // the collection's own header says Offline for an offline collection and nothing for an online one
@@ -9631,7 +9631,7 @@
           const places = () => [...document.querySelectorAll("#folder-list .ov-place")];
           ok("Organize lists each folder, named by its folder, with its path", places().length === 3 && places()[0].querySelector(".ov-name").textContent === "Photography" && places()[1].querySelector(".ov-path").value === "M:\\media" && places()[2].querySelector(".ov-name").textContent === "old", places().map((p) => p.querySelector(".ov-path").value).join());
           ok("...with the word Online or Offline, asked of the backend, and which folder imports go into", places()[0].querySelector(".ov-state").textContent === "Online" && places()[2].querySelector(".ov-state").textContent === "Offline" && places()[0].querySelector(".ov-role").textContent === "imports go here" && places()[1].querySelector(".ov-role").textContent === "" && window.__SL_CALLS.some((c) => c.cmd === "folder_states"));
-          ok("the folders a folder skips and marks Sensitive are shown, and cannot be edited here", /Skipped: M:\\media\\2026/.test(places()[1].textContent) && /Sensitive: M:\\media\\Nudes Etc/.test(places()[1].textContent) && places()[1].querySelectorAll(".ov-list input").length === 0);
+          ok("the folders a folder skips and marks Sensitive are shown, and cannot be edited here", /Skipped: M:\\media\\2026/.test(places()[1].textContent) && /Sensitive: M:\\media\\Private/.test(places()[1].textContent) && places()[1].querySelectorAll(".ov-list input").length === 0);
           ok("the form carries each folder with its skipped and Sensitive folders, and where imports go", JSON.stringify(settingsFromForm().folders.map((f) => [f.path, f.exclude, f.sensitive])) === JSON.stringify(settings.folders.map((f) => [f.path, f.exclude, f.sensitive])) && settingsFromForm().import_destination === "E:/Photography", JSON.stringify(settingsFromForm().folders));
           ok("...and the old library root and Overflow places are not sent (the backend derives them)", !("library_root" in settingsFromForm()) && !("overflow" in settingsFromForm()));
           // Read-only (#896): off for every folder, the ones that came from Overflow too; the folder imports go into cannot be ticked

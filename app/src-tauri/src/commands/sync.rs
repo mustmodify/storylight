@@ -226,7 +226,7 @@ mod tests {
         put(&m.join("1999").join("Trip"), "b.cr3");
         put(&m.join("1998"), "c.cr3");
         put(&m.join("Skip"), "s.cr3"); // M's exclude
-        put(&m.join("Nudes Etc"), "n.cr3"); // M's Sensitive
+        put(&m.join("Private"), "n.cr3"); // M's Sensitive
         put(&ro.join("2025"), "r1.cr3"); // a Read-only folder: E has 2025 too, not read again
         put(&ro.join("2020"), "r2.cr3");
         put(&ro.join("Skip"), "r3.cr3"); // its exclude
@@ -239,7 +239,7 @@ mod tests {
             library_exclude: vec![s(&e.join("2026"))],
             library_sensitive: vec![s(&e.join("Private"))],
             library_more: vec![
-                OverflowRoot { path: s(&m), name: "media".into(), exclude: vec![s(&m.join("Skip"))], sensitive: vec![s(&m.join("Nudes Etc"))], ..OverflowRoot::default() },
+                OverflowRoot { path: s(&m), name: "media".into(), exclude: vec![s(&m.join("Skip"))], sensitive: vec![s(&m.join("Private"))], ..OverflowRoot::default() },
                 OverflowRoot { path: s(&gone), name: "old".into(), ..OverflowRoot::default() },
             ],
             overflow: vec![OverflowRoot { path: s(&ro), name: "ro".into(), read_only: true, exclude: vec![s(&ro.join("Skip"))], ..OverflowRoot::default() }],
@@ -261,10 +261,10 @@ mod tests {
             v
         };
         assert_eq!(colls(false), ["1998", "2020", "Scratch", "Trip", "Wedding"].map(String::from), "no excluded folder, no duplicate year registered (Scratch was known before; the two Trips are one name here)");
-        assert_eq!(colls(true), ["Nudes Etc", "Trip"].map(String::from), "the folders under a Sensitive folder are born Sensitive");
+        assert_eq!(colls(true), ["Private", "Trip"].map(String::from), "the folders under a Sensitive folder are born Sensitive");
         let n = |name: &str| r.iter().find(|f| f.name == name).and_then(|f| f.report.clone()).unwrap();
         assert_eq!((n("Photography").new_folders, n("Photography").new_photos), (2, 2), "Wedding and Private/Trip: {:?}", n("Photography"));
-        assert_eq!((n("media").new_folders, n("media").new_photos), (3, 3), "1999/Trip, 1998 and Nudes Etc: {:?}", n("media"));
+        assert_eq!((n("media").new_folders, n("media").new_photos), (3, 3), "1999/Trip, 1998 and Private: {:?}", n("media"));
         assert_eq!((n("ro").new_folders, n("ro").new_photos), (1, 1), "a Read-only folder is read: only 2020 (2025 is E's year, Skip is excluded): {:?}", n("ro"));
         assert_eq!(listing(&ro), before, "no file or folder in the Read-only folder was added, removed or touched (names; sizes and modified times of the files)");
         assert_eq!(cat.photo_summary_in(&pathkey_of(&ro.join("2020"))).map(|p| p.photos).unwrap_or(0), 1, "and its photo row is in the catalog");

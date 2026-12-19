@@ -506,7 +506,7 @@ mod tests {
             let payload = json!({ "settings": { "folders": folders, "import_destination": dest, "folder_template": "{yyyy}/{name}", "gap_secs": 3600 } });
             bus.call(Message::backend(INGEST_SETTINGS_SET, payload), WAIT)
         };
-        let rules = (vec![format!("{pb}/2026")], vec![format!("{pb}/Nudes Etc")]);
+        let rules = (vec![format!("{pb}/2026")], vec![format!("{pb}/Private")]);
         // two writable folders, the destination inside the second: it is where imports go, the first is writable too, the list keeps its order
         let dest = format!("{pb}/Imports");
         send(json!([{ "path": pa }, { "path": pb, "exclude": rules.0, "sensitive": rules.1 }]), &dest).unwrap();
