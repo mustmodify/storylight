@@ -207,7 +207,7 @@ pub fn collect_logs(dir: &Path, days: usize, cap: u64) -> Vec<(String, String)> 
     out
 }
 
-/// A string that is a path of a drive (`C:\x`, `c:/x`) or a share (`\\host\x`).
+/// A string that is a path of a drive (a letter, a colon, a slash) or a share (`\\host\x`).
 fn is_path(s: &str) -> bool {
     let b = s.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) || s.starts_with("\\\\")
@@ -615,19 +615,19 @@ mod tests {
         let logs = dir("logs");
         fs::write(logs.join("storylight-2026-12-15.log"), "old day\n").unwrap();
         fs::write(logs.join("storylight-2026-12-16.log"), "GPU adapter: Test GPU (Dx12)\nopened E:\\Photos\\2026\\Beach Trip\\_T1A0001.CR3\n").unwrap();
-        fs::write(logs.join("storylight-2026-12-17.log"), "scan M:\\media\\Hidden Folder\\x.CR3 and E:\\Photos\\2026\\Beach Trip\\_T1A0002.CR3 at C:\\Users\\alex\\AppData\n").unwrap();
+        fs::write(logs.join("storylight-2026-12-17.log"), "scan M:\\media\\Hidden Folder\\x.CR3 and E:\\Photos\\2026\\Beach Trip\\_T1A0002.CR3 at C:\\Users\\you\\AppData\n").unwrap();
         fs::write(logs.join("storylight-2026-12-14.log"), "too old\n").unwrap();
         fs::write(logs.join("events-2026-12-17.jsonl"), "{\"never\":\"included\"}\n").unwrap();
         let mut rep = Replacer::default();
         rep.add_private_path("M:/media/Hidden Folder");
-        rep.add("C:\\Users\\alex", "%USERPROFILE%");
+        rep.add("C:\\Users\\you", "%USERPROFILE%");
         let mut s = settings_with("E:\\Photos", "M:\\media\\Hidden Folder");
         s.export_folder = "D:\\Exports\\Wedding".into();
         let r = build(&Inputs { logs_dir: &logs, settings: &s, replacer: &rep, app: "0.1.0", build: "abc123", catalog_schema: 36, windows: "Windows 11", cores: 8, saved: "2026-12-17T10:00:00" });
         let names: Vec<&str> = r.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["info.txt", "README.txt", "logs/storylight-2026-12-17.log", "logs/storylight-2026-12-16.log", "logs/storylight-2026-12-15.log"], "three days, newest first, no event file");
         let all: String = r.entries.iter().map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).collect();
-        assert!(!all.to_lowercase().contains("hidden folder") && !all.contains("alex"), "{all}");
+        assert!(!all.to_lowercase().contains("hidden folder") && !all.contains("Users\\you"), "{all}");
         assert!(all.contains("<private>\\x.CR3") && all.contains("%USERPROFILE%\\AppData"));
         let info = String::from_utf8_lossy(&r.entries[0].bytes).into_owned();
         assert!(info.contains("graphics card: GPU adapter: Test GPU (Dx12)") && info.contains("app: 0.1.0 (build abc123)") && info.contains("catalog version: 36") && info.contains("windows: Windows 11"), "{info}");
