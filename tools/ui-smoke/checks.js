@@ -16850,6 +16850,8 @@
       await openInDevelop(elsewhere);
       await wait(40);
       ok("a photo outside the open collection shows the flag the catalog holds", shown() === "reject", shown());
+      const asked = window.__SL_CALLS.filter((c) => /^library_(flags|labels|scores|shortlist)$/.test(c.cmd) && c.args && c.args.photo === elsewhere);
+      ok("...asking the backend with the photo itself, not a folder the page cut from its path", asked.map((c) => c.cmd).sort().join() === "library_flags,library_labels,library_scores,library_shortlist" && asked.every((c) => c.args.dir === undefined), JSON.stringify(asked.map((c) => c.cmd)));
       if (hadFlags === undefined) delete window.__SL_CANNED.library_flags; else window.__SL_CANNED.library_flags = hadFlags;
       delete flagMap[elsewhere.toLowerCase()];
       openCollection = savedColl;

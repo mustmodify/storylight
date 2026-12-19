@@ -1379,9 +1379,20 @@ fn count_media(dir: &str) -> usize {
 #[tauri::command(async)]
 pub fn library_flags(
     cat: tauri::State<'_, CatalogState>,
-    dir: String,
+    dir: Option<String>,
+    photo: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, i8>, String> {
-    cat.0.flags_under(&dir).map_err(err)
+    cat.0.flags_under(&folder_for(dir, photo)?).map_err(err)
+}
+
+/// The folder a per-folder read is for: `dir` as given, or the folder a photo is in (`photo`), cut by the location module so the page never cuts a path
+/// (#1070 A3).
+pub fn folder_for(dir: Option<String>, photo: Option<String>) -> Result<String, String> {
+    match (dir, photo) {
+        (Some(d), _) => Ok(d),
+        (None, Some(p)) => ing::location::File::parse(&p).map(|f| f.folder().key_keep_case()).map_err(|e| format!("{p}: {e}")),
+        (None, None) => Err("dir or photo is required".into()),
+    }
 }
 
 /// The colour labels of the photos under a collection folder, keyed like [`library_flags`], as the colour word
@@ -1389,9 +1400,10 @@ pub fn library_flags(
 #[tauri::command(async)]
 pub fn library_labels(
     cat: tauri::State<'_, CatalogState>,
-    dir: String,
+    dir: Option<String>,
+    photo: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    cat.0.labels_under(&dir).map_err(err)
+    cat.0.labels_under(&folder_for(dir, photo)?).map_err(err)
 }
 
 /// The five colour labels as the catalog has them: slot, colour word and the user's name for it (#665).
@@ -1405,15 +1417,16 @@ pub fn library_label_names(cat: tauri::State<'_, CatalogState>) -> Result<Vec<st
 #[tauri::command(async)]
 pub fn library_scores(
     cat: tauri::State<'_, CatalogState>,
-    dir: String,
+    dir: Option<String>,
+    photo: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, f64>, String> {
-    Ok(cat.0.scores_under(&dir).map_err(err)?.into_iter().map(|(p, h)| (p, f64::from(h) / 100.0)).collect())
+    Ok(cat.0.scores_under(&folder_for(dir, photo)?).map_err(err)?.into_iter().map(|(p, h)| (p, f64::from(h) / 100.0)).collect())
 }
 
 /// The photos on a collection's shortlist (#839): the canonical paths of the photos under the folder that are on it.
 #[tauri::command(async)]
-pub fn library_shortlist(cat: tauri::State<'_, CatalogState>, dir: String) -> Result<Vec<String>, String> {
-    Ok(cat.0.shortlist_under(&dir).map_err(err)?.into_iter().collect())
+pub fn library_shortlist(cat: tauri::State<'_, CatalogState>, dir: Option<String>, photo: Option<String>) -> Result<Vec<String>, String> {
+    Ok(cat.0.shortlist_under(&folder_for(dir, photo)?).map_err(err)?.into_iter().collect())
 }
 
 /// Stored display-oriented dimensions for photos under a collection folder,
@@ -2956,6 +2969,14 @@ fn recycle_refusal(native: &str, drive_type: u32) -> Option<String> {
 
 #[cfg(test)]
 mod leaves_tests {
+    /// #1070 A3: a per-folder read for "the folder this photo is in" is asked with the photo; the location module cuts the path.
+    #[test]
+    fn the_folder_of_a_photo_is_read_by_the_backend() {
+        assert_eq!(super::folder_for(None, Some("D:\\Shoots\\A\\IMG_1.CR3".into())).unwrap(), "D:/Shoots/A");
+        assert_eq!(super::folder_for(Some("x".into()), Some("y".into())).unwrap(), "x", "a dir wins");
+        assert!(super::folder_for(None, None).is_err());
+    }
+
     /// #1070 A3: Welcome's stack tile names each sample frame, so the page never splits a path to find the anchor.
     #[test]
     fn a_stack_card_names_its_sample_frames() {
