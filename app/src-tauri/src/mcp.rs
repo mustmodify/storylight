@@ -5582,6 +5582,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #1091: a filter over 600 frames pages to the end with no frame lost or doubled, and the opening counts are the Filter card's.
+    #[test]
+    fn a_600_frame_filter_pages_to_the_end_with_none_lost_or_doubled() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-page600-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let mut one = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([9, 9, 9]))).write_to(&mut std::io::Cursor::new(&mut one), image::ImageFormat::Png).unwrap();
+        let name = |i: usize| format!("F{i:04}.png");
+        for i in 0..600 {
+            std::fs::write(coll.join(name(i)), &one).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let path = |i: usize| pathkey::canon(&format!("{}/{}", dir.trim_end_matches(['/', '\\']), name(i)));
+        // every 3rd a pick, every 7th a reject (when not a pick), every 5th shortlisted
+        let flag_of = |i: usize| if i % 3 == 0 { 1i8 } else if i % 7 == 0 { -1 } else { 0 };
+        for i in 0..600 {
+            if flag_of(i) != 0 {
+                cat.set_flag(&path(i), flag_of(i), Actor::Assistant, SeqId::or_new(None)).unwrap();
+            }
+        }
+        cat.transaction(|tx| (0..600).filter(|i| i % 5 == 0).try_for_each(|i| tx.set_shortlisted(&path(i), true))).unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let names = |t: &str| -> Vec<String> { t.lines().filter(|l| l.starts_with('F') && l.contains(" | ")).map(|l| l.split(" | ").next().unwrap().to_string()).collect() };
+        let want: Vec<String> = (0..600).filter(|i| matches!(flag_of(*i), 1 | 0) && i % 5 == 0).map(name).collect(); // "pus": pick or unflagged, shortlisted
+        let mut got = Vec::new();
+        let mut offset = 0;
+        loop {
+            let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "pus", "limit": 17, "offset": offset}));
+            assert!(!e, "{t}");
+            if offset == 0 {
+                let picks = (0..600).filter(|i| flag_of(*i) == 1).count();
+                let unflagged = (0..600).filter(|i| flag_of(*i) == 0).count();
+                let rejects = (0..600).filter(|i| flag_of(*i) == -1).count();
+                assert!(t.contains(&format!("{picks} picks, {unflagged} unflagged, {rejects} rejects, 120 shortlisted")), "the Filter card's counts: {t}");
+            }
+            got.extend(names(&t));
+            match t.split("next offset ").nth(1) {
+                Some(n) => offset = n.split(')').next().unwrap().trim().parse().unwrap(),
+                None => break,
+            }
+        }
+        assert_eq!(got, want, "every matching frame once, in order");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #1091: the tools that act on "the frames the app's filter shows" (frame_render, photo_export_run, sheet_get) read the same filter as frame_list: the same
     /// frames, in collection order, none lost.
     #[test]
