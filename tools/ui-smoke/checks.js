@@ -22056,6 +22056,19 @@
         KEYMAP.openPalette = palWas;
         slash();
         ok("...and back on its own key it opens again", isOpen());
+        // #1092: the keymap arrives from Rust a moment after the page starts; a key pressed before then does nothing (no action fires, nothing throws)
+        paletteClose();
+        const keep = JSON.parse(JSON.stringify(KEYMAP));
+        for (const k of Object.keys(KEYMAP)) delete KEYMAP[k];
+        const callsAt = window.__SL_CALLS.length;
+        let threw = null;
+        const onErr = (ev) => { threw = ev.message; };
+        window.addEventListener("error", onErr);
+        for (const k of ["/", "p", "x", "ArrowRight", "Enter", "\\", "i", "r"]) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+        window.removeEventListener("error", onErr);
+        ok("#1092: before the defaults arrive a key is a no-op: nothing opens, nothing is sent, nothing throws", !isOpen() && window.__SL_CALLS.length === callsAt && threw === null, String(threw));
+        Object.assign(KEYMAP, keep);
+        slash(); // the palette is open again for the checks that follow
         await wait(80);
         const tiles = rowList().filter((r) => r.classList.contains("tile"));
         ok("an empty line on Welcome leads with the library's collections as tiles", tiles.length === 2 && /Into The Orchard/.test(tiles[0].textContent) && /Witchy Photo Shoot with Jo/.test(tiles[1].textContent), tiles.map((t) => t.textContent).join(" | "));
