@@ -489,17 +489,22 @@ function wireAddCollection() {
   }
   const b = $("add-collection");
   if (!b) return;
-  b.onclick = async () => {
-    closeHeaderMenus();
-    const dir = await open({ directory: true, title: "Choose a folder of photos to add as a collection" });
-    if (!dir) return;
-    try {
-      // the same request Claude's collection_add sends: one undoable step in the library history (#55)
-      await Bus.request("collection.add", { path: dir, actor: "user" });
-      await renderLibraryRoot();
-    } catch (e) {
-      alert(`Could not add collection: ${e}`);
-    }
-  };
+  b.onclick = () => addCollectionFromFolder().then((added) => added && renderLibraryRoot());
+}
+
+/// Ask for a folder of photos and add it as a collection: the Library's Add collection button and Welcome's first-start button (#1087) are
+/// this one flow. Resolves true when a collection was added.
+async function addCollectionFromFolder() {
+  closeHeaderMenus();
+  const dir = await open({ directory: true, title: "Choose a folder of photos to add as a collection" });
+  if (!dir) return false;
+  try {
+    // the same request Claude's collection_add sends: one undoable step in the library history (#55)
+    await Bus.request("collection.add", { path: dir, actor: "user" });
+    return true;
+  } catch (e) {
+    alert(`Could not add collection: ${e}`);
+    return false;
+  }
 }
 

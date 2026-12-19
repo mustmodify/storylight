@@ -21594,6 +21594,25 @@
       fillSettingsForm();
     }
 
+    // --- a stranger's first start: Welcome with nothing asks for photos, two ways (#1087) -------------------
+    try {
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML };
+      try {
+        SL.dispatch({ type: "fact/home.loaded", home: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, unfinished_imports: 0, versions: {} } });
+        renderHome("first-start");
+        const body = $("home-body");
+        const btns = [...body.querySelectorAll("button")].map((b) => b.textContent.trim());
+        ok("first start: Welcome offers Import", btns.some((t) => /^Import/.test(t)), btns.join(" / "));
+        ok("...and adding a folder you already have", btns.some((t) => /^Add a folder/.test(t)), btns.join(" / "));
+        ok("...and says nothing about a drive, Lightroom or a card the stranger may not have", !/\b[A-Z]:[\\/]|Lightroom/.test(body.textContent), body.textContent);
+      } finally {
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+      }
+    } catch (e) {
+      results.push({ name: "first start (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #754: collection hits are tiles on the command grid (JW, 2026-10-11: "Let's start with the 3:1") ---
     try {
       const r = paletteRig();
