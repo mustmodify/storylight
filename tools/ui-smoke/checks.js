@@ -3720,7 +3720,7 @@
       const wide = loupe().getBoundingClientRect().width;
       previewViewClose();
       ok("closing it gives the drawer back its width and hides the picture", !previewViewIsOpen() && loupe().getBoundingClientRect().width > wide && document.getElementById("preview-view").hidden);
-      for (const p of ["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]) Places.learn({ path: p, filename: p.split("/").pop() }); // what a collection's rows told the page
+      loupeFrames = frames; // the rows the page holds for these photos (Places reads their filename)
       previewViewOpen("E:/x/a.cr3", g);
 
       press("Escape");
@@ -12242,7 +12242,7 @@
         window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "develop.set": { photos: 4, changed: 4, settings: [], mode: "set", from: null } };
         Object.assign(developState, { exposure: 0.5, contrast: 10, temp: 20, sharpen_amount: 50, vignette_amount: -10, crop_left: 0.1, straighten: 2 });
         currentDevelopPath = "E:/x/a.jpg";
-        Places.learn({ path: "E:/x/a.jpg", filename: "a.jpg" });
+        loupeFrames = [{ path: "E:/x/a.jpg", filename: "a.jpg" }];
         settingsClipboard = null;
         ok("with nothing copied no paste bar shows", (updatePasteBar(), !document.getElementById("paste-bar")));
 
@@ -25221,14 +25221,18 @@
       const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
       ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
     }
-    // #1070 A3: what the page knows about a location comes from the backend, by key; it never splits one
+    // #1070 A3: the name to show for a photo is the row the page holds; a key nobody described shows as the key and is recorded, never guessed from slashes
     {
+      // a screen that shows a key where the page holds the photo's row is a bug: every key the run asked a name for that a held row describes was answered by the row
+      const heldRows = new Set(Object.values(SL.getState().data.stacks || {}).flatMap((st) => (st.frames || []).map((fr) => SLState.keyOf(fr.path))));
+      const shownAsKey = Places.missed().filter((k) => heldRows.has(SLState.keyOf(k)));
+      ok("no screen of the run showed a photo's key where the page holds its row", shownAsKey.length === 0, shownAsKey.slice(0, 5).join(", "));
+      const was = loupeFrames;
       Places._clear();
-      Places.learn({ groups: [{ frames: [{ path: "c:/shoot/a.cr3", filename: "A.CR3" }] }] });
-      ok("Places learns a photo row's filename as its name", Places.name("c:/shoot/a.cr3") === "A.CR3", Places.name("c:/shoot/a.cr3"));
-      Places.learn({ path: "c:/shoot", shown: "C:\\Shoot", name: "Shoot", cover: "c:/shoot/b.cr3", cover_shown: "C:\\Shoot\\b.cr3", cover_name: "b.cr3" });
-      ok("...an object's own shown/name, and a second location's <field>_shown/_name", Places.shown("c:/shoot") === "C:\\Shoot" && Places.name("c:/shoot") === "Shoot" && Places.name("c:/shoot/b.cr3") === "b.cr3" && Places.shown("c:/shoot/b.cr3") === "C:\\Shoot\\b.cr3");
-      ok("...and a key nobody described answers with the key itself (never a guess from its slashes)", Places.name("d:/other/x.cr3") === "d:/other/x.cr3" && !Places.has("d:/other/x.cr3"));
+      loupeFrames = [{ path: "c:/shoot/a.cr3", filename: "A.CR3" }];
+      ok("Places names a photo by the row the page holds", Places.name("c:/shoot/a.cr3") === "A.CR3" && Places.missed().length === 0, Places.name("c:/shoot/a.cr3"));
+      ok("...and a key nobody described answers with the key itself and is recorded (never a guess from its slashes)", Places.name("d:/other/x.cr3") === "d:/other/x.cr3" && Places.missed().join() === "d:/other/x.cr3");
+      loupeFrames = was;
       Places._clear();
     }
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);

@@ -215,7 +215,6 @@ async function enterCollection(c, focusFrame) {
     // The stored stacks first: a read of a few ms. The folder's .xmp sidecars are seeded after they are on screen
     // (the slow part of a first open on a big folder, #256), not before.
     const opened = await invoke("library_open", { path: c.path });
-    Places.learn(opened); // the photo names the backend gave
     // Moved on before the scan started: start nothing more for this visit.
     // The stacks are stored; the scan and the chores after it run, in order,
     // on the next visit. Starting them now would run a full-priority scan of

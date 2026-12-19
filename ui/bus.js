@@ -286,10 +286,7 @@
             clearTimeout(slow);
             clearTimeout(giveUp);
             pending.delete(id);
-            if (ok) {
-              if (window.Places) window.Places.learn(value);
-              resolve(value);
-            }
+            if (ok) resolve(value);
             else reject(value);
           },
         });
