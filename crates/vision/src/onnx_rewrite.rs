@@ -10,7 +10,7 @@
 //!
 //! The model file is edited as protobuf bytes, with no ONNX library: every node but the 432 named in
 //! `lama_rewrite_table.txt` is copied through untouched. The table (node name, kind, K, output shape) was read off
-//! the shape-inferred graph of the pinned file (`E:\research\909-dml\table_fix.py` makes it), and the file is the same on
+//! the shape-inferred graph of the pinned file (`<research>\909-dml\table_fix.py` makes it), and the file is the same on
 //! every machine, so the output is byte for byte the same everywhere: [`crate::models`] pins its sha256.
 
 use std::collections::HashMap;

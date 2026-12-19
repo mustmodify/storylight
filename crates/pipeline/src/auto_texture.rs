@@ -1,7 +1,7 @@
 //! Auto Texture (#749), slice 1: the pure pieces of the rule that says HOW MUCH Texture each place of a photo wants.
 //!
 //! `amount(x) = where(x) * veto(x) * cap(x)`, in Texture points (0..[`FIT_MAX`], the slider itself goes to 500); the plan is
-//! docs/design/auto-texture.md, the research is E:\research\749 (`where.py`, `nmodel.py`, `compose.py`, `proto.py`). Everything here
+//! docs/design/auto-texture.md, the research is <research>\749 (`where.py`, `nmodel.py`, `compose.py`, `proto.py`). Everything here
 //! works on plain `f32` luma images (0..255, row by row) and small label maps: no GPU, no model, no catalog. The pieces that need a
 //! model (the depth match, the ADE20K class labels, the detector's boxes) come in as arguments, so the tests run on synthetic pictures.
 //!

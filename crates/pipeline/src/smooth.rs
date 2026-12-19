@@ -1,6 +1,6 @@
 //! Smooth (#907): a mask local that flattens the broad, low-frequency luminance of what the mask selects (creases and ridges in a paper
 //! backdrop, from about 5 to 300 px at 1440 px wide) and keeps the grain, the colour and the large-scale falloff of the light.
-//! Ported from C:\Users\jw\photo-tools\floor_smooth.py, which JW tried on a studio floor ("that worked pretty well").
+//! Ported from a personal script, floor_smooth.py, which JW tried on a studio floor ("that worked pretty well").
 //!
 //! The work is a FIELD on a coarse grid (the GPU builds the same field in smooth.wgsl; this is its CPU twin, and what its parity test compares
 //! against), then one gain per pixel in the display shader:

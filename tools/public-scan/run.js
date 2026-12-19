@@ -23,7 +23,7 @@ const MAX_BYTES = 2 * 1024 * 1024;
 // Docs whose subject IS drive-letter path handling use generic drive examples (`E:/Shoot`); they are allowed drives by file. The private-words step
 // and the profile and email steps still read them.
 const DRIVE_DOC = [/^docs\/reviews\//, /^docs\/old\//, /^docs\/design\/(overflow-single-root-survey|files-and-folders)\.md$/];
-const TEST_FILE = [/(^|\/)tests?\//, /(^|\/)fixtures?\//, /_tests?\.rs$/, /(^|\/)tests?\.rs$/, /^tools\/(ui-smoke|state-test|public-scan)\//, /^crates\/[^/]+\/examples\//];
+const TEST_FILE = [/(^|\/)tests?\//, /(^|\/)fixtures?\//, /_tests?\.rs$/, /(^|\/)tests?\.rs$/, /^tools\/(ui-smoke|state-test|public-scan|probes)\//, /^crates\/[^/]+\/examples\//];
 // In a .rs file, everything after the first test module marker is test code.
 const RS_TEST_MARK = /^\s*#\[cfg\(test\)\]/;
 
@@ -32,7 +32,7 @@ const DRIVE = /(?<![A-Za-z0-9_])([A-Za-z]):[\\/]+(?!(?:ProgramData|Windows|Progr
 const PROFILE = /[A-Za-z]:[\\/]+Users[\\/]+([^\\/\s"'`<>|*?]+)/gi;
 const PROFILE_OK = new Set(["you", "user", "username", "<user>", "%username%", "public", "default", "all users", "name", "me", "x", "{user}", "$user", "<name>"]);
 const EMAIL = /[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;
-const EMAIL_FILE = [/^LICENSE/, /^NOTICE/, /^THIRD-PARTY/, /(^|\/)licenses?\//, /-OFL\.txt$/, /^crates\/vision\/MODELS\.md$/];
+const EMAIL_FILE = [/^tools\/public-scan\//, /^LICENSE/, /^NOTICE/, /^THIRD-PARTY/, /(^|\/)licenses?\//, /-OFL\.txt$/, /^crates\/vision\/MODELS\.md$/];
 const EMAIL_OK_DOMAIN = new Set(["example.com", "example.org", "anthropic.com"]);
 
 function isTestFile(file) {

@@ -109,7 +109,7 @@
   },
   {
     "name": "claim_add",
-    "description": "For the sessions building Storylight. Claim a todo before working on it. The claim starts 'active'. Refused, with the reason, when: the todo is claimed, done or dropped; the agent already has 2 active claims; branch is main; worktree_path is not an existing git worktree of the repo under the worktree root (C:\\Users\\jw\\storylight-wt by default), or its checked-out branch isn't branch; or the branch already has 3 claims (every state counts: land the branch, delete it, start fresh). Returns the claim id.",
+    "description": "For the sessions building Storylight. Claim a todo before working on it. The claim starts 'active'. Refused, with the reason, when: the todo is claimed, done or dropped; the agent already has 2 active claims; branch is main; worktree_path is not an existing git worktree of the repo under the worktree root (%USERPROFILE%\\storylight-wt by default), or its checked-out branch isn't branch; or the branch already has 3 claims (every state counts: land the branch, delete it, start fresh). Returns the claim id.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -123,7 +123,7 @@
         },
         "worktree_path": {
           "type": "string",
-          "description": "Your worktree, e.g. C:\\Users\\jw\\storylight-wt\\devmode."
+          "description": "Your worktree, e.g. %USERPROFILE%\\storylight-wt\\devmode."
         },
         "branch": {
           "type": "string",

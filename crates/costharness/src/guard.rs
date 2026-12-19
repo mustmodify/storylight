@@ -95,40 +95,40 @@ mod tests {
     use super::*;
 
     fn root() -> Vec<PathBuf> {
-        vec![PathBuf::from(r"C:\Users\jw\AppData\Roaming\Storylight")]
+        vec![PathBuf::from(r"C:\Users\alex\AppData\Roaming\Storylight")]
     }
 
     #[test]
     fn a_folder_under_the_real_one_is_refused() {
-        let p = PathBuf::from(r"C:\Users\jw\AppData\Roaming\Storylight\cache\x");
+        let p = PathBuf::from(r"C:\Users\alex\AppData\Roaming\Storylight\cache\x");
         let e = check_writable(&[p.as_path()], &root()).unwrap_err();
         assert!(e.contains("Storylight"), "{e}");
     }
 
     #[test]
     fn the_real_folder_itself_and_a_parent_that_holds_it_are_refused() {
-        for p in [r"C:\Users\jw\AppData\Roaming\Storylight", r"C:\Users\jw\AppData\Roaming", r"C:\Users\jw"] {
+        for p in [r"C:\Users\alex\AppData\Roaming\Storylight", r"C:\Users\alex\AppData\Roaming", r"C:\Users\alex"] {
             assert!(check_writable(&[Path::new(p)], &root()).is_err(), "{p}");
         }
     }
 
     #[test]
     fn case_and_dot_dot_do_not_get_past_it() {
-        assert!(check_writable(&[Path::new(r"c:\users\JW\appdata\roaming\STORYLIGHT\x")], &root()).is_err());
-        assert!(check_writable(&[Path::new(r"C:\Users\jw\Documents\..\AppData\Roaming\Storylight\y")], &root()).is_err());
-        assert!(check_writable(&[Path::new(r"\\?\C:\Users\jw\AppData\Roaming\Storylight\z")], &root()).is_err());
+        assert!(check_writable(&[Path::new(r"c:\users\ALEX\appdata\roaming\STORYLIGHT\x")], &root()).is_err());
+        assert!(check_writable(&[Path::new(r"C:\Users\alex\Documents\..\AppData\Roaming\Storylight\y")], &root()).is_err());
+        assert!(check_writable(&[Path::new(r"\\?\C:\Users\alex\AppData\Roaming\Storylight\z")], &root()).is_err());
     }
 
     #[test]
     fn a_sibling_with_the_same_start_is_not_the_folder() {
-        assert!(check_writable(&[Path::new(r"C:\Users\jw\AppData\Roaming\StorylightOld\x")], &root()).is_ok());
+        assert!(check_writable(&[Path::new(r"C:\Users\alex\AppData\Roaming\StorylightOld\x")], &root()).is_ok());
         assert!(check_writable(&[Path::new(r"E:\research\980\2026-12-11")], &root()).is_ok());
     }
 
     #[test]
     fn every_path_is_checked_and_the_bad_one_is_named() {
         let good = Path::new(r"E:\research\980");
-        let bad = Path::new(r"C:\Users\jw\AppData\Roaming\Storylight\catalog");
+        let bad = Path::new(r"C:\Users\alex\AppData\Roaming\Storylight\catalog");
         let e = check_writable(&[good, bad], &root()).unwrap_err();
         assert!(e.contains("catalog"), "{e}");
     }

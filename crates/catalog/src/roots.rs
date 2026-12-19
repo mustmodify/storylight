@@ -27,7 +27,7 @@ pub enum RootKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RootRef {
     pub kind: RootKind,
-    /// The folder, as saved (`M:\media`): what a holding folder or a message is built from.
+    /// The folder, as saved (`D:\photos`): what a holding folder or a message is built from.
     pub path: String,
     /// What the Library calls it ("Library" for the library root).
     pub name: String,
@@ -157,7 +157,7 @@ impl Catalog {
     }
 }
 
-/// A drive-letter path (`M:\media`, `M:/media`) or a share (`\\host\share`).
+/// A drive-letter path (`D:\photos`, `D:/photos`) or a share (`\\host\share`).
 fn is_full_path(p: &str) -> bool {
     let b = p.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) || p.starts_with("\\\\") || p.starts_with("//")
@@ -179,7 +179,7 @@ pub fn validate_folders(s: &Settings) -> Result<(), String> {
     for f in &list {
         let p = f.path.trim();
         if !is_full_path(p) {
-            return Err(format!("folders: {p} is not a full path (like M:/media)"));
+            return Err(format!("folders: {p} is not a full path (like D:/photos)"));
         }
         let key = pathkey::canon(p);
         for other in &seen {

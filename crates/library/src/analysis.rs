@@ -314,7 +314,7 @@ fn legacy_sharpness_applies(version: u32) -> bool {
 
 /// The sharpness the old per-pass cache stored, if any. It hashed the caller's
 /// spelling lowercased, and the collection pass spelled paths walkdir's way
-/// (`e:/shoot\img.cr3`), so try that and the canonical one. Reading it here
+/// (`<drive>:/shoot\img.cr3`), so try that and the canonical one. Reading it here
 /// means frames measured before this record existed aren't decoded again.
 fn old_sharpness(spellings: &[&str], mtime: u64, len: u64) -> Option<Sharpness> {
     let dir = cache_dir().with_file_name("sharpness");
