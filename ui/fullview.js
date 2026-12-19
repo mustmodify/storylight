@@ -59,7 +59,7 @@ function collectionCoverFrames() {
 
 /// The photos Welcome shows as tiles, in their on-screen order (#928): the list full-view steps through when a tile opened it.
 function homePhotoFrames() {
-  return [...document.querySelectorAll("#home-body .home-photo[data-path]")].map((el) => ({ path: el.dataset.path, filename: el.dataset.path.split(/[\/]/).pop() }));
+  return [...document.querySelectorAll("#home-body .home-photo[data-path]")].map((el) => ({ path: el.dataset.path, filename: el.dataset.name || el.dataset.path })); // the tile carries the reply's name for its photo
 }
 
 /// One photo on its own in full-view, over whatever screen is showing (#942): a search hit in a collection that has not been grouped yet has no

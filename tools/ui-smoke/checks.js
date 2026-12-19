@@ -7303,7 +7303,7 @@
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     try {
       setScreen("home");
-      host.innerHTML = ["a", "b", "c"].map((n) => `<div class="home-tile home-photo" data-t="filler" data-path="E:/h/${n}.cr3"></div>`).join("") + `<div class="home-tile home-stack" data-t="stack"></div>`;
+      host.innerHTML = ["a", "b", "c"].map((n) => `<div class="home-tile home-photo" data-t="filler" data-path="E:/h/${n}.cr3" data-name="${n}.cr3"></div>`).join("") + `<div class="home-tile home-stack" data-t="stack"></div>`;
       ok("a tile's photo opens full-view", openHomePhotoInFullView("E:/h/b.cr3") === true && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/h/b.cr3" && calls.length === 0);
       ok("...over Welcome's photo tiles in their on-screen order, and only those", fullView.frames.map((f) => f.path).join() === "E:/h/a.cr3,E:/h/b.cr3,E:/h/c.cr3", fullView.frames.map((f) => f.path).join());
       ok("...and Welcome stays the screen", onScreen("home"));
@@ -7420,16 +7420,18 @@
     } finally { r.done(); }
   });
 
-  section("in Develop the open photo is named by the file name of a Windows path", () => {
+  section("in Develop the open photo is named by the page's own row for it", () => {
     const r = paletteRig();
     const saved = currentDevelopPath;
+    const savedLoupe = loupeFrames;
     try {
       setScreen("");
       setScreen("develop");
-      currentDevelopPath = "E:\\shoot\\_T1A5811.CR3";
+      loupeFrames = [{ path: "E:/shoot/_T1A5811.CR3", filename: "_T1A5811.CR3" }];
+      currentDevelopPath = "E:/shoot/_T1A5811.CR3";
       const t = paletteTargets();
-      ok("the file name is what follows the last backslash", t.length === 1 && t[0].filename === "_T1A5811.CR3", JSON.stringify(t));
-    } finally { currentDevelopPath = saved; r.done(); }
+      ok("the file name is the page's own row for the open photo", t.length === 1 && t[0].filename === "_T1A5811.CR3", JSON.stringify(t));
+    } finally { currentDevelopPath = saved; loupeFrames = savedLoupe; r.done(); }
   });
 
   section("/back is Back: what Esc and the side button do (#613)", () => {
@@ -15268,8 +15270,8 @@
       ok("the Info card names the filler, not the stack's frame", ($("info-card").textContent || "").includes("filler-900.cr3") && !($("info-card").textContent || "").includes("pa-1.cr3"),
         ($("info-card").textContent || "").slice(0, 120));
       ok("Analysis measures the filler", analysisFrame() && analysisFrame().path === filler);
-      await openInDevelop("E:\\Photography\\filler-backslash.cr3"); // a backslash spelling
-      ok("the filename is the last part of a backslash path too", developContext.frames[0].filename === "filler-backslash.cr3", developContext.frames[0].filename);
+      await openInDevelop("E:\\Photography\\filler-backslash.cr3", null, { name: "filler-backslash.cr3" }); // a Welcome tile tells the name
+      ok("the filename is the name the tile was told, whatever the path's spelling", developContext.frames[0].filename === "filler-backslash.cr3", developContext.frames[0].filename);
       await openInDevelop(filler);
       const opens = calls("open_image").length;
       await stepDevelop(1);

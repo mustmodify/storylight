@@ -15,7 +15,7 @@ async function editInDevelop(path, g, flags, still) {
 }
 editInDevelop.seq = 0;
 
-async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false, fromFullViewCollection = false } = {}) {
+async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false, fromFullViewCollection = false, name = "" } = {}) {
   slog(`develop open: ${path}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {
@@ -43,7 +43,7 @@ async function openInDevelop(path, grouping, { fromFullView = false, fromPreview
       collection: null,
       key: null,
       title: "This photo",
-      frames: [{ path, filename: path.split(/[\\/]/).pop() }],
+      frames: [{ path, filename: name || Places.leaf(path) }], // the name the caller was told (a Welcome tile's), else the page's own row for the photo, else its key whole
       index: 0,
       home: true, // it came from Home, so Esc and Back go back there
     };
