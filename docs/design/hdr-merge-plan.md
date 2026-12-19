@@ -12,9 +12,9 @@ Rules that apply to every work package: @CONTRIBUTING.md §1 (worktree under
 build lease), §5 (run what you changed), §6 (say exactly what is true).
 Build under the landing flow in CONTRIBUTING §1 (two builds at once, cold/warm lease; the one-cargo rule is retired, 2026-09-12).
 
-Test material: `<photo library>\<collection>\Juniper Picnic 91, 2026` — 161 files, 40
+Test material: `<photo library>\<collection>` — 161 files, 40
 R5 sets of `CR3, CR3, CR3, JPG` (`_T1A5811..5814`, `5815..5818`, ...). Also
-`<photo library>\<collection>\Cedar Market 54` (`_T1A2952..2955`, plus a
+`<photo library>\<collection>` (`_T1A2952..2955`, plus a
 Lightroom `_T1A5937-HDR.dng`-style merged DNG in the folder's parent shoot).
 
 ## Decisions added 2026-09-05 (JW), on top of hdr-merge.md §2

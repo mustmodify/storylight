@@ -154,12 +154,12 @@ vignetting:
 
 | Lens | Raw |
 |---|---|
-| RF15-35mm F2.8 L IS USM, at 15 mm | `<photo library>6\Clover Fair 26\_T1A7428.CR3` (plank walls at the right edge, ceiling at top left, bright stage lights) |
-| RF15-35mm F2.8 L IS USM, at 35 mm | `<photo library>6\Clover Fair 26\_T1A7405.CR3` (head-on to the plank wall: horizontal boards across the top, vertical wall edges near both sides; for the long end's pincushion) |
+| RF15-35mm F2.8 L IS USM, at 15 mm | `<photo library>\<collection>\_T1A7428.CR3` (plank walls at the right edge, ceiling at top left, bright stage lights) |
+| RF15-35mm F2.8 L IS USM, at 35 mm | `<photo library>\<collection>\_T1A7405.CR3` (head-on to the plank wall: horizontal boards across the top, vertical wall edges near both sides; for the long end's pincushion) |
 | RF15-35mm F2.8 L IS USM, at 25 mm | `<photo library>\<collection>\_T1A7420.CR3` (plank wall across the top, wall edge at the right) |
-| Canon EF 70-200mm f/4L, at 70 mm | `<photo library>6\Pisgah Walk, Oct 11, 2026\_T1A1176.CR3` (tree trunks at the right edge) |
+| Canon EF 70-200mm f/4L, at 70 mm | `<photo library>\<collection>\_T1A1176.CR3` (tree trunks at the right edge) |
 | Canon EF 70-200mm f/4L, at 200 mm | `<photo library>\<collection>\_T1A0983.CR3` (a monarch on clover against an even blurred background; for vignetting and CA, there is no straight line and the distortion is small) |
-| optional: RF15-35 at 15 mm, f/16 | `<photo library>6\Juniper Picnic 91, 2026\_T1A5907.CR3` (even sky, for vignetting) |
+| optional: RF15-35 at 15 mm, f/16 | `<photo library>\<collection>\_T1A5907.CR3` (even sky, for vignetting) |
 
 **Swap any of these** for another photo from the same lens at the same focal
 length if it has no straight line near the edge of the frame (a roofline, a
@@ -272,7 +272,7 @@ Three files.
 
 ## F. Your Lightroom HDR merge (#626, check E3)
 
-One file: `<photo library>6\Juniper Picnic 91, 2026\_T1A5939-HDR.dng`,
+One file: `<photo library>\<collection>\_T1A5939-HDR.dng`,
 Lightroom's own merge of that bracket. The JPEG exported earlier has Photo
 Merge's Auto Tone baked in, so it can't be compared with Storylight's merge.
 
@@ -319,8 +319,8 @@ the same zeroed start as batch A (their `zeroed` / base exports are in the
 folder). One slider at a time, the others at 0, and each slider at **-100 and
 +100**:
 
-- `<photo library>6\Meadow Rally 55, 2026\_T1A4597-2.CR3`
-- `<photo library>6\Alderbrook Beach Bird Sanctuary\_T1A4849-2.CR3`
+- `<photo library>\<collection>\_T1A4597-2.CR3`
+- `<photo library>\<collection>\_T1A4849-2.CR3`
 
 | Slider | Values | File name |
 |---|---|---|

@@ -186,7 +186,7 @@ Also covers IMP-48 (blank gap saves 0, decimal fails silently, P-C3).
 **IMP-32 · imports.destination is stored with native backslashes, contrary to data.md and the pathkey rule** — naming-drift · CONFIRMED · found by U21
 - **Where:** `app/src-tauri/src/ingest_cmds.rs:265` (also `ingest_cmds.rs:173`, `316`, `320`, `crates/ingest/src/lib.rs:878`, `crates/catalog/src/lib.rs:1932`, `docs/architecture/data.md:186`)
 - **What:** data.md says `imports.destination` uses forward slashes with case kept, and pathkey says to use `from_path` for anything stored. Live writes use `to_string_lossy()` or raw `new_path`, and `import_put` does no canonicalisation, so only migrated rows are canonical and the table holds mixed spellings.
-- **Scenario:** New imports show `<photo library>\<collection>\Shoot` while migrated events show `E:/Photography/...`; a future equality check against canonical `collections.path` would miss (currently hypothetical, since collection_add/relink canonicalise their inputs).
+- **Scenario:** New imports show `<photo library>\<collection>` while migrated events show `E:/Photography/...`; a future equality check against canonical `collections.path` would miss (currently hypothetical, since collection_add/relink canonicalise their inputs).
 - **Fix (recommendation):** Canonicalise in `import_put` (`pathkey::canon_keep_case` for destination and copies) and use `pathkey::from_path` in `import_group`'s outcome.
 - **Verifier:** Confirmed backslashes reach storage on Windows; the downstream miss is hypothetical.
 

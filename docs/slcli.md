@@ -40,7 +40,7 @@ slcli sheets <DIR> [OPTIONS]
 **Example — the workflow this was built for:**
 
 ```
-slcli sheets "<photo library>\<collection>\Camille 1" ^
+slcli sheets "<photo library>\<collection>
   --lr-catalog "<lightroom catalog folder>\lightroom-catalog-starting-august-2023-v13-5.lrcat" ^
   --per-sheet 12 --cols 3 --tile 760
 ```

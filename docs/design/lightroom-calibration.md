@@ -100,7 +100,7 @@ but the *change a slider makes* should agree.
    shader (no approximation of it), at the same size, for each slider:
 
    ```
-   set STORYLIGHT_STRIP_RAW=<photo library>\<collection>\_T1A4597-2.CR3
+   set STORYLIGHT_STRIP_RAW=<photo library>\<collection>
    set STORYLIGHT_STRIP_SLIDER=whites
    set STORYLIGHT_STRIP_VALUES=-1,-0.6,-0.2,0,0.4,0.8
    set STORYLIGHT_STRIP_WIDTH=1024

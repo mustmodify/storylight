@@ -25,7 +25,7 @@ plus the float branch in `demosaic_half_with` (`crates/pipeline/src/lib.rs`, 2 t
 
 ## 1. The three sets, and why
 
-All in `<photo library>\<collection>\Juniper Picnic 91, 2026`; roles from
+All in `<photo library>\<collection>`; roles from
 `brackets::detect`, never hard-coded. Sets are Base + two wings; **the R5's
 "bracket" is not fixed-ISO**: the dark wing is ISO 100, the other two ISO 640.
 Chosen from the camera JPGs.
@@ -495,7 +495,7 @@ this file is still 179 MB uncompressed 32-bit float.
 
 ### E6, hand-held alignment: measured on Estatoe Falls (2026-08-23, 11 brackets, #585)
 
-All ten three-frame brackets of `<photo library>6\Estatoe Falls with Meadow Wardens`
+All ten three-frame brackets of `<photo library>\<collection>`
 (`_T1A9023` to `_T1A9064`; `_T1A9018-21` is four frames and the bracket detector refuses it
 as one set) were merged with `hdr_spike` as it stood after E5, then again with the shift
 window raised. Per wing: the whole-frame shift in full-resolution pixels, and the share of
