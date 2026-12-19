@@ -9,7 +9,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const PENDING = {"import_basket.js": 1, "main.js": 2};
+const PENDING = {"main.js": 1};
 
 const RULES = [
   { name: "a regex over both separators", re: /\[\\\\\/\]|\[\/\\\\\]/ },

@@ -11628,6 +11628,7 @@
           const t = $("tmpl"), before = t.value; t.value = "{yyyy}/"; t.focus(); t.setSelectionRange(7, 7);
           const b = document.querySelector('#import-tokens [data-token="{mm}"]');
           if (b) b.click();
+          await new Promise((r) => setTimeout(r, 400)); // the pause after typing, then the backend's answer
           ok("...clicking {mm} puts it at the cursor and the preview follows", t.value === "{yyyy}/{mm}" && /2026\\08$/.test($("tmpl-preview").textContent), t.value + " | " + $("tmpl-preview").textContent);
           t.value = before; updateTmplPreview();
         }
@@ -17983,8 +17984,8 @@
           try {
             $("lib-root").value = "E:/Lib";
             $("tmpl").value = "{yyyy}/{yyyy}-{mm} {name}//{dd}";
-            updateTmplPreview();
-            ok("the template preview replaces every placeholder and has no empty segment (IMP-41)", $("tmpl-preview").textContent === "Example: E:/Lib\\2026\\2026-08 Oak Chorus Prom\\29", $("tmpl-preview").textContent);
+            await updateTmplPreview();
+            ok("the template preview replaces every placeholder and has no empty segment (IMP-41)", $("tmpl-preview").textContent === "Example: E:\\Lib\\2026\\2026-08 Oak Chorus Prom\\29", $("tmpl-preview").textContent);
           } finally {
             $("tmpl").value = was.tmpl;
             $("lib-root").value = was.root;

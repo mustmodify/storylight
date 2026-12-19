@@ -360,6 +360,7 @@ window.__SL_SETTLE_STUCK = () => { for (const s of [...STUCK]) { STUCK.delete(s)
 
 const BUS_READS = {
   "photo.caption.get": ["photo_caption_get", (p) => ({ path: p.path }), (v) => ({ caption: v })],
+  "import.template.example.get": ["template_example", (p) => ({ template: p.template, root: p.root }), (v) => ({ example: v })],
   "photo.path.shown.get": ["path_shown", (p) => ({ paths: p.paths }), (v) => ({ shown: v })],
   "photo.tags.list": ["frames_tags", (p) => ({ paths: p.paths }), (v) => ({ tags: v })],
   "tag.vocabulary.list": ["tag_vocabulary", () => ({}), (v) => ({ words: v })],
@@ -443,6 +444,12 @@ window.__TAURI__ = {
       }
       // photo_caption_get (the Info card's caption field): window.__SL_CAPTION = text or null.
       // path_shown: the backend writes each path the platform's way; this stub plays Windows
+      // template_example: the backend's destination rule, played for Windows with the made-up event
+      if (cmd === "template_example") {
+        const root = String((args && args.root) || "").trim() || "<library>";
+        const rel = String((args && args.template) || "").replaceAll("{name}", "Oak Chorus Prom").replaceAll("{yyyy}", "2026").replaceAll("{mm}", "08").replaceAll("{dd}", "29").replaceAll("{date}", "2026-08-29").split(/[\\/]/).filter(Boolean).join("\\");
+        return Promise.resolve(`${root.replace(/\//g, "\\")}\\${rel}`);
+      }
       if (cmd === "path_shown") return Promise.resolve(Object.fromEntries(((args && args.paths) || []).map((p) => [p, String(p).replace(/\//g, "\\")])));
       if (cmd === "photo_caption_get") return Promise.resolve(window.__SL_CAPTION === undefined ? null : window.__SL_CAPTION);
       // wb_sample (the white balance eyedropper): the Warmth and Tint of the spot. A check sets

@@ -1295,6 +1295,17 @@ mod blur_tests {
     }
 
     /// #707: the blurred copy is a picture of the same size whose edges are gone (the stripes' contrast collapses toward grey).
+    /// #1070 A3: the import destination is stored without a trailing separator (the basket sentence uses it as is); a drive root keeps its one.
+    #[test]
+    fn the_import_destination_is_stored_without_a_trailing_separator() {
+        assert_eq!(trim_trailing_separator("D:/Shoots/Imports/"), "D:/Shoots/Imports");
+        assert_eq!(trim_trailing_separator("D:\\Shoots\\Imports\\\\"), "D:\\Shoots\\Imports");
+        assert_eq!(trim_trailing_separator("D:/"), "D:/");
+        assert_eq!(trim_trailing_separator(""), "");
+        let s = Settings { library_root: "D:/Shoots".into(), import_destination: "D:/Shoots/Imports/".into(), ..Settings::default() }.normalized();
+        assert_eq!(s.import_destination, "D:/Shoots/Imports");
+    }
+
     #[test]
     fn a_blurred_copy_keeps_the_size_and_loses_the_edges() {
         let plain = stripes();
@@ -3123,7 +3134,7 @@ impl Settings {
         self.library_sensitive = se;
         self.library_more = more;
         self.overflow = ro;
-        self.import_destination = dest;
+        self.import_destination = trim_trailing_separator(&dest);
         self.folders = if list.is_empty() { None } else { Some(list) };
         self
     }
@@ -3168,6 +3179,14 @@ impl Settings {
         self.folders = Some(list);
         self.normalized()
     }
+}
+
+/// A folder text without its trailing separator(s), so a sentence or a join reads cleanly; a drive root ("E:/") keeps its one separator, as it is not a path without it.
+pub fn trim_trailing_separator(p: &str) -> String {
+    let t = p.trim().trim_end_matches(['/', '\\']);
+    if t.len() == 2 && t.ends_with(':') { return format!("{t}/"); }
+    if t.is_empty() && !p.trim().is_empty() { return p.trim().to_string(); }
+    t.to_string()
 }
 
 /// Resolve the destination folder for a group name using the settings template.

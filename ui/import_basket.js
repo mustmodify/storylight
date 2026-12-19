@@ -146,7 +146,7 @@ function basketStepBodyHtml(id, gs, title) {
       </div>`;
   }
   const count = gs.reduce((n, g) => n + importShots(g).length, 0); // (#795: the duplicates are not in it)
-  const into = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
+  const into = b.target.trim() || (importBase() ? importBase() : "your import folder");
   return `<div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
       into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.${
     b.renameOn && b.renameText.trim() ? ` The files are renamed ${esc(b.renameText.trim())}-1, ${esc(b.renameText.trim())}-2 … in the order they were shot.` : ""

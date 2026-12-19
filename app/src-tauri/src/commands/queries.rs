@@ -70,6 +70,19 @@ pub fn path_shown_get(c: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "shown": texts(c, "paths").into_iter().map(|p| { let s = shown_of(&p); (p, s) }).collect::<HashMap<_, _>>() })))
 }
 
+/// The Settings > Import example folder: where an event named "Oak Chorus Prom", shot 2026-08-08, would go under `root` with `template`, as the platform writes it (the same
+/// `destination_for` the import uses).
+pub fn template_example(template: &str, root: &str) -> String {
+    let root = if root.trim().is_empty() { "<library>" } else { root.trim() };
+    let s = storylight_ingest::Settings { folder_template: template.to_string(), import_destination: root.to_string(), ..Default::default() };
+    shown_of(&storylight_ingest::destination_for(&s, "Oak Chorus Prom", "2026-08-29 12:00:00").to_string_lossy())
+}
+
+pub fn template_preview_get(c: &Ctx) -> Result<Run, String> {
+    let (t, r) = (text(c, "template").unwrap_or_default(), text(c, "root").unwrap_or_default());
+    Ok(Run::Done(json!({ "example": template_example(&t, &r) })))
+}
+
 pub fn vocabulary_list(_: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "words": storylight_library::tags::vocabulary() })))
 }
@@ -153,10 +166,17 @@ mod tests {
         assert!(!shown_of("D:/Shoots/A/IMG_1.CR3").contains('/') || !cfg!(windows), "on Windows the shown form uses backslashes");
     }
 
+    /// #1070 A3: the Settings > Import example comes from the import's own destination rule: every placeholder filled, no empty segment.
+    #[test]
+    fn the_import_example_is_the_destination_the_import_uses() {
+        let want = storylight_ingest::location::Folder::parse("E:/Lib/2026/2026-08 Oak Chorus Prom/29").unwrap().to_string();
+        assert_eq!(template_example("{yyyy}/{yyyy}-{mm} {name}//{dd}", "E:/Lib"), want);
+    }
+
     #[test]
     fn the_page_reads_are_rows_off_the_lane() {
         for id in [
-            "photo.caption.get", "photo.tags.list", "photo.path.shown.get", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
+            "photo.caption.get", "photo.tags.list", "photo.path.shown.get", "import.template.example.get", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
             "photo.export.clashes.get", "develop.wb.eyedropper.get",
         ] {
             let spec = find(id).unwrap_or_else(|| panic!("{id} is a row"));

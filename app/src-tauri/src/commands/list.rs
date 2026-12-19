@@ -1077,6 +1077,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
+        id: "import.template.example.get",
+        label: "Example import folder",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"template":{"type":"string"},"root":{"type":"string"}},"required":["template","root"]}"#,
+        enabled: always,
+        run: queries::template_preview_get,
+        mcp: None,
+        effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "tag.vocabulary.list",
         label: "Tag words",
         bindings: &[],
@@ -1260,7 +1270,7 @@ pub const OFF_LANE: &[&str] = &[
     // the card delete reads every card file and its copy (minutes): the person's own row, on its own thread (#1048 step 6)
     super::card_delete::ID,
     "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "app.link.open", "develop.mask.flatten.run", "photo.pending.list",    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
-    "photo.caption.get", "photo.tags.list", "photo.path.shown.get", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
+    "photo.caption.get", "photo.tags.list", "photo.path.shown.get", "import.template.example.get", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
     // #1025: Auto on up to 3 photos reads them (a second or more) on its own thread and sends the lane one apply step
     "develop.auto.run", "develop.look.run", "develop.vibe.run",

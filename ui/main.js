@@ -2469,19 +2469,17 @@ function devSettingsFromForm() {
   };
 }
 
-function updateTmplPreview() {
-  const root = $("lib-root").value || "<library>";
-  // as `destination_for` does: every placeholder, and no empty segment
-  const rel = $("tmpl")
-    .value.replaceAll("{name}", "Oak Chorus Prom")
-    .replaceAll("{yyyy}", "2026")
-    .replaceAll("{mm}", "08")
-    .replaceAll("{dd}", "29")
-    .replaceAll("{date}", "2026-08-29")
-    .split(/[\\/]/)
-    .filter((part) => part)
-    .join("\\");
-  $("tmpl-preview").textContent = `Example: ${root}\\${rel}`;
+/// The example folder under the pattern: the backend works it out with the import's own rule (import.template.example.get), so the page keeps no copy of it. The answer
+/// is dropped if the boxes changed while it was coming.
+async function updateTmplPreview() {
+  const ask = (updateTmplPreview.ask = (updateTmplPreview.ask || 0) + 1); // which ask the page waits for
+  const template = $("tmpl").value, root = $("lib-root").value;
+  try {
+    const r = await Bus.request("import.template.example.get", { template, root });
+    if (ask === updateTmplPreview.ask) $("tmpl-preview").textContent = `Example: ${r.example}`;
+  } catch (e) {
+    if (ask === updateTmplPreview.ask) $("tmpl-preview").textContent = "";
+  }
 }
 /// The gap is stored in seconds (#gap, a hidden field); a person sees a preset, or "Custom…" with a box in minutes under it (#1061).
 /// `keepCustom`: the minutes box is being typed in, so a number that happens to equal a preset leaves it showing.
@@ -2520,8 +2518,9 @@ $("import-tokens").onclick = (e) => {
   t.dispatchEvent(new Event("input"));
   t.dispatchEvent(new Event("change"));
 };
-$("tmpl").oninput = updateTmplPreview;
-$("lib-root").oninput = updateTmplPreview;
+const tmplPreviewSoon = () => { clearTimeout(tmplPreviewSoon.timer); tmplPreviewSoon.timer = setTimeout(updateTmplPreview, 150); }; // typing asks once it pauses
+$("tmpl").oninput = tmplPreviewSoon;
+$("lib-root").oninput = tmplPreviewSoon;
 $("browse-root").onclick = async () => {
   const d = await open({ directory: true, title: "Choose the folder imports go into (inside one of your listed folders)", defaultPath: $("lib-root").value || (settings.folders && settings.folders[0] ? settings.folders[0].path : undefined) });
   if (d) {
