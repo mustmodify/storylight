@@ -95,6 +95,50 @@ fn apply_band(queue: &WorkQueue, band: Band, disk_full: bool) -> bool {
     red
 }
 
+/// The lane limit the processor budget asks for (#983 S3): while the running work has used the cap, only the lanes JW is looking at or waiting on
+/// (Action, Open, Visible: places 1 and 2) start new jobs; Collection and Background wait, unstarted, until something ends.
+fn budget_lane(used: usize, cap: usize) -> Lane {
+    if used >= cap {
+        Lane::Visible
+    } else {
+        Lane::Background
+    }
+}
+
+/// Set the queue's "budget" limit from the budget's count now. Holds back only jobs not yet started: nothing running is touched.
+fn apply_budget(queue: &WorkQueue, budget: &storylight_metrics::budget::Budget) {
+    queue.set_limit("budget", budget_lane(budget.used(), budget.cap()));
+}
+
+/// Re-check the limit against the processor budget: a job started or ended, or the cap moved (the health sample). No queue yet: nothing to hold.
+pub fn recheck_budget() {
+    if let Some(rt) = RUNTIME.get() {
+        apply_budget(&rt.queue, &tasks::PROCESSOR);
+    }
+}
+
+/// One running job counted in the processor budget for as long as this lives, however the job ends (a panic included).
+struct Counted(&'static storylight_metrics::budget::Budget);
+
+impl Counted {
+    fn new() -> Counted {
+        Self::on(&tasks::PROCESSOR)
+    }
+
+    fn on(budget: &'static storylight_metrics::budget::Budget) -> Counted {
+        budget.add(1);
+        recheck_budget();
+        Counted(budget)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.release(1);
+        recheck_budget();
+    }
+}
+
 /// Held while chores are kept back at red: counts as a chore waiting at red (the
 /// 15-minute banner).
 /// and whether it is held for a full disk (counted as a catalog-write waiter, so the banner says "disk") or for the processor.
@@ -1629,6 +1673,7 @@ fn run(job: Job) {
     let wait = lib::work::take_wait(); // set by the pop that gave this worker the job
     // The job runs at the thread priority of its place and the worker goes back to the lowest when it ends, however it ends (#986 A3-5)
     let _priority = guard_for_job(&job.photo, &job.collection, &RAISED);
+    let _counted = Counted::new(); // #983 S3: this job is running work in the one processor budget
     let started = Instant::now();
     let outcome = step(&job, ENV.get_or_init(Env::real));
     if let (Some(wait), Some(outcome)) = (wait, outcome) {
@@ -1927,6 +1972,59 @@ mod tests {
     /// other's: that is every test that calls `set_focus` or `begin_scan` (which sets the
     /// focused collection), or its jobs are ranked against another test's screen (#603).
     use super::FOCUS_TEST;
+
+    fn budget_job(photo: &str, lane: Lane) -> Job {
+        Job { photo: photo.into(), collection: "c".into(), want: Want { sharp: true, ..Default::default() }, lane, order: 0 }
+    }
+
+    /// #983 S3: a full budget holds Collection and Background jobs back, never the lanes JW is looking at, and they start again when it drops.
+    #[test]
+    fn a_full_processor_budget_holds_the_lower_lanes_only_and_lets_them_go_when_it_drops() {
+        let budget = storylight_metrics::budget::Budget::new(2);
+        let q = WorkQueue::new();
+        q.push(budget_job("bg", Lane::Background));
+        q.push(budget_job("col", Lane::Collection));
+        q.push(budget_job("open", Lane::Open));
+        q.push(budget_job("vis", Lane::Visible));
+        budget.add(2);
+        apply_budget(&q, &budget);
+        let got: Vec<String> = std::iter::from_fn(|| q.try_pop_up_to(Lane::Background)).map(|j| j.photo).collect();
+        assert_eq!(got, ["open", "vis"], "the lanes in front of JW start though the budget is full; the others stay queued");
+        budget.release(1);
+        apply_budget(&q, &budget);
+        assert!(q.try_pop_up_to(Lane::Background).is_some(), "room under the cap: a held job starts");
+    }
+
+    /// #983 S3: the cap itself moving (the health sample) frees jobs that were held.
+    #[test]
+    fn a_cap_that_rises_while_jobs_are_held_lets_them_resume() {
+        let budget = storylight_metrics::budget::Budget::new(1);
+        let q = WorkQueue::new();
+        q.push(budget_job("col", Lane::Collection));
+        budget.add(1);
+        apply_budget(&q, &budget);
+        assert!(q.try_pop_up_to(Lane::Background).is_none(), "held at the cap");
+        budget.set_cap(3);
+        apply_budget(&q, &budget);
+        assert_eq!(q.try_pop_up_to(Lane::Background).map(|j| j.photo).as_deref(), Some("col"));
+    }
+
+    /// #983 S3: a job counts in the budget while it runs and gives it back when it ends, a panic included.
+    #[test]
+    fn a_job_is_counted_while_it_runs_and_a_panic_gives_it_back() {
+        let budget: &'static storylight_metrics::budget::Budget = Box::leak(Box::new(storylight_metrics::budget::Budget::new(8)));
+        {
+            let _c = Counted::on(budget);
+            assert_eq!(budget.used(), 1);
+        }
+        assert_eq!(budget.used(), 0);
+        let r = std::panic::catch_unwind(|| {
+            let _c = Counted::on(budget);
+            panic!("the job failed");
+        });
+        assert!(r.is_err());
+        assert_eq!(budget.used(), 0, "the panic gave it back");
+    }
 
     /// A pass that lingers, whose `absorb` waits for the test (it is called with the registry held, as `join_running` calls it).
     struct HangRun {

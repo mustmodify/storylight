@@ -465,6 +465,8 @@ pub fn note_processor_share(others_percent: f32) {
     if now > was {
         GPU_RANKED.nudge();
     }
+    // every sample, not only when the cap moves: the decode gate's permits count in the same budget and do not wake the queue themselves
+    crate::work::recheck_budget();
 }
 
 /// How many graphics jobs (the render fill, `rendered://`, deep denoise) run at once when ranked permits are on (#987 B4). Slice 5 of #980
