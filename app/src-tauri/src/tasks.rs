@@ -456,8 +456,36 @@ static GPU_RANKED: crate::ranked_gate::RankedGate =
 /// it from the machine and what other programs use ([`note_processor_share`]).
 pub static PROCESSOR: storylight_metrics::budget::Budget = storylight_metrics::budget::Budget::new(usize::MAX / 2);
 
+/// How often a background batch asks again whether the processor budget has room, and the longest it waits before it runs anyway (#983 S3).
+pub const ROOM_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+pub const ROOM_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Wait, on a thread that is already background, until the processor budget has room, for at most `cap`; then go on anyway (never starve a batch).
+/// Returns how long it waited when it had to run anyway (the baseline run reads this), None when there was room. NEVER call this on the command
+/// lane, a Tauri command thread, or the window or render thread.
+fn wait_for_room_in(budget: &storylight_metrics::budget::Budget, poll: std::time::Duration, cap: std::time::Duration) -> Option<std::time::Duration> {
+    let t = Instant::now();
+    while budget.used() >= budget.cap() {
+        if t.elapsed() >= cap {
+            return Some(t.elapsed());
+        }
+        std::thread::sleep(poll);
+    }
+    None
+}
+
+/// [`wait_for_room_in`] on the one processor budget, logging when the cap expired ("ran anyway after N s").
+pub fn wait_for_room(what: &str) {
+    if let Some(waited) = wait_for_room_in(&PROCESSOR, ROOM_POLL, ROOM_WAIT_CAP) {
+        applog::sys(&format!("{what}: ran anyway after {:.1} s, the processor budget stayed full", waited.as_secs_f32()));
+    }
+}
+
 /// The health sample says other programs use `others_percent` of the processor: set the cap, and serve waiters when it rose.
 pub fn note_processor_share(others_percent: f32) {
+    static COUNTER: std::sync::Once = std::sync::Once::new();
+    // the index pool's running tasks count in the same budget (the library has no dependency on the metrics crate, so it asks through a hook)
+    COUNTER.call_once(|| storylight_library::set_index_counter(|up| if up { PROCESSOR.add(1) } else { PROCESSOR.release(1) }));
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let was = PROCESSOR.cap();
     let now = storylight_metrics::budget::processor_cap(cores, others_percent / 100.0);
@@ -1793,6 +1821,27 @@ mod decode_limit_tests {
     use super::*;
 
     /// #983 D1: the ceiling only for a thumbnail on a measured drive while healthy; red (and every unmeasured case) is today's four.
+    /// #983 S3: a background batch waits while the budget is full, goes at once when there is room, and goes anyway at the cap of the wait.
+    #[test]
+    fn waiting_for_room_ends_when_room_appears_and_never_past_the_cap() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let free = storylight_metrics::budget::Budget::new(2);
+        assert_eq!(wait_for_room_in(&free, ms(10), ms(500)), None, "room: no wait");
+        let full: &'static storylight_metrics::budget::Budget = Box::leak(Box::new(storylight_metrics::budget::Budget::new(1)));
+        full.add(1);
+        std::thread::spawn(move || {
+            std::thread::sleep(ms(150));
+            full.release(1);
+        });
+        let t = Instant::now();
+        assert_eq!(wait_for_room_in(full, ms(10), ms(3000)), None, "the budget freed up");
+        assert!(t.elapsed() >= ms(100) && t.elapsed() < ms(2000), "{:?}", t.elapsed());
+        full.add(1);
+        let waited = wait_for_room_in(full, ms(10), ms(200)).expect("still full: runs anyway");
+        assert!(waited >= ms(200) && waited < ms(1500), "{waited:?}");
+    }
+
     /// #983 S3: the permits above the floor are given only while the other pools leave room under the processor cap; the floor is never cut.
     #[test]
     fn the_budget_limits_the_permits_above_the_floor_and_never_the_floor() {
