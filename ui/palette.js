@@ -138,7 +138,7 @@ function paletteWelcomeRows() {
 // ------------------------------------------------------------------ reading the line
 
 function paletteParse(text) {
-  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath").replace(/^(remove|forget)\s+collection\b/i, "removecollection").replace(/^clear\s+spots?\b/i, "clearspots").replace(/^remove\s+spots?\b/i, "removespots"); // "copy path" is one word (#916), and so are "remove collection" and "clear spots" (#1049)
+  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath").replace(/^(remove|forget)\s+collection\b/i, "removecollection").replace(/^problem\s+report\b/i, "problemreport").replace(/^clear\s+spots?\b/i, "clearspots").replace(/^remove\s+spots?\b/i, "removespots"); // "copy path" is one word (#916), and so are "remove collection" and "clear spots" (#1049)
   const m = /^(\S*)(\s+)?([\s\S]*)$/.exec(t);
   return { cmdTok: m[1], spaced: !!m[2], rest: m[3] || "" };
 }
@@ -521,6 +521,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       p,
       rows: [{ kind: "note", label: on ? "close the live timeline" : "dock the live timeline at the bottom: the last 30 seconds of what Storylight is doing" }],
       plan: extra ? need("gantt takes nothing after it") : { run: () => SL.dispatch({ type: "gantt.open.set", on: !on }), what: on ? "close the timeline" : "open the timeline", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.view === "problemReport") {
+    // /problem report (#1089): the card that shows what the report would hold, then saves it where the person chooses
+    const extra = rest.trim();
+    return {
+      p,
+      rows: [{ kind: "note", label: "show what a problem report would hold, then save it as a file you attach to an issue (nothing is sent)" }],
+      plan: extra ? need("problem report takes nothing after it") : { run: () => problemReport.open(), what: "problem report", word },
       entry,
       stage: "target",
       marks: [],

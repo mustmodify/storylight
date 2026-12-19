@@ -25450,6 +25450,57 @@
       const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
       ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
     }
+    // #1089 Save a problem report: the palette word opens a card that SHOWS what the report holds (the row answers a preview, nothing written), saving asks
+    // the OS where, and the new-issue button appears only when the app has an address for it.
+    {
+      const prev = {
+        files: [{ name: "info.txt", bytes: 900 }, { name: "README.txt", bytes: 300 }, { name: "logs/storylight-2026-12-17.log", bytes: 52000 }],
+        names: [{ kind: "folder", name: "Beach <b>Trip</b>", count: 3 }, { kind: "photo", name: "_T1A0001.CR3", count: 1 }],
+        names_total: 2, private_replaced: 4, suggested_name: "storylight-problem-report-2026-12-17-1000.zip", sent: false, issue_url: null,
+      };
+      const askedFor = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "problem.report.run").map((c) => c.args.payload || {});
+      const wasReply = window.__SL_BUS_REPLY;
+      const n0 = window.__SL_CALLS.length;
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "problem.report.run": prev };
+      try {
+        ok("'problem report' typed with its space is the one word problemreport", paletteParse("problem report").cmdTok === "problemreport" && paletteEntries().some((e) => e.words.includes("problemreport")));
+        const word = paletteEntries().find((e) => e.words.includes("problemreport"));
+        const plan = paletteStageB(word, "", "problemreport").plan;
+        ok("the word plans opening the card, and takes nothing after it", !!plan && typeof plan.run === "function" && !!paletteStageB(word, "x", "problemreport").plan.error);
+        plan.run();
+        await wait(150);
+        const card = document.getElementById("problem-report");
+        ok("the card opens and the first ask is a preview: no path, so nothing is written", !!card && card.open && askedFor(n0).length === 1 && askedFor(n0)[0].path === undefined, JSON.stringify(askedFor(n0)));
+        const text = card ? card.textContent : "";
+        ok("it lists the files, the names found and says nothing is sent", /info\.txt/.test(text) && /logs\/storylight-2026-12-17\.log/.test(text) && /_T1A0001\.CR3/.test(text) && /Nothing is sent/.test(text) && /4 mention/.test(text), text.slice(0, 200));
+        ok("a name from the logs is text, never markup", !!card && !card.querySelector("b") && /Beach <b>Trip<\/b> × 3/.test(text));
+        ok("no attach button yet: the repository has no address, and nothing is saved", !document.getElementById("pr-attach") && !!document.getElementById("pr-save"));
+        window.__SL_SAVE_ANSWER = null;
+        document.getElementById("pr-save").click();
+        await wait(100);
+        ok("cancelling the save dialog sends nothing more", askedFor(n0).length === 1 && (window.__SL_SAVES || []).length === 1 && window.__SL_SAVES[0].defaultPath === prev.suggested_name);
+        window.__SL_SAVE_ANSWER = "C:/out/report.zip";
+        window.__SL_BUS_REPLY["problem.report.run"] = { ...prev, saved: { path: "C:/out/report.zip", bytes: 1200 } };
+        document.getElementById("pr-save").click();
+        await wait(150);
+        ok("choosing a place asks the same row again with that path", askedFor(n0).length === 2 && askedFor(n0)[1].path === "C:/out/report.zip", JSON.stringify(askedFor(n0)));
+        ok("the card says where it was saved and the save button is gone", /Saved: C:\/out\/report\.zip/.test(card.textContent) && !document.getElementById("pr-save"));
+        ok("still no attach button without an address", !document.getElementById("pr-attach"));
+        problemReport.render({ ...prev, issue_url: "https://example.test/new" }, { saved: { path: "C:/out/report.zip" } });
+        ok("with an address the 'Attach this file to a new issue' button shows", !!document.getElementById("pr-attach"));
+        window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "problem.report.run": "A file named report.zip already exists there." };
+        problemReport.render(prev, {});
+        document.getElementById("pr-save").click();
+        await wait(150);
+        ok("a refusal is shown with its reason and the card stays open", /already exists there/.test(card.textContent) && card.open && !!document.getElementById("pr-save"));
+      } finally {
+        if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["problem.report.run"];
+        window.__SL_BUS_REPLY = wasReply;
+        delete window.__SL_SAVE_ANSWER;
+        const c = document.getElementById("problem-report");
+        if (c && c.open) c.close();
+      }
+    }
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
     document.documentElement.setAttribute("data-sl-end", String(results.length)); // ...and in the DOM, for a runner that only dumps the page (virtual-run.js)

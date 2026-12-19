@@ -50,6 +50,7 @@ const { WaitCard, waitCardClock } = (() => {
     "develop.remove.run": "removing spots",
     "ingest.settings.set": "checking the import folders",
     "photo.export.run": "starting the export",
+    "problem.report.run": "making the report", // #1089: reads the logs
     "collection.lock.set": "locking the collection",
     "collection.lock.remove": "taking the lock off",
     "ingest.event.merge.run": "merging the collections",
