@@ -17367,6 +17367,9 @@
         panel().querySelector('[data-basket-step="images"]').click();
         { const t = getComputedStyle(panel().querySelector("#basket-title")); // R11: a collection title's size, a bottom line always drawn, no box
           ok("#R11: the title is 30px with a bottom line and no other border; the step buttons and subheadings carry no numbers", t.fontSize === "30px" && parseFloat(t.borderBottomWidth) >= 1 && t.borderTopWidth === "0px" && t.borderLeftWidth === "0px" && ![...panel().querySelectorAll("[data-basket-step]")].some((x) => /\d/.test(x.textContent)) && !/\d\./.test(panel().querySelector(".basket-sub").textContent), `${t.fontSize} ${t.borderBottomWidth}`);
+          { const asks = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_destination").length; // the default folder is asked once per name and start, not on every redraw
+            await wait(20); const n = asks(); renderBasket(); renderBasket(); await wait(20);
+            ok("the default folder is not asked again on a redraw with the same name and start", asks() === n, `${n} -> ${asks()}`); }
           ok("#R12: the card has right padding the same as its left", getComputedStyle(panel()).paddingRight === getComputedStyle(panel()).paddingLeft || parseFloat(getComputedStyle(panel()).paddingRight) >= 16); }
         // taking one out, and the first one out
         basketQ(`[data-basket-remove="${CSS.escape(a.key)}"]`).click();

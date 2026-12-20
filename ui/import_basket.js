@@ -201,6 +201,9 @@ function basketStepBodyHtml(id, gs, title) {
     }`;
 }
 
+// loose: a cache of the last answer of ingest_destination (name and start asked, and what came back): bookkeeping, not view state
+const basketDefaultDest = { asked: null, value: null };
+
 /// The folder the import would go to if the user does not choose one, shown in the folder field as its placeholder.
 function basketFillDefaultFolder(gs, title) {
   const el = $("basket-target");
@@ -208,14 +211,29 @@ function basketFillDefaultFolder(gs, title) {
   if (el && !named) el.placeholder = "Name this import to choose its folder";
   if (!named) return;
   const start = gs.map((g) => g.start).sort()[0];
+  const show = (d) => {
+    const now = $("basket-target");
+    if (now) now.placeholder = d;
+    const sum = $("basket-dest");
+    if (sum && !basketState().target.trim()) {
+      sum.textContent = d;
+      $("basket-dest-wrap").hidden = !d;
+    }
+  };
+  // Asked of the backend only when the name or the start changes; every other redraw reuses the answer.
+  const asked = JSON.stringify([title, start]);
+  if (basketDefaultDest.asked === asked) return basketDefaultDest.value == null ? undefined : show(basketDefaultDest.value);
+  basketDefaultDest.asked = asked;
+  basketDefaultDest.value = null;
   invoke("ingest_destination", { name: title, start })
     .then((d) => {
-      const now = $("basket-target");
-      if (now) now.placeholder = d;
-      const sum = $("basket-dest");
-      if (sum && !basketState().target.trim()) sum.textContent = d;
+      if (basketDefaultDest.asked !== asked) return; // a newer name has been asked since
+      basketDefaultDest.value = d;
+      show(d);
     })
-    .catch(() => {});
+    .catch(() => {
+      if (basketDefaultDest.asked === asked) basketDefaultDest.asked = null;
+    });
 }
 
 /// Under the Rename images field: the first and last names the files would get, or why the text is refused (the same check the
@@ -269,7 +287,7 @@ function renderBasket() {
     <div class="basket-head">
       <button type="button" class="icon-btn basket-x" id="basket-clear" title="Clear this import" aria-label="Clear this import">${HEADER_ICONS.closeX}</button>
       <input id="basket-title" class="basket-title-input" value="${esc(title)}" placeholder="Name this import" aria-label="The import's name" spellcheck="false">
-      <div class="basket-heading-summary" id="basket-heading-summary">Importing ${shots.length} ${shots.length === 1 ? "photo" : "photos"} · ${esc(fmtBytes(bytes))} · <span id="basket-dest">${esc(where)}</span></div>
+      <div class="basket-heading-summary" id="basket-heading-summary">Importing ${shots.length} ${shots.length === 1 ? "photo" : "photos"} · ${esc(fmtBytes(bytes))} <span id="basket-dest-wrap"${where ? "" : " hidden"}>· <span id="basket-dest">${esc(where)}</span></span></div>
     </div>
     <nav class="basket-tabs" role="tablist">${BASKET_STEPS.map(
       ([id, label, icon]) =>
