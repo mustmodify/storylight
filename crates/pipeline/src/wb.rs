@@ -209,7 +209,7 @@ mod tests {
             let f: Vec<&str> = line.split(',').collect();
             let Some((rs, rg)) = table.get(f[0]).copied() else { continue };
             let Ok((mut raw, _, _)) = Viewport::read_raw(std::path::Path::new(f[2]), &CancelFlag::default(), true) else { continue };
-            if crate::check_supported_sensor(raw.cpp, &raw.camera.cfa).is_err() {
+            if crate::check_supported_sensor(raw.cpp, &raw.camera.cfa, &raw.clean_model).is_err() {
                 continue;
             }
             crate::crop_to_visible_frame(&mut raw);
