@@ -647,8 +647,13 @@ function renderHome(reason = "unnamed") {
   noteThumbVersions(Object.entries(d.versions || {}).map(([path, mtime]) => ({ path, mtime })));
 
   if (!d.has_any) {
+    // A first start (#1087): nothing assumes where the photos are, so ask: from a card or camera, or a folder already on the computer.
     host.innerHTML =
-      '<div class="home-empty">Nothing in your library yet. Start by importing a card.</div>';
+      '<div class="home-empty">Nothing in your library yet. Where are your photos?<br>' +
+      '<button type="button" class="btn" id="home-first-import">Import from a card or camera</button> ' +
+      '<button type="button" class="btn" id="home-first-add">Add a folder you already have</button></div>';
+    $("home-first-import").onclick = () => showView("import");
+    $("home-first-add").onclick = () => addCollectionFromFolder().then((added) => added && showView("library"));
     return;
   }
 

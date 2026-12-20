@@ -15065,6 +15065,34 @@
       results.push({ name: "superseded open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a tile says a refused camera can't be developed yet (#1087) ---------
+    try {
+      const g0 = { key: "e:/x|a.raf", name: "", seed: 1, start: 1700000000, end: 1700000000, frames: [{ path: "E:/x/a.raf", filename: "a.raf", captured: 1700000000 }] };
+      const one = { ...g0, count: 1, hidden: 0 };
+      ok("a tile says nothing before a refusal", !/cant-develop/.test(groupingInnerHtml(one)));
+      const why = "Storylight can't develop this camera's raw files yet (Fujifilm X-T5): an X-Trans raw";
+      window.__SL_FACT("library/undevelopable", { path: g0.frames[0].path, why });
+      ok("...and its note after the fact, with the engine's sentence on hover", /class="cant-develop" title="Storylight can&#39;t develop this camera&#39;s raw files yet \(Fujifilm X-T5\)|class="cant-develop" title="Storylight can't develop this camera's raw files yet \(Fujifilm X-T5\)/.test(groupingInnerHtml(one)), groupingInnerHtml(one).slice(-300));
+    } catch (e) {
+      results.push({ name: "refused-camera tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a raw we can't develop says so, with the camera named (#1087) --------
+    try {
+      const real = CANNED.open_image;
+      const why = "Storylight can't develop this camera's raw files yet (Fujifilm X-T5): this is an X-Trans raw (6x6 colour pattern), and Storylight can only develop plain Bayer sensors for now";
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, get: () => Promise.reject(why) });
+      const stats = document.getElementById("stats");
+      stats.textContent = "";
+      await loadDevelopPhoto(currentDevelopPath || "E:/a.cr3");
+      ok("a refused raw says the sentence with the camera", stats.textContent.startsWith("Storylight can't develop this camera's raw files yet (Fujifilm X-T5)"), stats.textContent);
+      ok("...and not 'Open failed'", !/Open failed/.test(stats.textContent), stats.textContent);
+      stats.textContent = "";
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
+    } catch (e) {
+      results.push({ name: "refused raw (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Detail defaults are per photo (TODO #78) ------------------------
     // Lightroom's 40 sharpening and 25 colour noise reduction for a raw, 0 for
     // a JPEG: the same rule main.rs's per_file has already rendered with, so
@@ -21983,6 +22011,36 @@
       window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
       if (window.__SL_BUS_REPLY) delete window.__SL_BUS_REPLY["describe.words.set"];
       fillSettingsForm();
+    }
+
+    // --- a stranger's first start: Welcome with nothing asks for photos, two ways (#1087) -------------------
+    try {
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML };
+      try {
+        SL.dispatch({ type: "fact/home.loaded", home: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, unfinished_imports: 0, versions: {} } });
+        renderHome("first-start");
+        const body = $("home-body");
+        const btns = [...body.querySelectorAll("button")].map((b) => b.textContent.trim());
+        ok("first start: Welcome offers Import", btns.some((t) => /^Import/.test(t)), btns.join(" / "));
+        ok("...and adding a folder you already have", btns.some((t) => /^Add a folder/.test(t)), btns.join(" / "));
+        ok("...and says nothing about a drive, Lightroom or a card the stranger may not have", !/\b[A-Z]:[\\/]|Lightroom/.test(body.textContent), body.textContent);
+      } finally {
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+      }
+    } catch (e) {
+      results.push({ name: "first start (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- no usable graphics adapter: the app says so (#1087) ---------------------------------------
+    try {
+      const entry = () => StatusModel.get("notice:gpu");
+      ok("no graphics notice before any trouble", !entry());
+      window.__SL_FACT("render/unavailable", { message: "Storylight can't find a graphics adapter it can use on this computer (it needs DirectX 12). The Library still works; Develop needs one." });
+      ok("the app says so when the viewport can't be made", !!entry() && /graphics adapter/.test(entry().text) && /DirectX 12/.test(entry().text), JSON.stringify(entry()));
+      StatusModel.drop("notice:gpu");
+    } catch (e) {
+      results.push({ name: "no graphics adapter notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #754: collection hits are tiles on the command grid (JW, 2026-10-11: "Let's start with the 3:1") ---

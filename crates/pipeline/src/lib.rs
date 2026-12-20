@@ -646,13 +646,23 @@ fn is_bayer_2x2(cfa: &rawler::CFA) -> bool {
     count == [1, 2, 1] && (0..48).all(|r| (0..48).all(|c| cfa.color_at(r, c) == cfa.color_at(r % 2, c % 2)))
 }
 
+/// Whether `STORYLIGHT_GPU` asks for Windows' software adapter (WARP): a test and dev switch (#1087), so the render suite can run on a machine with no
+/// usable GPU. It changes no default: unset, the app and the tests pick the best adapter as before.
+pub fn wants_software_adapter(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.eq_ignore_ascii_case("warp"))
+}
+
+fn software_adapter_requested() -> bool {
+    wants_software_adapter(std::env::var("STORYLIGHT_GPU").ok().as_deref())
+}
+
 /// Refuse a raw this build cannot demosaic correctly, with a message that says why (#426). The working image
 /// collapses 2x2 quads that hold one red, two green and one blue; on an X-Trans (6x6), four-colour or monochrome
 /// sensor that is a wrong picture at every zoom, so none is made. (The camera's embedded preview still shows in the
 /// Library; only the Develop decode is refused.)
-fn check_supported_sensor(cpp: usize, cfa: &rawler::CFA) -> Result<()> {
+fn check_supported_sensor(cpp: usize, cfa: &rawler::CFA, camera: &str) -> Result<()> {
     if cpp != 1 {
-        return Err(anyhow!("unsupported raw layout: {cpp} components per pixel (expected a Bayer mosaic)"));
+        return Err(anyhow!("Storylight can't develop this camera's raw files yet ({camera}): unsupported raw layout, {cpp} components per pixel (expected a Bayer mosaic)"));
     }
     if !is_bayer_2x2(cfa) {
         let what = if cfa.width == 0 {
@@ -665,7 +675,7 @@ fn check_supported_sensor(cpp: usize, cfa: &rawler::CFA) -> Result<()> {
             "a non-Bayer"
         };
         return Err(anyhow!(
-            "this camera's sensor isn't supported yet: this is {what} raw ({}x{} colour pattern), and Storylight can only develop plain Bayer sensors for now",
+            "Storylight can't develop this camera's raw files yet ({camera}): this is {what} raw ({}x{} colour pattern), and Storylight can only develop plain Bayer sensors for now",
             cfa.width,
             cfa.height
         ));
@@ -3050,7 +3060,7 @@ impl Viewport {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: surface.as_ref(),
-            force_fallback_adapter: false,
+            force_fallback_adapter: software_adapter_requested(),
         }))
         .context("no suitable GPU adapter")?;
 
@@ -4282,7 +4292,7 @@ impl Viewport {
         // The compute pass reads a single-component Bayer mosaic; a linear-DNG
         // style RGB raw (cpp > 1) would demosaic to garbage, and so would a sensor
         // whose pattern is not a plain 2x2 Bayer one.
-        check_supported_sensor(raw.cpp, &raw.camera.cfa)?;
+        check_supported_sensor(raw.cpp, &raw.camera.cfa, &format!("{} {}", raw.clean_make, raw.clean_model))?;
 
         // The picture, not the whole sensor: its masked optical-black border (about
         // 160 columns and 122 rows on an R5) is cropped away before anything reads
@@ -6590,6 +6600,17 @@ mod tests {
     /// A test that needs a GPU found none. A skip: printed, and the test returns. With `STORYLIGHT_REQUIRE_GPU` set (the staging
     /// run sets it, CONTRIBUTING section 3) it is a FAILURE: a machine with no DX12 adapter must not report "ok" for tests that
     /// never ran (#349).
+    /// How long a test waits for the GPU's answer: `secs` on a real adapter, six times that on the software one (STORYLIGHT_GPU=warp compiles and draws on
+    /// the CPU), so a slow adapter is not a failure (#1087).
+    /// Whether the tests run on the software adapter (STORYLIGHT_GPU=warp): exact pixels pinned from the reference GPU cannot hold there (#1087).
+    pub(crate) fn on_software_adapter() -> bool {
+        software_adapter_requested()
+    }
+
+    pub(crate) fn gpu_wait(secs: u64) -> std::time::Duration {
+        std::time::Duration::from_secs(if software_adapter_requested() { secs * 6 } else { secs })
+    }
+
     pub(crate) fn no_gpu(what: &str) {
         skip_or_fail(what, std::env::var("STORYLIGHT_REQUIRE_GPU").is_ok_and(|v| !v.is_empty() && v != "0"));
     }
@@ -6722,12 +6743,29 @@ mod tests {
         skip_or_fail("DX12 adapter", false);
     }
 
+    /// #1087: with STORYLIGHT_GPU=warp the adapter the tests get is the software one (a run without the switch checks nothing here).
+    #[test]
+    fn the_warp_switch_gives_the_software_adapter() {
+        if !software_adapter_requested() {
+            return;
+        }
+        let instance = dxc::dx12_instance();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: software_adapter_requested(),
+        }))
+        .expect("WARP is part of Windows: an adapter is always there");
+        let info = adapter.get_info();
+        assert!(matches!(info.device_type, wgpu::DeviceType::Cpu), "{info:?}");
+    }
+
     fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = dxc::dx12_instance(); // DX12, DXC when a verified pair is found, no DEBUG shader flags (dxc.rs, #969)
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
-            force_fallback_adapter: false,
+            force_fallback_adapter: software_adapter_requested(),
         }))
         .ok()?;
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -10366,7 +10404,9 @@ mod tests {
                 }
             }
         }
-        assert!(off * 2_000 <= (fw * fh) as usize, "{off} of {} pixels differ", fw * fh);
+        // the stray pixels are rarer on the reference GPU (1 in 2000) than on the software adapter (about 1 in 700, #1087); the seam check below is the same on both
+        let stray = if crate::tests::on_software_adapter() { 200 } else { 2_000 };
+        assert!(off * stray <= (fw * fh) as usize, "{off} of {} pixels differ", fw * fh);
         assert!(on_an_edge * 100 <= off.max(1) * 5 + 1, "{on_an_edge} of the {off} differing pixels sit on a tile edge");
     }
 
@@ -11176,7 +11216,9 @@ mod tests {
         // the pin (the Code Reviewer's condition 3): with no deep source the raw export is main's, byte for byte (recorded on 70c03628)
         let pin = plain.rgb.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
         eprintln!("PIN raw={pin:#018x}");
-        assert_eq!(pin, 0x89c8a9b5121bdde0, "the flag-off raw export is main's picture");
+        if !crate::tests::on_software_adapter() {
+            assert_eq!(pin, 0x89c8a9b5121bdde0, "the flag-off raw export is main's picture"); // the reference GPU's bytes; the software adapter draws its own
+        }
         vp.set_deep_source(Some(std::sync::Arc::new(ConstCam([f16b(0.2), f16b(0.1), f16b(0.05)], raw.w, raw.h))));
         let deep = vp.export_rgb8(200, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
         assert!(vp.deep_base_applied(), "the working image was the deep one");
@@ -12577,17 +12619,25 @@ mod tests {
         assert!(!is_bayer_2x2(&rawler::CFA::new("")), "monochrome / no CFA");
     }
 
+    /// #1087: STORYLIGHT_GPU=warp (any case) asks for the software adapter; unset, empty or anything else does not.
+    #[test]
+    fn storylight_gpu_warp_asks_for_the_software_adapter_and_nothing_else_does() {
+        assert!(wants_software_adapter(Some("warp")) && wants_software_adapter(Some("WARP")));
+        assert!(!wants_software_adapter(None) && !wants_software_adapter(Some("")) && !wants_software_adapter(Some("0")) && !wants_software_adapter(Some("dx12")));
+    }
+
     /// #426: a raw with a sensor this build cannot demosaic is refused with a message that names why, not
     /// developed into a wrong picture; every Bayer order is still accepted.
     #[test]
     fn a_sensor_that_is_not_plain_bayer_is_refused_with_its_reason() {
         for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
-            assert!(check_supported_sensor(1, &rawler::CFA::new(pat)).is_ok(), "{pat}");
+            assert!(check_supported_sensor(1, &rawler::CFA::new(pat), "Canon EOS R5").is_ok(), "{pat}");
         }
         let xtrans = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG";
-        let why = |cpp: usize, pat: &str| check_supported_sensor(cpp, &rawler::CFA::new(pat)).unwrap_err().to_string();
+        let why = |cpp: usize, pat: &str| check_supported_sensor(cpp, &rawler::CFA::new(pat), "Fujifilm X-T5").unwrap_err().to_string();
         let x = why(1, xtrans);
-        assert!(x.contains("isn't supported yet") && x.contains("X-Trans") && x.contains("6x6"), "{x}");
+        // JW 12-17 (#1087): "Storylight can't develop this camera's raw files yet", with the camera named (the layout stays as the reason)
+        assert!(x.starts_with("Storylight can't develop this camera's raw files yet") && x.contains("Fujifilm X-T5") && x.contains("X-Trans") && x.contains("6x6"), "{x}");
         assert!(why(1, "RGBE").contains("four-colour"));
         assert!(why(1, "").contains("monochrome"));
         assert!(why(3, "RGGB").contains("3 components"), "a linear-RGB raw is still refused");
