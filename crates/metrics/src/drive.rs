@@ -38,7 +38,7 @@ pub fn counts(kind: DriveKind, measured: bool) -> Counts {
     }
 }
 
-/// The drive letter (upper case) a path names: `E:\x`, `e:/x` and `\\?\E:\x`. None for a network path, a relative path and `E:x`.
+/// The drive letter (upper case) a path names, whether it is spelled with back slashes, forward slashes or the extended-length `\\?\` prefix. None for a network path, a relative path and a letter with no slash after its colon.
 pub fn letter_of(path: &str) -> Option<char> {
     let p = path.strip_prefix("\\\\?\\").unwrap_or(path);
     let b = p.as_bytes();
