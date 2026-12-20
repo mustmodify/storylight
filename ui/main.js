@@ -1090,7 +1090,7 @@ async function loadDevices() {
     return;
   }
   if (!device || !devices.find((d) => d.volume_id === device.volume_id)) device = devices[0];
-  el.innerHTML = devices
+  el.innerHTML = `<span class="import-from">Import From:</span>` + devices
     .map(
       (d) => `<div class="device-chip ${d.volume_id === device.volume_id ? "active" : ""}"
                    data-vol="${esc(d.volume_id)}">
@@ -1336,10 +1336,10 @@ function groupHtml(g) {
     actions = `
       ${
         inBasket
-          ? `<button class="btn" data-act="basket-remove" title="Take this event out of the import">In the import · remove</button>`
+          ? `<button class="btn choice on in-import-btn" data-act="basket-remove" title="Take this event out of the import">In the import · remove</button>`
           : dupAllSkipped(g)
           ? ""
-          : `<button class="btn primary" data-act="basket-add" title="Collect this event, with the others you add, into one import">Add to Import</button>`
+          : `<button class="btn primary" data-act="basket-add" title="Collect this event, with the others you add, into one import">${basketState().keys.length ? "Add to import" : "Import"}</button>`
       }
       ${dupActionsHtml(g)}
       ${more}
@@ -3203,6 +3203,7 @@ window.addEventListener("pointerdown", (e) => {
 /// phase, and stops it for every other handler; the screen's own back handlers (Develop, HDR, the drawer, preview-view, Winnow) never
 /// see that key. True when one closed. goBack asks it too, so the mouse's Back button closes the overlay before it leaves the screen.
 function closeTopOverlay() {
+  if (typeof basketPreviewClose === "function" && basketPreviewClose()) return true; // the Import card's photo preview (R21)
   if (typeof processingShown === "function" && processingShown()) { closeProcessing(); return true; } // the "processing" cover (#939) is over everything else
   if (headerMenuOpen()) { closeHeaderMenus(); return true; }
   const dd = $("health-dropdown");

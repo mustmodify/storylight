@@ -8,6 +8,7 @@ pub mod capture;
 pub mod contentkey;
 pub mod copycheck;
 pub mod deepcache;
+pub mod dest;
 pub mod diskfree;
 pub mod evictlog;
 pub mod export_file;
@@ -2943,6 +2944,13 @@ pub struct Settings {
     /// Empty (or outside `library_root`): `library_root` itself.
     #[serde(default)]
     pub import_destination: String,
+    /// What the most recent import into each collection used (#1096, R18): its subfolder text and whether the "Into subfolder" box was on;
+    /// the newest first. Written when an import starts; the Import card's Options step starts from it. See [`dest`].
+    #[serde(default)]
+    pub import_last: Vec<dest::ImportLast>,
+    /// The collection the last import went into: the Options step starts on its tile.
+    #[serde(default)]
+    pub import_last_root: String,
     /// The excluded and Sensitive folders of the folder imports go into (#896): kept so that choosing another folder for imports does not lose what was set
     /// on it (the others keep theirs in `overflow`). Shown, and carried by the list; Synchronize does not apply them yet.
     #[serde(default)]
@@ -3036,6 +3044,8 @@ impl Default for Settings {
             overflow: Vec::new(),
             folders: None,
             import_destination: String::new(),
+            import_last: Vec::new(),
+            import_last_root: String::new(),
             library_exclude: Vec::new(),
             library_sensitive: Vec::new(),
             library_more: Vec::new(),

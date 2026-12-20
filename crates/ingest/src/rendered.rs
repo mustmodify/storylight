@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn a_newer_render_version_passes_over_older_pictures() {
-        let root = scratch("version");
+        let root = scratch("version-sweep");
         let photo = root.join("C.CR3");
         fs::write(&photo, b"raw").unwrap();
         let p = photo.to_string_lossy().into_owned();

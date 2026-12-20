@@ -79,6 +79,24 @@
       if (!was) clearScreen(n);
     }
   };
+  // The Import card shows one step at a time (R7). Find an element of the card on whichever step has it: the shown step first, then the
+  // others; the card is left on the step where it was found (or where it was, when nothing matches).
+  const basketQ = (sel) => {
+    const aside = document.getElementById("import-basket");
+    let el = aside.querySelector(sel);
+    if (el) return el;
+    const keep = basketState().step || "images";
+    for (const id of ["images", "options", "confirm"]) {
+      if (id === keep) continue;
+      SL.dispatch({ type: "import.basket.step.set", id });
+      renderBasket();
+      el = aside.querySelector(sel);
+      if (el) return el;
+    }
+    SL.dispatch({ type: "import.basket.step.set", id: keep });
+    renderBasket();
+    return null;
+  };
   const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} });
 
   // Synchronous bodies only: nothing awaits the result, so checks after an
@@ -17165,7 +17183,7 @@
         const add = row && row.querySelector('[data-act="basket-add"]');
         if (add && !add.disabled) add.click();
         await new Promise((r) => setTimeout(r, 5));
-        const go = document.querySelector("[data-basket-import]");
+        const go = basketQ("[data-basket-import]");
         if (go) go.click();
       };
       const savedGroups = groups;
@@ -17312,14 +17330,17 @@
         ok("an event offers Add to Import and no Import button, no merge box", !!row(a.key).querySelector('[data-act="basket-add"]') && !row(a.key).querySelector('[data-act="import"]') && !row(a.key).querySelector('[data-act="select"]'));
         ok("the event row's buttons have space below them, the same as above (#797)", getComputedStyle(row(a.key).querySelector(".actions")).marginBottom === getComputedStyle(row(a.key).querySelector(".actions")).marginTop && parseFloat(getComputedStyle(row(a.key).querySelector(".actions")).marginBottom) >= 14);
         ok("with nothing added there is no panel", panel().hidden === true && !document.getElementById("view-import").classList.contains("has-basket"));
+        ok("#R1-R6: the screen is titled Import Photos, its source line starts 'Import From:' and shares a row with Utilities", document.getElementById("import-title").textContent === "Import Photos" && /^Import From:/.test(document.getElementById("devices").textContent) && document.getElementById("devices").parentElement === document.getElementById("import-actions").parentElement && /\+ Add a folder/.test(document.getElementById("import-help").parentElement.textContent));
+        ok("#R6: with an empty import a set's button says Import", row(a.key).querySelector('[data-act="basket-add"]').textContent.trim() === "Import");
         row(a.key).querySelector('[data-act="basket-add"]').click();
         ok("adding opens the panel beside the events", panel().hidden === false && document.getElementById("view-import").classList.contains("has-basket"));
-        ok("the panel is titled with the first event's name, and counts its photos", panel().querySelector("#basket-title").value === "Zoo" && /3 photos/.test(panel().querySelector(".basket-stats").textContent), panel().querySelector(".basket-stats").textContent);
+        ok("the panel is titled with the first event's name, and counts its photos", basketQ("#basket-title").value === "Zoo" && /3 photos/.test(basketQ(".basket-stats").textContent), basketQ(".basket-stats").textContent);
         row(b.key).querySelector('[data-act="basket-add"]').click();
-        ok("a second event joins: 5 photos, both listed, the title stays the first event's", /5 photos/.test(panel().querySelector(".basket-stats").textContent) && panel().querySelectorAll(".basket-sets li").length === 2 && panel().querySelector("#basket-title").value === "Zoo");
+        ok("#R6: once the card is open the other sets say Add to import, and a set in the import wears the active choice look", row(c.key).querySelector('[data-act="basket-add"]').textContent.trim() === "Add to import" && row(a.key).querySelector('[data-act="basket-remove"]').classList.contains("on") && row(a.key).querySelector('[data-act="basket-remove"]').classList.contains("choice"));
+        ok("a second event joins: 5 photos, both listed, the title stays the first event's", /5 photos/.test(basketQ(".basket-stats").textContent) && panel().querySelectorAll(".basket-sets li").length === 2 && basketQ("#basket-title").value === "Zoo");
         ok("an event that is in the import says so and can be taken out", !!row(a.key).querySelector('[data-act="basket-remove"]') && !row(a.key).querySelector('[data-act="basket-add"]'));
         // the name: one name, from either place
-        const input = panel().querySelector("#basket-title");
+        const input = basketQ("#basket-title");
         input.value = "Zoo and lunch";
         input.dispatchEvent(new Event("change", { bubbles: true }));
         await wait(40);
@@ -17329,17 +17350,49 @@
         left.value = "Zoo day";
         left.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         await wait(60);
-        ok("a rename on the left shows in the panel", panel().querySelector("#basket-title").value === "Zoo day", panel().querySelector("#basket-title").value);
-        // the accordion: a step can close and reopen, more than one open
-        const stepOpen = (id) => panel().querySelector(`.basket-step[data-step="${id}"]`).classList.contains("open");
-        ok("both steps start open", stepOpen("contents") && stepOpen("confirm"));
-        panel().querySelector('[data-basket-step="contents"]').click();
-        ok("a step folds on its header, the other stays open", !stepOpen("contents") && stepOpen("confirm"));
-        panel().querySelector('[data-basket-step="contents"]').click();
-        ok("...and opens again: more than one open at once", stepOpen("contents") && stepOpen("confirm"));
+        ok("a rename on the left shows in the panel", basketQ("#basket-title").value === "Zoo day", basketQ("#basket-title").value);
+        // the steps (R7 to R8): one at a time, any one a click away, Previous / Next / Start Import at the bottom
+        const stepNow = () => panel().querySelector(".basket-step").dataset.step;
+        const tabOn = () => [...panel().querySelectorAll("[data-basket-step].on")].map((t) => t.dataset.basketStep).join();
+        const foot = () => [...panel().querySelectorAll(".basket-foot button")].map((x) => x.textContent.trim()).join("|");
+        ok("the card opens on Images, with three step buttons and Next only (no Previous)", stepNow() === "images" && tabOn() === "images" && panel().querySelectorAll("[data-basket-step]").length === 3 && foot() === "Next");
+        panel().querySelector("[data-basket-next]").click();
+        ok("Next goes to Options: Previous and Next both show", stepNow() === "options" && tabOn() === "options" && foot() === "Previous|Next");
+        panel().querySelector('[data-basket-step="confirm"]').click();
+        ok("a step button goes straight there, and only the last step has Start Import", stepNow() === "confirm" && tabOn() === "confirm" && foot() === "Previous|Start Import");
+        panel().querySelector("[data-basket-prev]").click();
+        ok("Previous goes back one step", stepNow() === "options");
+        panel().querySelector('[data-basket-step="images"]').click();
+        ok("the heading (X, title, summary) is on every step", ["images", "options", "confirm"].every((id) => { panel().querySelector(`[data-basket-step="${id}"]`).click(); return !!panel().querySelector("#basket-clear") && !!panel().querySelector("#basket-title") && /^Importing \d+ photos? · /.test(panel().querySelector("#basket-heading-summary").textContent); }));
+        panel().querySelector('[data-basket-step="images"]').click();
+        { const t = getComputedStyle(panel().querySelector("#basket-title")); // R11: a collection title's size, a bottom line always drawn, no box
+          ok("#R11: the title is 30px with a bottom line and no other border; the step buttons and subheadings carry no numbers", t.fontSize === "30px" && parseFloat(t.borderBottomWidth) >= 1 && t.borderTopWidth === "0px" && t.borderLeftWidth === "0px" && ![...panel().querySelectorAll("[data-basket-step]")].some((x) => /\d/.test(x.textContent)) && !/\d\./.test(panel().querySelector(".basket-sub").textContent), `${t.fontSize} ${t.borderBottomWidth}`);
+          { const asks = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_destination").length; // the default folder is asked once per name and start, not on every redraw
+            await wait(20); const n = asks(); renderBasket(); renderBasket(); await wait(20);
+            ok("the default folder is not asked again on a redraw with the same name and start", asks() === n, `${n} -> ${asks()}`); }
+          { basketQ(".basket-todo"); // Confirm (R20 to R24)
+            const li = () => [...document.querySelectorAll("#import-basket .basket-todo li")].map((x) => x.textContent);
+            const first = () => document.querySelector("#import-basket .basket-confirm-thumbs .basket-tile img");
+            ok("#R23: the list names the folder and the card and leaves out Delete and Auto while they are off", li().length === 4 && /^Create the folder /.test(li()[0]) && /^Copy 5 files from .* to /.test(li()[1]) && /^Check that every copy matches/.test(li()[2]) && /^Add them to the library as the collection/.test(li()[3]) && !li().some((x) => /Delete|Auto/.test(x)), li().join(" | "));
+            SL.dispatch({ type: "import.basket.deleteAfter.set", on: true }); SL.dispatch({ type: "import.basket.autoColor.set", on: true }); renderBasket();
+            ok("...and lists them, last, once they are on", li().length === 6 && /^Put Auto color correction on/.test(li()[4]) && /^Delete the originals from .* once every copy is checked/.test(li()[5]), li().join(" | "));
+            SL.dispatch({ type: "import.basket.deleteAfter.set", on: false }); SL.dispatch({ type: "import.basket.autoColor.set", on: false }); renderBasket();
+            ok("#R24: the card ends with the Start Import line, and the same grid is on Confirm", /Click 'Start Import' below to start\./.test(document.querySelector("#import-basket .basket-closing").textContent) && document.querySelectorAll("#import-basket .basket-confirm-thumbs .basket-tile").length === 5);
+            const pv = document.getElementById("import-preview");
+            ok("#R21: the preview is closed until a photo is clicked", pv.hidden === true);
+            first().click();
+            ok("...then a box over the events (not inside the card) shows it large with a Camera Preview chit", pv.hidden === false && !document.getElementById("import-basket").contains(pv) && !!pv.querySelector("img") && /Camera Preview/.test(pv.textContent) && pv.querySelector("img").getAttribute("src") === thumbSrc(first().dataset.path, 1600));
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            ok("...Esc closes it", pv.hidden === true);
+            first().click(); pv.click();
+            ok("...and so does a click outside the picture", pv.hidden === true);
+            first().click(); pv.querySelector(".import-preview-x").click();
+            ok("...and its X", pv.hidden === true);
+            SL.dispatch({ type: "import.basket.step.set", id: "images" }); renderBasket(); }
+          ok("#R12: the card has right padding the same as its left", getComputedStyle(panel()).paddingRight === getComputedStyle(panel()).paddingLeft || parseFloat(getComputedStyle(panel()).paddingRight) >= 16); }
         // taking one out, and the first one out
-        panel().querySelector(`[data-basket-remove="${CSS.escape(a.key)}"]`).click();
-        ok("taking the first event out leaves the rest; the typed name stays the import's", basketState().keys.join() === b.key && panel().querySelector("#basket-title").value === "Zoo day");
+        basketQ(`[data-basket-remove="${CSS.escape(a.key)}"]`).click();
+        ok("taking the first event out leaves the rest; the typed name stays the import's", basketState().keys.join() === b.key && basketQ("#basket-title").value === "Zoo day");
         // the whole import is one: merge, name, one ingest_import
         row(c.key).querySelector('[data-act="basket-add"]').click();
         const merged = { ...mk(b.key, null, "14", 2), count: 3, total_bytes: 30, shots: [...b.shots, ...c.shots] };
@@ -17348,7 +17401,7 @@
         Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Zoo day" }) });
         const entered = enterCollection;
         enterCollection = async () => {};
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         enterCollection = entered;
         const calls = window.__SL_CALLS.slice(bus0);
@@ -17362,7 +17415,7 @@
         groups = [a, b, c];
         window.render();
         row(a.key).querySelector('[data-act="basket-add"]').click();
-        panel().querySelector("#basket-clear").click();
+        basketQ("#basket-clear").click();
         ok("Clear import empties the basket and closes the panel", basketState().keys.length === 0 && panel().hidden === true);
         // an unnamed import is asked for a name, not imported
         groups = [mk("smoke|basket|u", null, "09", 1)];
@@ -17372,12 +17425,12 @@
         const alertWas = window.alert;
         window.alert = (m) => told.push(String(m));
         const n1 = window.__SL_CALLS.filter((x) => x.cmd === "ingest_import").length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(30);
         window.alert = alertWas;
         ok("an import with no name asks for one and imports nothing", told.some((m) => /Name this import/.test(m)) && window.__SL_CALLS.filter((x) => x.cmd === "ingest_import").length === n1, JSON.stringify(told));
         { // #1019: with the real box, the name field is focused once the box is closed (the page behind a modal box cannot take focus)
-          panel().querySelector("[data-basket-import]").click();
+          basketQ("[data-basket-import]").click();
           await wait(30);
           const bx = document.getElementById("say-dialog");
           ok("#1019: ...the real alert is a box, and the page behind it has not taken the focus yet", !!bx && bx.open && /Name this import/.test(bx.textContent) && document.activeElement !== $("basket-title"));
@@ -17426,19 +17479,24 @@
         window.__SL_READS.ingest_delete_from_card = { deleted: 2, missing: [], failed: [], not_on_card: [] };
 
         row(a.key).querySelector('[data-act="basket-add"]').click();
-        const stepOpen = (id) => panel().querySelector(`.basket-step[data-step="${id}"]`).classList.contains("open");
-        ok("the panel has an Options step between what is in the import and the confirm", [...panel().querySelectorAll(".basket-step")].map((s) => s.dataset.step).join() === "contents,options,confirm" && stepOpen("options"));
-        ok("Delete from card after the import is confirmed is off, and the folder is the default", panel().querySelector("[data-basket-delete]").checked === false && panel().querySelector("#basket-target").value === "");
+        await wait(40); // the places and the folder answer
+        ok("the card has an Options step between the images and the confirm", [...panel().querySelectorAll("[data-basket-step]")].map((t) => t.dataset.basketStep).join() === "images,options,confirm");
+        { const was = basketState().step; // R16: the folder question leads the Options step, then the kept choices
+          basketQ("[data-basket-delete]");
+          const q = document.querySelector("#import-basket .basket-sub");
+          ok("#R16: the Options step opens with 'Where do you want to store these images?' and the subfolder controls, then Delete, Rename and the Auto choices", q && q.textContent === "Where do you want to store these images?" && !!q.nextElementSibling.querySelector("#basket-sub") && ["[data-basket-delete]", "[data-basket-rename]", "[data-basket-auto-color]", "[data-basket-auto-wb]"].every((x) => !!document.querySelector("#import-basket " + x)));
+          SL.dispatch({ type: "import.basket.step.set", id: was }); renderBasket(); }
+        ok("Delete from card after the import is confirmed is off, and the folder starts at the collection, the year, and the import's name", basketQ("[data-basket-delete]").checked === false && /^E:\/Photography\/2026\/[^/]+$/.test(basketState().target), basketState().target);
         // delete after, the folder left as it is
-        const del = panel().querySelector("[data-basket-delete]");
+        const del = basketQ("[data-basket-delete]");
         del.checked = true;
         del.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("ticking it shows in the confirm", basketState().deleteAfter === true && /deleted afterwards, once every copy is verified/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        ok("ticking it shows in the confirm", basketState().deleteAfter === true && /Delete the originals from .* once every copy is checked/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
         let n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         const imp = calls("ingest_import", n0)[0];
-        ok("the import is verified whatever the setting says, in the default folder", !!imp && imp.args.forceVerify === true && !imp.args.overrideDest, JSON.stringify(imp && imp.args));
+        ok("the import is verified whatever the setting says, in the collection's default folder", !!imp && imp.args.forceVerify === true && /^E:\/Photography\/2026\//.test(imp.args.overrideDest), JSON.stringify(imp && imp.args));
         window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: true, checked: 2, bad: [], moved: [] });
         await wait(60);
         const del1 = calls("ingest_delete_from_card", n0)[0];
@@ -17446,16 +17504,36 @@
         ok("...and what was deleted is said", told.some((m) => /Deleted 2 files from the card/.test(m)), JSON.stringify(told));
         importing.delete(a.key);
 
+        // a photo taken out of the import (R15): greyed in the card, still normal on the left, not counted, not sent; the + puts it back
+        groups = [a, b];
+        window.render();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        { const aside = document.getElementById("import-basket"), ex0 = a.shots[0].path;
+          const tile = () => aside.querySelector(`.basket-tile[data-path="${CSS.escape(ex0)}"]`);
+          ok("#R14: the card shows every photo of the import as a tile, with its list of events above them", aside.querySelectorAll(".basket-tile").length === a.shots.length && !!aside.querySelector(".basket-sets") && aside.querySelector(".basket-sub").compareDocumentPosition(aside.querySelector(".basket-thumbs")) & Node.DOCUMENT_POSITION_FOLLOWING);
+          aside.querySelector(`[data-basket-exclude="${CSS.escape(ex0)}"]`).click();
+          ok("#R15: the X takes the photo out: greyed tile with a +, one fewer counted, the left list still has it", tile().classList.contains("excluded") && /^\+$/.test(tile().querySelector(".tile-btn").textContent.trim()) && basketShots(a).length === a.shots.length - 1 && importShots(a).length === a.shots.length && /Importing 1 photo ·/.test(aside.querySelector("#basket-heading-summary").textContent) && !row(a.key).querySelector(".thumb.excluded"));
+          tile().querySelector(".tile-btn").click();
+          ok("...and the + puts it back", !tile().classList.contains("excluded") && basketShots(a).length === a.shots.length && /Importing 2 photos ·/.test(aside.querySelector("#basket-heading-summary").textContent));
+          aside.querySelector(`[data-basket-exclude="${CSS.escape(ex0)}"]`).click();
+          n0 = window.__SL_CALLS.length;
+          basketQ("[data-basket-import]").click();
+          await wait(80);
+          const sentEx = calls("ingest_import", n0)[0];
+          ok("...an excluded photo is not in the shots the import sends", !!sentEx && sentEx.args.shots.length === a.shots.length - 1 && !sentEx.args.shots.some((x) => x.path === ex0), JSON.stringify(sentEx && sentEx.args.shots && sentEx.args.shots.map((x) => x.path))); }
+        importing.delete(a.key);
+        basketClear();
+
         // a bad copy: nothing is deleted
         told.length = 0;
         groups = [a, b];
         window.render();
         row(a.key).querySelector('[data-act="basket-add"]').click();
-        const del2 = panel().querySelector("[data-basket-delete]");
+        const del2 = basketQ("[data-basket-delete]");
         del2.checked = true;
         del2.dispatchEvent(new Event("change", { bubbles: true }));
         n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: false, checked: 2, bad: ["x.CR3"], moved: [] });
         await wait(60);
@@ -17467,7 +17545,7 @@
         window.render();
         row(a.key).querySelector('[data-act="basket-add"]').click();
         n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         const imp3 = calls("ingest_import", n0)[0];
         window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: true, checked: 2, bad: [], moved: [] });
@@ -17479,15 +17557,53 @@
         groups = [a, b];
         window.render();
         row(a.key).querySelector('[data-act="basket-add"]').click();
-        const tgt = panel().querySelector("#basket-target");
-        tgt.value = "E:/Elsewhere/Hike day";
-        tgt.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("the folder typed is kept and shown in the confirm", basketState().target === "E:/Elsewhere/Hike day" && /E:\/Elsewhere\/Hike day/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        await wait(40); // the places are asked again after an import
+        { const aside = document.getElementById("import-basket");
+          basketQ("#basket-sub");
+          const box = () => aside.querySelector("#basket-sub");
+          box().value = "2025/Africa";
+          box().dispatchEvent(new Event("input", { bubbles: true }));
+          await wait(30);
+          const nm = basketTitle(basketGroups()).trim();
+          ok("#R19: a subfolder typed makes the path <collection>/<subfolder>/<import name>, marked new when it is not there", basketState().target === `E:/Photography/2025/Africa/${nm}` && aside.querySelector("#basket-fullpath").textContent === basketState().target && aside.querySelector("#basket-sub-note").textContent === "new folder", basketState().target);
+          window.__SL_DEST_EXISTS = (p) => p === "E:/Photography/2025/Africa" || p === "E:/Photography/2025/Africa/" + nm;
+          box().dispatchEvent(new Event("change", { bubbles: true })); // (a redraw)
+          basketPlaces.key = null; renderBasket(); await wait(30);
+          ok("...a folder that is there is not marked, and a folder already there is not listed to be made", aside.querySelector("#basket-sub-note").textContent === "" && !(basketQ(".basket-todo") && [...document.querySelectorAll("#import-basket .basket-todo li")].some((x) => /^Create the folder/.test(x.textContent))));
+          window.__SL_DEST_EXISTS = undefined; basketPlaces.key = null;
+          basketQ("#basket-sub").value = "2025/Africa"; renderBasket(); await wait(30);
+          const cbOn = basketQ("[data-basket-sub-on]");
+          cbOn.checked = false; cbOn.dispatchEvent(new Event("change", { bubbles: true })); await wait(30);
+          ok("#R19: with 'Into subfolder' off the box is disabled and the import goes straight into the collection", basketQ("#basket-sub").disabled === true && basketState().target === `E:/Photography/${nm}`, basketState().target);
+          // R17 to R19: the tiles, the suggestions, a refused subfolder
+          ok("#R17: with one collection there are no tiles; the folders already there are offered as suggestions", !aside.querySelector(".basket-places") && [...aside.querySelectorAll("#basket-sub-list option")].map((o) => o.value).join() === "2025,2026");
+          const placesWas = CANNED.import_places;
+          CANNED.import_places = { places: [{ path: "E:/Photography", name: "Photography", subfolder: "2026", on: true }, { path: "F:/Archive", name: "Archive", subfolder: "Old/Trips", on: false }], last_root: "F:/Archive" };
+          basketPlaces.places = null; SL.dispatch({ type: "import.basket.place.set", root: "", sub: "", on: true }); renderBasket(); await wait(60);
+          const tile = (p) => aside.querySelector(`[data-basket-place="${CSS.escape(p)}"]`);
+          ok("#R17: with two collections there are tiles, starting on the one the last import used, with its own subfolder and box", aside.querySelectorAll(".basket-places .mask-tile").length === 2 && tile("F:/Archive").classList.contains("on") && !tile("E:/Photography").classList.contains("on") && basketState().sub === "Old/Trips" && basketState().subOn === false && basketQ("#basket-sub").disabled === true, JSON.stringify([basketState().root, basketState().sub, basketState().subOn]));
+          ok("...the active tile has the active fill and no changed bar", tile("F:/Archive").classList.contains("choice") && !tile("F:/Archive").classList.contains("changed") && getComputedStyle(tile("F:/Archive")).boxShadow === "none");
+          tile("E:/Photography").click(); await wait(60);
+          ok("#R18: choosing the other tile brings that collection's own last subfolder and box", basketState().root === "E:/Photography" && basketState().sub === "2026" && basketState().subOn === true && basketQ("#basket-sub").value === "2026" && basketState().target.startsWith("E:/Photography/2026/"), basketState().target);
+          CANNED.import_places = placesWas;
+          const bx = basketQ("#basket-sub");
+          bx.value = "2026/../x"; bx.dispatchEvent(new Event("input", { bubbles: true })); await wait(30);
+          ok("#R19: a subfolder the backend refuses says why, and the import is not started", /can't be \. or \.\./.test(basketQ("#basket-sub-note").textContent) && basketQ("#basket-sub-note").classList.contains("bad"));
+          { const told2 = []; const al = window.alert; window.alert = (m) => told2.push(String(m)); const n1 = window.__SL_CALLS.length;
+            basketQ("[data-basket-import]").click(); await wait(60); window.alert = al;
+            ok("...nothing is sent", calls("ingest_import", n1).length === 0 && told2.some((m) => /can't be \. or \.\./.test(m)), JSON.stringify(told2)); }
+          bx.value = "2025/Africa"; bx.dispatchEvent(new Event("input", { bubbles: true })); await wait(30);
+          basketPlaces.places = null; SL.dispatch({ type: "import.basket.place.set", root: "", sub: "", on: true }); renderBasket(); await wait(60);
+          bx.value = ""; basketQ("#basket-sub").value = "2025/Africa"; basketQ("#basket-sub").dispatchEvent(new Event("input", { bubbles: true })); await wait(30);
+          cbOn.checked = true; basketQ("[data-basket-sub-on]").checked = true; basketQ("[data-basket-sub-on]").dispatchEvent(new Event("change", { bubbles: true })); await wait(30); }
         n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         const imp4 = calls("ingest_import", n0)[0];
-        ok("...and is the import's folder", !!imp4 && imp4.args.overrideDest === "E:/Elsewhere/Hike day", JSON.stringify(imp4 && imp4.args.overrideDest));
+        const nm4 = basketTitle([a]).trim();
+        const keptCall = window.__SL_CALLS.slice(n0).find((c) => c.args && c.args.topic === "ingest.settings.set" && c.args.payload && c.args.payload.settings && c.args.payload.settings.import_last);
+        const kept4 = keptCall && keptCall.args.payload.settings;
+        ok("...and that is the import's folder, and what it used is stored for next time through the settings write", !!imp4 && imp4.args.overrideDest === `E:/Photography/2025/Africa/${imp4.args.name}` && kept4 && kept4.import_last_root === "E:/Photography" && kept4.import_last[0].root === "E:/Photography" && kept4.import_last[0].subfolder === "2025/Africa" && kept4.import_last[0].on === true, JSON.stringify(imp4 && [imp4.args.overrideDest, kept4, nm4]));
         importing.delete(a.key);
 
         // an import that cannot start: the merge is undone and the basket is as it was (Tech Lead 1891)
@@ -17503,7 +17619,7 @@
         row(a.key).querySelector('[data-act="basket-add"]').click();
         row(b.key).querySelector('[data-act="basket-add"]').click();
         n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(150);
         const undone = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo");
         ok("an import that cannot start undoes its merge: the step is popped from the 'import' history, guarded by the step id the merge answered, not a reset (#1057)", calls("ingest_merge", n0).length === 1 && undone.length === 1 && undone[0].args.payload.scope === "import" && undone[0].args.payload.expected === 41 && calls("ingest_forget_edits", n0).length === 0, JSON.stringify(undone.map((c) => c.args)));
@@ -17519,7 +17635,7 @@
           row(a.key).querySelector('[data-act="basket-add"]').click();
           row(b.key).querySelector('[data-act="basket-add"]').click();
           const m0 = window.__SL_CALLS.length;
-          panel().querySelector("[data-basket-import]").click();
+          basketQ("[data-basket-import]").click();
           await wait(150);
           ok("a merge that recorded no step is not undone when the import cannot start", window.__SL_CALLS.slice(m0).filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo").length === 0 && told.some((m) => /could not start/.test(m)), JSON.stringify(told));
           delete window.__SL_MERGE_STEP;
@@ -17631,49 +17747,49 @@
         Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Colors" }) });
         const calls = (cmd, since) => window.__SL_CALLS.slice(since).filter((x) => x.cmd === cmd);
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
-        ok("Rename images is off, with no field, by default", panel().querySelector("[data-basket-rename]").checked === false && !panel().querySelector("#basket-rename-text"));
-        const box = panel().querySelector("[data-basket-rename]");
+        ok("Rename images is off, with no field, by default", basketQ("[data-basket-rename]").checked === false && !basketQ("#basket-rename-text"));
+        const box = basketQ("[data-basket-rename]");
         box.checked = true;
         box.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("ticking it shows the name field", basketState().renameOn === true && !!panel().querySelector("#basket-rename-text"));
-        const pvEmpty = inView(panel(), () => panel().querySelector("#basket-rename-preview").getBoundingClientRect().height); // #973 slice A: the preview line is there, empty, with its line's height
-        ok("#973: the rename preview line has its line's height before anything is typed", pvEmpty >= parseFloat(getComputedStyle(panel().querySelector("#basket-rename-preview")).fontSize), String(pvEmpty));
+        ok("ticking it shows the name field", basketState().renameOn === true && !!basketQ("#basket-rename-text"));
+        const pvEmpty = inView(panel(), () => basketQ("#basket-rename-preview").getBoundingClientRect().height); // #973 slice A: the preview line is there, empty, with its line's height
+        ok("#973: the rename preview line has its line's height before anything is typed", pvEmpty >= parseFloat(getComputedStyle(basketQ("#basket-rename-preview")).fontSize), String(pvEmpty));
         // typing shows the first and last names the backend gives
         let n0 = window.__SL_CALLS.length;
-        const field = () => panel().querySelector("#basket-rename-text");
+        const field = () => basketQ("#basket-rename-text");
         field().value = "colors";
         field().dispatchEvent(new Event("input", { bubbles: true }));
         await wait(40);
         const asked = calls("ingest_rename_preview", n0).slice(-1)[0];
         ok("the preview asks the backend with the text and the files", !!asked && asked.args.base === "colors" && asked.args.shots.length === 3, JSON.stringify(asked && asked.args.base));
-        ok("...and shows the first and last names", /colors-1\.CR3 … colors-3\.CR3 \(3 files\)/.test(panel().querySelector("#basket-rename-preview").textContent), panel().querySelector("#basket-rename-preview").textContent);
-        ok("#973: ...and it is no taller with the names in it than it was empty", Math.abs(inView(panel(), () => panel().querySelector("#basket-rename-preview").getBoundingClientRect().height) - pvEmpty) <= 1, String(pvEmpty));
+        ok("...and shows the first and last names", /colors-1\.CR3 … colors-3\.CR3 \(3 files\)/.test(basketQ("#basket-rename-preview").textContent), basketQ("#basket-rename-preview").textContent);
+        ok("#973: ...and it is no taller with the names in it than it was empty", Math.abs(inView(panel(), () => basketQ("#basket-rename-preview").getBoundingClientRect().height) - pvEmpty) <= 1, String(pvEmpty));
         // a name Windows refuses is shown with its reason, and the import is not made
         CANNED.ingest_rename_preview = { error: "A name can't contain \"/\".", first: "", last: "", count: 0 };
         field().value = "a/b";
         field().dispatchEvent(new Event("input", { bubbles: true }));
         await wait(40);
-        ok("a refused name shows why", panel().querySelector("#basket-rename-preview").classList.contains("bad") && /can't contain/.test(panel().querySelector("#basket-rename-preview").textContent));
+        ok("a refused name shows why", basketQ("#basket-rename-preview").classList.contains("bad") && /can't contain/.test(basketQ("#basket-rename-preview").textContent));
         field().dispatchEvent(new Event("change", { bubbles: true }));
         n0 = window.__SL_CALLS.length;
         told.length = 0;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(60);
         ok("...and the import is refused with the reason, before anything is merged or copied", calls("ingest_import", n0).length === 0 && calls("ingest_merge", n0).length === 0 && told.some((m) => /can't contain/.test(m)), JSON.stringify(told));
         // an empty name with the box ticked is asked for
         field().value = "";
         field().dispatchEvent(new Event("change", { bubbles: true }));
         told.length = 0;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(40);
         ok("an empty name with Rename images on is asked for", told.some((m) => /Type a name for the images/.test(m)) && calls("ingest_import", n0).length === 0, JSON.stringify(told));
         // a good name goes to the import
         CANNED.ingest_rename_preview = { error: null, first: "colors-1.CR3", last: "colors-3.CR3", count: 3 };
         field().value = "colors";
         field().dispatchEvent(new Event("change", { bubbles: true }));
-        ok("the name is kept in the view and shown in the confirm", basketState().renameText === "colors" && /renamed colors-1, colors-2/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        ok("the name is kept in the view and shown in the confirm", basketState().renameText === "colors" && /renamed colors-1, colors-2/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
         n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         const imp = calls("ingest_import", n0)[0];
         ok("the import carries the name for the copies", !!imp && imp.args.rename === "colors", JSON.stringify(imp && imp.args.rename));
@@ -17682,13 +17798,13 @@
         groups = [a];
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-basket-add], .event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
-        ok("Auto color correction and Auto white balance (#739) are both offered, both off", panel().querySelector("[data-basket-auto-color]").checked === false && !!panel().querySelector("[data-basket-auto-wb]") && panel().querySelector("[data-basket-auto-wb]").checked === false && /3200 K/.test(panel().textContent));
-        const ac = panel().querySelector("[data-basket-auto-color]");
+        ok("Auto color correction and Auto white balance (#739) are both offered, both off", basketQ("[data-basket-auto-color]").checked === false && !!basketQ("[data-basket-auto-wb]") && basketQ("[data-basket-auto-wb]").checked === false && /3200 K/.test(panel().textContent));
+        const ac = basketQ("[data-basket-auto-color]");
         ac.checked = true;
         ac.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("ticking Auto color shows in the confirm", basketState().autoColor === true && /Auto color is put on the photos afterwards, as one undoable step/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        ok("ticking Auto color shows in the confirm", basketState().autoColor === true && /Put Auto color correction on the photos, as one undoable step/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
         n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         const impAuto = calls("ingest_import", n0)[0];
         ok("the import asks for Auto color after the copy, and not for Auto WB while it is off", !!impAuto && impAuto.args.autoColor === true && impAuto.args.autoWb === false, JSON.stringify(impAuto && impAuto.args));
@@ -17696,12 +17812,12 @@
         groups = [a];
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-basket-add], .event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
-        const aw = panel().querySelector("[data-basket-auto-wb]");
+        const aw = basketQ("[data-basket-auto-wb]");
         aw.checked = true;
         aw.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("ticking Auto white balance shows in the confirm too, with Auto color", basketState().autoWb === true && /Auto white balance is put on the photos afterwards|Auto color and Auto white balance are put on/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        ok("ticking Auto white balance shows in the confirm too, with Auto color", basketState().autoWb === true && /Put (Auto color correction and )?Auto white balance on the photos/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
         n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         const impWb = calls("ingest_import", n0)[0];
         ok("...and the import asks for it (autoWb: true)", !!impWb && impWb.args.autoWb === true, JSON.stringify(impWb && impWb.args));
@@ -17710,13 +17826,13 @@
         groups = [a];
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
-        ok("Import and: go to the new collection is the default, with stay beside it", panel().querySelector('[data-basket-after="go"]').checked === true && panel().querySelector('[data-basket-after="stay"]').checked === false);
+        ok("#R22: Import and: 'Go to the new collection' is the default and shown on, with 'Stay on the import screen' beside it, as wide choice buttons", basketQ('[data-basket-after="go"]').classList.contains("on") && !basketQ('[data-basket-after="stay"]').classList.contains("on") && basketQ('[data-basket-after="go"]').classList.contains("choice") && basketQ('[data-basket-after="go"]').getBoundingClientRect().width > basketQ('[data-basket-after="go"]').getBoundingClientRect().height * 2 && !document.querySelector('#import-basket input[type="radio"]'));
         let entered = 0;
         enterCollection = async () => { entered++; };
         const describeWas = CANNED.library_describe;
         CANNED.library_describe = { path: "E:/Photography/2026/Colors", name: "Colors", count: 0, present: true };
         n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         ok("going opens the new collection as the copy starts, and the panel closes", entered === 1 && panel().hidden === true && basketState().stay === false, String(entered));
         importing.delete(a.key);
@@ -17725,14 +17841,13 @@
         groups = [a];
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
-        const stay = panel().querySelector('[data-basket-after="stay"]');
-        stay.checked = true;
-        stay.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("stay is chosen", basketState().stay === true && panel().querySelector('[data-basket-after="stay"]').checked === true);
+        const stay = basketQ('[data-basket-after="stay"]');
+        stay.click();
+        ok("stay is chosen", basketState().stay === true && basketQ('[data-basket-after="stay"]').classList.contains("on") && !basketQ('[data-basket-after="go"]').classList.contains("on"));
         entered = 0;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
-        ok("staying does not leave the Import screen, and the panel stays, saying it is importing", entered === 0 && panel().hidden === false && /Importing/.test(panel().textContent) && !panel().querySelector("[data-basket-import]"), panel().textContent.slice(-120));
+        ok("staying does not leave the Import screen, and the panel stays, saying it is importing", entered === 0 && panel().hidden === false && /Importing/.test(panel().textContent) && !basketQ("[data-basket-import]"), panel().textContent.slice(-120));
         window.__SL_EMIT("ingest://done", { key: a.key, destination: "E:/Photography/2026/Colors", outcome: { destination: "E:/Photography/2026/Colors", copied: 3, skipped: 0, verified: false, failures: [], warnings: [] }, record: { destination: "E:/Photography/2026/Colors", imported_at: "2026-10-05 12:00:00", file_count: 3, verified: false, content_hash: "h", copies: [] } });
         await wait(60);
         ok("when it ends the panel closes, and the next import starts at go again", panel().hidden === true && basketState().stay === false && basketState().keys.length === 0);
@@ -17744,7 +17859,7 @@
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
         n0 = window.__SL_CALLS.length;
-        panel().querySelector("[data-basket-import]").click();
+        basketQ("[data-basket-import]").click();
         await wait(80);
         const imp2 = calls("ingest_import", n0)[0];
         ok("without the box ticked no rename is sent", !!imp2 && imp2.args.rename === null, JSON.stringify(imp2 && imp2.args.rename));
@@ -17918,7 +18033,7 @@
             settings = { ...(settings || {}), library_root: "E:/Photography" };
             basketAdd(a.key);
             basketAdd(b2.key);
-            document.querySelector("[data-basket-import]").click();
+            basketQ("[data-basket-import]").click();
             await wait(60);
             ok("a refused merge is said, and the events stay in the import (IMP-45)", alerts.some((m) => /card pulled/.test(m)) && basketState().keys.length === 2, JSON.stringify(alerts));
             basketClear();

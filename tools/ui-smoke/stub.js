@@ -198,6 +198,9 @@ const CANNED = {
   library_undecodable: {},
   ingest_skipped: [],
   ingest_importing: [],
+  // #1096 slice 6: the places an import may land (one: no tiles), and the folders in a place
+  import_places: { places: [{ path: "E:/Photography", name: "Photography", subfolder: "", on: true }], last_root: "" },
+  import_subfolders: ["2025", "2026"],
   library_verify_failures: {},
   tasks_list: [],
   keymap_get: null,
@@ -455,6 +458,16 @@ window.__TAURI__ = {
       }
       if (cmd === "dev_overview" && window.__SL_DEV_OVERVIEW) {
         try { return Promise.resolve(window.__SL_DEV_OVERVIEW(args)); } catch (e) { return Promise.reject(e); }
+      }
+      // import_dest_resolve (#1096): the backend's join, played. `<root>/<sub>/<name>`; a subfolder with .. is refused; what exists is
+      // window.__SL_DEST_EXISTS(path) (default: nothing but the collection itself).
+      if (cmd === "import_dest_resolve") {
+        const parts = args.subOn ? String(args.sub || "").split(/[\\/]/).map((x) => x.trim()).filter(Boolean) : [];
+        if (parts.some((x) => x === "..")) return Promise.reject("A folder name can't be . or ..");
+        const has = window.__SL_DEST_EXISTS || (() => false);
+        const sub = [args.root, ...parts].join("/");
+        const dest = `${sub}/${String(args.name || "Untitled").replace(/[\\/:*?"<>|]/g, "-")}`;
+        return Promise.resolve({ dest, root_exists: true, sub_exists: parts.length === 0 || has(sub), dest_exists: has(dest) });
       }
       if (Object.prototype.hasOwnProperty.call(READS, cmd)) return Promise.resolve(READS[cmd]);
       return Promise.resolve(
