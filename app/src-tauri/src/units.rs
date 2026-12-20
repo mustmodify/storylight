@@ -6,7 +6,9 @@
 //! pixels both ways. `units_convert` maps the other conventions a caller may hold into them and back:
 //!
 //! - **pixels**: the unit itself.
-//! - **fractions**: 0 to 1 of the photo's width (x, a width) or height (y, a height): Lightroom's and XMP's mask convention.
+//! - **long-edge** (the AGENTS' unit, #1093; JW: "the longest dimension as 1.0 and then the short dimension would be a fraction of that"): x and y
+//!   in units of the photo's LONG side, so on a 3:2 landscape x runs 0 to 1 and y 0 to 0.666667, on a portrait the other way round. A size is in
+//!   the same unit both ways, so a circle is rx = ry. Every tool speaks it at the MCP boundary and nowhere else; inside the app is full-size pixels.
 //! - **percent**: the same, 0 to 100.
 //! - **image**: pixels in an image a tool returned, given the box (`left`, `top`) and `scale` that tool reported (image pixels per
 //!   full-size pixel; 1 for a 100% crop).
@@ -46,6 +48,29 @@ pub fn round9(v: f64) -> f64 {
 /// A proportion of the photo (0..1 across, 0..1 down) in full-size pixels.
 pub fn fractions_to_spot(f: Frame, x: f64, y: f64) -> [f64; 2] {
     [x * f.w, y * f.h]
+}
+
+/// A photo's upright size: the long side is the agents' 1.0 (#1093).
+impl Frame {
+    pub fn long(&self) -> f64 {
+        self.w.max(self.h)
+    }
+    /// The frame in the agents' unit, for a reply and for refusals: "frame 1.0 x 0.666667, landscape".
+    pub fn note(&self) -> String {
+        let l = self.long();
+        let shape = if self.w > self.h { "landscape" } else if self.h > self.w { "portrait" } else { "square" };
+        format!("frame {:.6} x {:.6} (x across, y down; the long side is 1.0), {shape}", self.w / l, self.h / l)
+    }
+}
+
+/// An agent's long-edge place or size in full-size pixels.
+pub fn long_to_pixels(f: Frame, x: f64, y: f64) -> [f64; 2] {
+    [x * f.long(), y * f.long()]
+}
+
+/// Full-size pixels in the agents' long-edge unit (9 decimals).
+pub fn pixels_to_long(f: Frame, x: f64, y: f64) -> [f64; 2] {
+    [round9(x / f.long()), round9(y / f.long())]
 }
 
 /// A crop box `[x1, y1, x2, y2]` in full-size pixels as the four insets the edit stores (left, top, right, bottom: 0..1 of the photo).
@@ -98,7 +123,8 @@ pub struct CropView {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Space {
     Pixels,
-    Fractions,
+    /// The agents' unit: the long side of the photo is 1.0 (#1093).
+    LongEdge,
     Percent,
     /// Pixels of a returned image: `left`, `top` of its box in full-size pixels, and its `scale` (image pixels per full-size pixel).
     Image { left: f64, top: f64, scale: f64 },
@@ -106,7 +132,7 @@ pub enum Space {
 }
 
 impl Space {
-    pub const NAMES: &'static str = "pixels, fractions, percent, image, cropped";
+    pub const NAMES: &'static str = "pixels, long-edge, percent, image, cropped";
 }
 
 fn turned(frame: Frame, quarters: i32) -> Frame {
@@ -117,7 +143,7 @@ fn turned(frame: Frame, quarters: i32) -> Frame {
 pub fn point_to_pixels(from: Space, frame: Frame, p: [f64; 2]) -> Result<[f64; 2], String> {
     Ok(match from {
         Space::Pixels => p,
-        Space::Fractions => [p[0] * frame.w, p[1] * frame.h],
+        Space::LongEdge => [p[0] * frame.long(), p[1] * frame.long()],
         Space::Percent => [p[0] / 100.0 * frame.w, p[1] / 100.0 * frame.h],
         Space::Image { left, top, scale } => {
             if !(scale.is_finite() && scale > 0.0) {
@@ -144,7 +170,7 @@ pub fn point_to_pixels(from: Space, frame: Frame, p: [f64; 2]) -> Result<[f64; 2
 pub fn point_from_pixels(to: Space, frame: Frame, p: [f64; 2]) -> Result<[f64; 2], String> {
     Ok(match to {
         Space::Pixels => p,
-        Space::Fractions => [p[0] / frame.w, p[1] / frame.h],
+        Space::LongEdge => [p[0] / frame.long(), p[1] / frame.long()],
         Space::Percent => [p[0] / frame.w * 100.0, p[1] / frame.h * 100.0],
         Space::Image { left, top, scale } => {
             if !(scale.is_finite() && scale > 0.0) {
@@ -170,7 +196,7 @@ pub fn point_from_pixels(to: Space, frame: Frame, p: [f64; 2]) -> Result<[f64; 2
 pub fn size_to_pixels(from: Space, frame: Frame, s: [f64; 2]) -> Result<[f64; 2], String> {
     Ok(match from {
         Space::Pixels => s,
-        Space::Fractions => [s[0] * frame.w, s[1] * frame.h],
+        Space::LongEdge => [s[0] * frame.long(), s[1] * frame.long()],
         Space::Percent => [s[0] / 100.0 * frame.w, s[1] / 100.0 * frame.h],
         Space::Image { scale, .. } => {
             if !(scale.is_finite() && scale > 0.0) {
@@ -191,7 +217,7 @@ pub fn size_to_pixels(from: Space, frame: Frame, s: [f64; 2]) -> Result<[f64; 2]
 pub fn size_from_pixels(to: Space, frame: Frame, s: [f64; 2]) -> Result<[f64; 2], String> {
     Ok(match to {
         Space::Pixels => s,
-        Space::Fractions => [s[0] / frame.w, s[1] / frame.h],
+        Space::LongEdge => [s[0] / frame.long(), s[1] / frame.long()],
         Space::Percent => [s[0] / frame.w * 100.0, s[1] / frame.h * 100.0],
         Space::Image { scale, .. } => {
             if !(scale.is_finite() && scale > 0.0) {
@@ -314,31 +340,32 @@ pub fn masks_from_stored(masks: &mut [Value], frame: Frame) {
     }
 }
 
-// ---- agents: per-edge proportions in, per-edge proportions out (#935, ruled 2026-11-21) -------------------------------------
+// ---- agents: long-edge proportions in, long-edge proportions out (#1093, JW 417a; was per-edge, #935) -------------------------------------
 // An agent gives x as a fraction of the photo's WIDTH and y as a fraction of its HEIGHT (0 to 1, from the top-left of the upright, uncropped
 // photo); a size along x is a fraction of the width, along y of the height. So a circle has rx != ry on a photo that is not square, and the
 // replies say so. The core keeps full-size pixels: these functions are the only place that crosses, in front of the pixel <-> stored ones.
 
-fn unit_in_bounds(name: &str, v: f64) -> Result<f64, String> {
-    if v.is_finite() && (0.0..=1.0).contains(&v) {
+fn unit_in_bounds(name: &str, v: f64, max: f64, frame: Frame) -> Result<f64, String> {
+    if v.is_finite() && v >= 0.0 && v <= max + 1e-9 {
         Ok(v)
     } else {
-        Err(format!("{name} is {v}: places and sizes are per-edge proportions, 0 to 1 (x of the photo's width, y of its height)."))
+        Err(format!("{name} is {v}: places and sizes are long-edge proportions (the photo's long side is 1.0); here it must be 0 to {max:.6}. The {}.", frame.note()))
     }
 }
 
-/// An agent's component (per-edge proportions) to full-size pixels, in place. Refused, naming the field and the bounds, when a number is out of
+/// An agent's component (long-edge proportions) to full-size pixels, in place. Refused, naming the field and the bounds, when a number is out of
 /// 0 to 1. A radial's angle (degrees) and a polygon's feather (a fraction of the shorter side) are not places and are left alone.
 pub fn component_agent_to_pixels(c: &mut Value, frame: Frame) -> Result<(), String> {
     let Some(o) = c.as_object_mut() else { return Ok(()) };
     let kind = o.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
     let num = |o: &Map<String, Value>, k: &str| o.get(k).and_then(Value::as_f64);
-    let axes: [(&str, f64); 8] = [("cx", frame.w), ("cy", frame.h), ("rx", frame.w), ("ry", frame.h), ("x0", frame.w), ("y0", frame.h), ("x1", frame.w), ("y1", frame.h)];
+    let (mx, my) = (frame.w / frame.long(), frame.h / frame.long());
+    let axes: [(&str, f64); 8] = [("cx", mx), ("cy", my), ("rx", mx), ("ry", my), ("x0", mx), ("y0", my), ("x1", mx), ("y1", my)];
     match kind.as_str() {
         "radial" | "linear" => {
-            for (k, side) in axes {
+            for (k, max) in axes {
                 if let Some(v) = num(o, k) {
-                    o.insert(k.into(), json!(unit_in_bounds(k, v)? * side));
+                    o.insert(k.into(), json!(unit_in_bounds(k, v, max, frame)? * frame.long()));
                 }
             }
         }
@@ -346,7 +373,7 @@ pub fn component_agent_to_pixels(c: &mut Value, frame: Frame) -> Result<(), Stri
             if let Some(Value::Array(pts)) = o.get_mut("points") {
                 for p in pts.iter_mut() {
                     if let (Some(x), Some(y)) = (p.get(0).and_then(Value::as_f64), p.get(1).and_then(Value::as_f64)) {
-                        *p = json!([unit_in_bounds("a point's x", x)? * frame.w, unit_in_bounds("a point's y", y)? * frame.h]);
+                        *p = json!([unit_in_bounds("a point's x", x, mx, frame)? * frame.long(), unit_in_bounds("a point's y", y, my, frame)? * frame.long()]);
                     }
                 }
             }
@@ -356,20 +383,20 @@ pub fn component_agent_to_pixels(c: &mut Value, frame: Frame) -> Result<(), Stri
     Ok(())
 }
 
-/// A component in full-size pixels to the agent's per-edge proportions, in place (9 decimals).
+/// A component in full-size pixels to the agent's long-edge proportions, in place (9 decimals).
 pub fn component_pixels_to_agent(c: &mut Value, frame: Frame) {
     let Some(o) = c.as_object_mut() else { return };
     let kind = o.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
     let num = |o: &Map<String, Value>, k: &str| o.get(k).and_then(Value::as_f64);
     match kind.as_str() {
         "radial" | "linear" => {
-            for (k, side) in [("cx", frame.w), ("cy", frame.h), ("rx", frame.w), ("ry", frame.h), ("x0", frame.w), ("y0", frame.h), ("x1", frame.w), ("y1", frame.h)] {
+            for k in ["cx", "cy", "rx", "ry", "x0", "y0", "x1", "y1"] {
                 if let Some(v) = num(o, k) {
-                    o.insert(k.into(), json!(round9(v / side)));
+                    o.insert(k.into(), json!(round9(v / frame.long())));
                 }
             }
         }
-        "polygon" => map_points(o, |x, y| [round9(x / frame.w), round9(y / frame.h)]),
+        "polygon" => map_points(o, |x, y| [round9(x / frame.long()), round9(y / frame.long())]),
         _ => {}
     }
 }
@@ -395,6 +422,48 @@ pub fn masks_stored_to_agent(masks: &mut [Value], frame: Frame) {
     }
 }
 
+// ---- removals: stored as fractions of the width and height; a size (r, size) is already a fraction of the LONG edge ----------------------
+
+/// A spot list (`removals`, or the `spots` of develop_remove_run) from the agent's long-edge places to the stored form: a circle's `cx`, `cy` and a
+/// brush point's `[x, y]` become fractions of the photo's width and height. `r` and `size` are fractions of the long edge already: the agent's unit.
+pub fn spots_agent_to_stored(spots: &mut [Value], frame: Frame) -> Result<(), String> {
+    let (mx, my) = (frame.w / frame.long(), frame.h / frame.long());
+    for sp in spots.iter_mut() {
+        let Some(o) = sp.as_object_mut() else { continue };
+        if let (Some(x), Some(y)) = (o.get("cx").and_then(Value::as_f64), o.get("cy").and_then(Value::as_f64)) {
+            o.insert("cx".into(), json!(unit_in_bounds("cx", x, mx, frame)? / mx));
+            o.insert("cy".into(), json!(unit_in_bounds("cy", y, my, frame)? / my));
+        }
+        if let Some(Value::Array(pts)) = o.get_mut("points") {
+            for p in pts.iter_mut() {
+                if let (Some(x), Some(y)) = (p.get(0).and_then(Value::as_f64), p.get(1).and_then(Value::as_f64)) {
+                    *p = json!([unit_in_bounds("a point's x", x, mx, frame)? / mx, unit_in_bounds("a point's y", y, my, frame)? / my]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The reverse: stored fractions of the width and height to the agent's long-edge places (9 decimals).
+pub fn spots_stored_to_agent(spots: &mut [Value], frame: Frame) {
+    let (mx, my) = (frame.w / frame.long(), frame.h / frame.long());
+    for sp in spots.iter_mut() {
+        let Some(o) = sp.as_object_mut() else { continue };
+        if let (Some(x), Some(y)) = (o.get("cx").and_then(Value::as_f64), o.get("cy").and_then(Value::as_f64)) {
+            o.insert("cx".into(), json!(round9(x * mx)));
+            o.insert("cy".into(), json!(round9(y * my)));
+        }
+        if let Some(Value::Array(pts)) = o.get_mut("points") {
+            for p in pts.iter_mut() {
+                if let (Some(x), Some(y)) = (p.get(0).and_then(Value::as_f64), p.get(1).and_then(Value::as_f64)) {
+                    *p = json!([round9(x * mx), round9(y * my)]);
+                }
+            }
+        }
+    }
+}
+
 // ---- the tool -------------------------------------------------------------------------------------------------------------
 
 /// Parse a space from the tool's arguments: `name` (one of [`Space::NAMES`]) with, for `image`, `box` ({left, top} or [left, top]) and `scale`,
@@ -403,8 +472,9 @@ pub fn space_from(name: &str, args: &Value, view: Option<CropView>) -> Result<Sp
     let n = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64);
     match name {
         "pixels" => Ok(Space::Pixels),
-        "fractions" => Ok(Space::Fractions),
+        "long-edge" | "long_edge" => Ok(Space::LongEdge),
         "percent" => Ok(Space::Percent),
+        "fractions" | "per-edge" | "per_edge" => Err(format!("places are long-edge proportions now (the photo's long side is 1.0, the short side its fraction; a circle is rx = ry): use \"long-edge\" instead of \"{name}\". Systems: {}.", Space::NAMES)),
         "image" => {
             let b = args.get("box").ok_or("image needs box (the left/top of the returned image in full-size pixels) and scale, as the tool that returned it reported them")?;
             let (left, top) = match b {
@@ -517,11 +587,17 @@ mod tests {
     }
 
     #[test]
-    fn fractions_and_percent_map_to_pixels_and_back() {
-        assert!(close(point_to_pixels(Space::Fractions, F, [0.5, 0.25]).unwrap(), [3000.0, 1000.0]));
-        assert!(close(point_to_pixels(Space::Percent, F, [50.0, 25.0]).unwrap(), [3000.0, 1000.0]));
-        assert!(close(point_from_pixels(Space::Fractions, F, [3000.0, 1000.0]).unwrap(), [0.5, 0.25]));
-        assert!(close(size_to_pixels(Space::Fractions, F, [0.1, 0.1]).unwrap(), [600.0, 400.0]), "a fraction circle is an ellipse in pixels: sizes follow each axis");
+    fn long_edge_and_percent_map_to_pixels_and_back() {
+        // F is 6000 x 4000: the long side (6000) is 1.0, so the short side is 0.666667
+        assert!(close(point_to_pixels(Space::LongEdge, F, [0.5, 0.25]).unwrap(), [3000.0, 1500.0]));
+        assert!(close(point_to_pixels(Space::Percent, F, [50.0, 25.0]).unwrap(), [3000.0, 1000.0]), "percent stays per-edge (Lightroom's convention)");
+        assert!(close(point_from_pixels(Space::LongEdge, F, [3000.0, 1500.0]).unwrap(), [0.5, 0.25]));
+        assert!(close(size_to_pixels(Space::LongEdge, F, [0.1, 0.1]).unwrap(), [600.0, 600.0]), "a long-edge circle is round in pixels");
+        // a portrait: the long side is the height
+        let p = Frame { w: 4000.0, h: 6000.0 };
+        assert!(close(point_to_pixels(Space::LongEdge, p, [0.5, 0.5]).unwrap(), [3000.0, 3000.0]));
+        assert!((p.w / p.long() - 0.666667).abs() < 1e-6 && p.note().contains("portrait") && F.note().contains("landscape"));
+        assert!(F.note().contains("1.000000 x 0.666667"), "{}", F.note());
     }
 
     #[test]
@@ -555,15 +631,15 @@ mod tests {
         assert_eq!(pixel_centre(10), 10.5);
         for i in (0..50_000).step_by(1) {
             let x = pixel_centre(i);
-            let frac = point_from_pixels(Space::Fractions, f, [x, 1.5]).unwrap();
-            let back = point_to_pixels(Space::Fractions, f, [round9(frac[0]), round9(frac[1])]).unwrap();
+            let frac = point_from_pixels(Space::LongEdge, f, [x, 1.5]).unwrap();
+            let back = point_to_pixels(Space::LongEdge, f, [round9(frac[0]), round9(frac[1])]).unwrap();
             assert_eq!(pixel_of(back[0] + 1e-4), i, "pixel {i} comes back as {} through fractions", back[0]);
             let pct = point_from_pixels(Space::Percent, f, [x, 1.5]).unwrap();
             let back = point_to_pixels(Space::Percent, f, [round9(pct[0]), round9(pct[1])]).unwrap();
             assert_eq!(pixel_of(back[0] + 1e-4), i, "pixel {i} through percent");
         }
         // the whole conversion tool prints enough decimals: one pixel of 50,000 is 0.00002
-        let r = convert(&json!({"from": "pixels", "to": "fractions", "points": [[24999.5, 100.0]]}), f, None).unwrap();
+        let r = convert(&json!({"from": "pixels", "to": "long-edge", "points": [[24999.5, 100.0]]}), f, None).unwrap();
         assert_eq!(r["points"][0][0], json!(0.49999));
         // the exact-pixels crop: whole edges round-trip through the insets
         for left in [0.0, 1.0, 12_345.0, 49_998.0] {
@@ -614,40 +690,42 @@ mod tests {
     }
 
     #[test]
-    fn agents_speak_per_edge_proportions_and_the_core_stays_in_pixels() {
-        // x is a fraction of the width, y of the height; a size along x is a fraction of the width, along y of the height
+    fn agents_speak_long_edge_proportions_and_the_core_stays_in_pixels() {
+        // the long side (6000 px) is 1.0 for both axes, and for sizes: a circle is rx = ry
         let mut c = json!({"kind": "radial", "cx": 0.5, "cy": 0.25, "rx": 0.1, "ry": 0.1, "angle": 30.0});
         component_agent_to_pixels(&mut c, F).unwrap();
-        assert_eq!((c["cx"].as_f64(), c["cy"].as_f64(), c["rx"].as_f64(), c["ry"].as_f64()), (Some(3000.0), Some(1000.0), Some(600.0), Some(400.0)), "the circle trap: equal proportions are an ellipse in pixels on a 3:2 photo");
+        assert_eq!((c["cx"].as_f64(), c["cy"].as_f64(), c["rx"].as_f64(), c["ry"].as_f64()), (Some(3000.0), Some(1500.0), Some(600.0), Some(600.0)), "rx = ry is a circle on a 3:2 photo");
         assert_eq!(c["angle"], json!(30.0));
         component_pixels_to_agent(&mut c, F);
         assert!((c["rx"].as_f64().unwrap() - 0.1).abs() < 1e-12 && (c["cx"].as_f64().unwrap() - 0.5).abs() < 1e-12);
         let mut l = json!({"kind": "linear", "x0": 0.0, "y0": 0.5, "x1": 1.0, "y1": 0.5});
         component_agent_to_pixels(&mut l, F).unwrap();
-        assert_eq!((l["x1"].as_f64(), l["y0"].as_f64()), (Some(6000.0), Some(2000.0)));
+        assert_eq!((l["x1"].as_f64(), l["y0"].as_f64()), (Some(6000.0), Some(3000.0)));
         // a polygon's points; its feather is already a fraction of the shorter side and is not touched
         let mut p = json!({"kind": "polygon", "points": [[0.1, 0.1], [0.5, 0.5], [0.9, 0.1]], "polygon_feather": 0.05});
         component_agent_to_pixels(&mut p, F).unwrap();
-        assert_eq!(p["points"][1], json!([3000.0, 2000.0]));
+        assert_eq!(p["points"][1], json!([3000.0, 3000.0]));
         assert_eq!(p["polygon_feather"], json!(0.05));
         // out of bounds is refused with the bounds named
         let mut bad = json!({"kind": "radial", "cx": 1.5, "cy": 0.5, "rx": 0.1, "ry": 0.1});
         let e = component_agent_to_pixels(&mut bad, F).unwrap_err();
-        assert!(e.contains("0 to 1") && e.contains("cx"), "{e}");
+        assert!(e.contains("0 to 1.000000") && e.contains("cx") && e.contains("landscape"), "{e}");
+        let mut bad = json!({"kind": "radial", "cx": 0.5, "cy": 0.8, "rx": 0.1, "ry": 0.1});
+        assert!(component_agent_to_pixels(&mut bad, F).unwrap_err().contains("0 to 0.666667"), "the short side only goes to 0.666667");
         let mut bad = json!({"kind": "polygon", "points": [[0.5, -0.1], [0.2, 0.2], [0.3, 0.3]]});
-        assert!(component_agent_to_pixels(&mut bad, F).unwrap_err().contains("0 to 1"));
+        assert!(component_agent_to_pixels(&mut bad, F).unwrap_err().contains("0 to 0.666667"));
         // a whole mask list goes agent -> stored and back with the picture not moving
         let mut m = vec![json!({ "components": [{ "kind": "radial", "cx": 0.5, "cy": 0.25, "rx": 0.1, "ry": 0.1 }] })];
         masks_agent_to_stored(&mut m, F).unwrap();
         let c0 = &m[0]["components"][0];
-        assert_eq!((c0["cx"].as_f64(), c0["cy"].as_f64(), c0["rx"].as_f64(), c0["ry"].as_f64()), (Some(50.0), Some(25.0), Some(15.0), Some(10.0)), "stored: percent across and down; both radii percent of the HEIGHT (rx 0.1 of 6000 px is 600 px, 15% of 4000)");
+        assert_eq!((c0["cx"].as_f64(), c0["cy"].as_f64(), c0["rx"].as_f64(), c0["ry"].as_f64()), (Some(50.0), Some(37.5), Some(15.0), Some(15.0)), "stored: percent across and down; both radii percent of the HEIGHT (0.1 of the 6000 px long side is 600 px, 15% of 4000): a circle");
         masks_stored_to_agent(&mut m, F);
         let c0 = &m[0]["components"][0];
-        assert!((c0["rx"].as_f64().unwrap() - 0.1).abs() < 1e-9 && (c0["ry"].as_f64().unwrap() - 0.1).abs() < 1e-9 && (c0["cy"].as_f64().unwrap() - 0.25).abs() < 1e-9, "{c0}");
+        assert!((c0["rx"].as_f64().unwrap() - 0.1).abs() < 1e-9 && (c0["ry"].as_f64().unwrap() - 0.1).abs() < 1e-9 && (c0["cy"].as_f64().unwrap() - 0.25).abs() < 1e-9, "round trip: {c0}");
         // every pixel of a 50,000 px side survives pixel -> proportion (9 decimals) -> pixel, on a portrait and a landscape frame
         for fr in [Frame { w: 50_000.0, h: 33_333.0 }, Frame { w: 33_333.0, h: 50_000.0 }] {
             for i in (0..fr.w as i64).step_by(7) {
-                let a = point_from_pixels(Space::Fractions, fr, [pixel_centre(i), 1.5]).unwrap();
+                let a = point_from_pixels(Space::LongEdge, fr, [pixel_centre(i), 1.5]).unwrap();
                 let mut c = json!({"kind": "linear", "x0": round9(a[0]), "y0": round9(a[1]), "x1": 0.5, "y1": 0.5});
                 component_agent_to_pixels(&mut c, fr).unwrap();
                 assert_eq!(pixel_of(c["x0"].as_f64().unwrap() + 1e-4), i, "pixel {i} through the agent form");
@@ -657,10 +735,10 @@ mod tests {
 
     #[test]
     fn the_tool_converts_points_sizes_and_rects_and_names_what_is_wrong() {
-        let r = convert(&json!({ "from": "fractions", "to": "pixels", "points": [[0.5, 0.5]], "sizes": [[0.01, 0.01]], "rects": [[0.1, 0.1, 0.2, 0.5]] }), F, None).unwrap();
-        assert_eq!(r["points"][0], json!([3000.0, 2000.0]));
-        assert_eq!(r["sizes"][0], json!([60.0, 40.0]));
-        assert_eq!(r["rects"][0], json!([600.0, 400.0, 1200.0, 2000.0]));
+        let r = convert(&json!({ "from": "long-edge", "to": "pixels", "points": [[0.5, 0.5]], "sizes": [[0.01, 0.01]], "rects": [[0.1, 0.1, 0.2, 0.5]] }), F, None).unwrap();
+        assert_eq!(r["points"][0], json!([3000.0, 3000.0]));
+        assert_eq!(r["sizes"][0], json!([60.0, 60.0]));
+        assert_eq!(r["rects"][0], json!([600.0, 600.0, 1200.0, 3000.0]));
         let r = convert(&json!({ "from": "image", "to": "pixels", "box": { "left": 1631, "top": 1679 }, "scale": 1, "points": [[10, 20]] }), F, None).unwrap();
         assert_eq!(r["points"][0], json!([1641.0, 1699.0]));
         assert!(convert(&json!({ "from": "inches", "to": "pixels", "points": [[1, 1]] }), F, None).unwrap_err().contains("'inches' is not a unit system"));

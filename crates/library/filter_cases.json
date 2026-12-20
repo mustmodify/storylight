@@ -1,0 +1,46 @@
+{
+  "doc": "The Filter card's rule, stated once for both sides (#1091). storylight_library::filter (Rust, the MCP tools) and ui/frame-flags.js filterParts/framePassesFilter/flagCounts (the page) are both run against these cases: Rust by its unit tests, the page by tools/ui-smoke (checks.js). A new filter kind goes into the Rust type, the JS, and these cases in ONE change.",
+  "fields": ["flags", "shortlisted"],
+  "frames": [
+    { "id": "a", "flag": 1, "shortlisted": true },
+    { "id": "b", "flag": 1, "shortlisted": false },
+    { "id": "c", "flag": 0, "shortlisted": true },
+    { "id": "d", "flag": -1, "shortlisted": true },
+    { "id": "e", "flag": 0, "shortlisted": true },
+    { "id": "f", "flag": 0, "shortlisted": false },
+    { "id": "g", "flag": -1, "shortlisted": false },
+    { "id": "h", "flag": 2, "shortlisted": true },
+    { "id": "i", "flag": 2, "shortlisted": false }
+  ],
+  "parse": [
+    { "filter": "all", "flags": "pkur", "shortlisted": false },
+    { "filter": "picks", "flags": "p", "shortlisted": false },
+    { "filter": "pu", "flags": "pu", "shortlisted": false },
+    { "filter": "pkur", "flags": "pkur", "shortlisted": false },
+    { "filter": "pur", "flags": "pur", "shortlisted": false },
+    { "filter": "k", "flags": "k", "shortlisted": false },
+    { "filter": "u", "flags": "u", "shortlisted": false },
+    { "filter": "r", "flags": "r", "shortlisted": false },
+    { "filter": "ps", "flags": "p", "shortlisted": true },
+    { "filter": "pkurs", "flags": "pkur", "shortlisted": true },
+    { "filter": "s", "flags": "", "shortlisted": true },
+    { "filter": "", "flags": "", "shortlisted": false }
+  ],
+  "passing": [
+    { "filter": "all", "frames": "abcdefghi" },
+    { "filter": "picks", "frames": "ab" },
+    { "filter": "pu", "frames": "abcef" },
+    { "filter": "k", "frames": "hi" },
+    { "filter": "r", "frames": "dg" },
+    { "filter": "u", "frames": "cef" },
+    { "filter": "ps", "frames": "a" },
+    { "filter": "ks", "frames": "h" },
+    { "filter": "us", "frames": "ce" },
+    { "filter": "rs", "frames": "d" },
+    { "filter": "purs", "frames": "acde" },
+    { "filter": "pkurs", "frames": "acdeh" },
+    { "filter": "s", "frames": "" },
+    { "filter": "", "frames": "" }
+  ],
+  "counts": { "picks": 2, "kept": 2, "unflagged": 3, "rejects": 2, "shortlisted": 5 }
+}

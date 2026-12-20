@@ -821,6 +821,7 @@ pub fn develop_crop(
     size: u32,
     overlay: Option<(&str, bool)>,
     cancel: &CancelFlag,
+    original: bool,
 ) -> Result<(storylight_pipeline::ExportImage, (u32, u32), (u32, u32)), Failure> {
     let mut geometry = ((0, 0), (0, 0));
     // #935: overlay = (a mask's id, alpha only): the mask drawn red where it selects, or as its grey alpha, as Develop shows it
@@ -828,7 +829,8 @@ pub fn develop_crop(
         Some((id, alpha)) => Some((mask_slot(cat, src, id)?, alpha)),
         None => None,
     };
-    let developed = develop_with(cat, src, cancel, None, &mut |vp| {
+    // `original`: the raw with no edits at all (an empty edit through this same path, #1091)
+    let developed = develop_with(cat, src, cancel, original.then(Default::default), &mut |vp| {
         if let Some((which, alpha)) = shown {
             vp.show_mask(which);
             vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
