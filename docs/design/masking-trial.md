@@ -508,5 +508,5 @@ not separately broken.
 - Nothing ran inside the app. No mask feature uses any of this yet.
 - The todo store (dev tools) was not reachable from this session
   (`storylight-mcp call` says unknown tool), so the pointer is a line under
-  #151 in `docs/old/TODO-2026-08-29.md` (the import source) instead of a
+  #151 in `docs/old/TODO-2026-08-29.md` (the import source, since removed) instead of a
   `todo_add`.

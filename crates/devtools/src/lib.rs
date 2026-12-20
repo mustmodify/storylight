@@ -820,12 +820,8 @@ pub fn purge_timings(db: &Path, before: f64) -> Result<usize, String> {
     Ok(n)
 }
 
-/// The final TODO.md, imported once into an empty store (ids kept, so
-/// "#164" in docs and commits still names the same item).
-const TODO_MD: &str = include_str!("../../../docs/old/TODO-2026-08-29.md");
-
-/// Open (creating if needed) the dev store, importing the old TODO.md the
-/// first time. Opened per call: every connected session's relay has its own
+/// Open (creating if needed) the dev store. A new store has no todos: the old TODO.md was imported into the live
+/// one in October 2026, and the import is gone with the file. Opened per call: every connected session's relay has its own
 /// thread, and SQLite's own locking (WAL + busy timeout) serialises writers.
 pub fn open(db: &Path) -> Result<Connection, String> {
     let conn = Connection::open(db).map_err(|e| format!("could not open {}: {e}", db.display()))?;
@@ -859,13 +855,6 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     )
     .map_err(|e| e.to_string())?;
     upgrade_priority(&conn)?;
-    let imported: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key='todo_md_imported'", [], |r| r.get(0))
-        .optional()
-        .map_err(|e| e.to_string())?;
-    if imported.is_none() {
-        import_todo_md(&conn, TODO_MD)?;
-    }
     backfill_priority(&conn)?;
     seed_questions(&conn)?;
     questions_floor(&conn)?;
@@ -957,166 +946,11 @@ fn questions_floor(conn: &Connection) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 
-/// One numbered item of the old TODO.md.
-#[derive(Debug, PartialEq)]
-pub struct MdItem {
-    pub id: i64,
-    pub section: String,
-    pub text: String,
-    pub done: bool,
-}
-
-/// What the old TODO.md held: the numbered items from "The numbered backlog"
-/// on; the unnumbered "Product decisions" bullets (text, done), which get new
-/// ids; and the notes some sections open with (section, note).
-pub struct ParsedMd {
-    pub items: Vec<MdItem>,
-    pub decisions: Vec<(String, bool)>,
-    pub notes: Vec<(String, String)>,
-}
-
-pub fn parse_todo_md(md: &str) -> ParsedMd {
-    let mut items: Vec<MdItem> = Vec::new();
-    let mut decisions: Vec<(String, bool)> = Vec::new();
-    let mut notes: Vec<(String, String)> = Vec::new();
-    let mut section = String::new();
-    let mut in_backlog = false;
-    let mut in_decisions = false;
-    // An item runs on through indented and blank lines.
-    let mut open: Option<MdItem> = None;
-    let mut open_decision: Option<String> = None;
-    let close = |open: &mut Option<MdItem>, items: &mut Vec<MdItem>| {
-        if let Some(mut it) = open.take() {
-            it.text = it.text.trim_end().to_string();
-            items.push(it);
-        }
-    };
-    for line in md.lines() {
-        let indented = line.starts_with(' ');
-        if let Some(it) = open.as_mut() {
-            if indented || line.trim().is_empty() {
-                it.text.push('\n');
-                it.text.push_str(line.trim_start());
-                continue;
-            }
-        }
-        close(&mut open, &mut items);
-        if let Some(d) = open_decision.as_mut() {
-            if indented {
-                d.push(' ');
-                d.push_str(line.trim());
-                continue;
-            }
-        }
-        if let Some(d) = open_decision.take() {
-            let done = d.starts_with("~~");
-            decisions.push((d, done));
-        }
-        if let Some(h) = line.strip_prefix("## ").or_else(|| line.strip_prefix("### ")) {
-            if line.starts_with("## ") {
-                in_backlog = h.starts_with("The numbered backlog") || (in_backlog && !h.starts_with("Product decisions"));
-                in_decisions = h.starts_with("Product decisions");
-            }
-            section = h.trim().to_string();
-            continue;
-        }
-        if in_backlog {
-            let digits: String = line.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !digits.is_empty() {
-                if let Some(rest) = line[digits.len()..].strip_prefix(". ") {
-                    open = Some(MdItem {
-                        id: digits.parse().unwrap_or(0),
-                        section: section.clone(),
-                        text: rest.to_string(),
-                        done: rest.starts_with("~~"),
-                    });
-                }
-            } else if let Some(q) = line.strip_prefix('>') {
-                // A section's opening note, a blockquote.
-                let q = q.strip_prefix(' ').unwrap_or(q);
-                match notes.last_mut() {
-                    Some((s, n)) if *s == section => {
-                        n.push('\n');
-                        n.push_str(q);
-                    }
-                    _ => notes.push((section.clone(), q.to_string())),
-                }
-            }
-        } else if in_decisions {
-            if let Some(rest) = line.strip_prefix("- ") {
-                open_decision = Some(rest.trim().to_string());
-            }
-        }
-    }
-    close(&mut open, &mut items);
-    if let Some(d) = open_decision.take() {
-        let done = d.starts_with("~~");
-        decisions.push((d, done));
-    }
-    ParsedMd { items, decisions, notes }
-}
-
-/// The claim an imported finished item carries, so its status reads "done"
-/// like any other. It names no branch or worktree, so it never counts toward
-/// the per-branch limit.
-const IMPORT_AGENT: &str = "TODO.md import";
-
-fn import_todo_md(conn: &Connection, md: &str) -> Result<(), String> {
-    let ParsedMd { items, decisions, notes } = parse_todo_md(md);
-    let t = now();
-    let tx = immediate(conn)?;
-    // Asked again inside the transaction (#178): two exes opening a fresh store at once both saw "not imported" outside it, and the
-    // loser failed once on the UNIQUE todo id. The loser now finds the winner's marker here and does nothing.
-    let done: Option<String> = tx
-        .query_row("SELECT value FROM meta WHERE key='todo_md_imported'", [], |r| r.get(0))
-        .optional()
-        .map_err(|e| e.to_string())?;
-    if done.is_some() {
-        return Ok(());
-    }
-    for (section, note) in &notes {
-        tx.execute(
-            "INSERT OR REPLACE INTO sections(name, note) VALUES (?1, ?2)",
-            params![section, note.trim()],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    let mark_done = |id: i64| {
-        tx.execute(
-            "INSERT INTO claims(todo_id, agent, worktree_path, branch, state, created_at, ended_at)
-             VALUES (?1, ?2, '', '', 'done', ?3, ?3)",
-            params![id, IMPORT_AGENT, t],
-        )
-    };
-    for it in &items {
-        tx.execute(
-            "INSERT INTO todos(id, text, section, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![it.id, it.text, it.section, t],
-        )
-        .map_err(|e| format!("importing #{}: {e}", it.id))?;
-        if it.done {
-            mark_done(it.id).map_err(|e| e.to_string())?;
-        }
-    }
-    for (text, done) in &decisions {
-        tx.execute(
-            "INSERT INTO todos(text, section, created_at, updated_at) VALUES (?1, 'Product decisions, not engineering', ?2, ?2)",
-            params![text, t],
-        )
-        .map_err(|e| e.to_string())?;
-        if *done {
-            mark_done(tx.last_insert_rowid()).map_err(|e| e.to_string())?;
-        }
-    }
-    tx.execute(
-        "INSERT INTO meta(key, value) VALUES ('todo_md_imported', ?1)",
-        [format!("{} items + {} decisions at {}", items.len(), decisions.len(), hhmm(t))],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())
-}
-
 // ------------------------------------------------------------------ todos
+
+/// The agent on the claims the October 2026 import of TODO.md left on finished items, so their status reads "done". The import is gone; the rows are
+/// still in the live store, and the claim listings leave them out.
+const IMPORT_AGENT: &str = "TODO.md import";
 
 /// The levels, most urgent first. A todo may also have none ("unset").
 const PRIORITIES: [&str; 4] = ["critical", "high", "med", "low"];
@@ -3358,14 +3192,23 @@ mod tests {
     }
 
     #[test]
-    fn todos_keep_the_old_numbers_and_take_their_status_from_claims() {
+    fn a_new_store_has_no_todos() {
+        let w = World::new("fresh-store");
+        w.call("build_lease_list", json!({})); // makes the store
+        let n: i64 = Connection::open(w.repo.join(".git").join(DB_FILE)).unwrap().query_row("SELECT COUNT(*) FROM todos", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "nothing is imported into a new store");
+    }
+
+    #[test]
+    fn todos_take_their_status_from_claims() {
         let w = World::new("todos");
-        let t = w.ok("todo_list", json!({"id": 164}));
-        assert!(t.contains("Focus map"), "{t}");
-        assert_eq!(status_of(&w, 164), "open");
-        assert_eq!(status_of(&w, 42), "done", "a struck-through TODO.md item imports as done");
         let id = w.new_todo("A new thing\n\nwith detail");
-        assert!(id > 170, "new todos continue after the imported numbers, got {id}");
+        // a finished item from the old import: it reads done, and its claim is not listed
+        let old = w.new_todo("zzq imported");
+        Connection::open(w.repo.join(".git").join(DB_FILE)).unwrap()
+            .execute("INSERT INTO claims(todo_id, agent, worktree_path, branch, state, created_at, ended_at) VALUES (?1, ?2, '', '', 'done', 1, 1)", params![old, IMPORT_AGENT]).unwrap();
+        assert_eq!(status_of(&w, old), "done");
+        assert!(!w.ok("claim_list", json!({"state": "all"})).contains(IMPORT_AGENT));
 
         let wt = w.worktree("alpha");
         let c = claim_id(&w.ok("claim_add", json!({"todo_id": id, "agent": "a1", "worktree_path": wt, "branch": "wt/alpha"})));
@@ -3383,7 +3226,7 @@ mod tests {
         assert!(w.ok("todo_list", json!({"id": d})).contains("Wanted after all"));
 
         let md = w.ok("todo_list", json!({"status": "all", "format": "markdown"}));
-        assert!(md.starts_with("# Todos") && md.contains("164. ") && md.contains(&format!("{id}. [done] A new thing")), "the export");
+        assert!(md.starts_with("# Todos") && md.contains(&format!("{old}. ")) && md.contains(&format!("{id}. [done] A new thing")), "the export");
     }
 
     #[test]
@@ -3905,22 +3748,6 @@ mod tests {
 
     fn store(w: &World) -> Connection {
         Connection::open(w.repo.join(".git").join(DB_FILE)).unwrap()
-    }
-
-    /// #178: the TODO.md import asks "imported already?" inside its own transaction, so a second exe that saw "not imported" before the
-    /// first one finished does nothing instead of failing on the UNIQUE todo id; and a schema claim ended between the look-up and the
-    /// write cannot be changed twice.
-    #[test]
-    fn a_second_todo_import_finds_the_first_and_does_nothing() {
-        let w = World::new("second-todo-import");
-        w.call("build_lease_list", json!({})); // makes the store, which imports TODO.md once
-        let conn = store(&w);
-        let count = |c: &Connection| c.query_row("SELECT COUNT(*) FROM todos", [], |r| r.get::<_, i64>(0)).unwrap();
-        let before = count(&conn);
-        assert!(before > 0, "the first open imported the todos");
-        // the loser of the race: it looked before the winner's marker was there, and runs the import anyway
-        import_todo_md(&conn, TODO_MD).expect("a second import is not an error");
-        assert_eq!(count(&conn), before, "...and changes nothing");
     }
 
     // ---- #721: JW's build goes first -------------------------------------------------------------------------
@@ -4516,27 +4343,6 @@ mod tests {
         sh(&w.repo, &["commit", "-q", "-m", "no catalog"]);
         let e = shipped_schema(&w.repo).unwrap_err();
         assert!(e.contains("could not read the shipped schema version from main"), "{e}");
-    }
-
-    #[test]
-    fn the_old_todo_md_imports_every_numbered_item_with_its_number() {
-        let ParsedMd { items, decisions, notes } = parse_todo_md(TODO_MD);
-        let mut ids: Vec<i64> = items.iter().map(|i| i.id).collect();
-        ids.sort();
-        let n = ids.len();
-        ids.dedup();
-        assert_eq!(ids.len(), n, "every number is unique");
-        assert!(n >= 129, "the backlog had 129 numbered items, got {n}");
-        let focus = items.iter().find(|i| i.id == 164).expect("#164");
-        assert!(focus.text.contains("Focus map") && !focus.done, "{focus:?}");
-        let analysis = items.iter().find(|i| i.id == 170).expect("#170");
-        assert!(analysis.text.contains("Composition"), "the item keeps its continuation lines");
-        assert!(items.iter().find(|i| i.id == 42).unwrap().done, "a struck-through item is done");
-        assert!(!ids.contains(&1), "the Sequencing list's 1. 2. 3. are not todos");
-        assert_eq!(decisions.len(), 3, "{decisions:?}");
-        let sections: Vec<&str> = notes.iter().map(|(s, _)| s.as_str()).collect();
-        assert!(sections.iter().any(|s| s.starts_with("Masking")), "a section's opening note is kept: {sections:?}");
-        assert!(notes.iter().any(|(_, n)| n.contains("26.6k lines")));
     }
 
     // ---- the dev tab's read (overview) ----------------------------------
