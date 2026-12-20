@@ -62,7 +62,7 @@
       analysis: { photo: null, chips: [], subsOpen: [] }, // the Analysis view: the photo it shows (a path), the box sets switched on (remembered in browser storage), the subsections opened
       // the Import screen: the card showing (its volume id), the events opened, the events ticked to merge, and the import-action-view's
       // basket (#794): the events added, in order (their keys), the import's name when the user typed one (`edited`), the steps open
-      import: { device: null, expanded: [], selected: [], anyway: [], basket: { keys: [], name: "", edited: false, step: "images", excluded: [], deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false } },
+      import: { device: null, expanded: [], selected: [], anyway: [], basket: { keys: [], name: "", edited: false, step: "images", excluded: [], root: "", sub: "", subOn: true, deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false } },
       settings: { section: "import" },
       // Per-viewer options that are not a screen's own state: which notices the user dismissed (the red notice's reason, the count of unwritable
       // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Vibes
@@ -479,7 +479,7 @@
   def("import.device.set", (v, d, { volumeId }) => same(with_(v, { import: with_(v.import, { device: volumeId || null }) }), d));
   def("import.expanded.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { expanded: sameList(v.import.expanded, keys) ? v.import.expanded : keys.slice() }) }), d));
   // The import-action-view's basket (#794).
-  const emptyBasket = { keys: [], name: "", edited: false, step: "images", excluded: [], deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false };
+  const emptyBasket = { keys: [], name: "", edited: false, step: "images", excluded: [], root: "", sub: "", subOn: true, deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false };
   const bsk = (v, patch) => with_(v, { import: with_(v.import, { basket: with_(v.import.basket, patch) }) });
   def("import.basket.add", (v, d, { key }) => same(v.import.basket.keys.includes(key) ? v : bsk(v, { keys: v.import.basket.keys.concat([key]) }), d));
   def("import.basket.remove", (v, d, { key }) => {
@@ -507,6 +507,14 @@
     if (cur.includes(path) === !!on) return same(v, d);
     return same(bsk(v, { excluded: on ? cur.concat([path]) : cur.filter((p) => p !== path) }), d);
   });
+  // Where the import goes (R17 to R19): the collection (`root`), the subfolder text (`sub`, levels split on /) and whether the box is on. `target` is the
+  // full path they make, written by the card when the backend has resolved it.
+  def("import.basket.place.set", (v, d, { root, sub, on }) => {
+    const b = v.import.basket;
+    return same(b.root === root && b.sub === (sub || "") && b.subOn === !!on ? v : bsk(v, { root, sub: sub || "", subOn: !!on }), d);
+  });
+  def("import.basket.sub.set", (v, d, { sub }) => same(v.import.basket.sub === (sub || "") ? v : bsk(v, { sub: sub || "" }), d));
+  def("import.basket.subOn.set", (v, d, { on }) => same(v.import.basket.subOn === !!on ? v : bsk(v, { subOn: !!on }), d));
   // An event leaves the import: its photos stop being "left out" in one step (`paths`: all the event's files).
   def("import.basket.exclude.drop", (v, d, { paths }) => {
     const cur = v.import.basket.excluded || [];
