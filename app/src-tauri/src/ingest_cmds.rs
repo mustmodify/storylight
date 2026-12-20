@@ -253,7 +253,7 @@ fn without_hidden(root: &str, subs: Vec<String>, hidden: &std::collections::Hash
     if hidden.is_empty() {
         return subs;
     }
-    subs.into_iter().filter(|s| s.is_empty() || !crate::privacy::is_hidden(&format!("{}/{s}", root.trim_end_matches(['/', '\\'])), hidden)).collect()
+    subs.into_iter().filter(|s| s.is_empty() || !crate::privacy::is_hidden(&ing::location::join_name(root, s), hidden)).collect()
 }
 
 /// The places an import may land (R17), each with its last subfolder (R18; one that is inside a hidden collection is not offered).

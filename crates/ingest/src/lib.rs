@@ -1299,13 +1299,14 @@ mod blur_tests {
     /// #1070 A3: the import destination is stored without a trailing separator (the basket sentence uses it as is); a drive root keeps its one.
     #[test]
     fn the_import_destination_is_stored_without_a_trailing_separator() {
-        let shown = |t: &str| location::Folder::parse(t).unwrap().to_string();
-        assert_eq!(trim_trailing_separator("D:/Shoots/Imports/"), shown("D:/Shoots/Imports"));
-        assert_eq!(trim_trailing_separator("D:\\Shoots\\Imports\\"), shown("D:/Shoots/Imports"));
-        assert_eq!(trim_trailing_separator("D:/"), shown("D:/"));
+        // as it was typed, with its own separators: only the trailing ones go
+        assert_eq!(trim_trailing_separator("D:/Shoots/Imports/"), "D:/Shoots/Imports");
+        assert_eq!(trim_trailing_separator("D:\\Shoots\\Imports\\"), "D:\\Shoots\\Imports");
+        assert_eq!(trim_trailing_separator("D:/"), "D:/");
+        assert_eq!(trim_trailing_separator("D:\\"), "D:\\");
         assert_eq!(trim_trailing_separator(""), "");
         let s = Settings { library_root: "D:/Shoots".into(), import_destination: "D:/Shoots/Imports/".into(), ..Settings::default() }.normalized();
-        assert_eq!(s.import_destination, shown("D:/Shoots/Imports"));
+        assert_eq!(s.import_destination, "D:/Shoots/Imports");
     }
 
     /// #1070 A4b: a destination stored before (with backslashes) still imports into the same folder, by key, and Settings and the basket show it the platform's way
@@ -3206,14 +3207,17 @@ impl Settings {
     }
 }
 
-/// A folder text as the settings keep it: the platform's way (what the person typed or picked) and no trailing separator (a drive root keeps its one), by the location
-/// module's rule. A text that is no place stays as it was.
+/// A folder text as the settings keep it: exactly as the person typed or picked it (its own separators, its own case) but for the trailing separators, which
+/// the location module's rule says are not part of the place (a drive root keeps its one). A text that is no place stays as it was.
 pub fn trim_trailing_separator(p: &str) -> String {
     let t = p.trim();
-    if t.is_empty() {
-        return String::new();
+    // the module's text has as many characters as `t` less the trailing separators it drops, so the same count taken from `t` is `t` without them
+    let kept = location::keep_case_of_text(t).chars().count();
+    if kept < t.chars().count() {
+        t.chars().take(kept).collect()
+    } else {
+        t.to_string()
     }
-    location::Folder::parse(t).map(|f| f.to_string()).unwrap_or_else(|_| t.to_string())
 }
 
 /// Resolve the destination folder for a group name using the settings template.
