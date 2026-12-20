@@ -17479,13 +17479,14 @@
         window.__SL_READS.ingest_delete_from_card = { deleted: 2, missing: [], failed: [], not_on_card: [] };
 
         row(a.key).querySelector('[data-act="basket-add"]').click();
+        await wait(40); // the places and the folder answer
         ok("the card has an Options step between the images and the confirm", [...panel().querySelectorAll("[data-basket-step]")].map((t) => t.dataset.basketStep).join() === "images,options,confirm");
         { const was = basketState().step; // R16: the folder question leads the Options step, then the kept choices
           basketQ("[data-basket-delete]");
           const q = document.querySelector("#import-basket .basket-sub");
-          ok("#R16: the Options step opens with 'Where do you want to store these images?' and the Folder row, then Delete, Rename and the Auto choices", q && q.textContent === "Where do you want to store these images?" && !!q.nextElementSibling.querySelector("#basket-target") && ["[data-basket-delete]", "[data-basket-rename]", "[data-basket-auto-color]", "[data-basket-auto-wb]"].every((x) => !!document.querySelector("#import-basket " + x)));
+          ok("#R16: the Options step opens with 'Where do you want to store these images?' and the subfolder controls, then Delete, Rename and the Auto choices", q && q.textContent === "Where do you want to store these images?" && !!q.nextElementSibling.querySelector("#basket-sub") && ["[data-basket-delete]", "[data-basket-rename]", "[data-basket-auto-color]", "[data-basket-auto-wb]"].every((x) => !!document.querySelector("#import-basket " + x)));
           SL.dispatch({ type: "import.basket.step.set", id: was }); renderBasket(); }
-        ok("Delete from card after the import is confirmed is off, and the folder is the default", basketQ("[data-basket-delete]").checked === false && basketQ("#basket-target").value === "");
+        ok("Delete from card after the import is confirmed is off, and the folder starts at the collection, the year, and the import's name", basketQ("[data-basket-delete]").checked === false && /^E:\/Photography\/2026\/[^/]+$/.test(basketState().target), basketState().target);
         // delete after, the folder left as it is
         const del = basketQ("[data-basket-delete]");
         del.checked = true;
@@ -17495,7 +17496,7 @@
         basketQ("[data-basket-import]").click();
         await wait(80);
         const imp = calls("ingest_import", n0)[0];
-        ok("the import is verified whatever the setting says, in the default folder", !!imp && imp.args.forceVerify === true && !imp.args.overrideDest, JSON.stringify(imp && imp.args));
+        ok("the import is verified whatever the setting says, in the collection's default folder", !!imp && imp.args.forceVerify === true && /^E:\/Photography\/2026\//.test(imp.args.overrideDest), JSON.stringify(imp && imp.args));
         window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: true, checked: 2, bad: [], moved: [] });
         await wait(60);
         const del1 = calls("ingest_delete_from_card", n0)[0];
@@ -17556,15 +17557,53 @@
         groups = [a, b];
         window.render();
         row(a.key).querySelector('[data-act="basket-add"]').click();
-        const tgt = basketQ("#basket-target");
-        tgt.value = "E:/Elsewhere/Hike day";
-        tgt.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("the folder typed is kept and shown in the confirm", basketState().target === "E:/Elsewhere/Hike day" && /E:\/Elsewhere\/Hike day/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
+        await wait(40); // the places are asked again after an import
+        { const aside = document.getElementById("import-basket");
+          basketQ("#basket-sub");
+          const box = () => aside.querySelector("#basket-sub");
+          box().value = "2025/Africa";
+          box().dispatchEvent(new Event("input", { bubbles: true }));
+          await wait(30);
+          const nm = basketTitle(basketGroups()).trim();
+          ok("#R19: a subfolder typed makes the path <collection>/<subfolder>/<import name>, marked new when it is not there", basketState().target === `E:/Photography/2025/Africa/${nm}` && aside.querySelector("#basket-fullpath").textContent === basketState().target && aside.querySelector("#basket-sub-note").textContent === "new folder", basketState().target);
+          window.__SL_DEST_EXISTS = (p) => p === "E:/Photography/2025/Africa" || p === "E:/Photography/2025/Africa/" + nm;
+          box().dispatchEvent(new Event("change", { bubbles: true })); // (a redraw)
+          basketPlaces.key = null; renderBasket(); await wait(30);
+          ok("...a folder that is there is not marked, and a folder already there is not listed to be made", aside.querySelector("#basket-sub-note").textContent === "" && !(basketQ(".basket-todo") && [...document.querySelectorAll("#import-basket .basket-todo li")].some((x) => /^Create the folder/.test(x.textContent))));
+          window.__SL_DEST_EXISTS = undefined; basketPlaces.key = null;
+          basketQ("#basket-sub").value = "2025/Africa"; renderBasket(); await wait(30);
+          const cbOn = basketQ("[data-basket-sub-on]");
+          cbOn.checked = false; cbOn.dispatchEvent(new Event("change", { bubbles: true })); await wait(30);
+          ok("#R19: with 'Into subfolder' off the box is disabled and the import goes straight into the collection", basketQ("#basket-sub").disabled === true && basketState().target === `E:/Photography/${nm}`, basketState().target);
+          // R17 to R19: the tiles, the suggestions, a refused subfolder
+          ok("#R17: with one collection there are no tiles; the folders already there are offered as suggestions", !aside.querySelector(".basket-places") && [...aside.querySelectorAll("#basket-sub-list option")].map((o) => o.value).join() === "2025,2026");
+          const placesWas = CANNED.import_places;
+          CANNED.import_places = { places: [{ path: "E:/Photography", name: "Photography", subfolder: "2026", on: true }, { path: "F:/Archive", name: "Archive", subfolder: "Old/Trips", on: false }], last_root: "F:/Archive" };
+          basketPlaces.places = null; SL.dispatch({ type: "import.basket.place.set", root: "", sub: "", on: true }); renderBasket(); await wait(60);
+          const tile = (p) => aside.querySelector(`[data-basket-place="${CSS.escape(p)}"]`);
+          ok("#R17: with two collections there are tiles, starting on the one the last import used, with its own subfolder and box", aside.querySelectorAll(".basket-places .mask-tile").length === 2 && tile("F:/Archive").classList.contains("on") && !tile("E:/Photography").classList.contains("on") && basketState().sub === "Old/Trips" && basketState().subOn === false && basketQ("#basket-sub").disabled === true, JSON.stringify([basketState().root, basketState().sub, basketState().subOn]));
+          ok("...the active tile has the active fill and no changed bar", tile("F:/Archive").classList.contains("choice") && !tile("F:/Archive").classList.contains("changed") && getComputedStyle(tile("F:/Archive")).boxShadow === "none");
+          tile("E:/Photography").click(); await wait(60);
+          ok("#R18: choosing the other tile brings that collection's own last subfolder and box", basketState().root === "E:/Photography" && basketState().sub === "2026" && basketState().subOn === true && basketQ("#basket-sub").value === "2026" && basketState().target.startsWith("E:/Photography/2026/"), basketState().target);
+          CANNED.import_places = placesWas;
+          const bx = basketQ("#basket-sub");
+          bx.value = "2026/../x"; bx.dispatchEvent(new Event("input", { bubbles: true })); await wait(30);
+          ok("#R19: a subfolder the backend refuses says why, and the import is not started", /can't be \. or \.\./.test(basketQ("#basket-sub-note").textContent) && basketQ("#basket-sub-note").classList.contains("bad"));
+          { const told2 = []; const al = window.alert; window.alert = (m) => told2.push(String(m)); const n1 = window.__SL_CALLS.length;
+            basketQ("[data-basket-import]").click(); await wait(60); window.alert = al;
+            ok("...nothing is sent", calls("ingest_import", n1).length === 0 && told2.some((m) => /can't be \. or \.\./.test(m)), JSON.stringify(told2)); }
+          bx.value = "2025/Africa"; bx.dispatchEvent(new Event("input", { bubbles: true })); await wait(30);
+          basketPlaces.places = null; SL.dispatch({ type: "import.basket.place.set", root: "", sub: "", on: true }); renderBasket(); await wait(60);
+          bx.value = ""; basketQ("#basket-sub").value = "2025/Africa"; basketQ("#basket-sub").dispatchEvent(new Event("input", { bubbles: true })); await wait(30);
+          cbOn.checked = true; basketQ("[data-basket-sub-on]").checked = true; basketQ("[data-basket-sub-on]").dispatchEvent(new Event("change", { bubbles: true })); await wait(30); }
         n0 = window.__SL_CALLS.length;
         basketQ("[data-basket-import]").click();
         await wait(80);
         const imp4 = calls("ingest_import", n0)[0];
-        ok("...and is the import's folder", !!imp4 && imp4.args.overrideDest === "E:/Elsewhere/Hike day", JSON.stringify(imp4 && imp4.args.overrideDest));
+        const nm4 = basketTitle([a]).trim();
+        const keptCall = window.__SL_CALLS.slice(n0).find((c) => c.args && c.args.topic === "ingest.settings.set" && c.args.payload && c.args.payload.settings && c.args.payload.settings.import_last);
+        const kept4 = keptCall && keptCall.args.payload.settings;
+        ok("...and that is the import's folder, and what it used is stored for next time through the settings write", !!imp4 && imp4.args.overrideDest === `E:/Photography/2025/Africa/${imp4.args.name}` && kept4 && kept4.import_last_root === "E:/Photography" && kept4.import_last[0].root === "E:/Photography" && kept4.import_last[0].subfolder === "2025/Africa" && kept4.import_last[0].on === true, JSON.stringify(imp4 && [imp4.args.overrideDest, kept4, nm4]));
         importing.delete(a.key);
 
         // an import that cannot start: the merge is undone and the basket is as it was (Tech Lead 1891)

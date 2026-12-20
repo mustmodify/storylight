@@ -213,6 +213,81 @@ pub fn ingest_destination(
         .into_owned()
 }
 
+/// One place an import may land (#1096, R17): a folder the settings list that is not Read-only, with what the last import into it used.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct ImportPlace {
+    pub path: String,
+    pub name: String,
+    /// The subfolder the last import into it used (empty: none yet), and whether the "Into subfolder" box was on.
+    pub subfolder: String,
+    pub on: bool,
+}
+
+/// The places an import may land and the one the last import used (the Options step starts on its tile).
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct ImportPlaces {
+    pub places: Vec<ImportPlace>,
+    pub last_root: String,
+}
+
+fn import_places_of(settings: &ing::Settings) -> ImportPlaces {
+    let places = storylight_catalog::roots_in(settings)
+        .into_iter()
+        .filter(|r| r.kind == storylight_catalog::RootKind::Library)
+        .map(|r| {
+            let last = ing::dest::last_for(settings, &r.path);
+            ImportPlace { subfolder: last.map(|l| l.subfolder.clone()).unwrap_or_default(), on: last.map(|l| l.on).unwrap_or(true), path: r.path, name: r.name }
+        })
+        .collect::<Vec<_>>();
+    let last_root = places.iter().find(|p| ing::pathkey::canon(&p.path) == ing::pathkey::canon(&settings.import_last_root)).map(|p| p.path.clone()).unwrap_or_default();
+    ImportPlaces { places, last_root }
+}
+
+/// The folders of Sensitive, Locked or Archived collections, as the Welcome page hides them: their names never show in the card's choices.
+fn hidden_collections(cat: &storylight_catalog::Catalog) -> std::collections::HashSet<String> {
+    cat.collection_privacy_all().map(|all| crate::privacy::hidden_from_home(&all)).unwrap_or_default()
+}
+
+/// `subs` (paths below `root`, `/` between levels) without the ones that are, or are inside, a hidden collection.
+fn without_hidden(root: &str, subs: Vec<String>, hidden: &std::collections::HashSet<String>) -> Vec<String> {
+    if hidden.is_empty() {
+        return subs;
+    }
+    subs.into_iter().filter(|s| s.is_empty() || !crate::privacy::is_hidden(&format!("{}/{s}", root.trim_end_matches(['/', '\\'])), hidden)).collect()
+}
+
+/// The places an import may land (R17), each with its last subfolder (R18; one that is inside a hidden collection is not offered).
+#[tauri::command(async)]
+pub fn import_places(cat: tauri::State<'_, CatalogState>) -> ImportPlaces {
+    let mut places = import_places_of(&cat.0.settings());
+    let hidden = hidden_collections(&cat.0);
+    for p in &mut places.places {
+        if without_hidden(&p.path, vec![p.subfolder.clone()], &hidden).is_empty() {
+            p.subfolder.clear();
+        }
+    }
+    places
+}
+
+/// The folders already in a place, one and two levels down, with the one the last import used (R19's suggestions). Bounded, and run off
+/// the page's thread: a place on a slow drive can take a while to answer.
+#[tauri::command(async)]
+pub fn import_subfolders(cat: tauri::State<'_, CatalogState>, root: String) -> Vec<String> {
+    let mut out = ing::dest::subfolders(&root);
+    if let Some(l) = ing::dest::last_for(&cat.0.settings(), &root) {
+        if !l.subfolder.is_empty() && !out.contains(&l.subfolder) {
+            out.insert(0, l.subfolder.clone());
+        }
+    }
+    without_hidden(&root, out, &hidden_collections(&cat.0))
+}
+
+/// Where an import of `name` goes in `root` below `sub` (when `sub_on`), and what of that exists already (R19): the full path under the box.
+#[tauri::command(async)]
+pub fn import_dest_resolve(root: String, sub_on: bool, sub: String, name: String) -> Result<ing::dest::Resolved, String> {
+    ing::dest::resolve(&root, sub_on, &sub, &name)
+}
+
 #[derive(serde::Serialize, Clone)]
 pub struct ImportResult {
     pub outcome: ing::ImportOutcome,
@@ -1976,5 +2051,43 @@ mod auto_after_import_tests {
         let files = vec![copied("E:/lib/Trip/trip-1.CR3"), copied("E:/lib/Trip/trip-1.JPG"), copied("E:/lib/Trip/clip.MP4"), copied("E:/lib/Trip/note.WAV"), copied("E:/lib/Trip/trip-2.CR3")];
         assert_eq!(auto_targets(&files), vec!["E:/lib/Trip/trip-1.CR3", "E:/lib/Trip/trip-1.JPG", "E:/lib/Trip/trip-2.CR3"]);
         assert!(auto_targets(&[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod import_places_tests {
+    use super::import_places_of;
+    use storylight_ingest as ing;
+
+    fn folder(path: &str, read_only: bool) -> ing::OverflowRoot {
+        ing::OverflowRoot { path: path.into(), read_only, ..Default::default() }
+    }
+
+    /// #1096 R17/R18: a tile per folder an import may land in (never a Read-only one), each with what the last import into it used, and the
+    /// collection the last import went into.
+    /// The card's suggestions never show the name of a folder that is (or is inside) a hidden collection: Sensitive, Locked or Archived.
+    #[test]
+    fn a_hidden_collections_folder_is_not_suggested() {
+        let hidden: std::collections::HashSet<String> = [ing::pathkey::canon("D:/Zorbland/Wisp")].into_iter().collect();
+        let subs = vec!["2026".to_string(), "Wisp".to_string(), "Wisp/Inner".to_string(), "2026/Tarn".to_string(), "Wispy".to_string()];
+        assert_eq!(super::without_hidden("D:/Zorbland", subs.clone(), &hidden), vec!["2026", "2026/Tarn", "Wispy"], "the folder and what is inside it go; a name that only starts the same stays");
+        assert_eq!(super::without_hidden("D:\\Zorbland\\", subs.clone(), &hidden).len(), 3, "however the collection's folder is spelled");
+        assert_eq!(super::without_hidden("D:/Zorbland", subs.clone(), &Default::default()), subs, "nothing hidden: nothing dropped");
+    }
+
+    #[test]
+    fn the_places_are_the_writable_folders_each_with_its_own_last_subfolder() {
+        let s = ing::Settings {
+            folders: Some(vec![folder("D:/Zorbland", false), folder("E:/Plinth", false), folder("N:/Old", true)]),
+            import_last: vec![ing::dest::ImportLast { root: "E:/Plinth".into(), subfolder: "2025/Tarn".into(), on: false }],
+            import_last_root: "E:/Plinth".into(),
+            ..Default::default()
+        }
+        .from_folder_list();
+        let got = import_places_of(&s);
+        let names: Vec<_> = got.places.iter().map(|p| (p.path.as_str(), p.subfolder.as_str(), p.on)).collect();
+        assert_eq!(names, vec![("D:/Zorbland", "", true), ("E:/Plinth", "2025/Tarn", false)], "no Read-only folder, each with its own last subfolder");
+        assert_eq!(got.last_root, "E:/Plinth");
+        assert_eq!(import_places_of(&ing::Settings::default()).places.len(), 0);
     }
 }

@@ -82,6 +82,7 @@ function basketRestore(snap) {
   snap.keys.forEach((key) => SL.dispatch({ type: "import.basket.add", key }));
   if (snap.edited) SL.dispatch({ type: "import.basket.name.set", name: snap.name });
   SL.dispatch({ type: "import.basket.deleteAfter.set", on: snap.deleteAfter });
+  SL.dispatch({ type: "import.basket.place.set", root: snap.root || "", sub: snap.sub || "", on: snap.subOn !== false });
   SL.dispatch({ type: "import.basket.target.set", target: snap.target });
   SL.dispatch({ type: "import.basket.renameOn.set", on: snap.renameOn });
   SL.dispatch({ type: "import.basket.renameText.set", text: snap.renameText });
@@ -159,13 +160,7 @@ function basketStepBodyHtml(id, gs, title) {
   if (id === "options") {
     // R16: the folder question first (slice 6 replaces the Folder row under it), then today's choices
     return `<h3 class="basket-sub" id="basket-where">Where do you want to store these images?</h3>
-      <div class="sub-setting basket-where-body">
-        <label class="basket-field" for="basket-target">Folder</label>
-        <div class="basket-target-row">
-          <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
-          <button class="link" data-basket-browse>Choose…</button>
-        </div>
-      </div>
+      ${basketWhereHtml()}
       <h3 class="basket-sub">Options</h3>
       <label class="basket-opt"><input type="checkbox" data-basket-delete ${b.deleteAfter ? "checked" : ""}> Delete from card after the import is confirmed</label>
       <div class="basket-note">The originals go only once every copy has been read back and matches. Cards have no Recycle Bin.</div>
@@ -204,13 +199,15 @@ function basketStepBodyHtml(id, gs, title) {
 function basketTodoHtml(gs, title) {
   const b = basketState();
   const count = gs.reduce((n, g) => n + basketShots(g).length, 0); // (#795: the duplicates are not in it; nor the photos taken out here)
-  const into = b.target.trim() || basketDefaultDest.value || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
+  const res = basketResolvedNow(gs);
+  const into = (res && res.ok && res.ok.dest) || b.target.trim() || basketDefaultDest.value || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
+  const there = !!(res && res.ok && res.ok.dest_exists); // R23: the folder is made only when it is not there yet
   const from = (typeof device !== "undefined" && device && device.root) || "the card";
   const dest = `<code class="basket-dest-text">${esc(into)}</code>`;
   const text = b.renameOn ? b.renameText.trim() : "";
   const auto = [b.autoColor && "Auto color correction", b.autoWb && "Auto white balance"].filter(Boolean);
   const lines = [
-    `Create the folder ${dest}`,
+    there ? "" : `Create the folder ${dest}`,
     `Copy ${count} ${count === 1 ? "file" : "files"} from <code>${esc(from)}</code> to ${dest}${text ? ` (renamed ${esc(text)}-1, ${esc(text)}-2 …, in the order they were shot)` : ""}`,
     "Check that every copy matches its original",
     `Add them to the library as the collection “${esc(title)}”`,
@@ -245,6 +242,145 @@ function basketPreviewClose() {
   el.innerHTML = "";
   delete el.dataset.path;
   return was;
+}
+
+// loose: what the backend said about where an import may go (the places, the folders in each, the full path of the choice made): answers of async asks, not view state
+const basketPlaces = { places: null, last: "", asking: false, subs: {}, key: null, resolved: null, pending: null };
+
+/// The year of the first event's start: the subfolder a collection starts with when no import has used one there.
+function basketYear() {
+  const start = basketGroups().map((g) => g.start).sort()[0] || "";
+  return start.slice(0, 4);
+}
+
+/// Ask once for the places an import may land (R17). When they arrive the card redraws, on the tile of the last import.
+function basketPlacesEnsure() {
+  if (basketPlaces.places || basketPlaces.asking) return;
+  basketPlaces.asking = true;
+  invoke("import_places")
+    .then((r) => {
+      basketPlaces.places = (r && r.places) || [];
+      basketPlaces.last = (r && r.last_root) || "";
+    })
+    .catch(() => (basketPlaces.places = []))
+    .finally(() => {
+      basketPlaces.asking = false;
+      renderBasket();
+    });
+}
+
+/// A collection chosen (or the first one the card opens on): its subfolder and box are what the last import into it used (R18).
+function basketPlaceDefaults(p) {
+  return { type: "import.basket.place.set", root: p.path, sub: p.subfolder || basketYear(), on: p.on !== false };
+}
+
+/// The card has no collection yet: start on the one the last import used, else the first.
+function basketPlacesPick() {
+  const b = basketState();
+  const ps = basketPlaces.places;
+  if (b.root || !ps || !ps.length) return;
+  const same = (a, c) => a.replace(/[\\/]+$/, "").toLowerCase() === c.replace(/[\\/]+$/, "").toLowerCase();
+  SL.dispatch(basketPlaceDefaults(ps.find((p) => same(p.path, basketPlaces.last)) || ps[0]));
+}
+
+/// The folders already in a collection, for the box's suggestions: asked once per collection, bounded in the backend.
+function basketSubsEnsure(root) {
+  if (!root || basketPlaces.subs[root] !== undefined) return;
+  basketPlaces.subs[root] = [];
+  invoke("import_subfolders", { root })
+    .then((l) => {
+      basketPlaces.subs[root] = l || [];
+      const dl = $("basket-sub-list");
+      if (dl && basketState().root === root) dl.innerHTML = basketPlaces.subs[root].map((x) => `<option value="${esc(x)}"></option>`).join("");
+    })
+    .catch(() => {});
+}
+
+/// The Options step's destination controls (R17 to R19): a tile per collection (only when there is more than one), "Into subfolder" with
+/// its one box, and the full path the import will go to.
+function basketWhereHtml() {
+  const b = basketState();
+  const ps = basketPlaces.places;
+  if (!ps) return `<div class="basket-note" role="status">Looking for your folders…</div>`;
+  if (!ps.length) return `<div class="basket-note">Choose where imports go first (Settings, Import).</div>`;
+  const tiles =
+    ps.length > 1
+      ? `<div class="mask-tiles basket-places" role="radiogroup" aria-label="Which collection">${ps
+          .map(
+            (p) =>
+              `<button type="button" class="mask-tile choice${p.path === b.root ? " on" : ""}" data-basket-place="${esc(p.path)}" role="radio" aria-checked="${p.path === b.root}" title="${esc(p.path)}">${HEADER_ICONS.folder}<span class="mask-tile-word">${esc(p.name)}</span><span class="mask-tile-note">${esc(p.path)}</span></button>`
+          )
+          .join("")}</div>`
+      : "";
+  return `${tiles}
+    <div class="basket-sub-row">
+      <label class="basket-opt"><input type="checkbox" data-basket-sub-on ${b.subOn ? "checked" : ""}> Into subfolder</label>
+      <input id="basket-sub" class="event-title-input basket-sub-input" list="basket-sub-list" value="${esc(b.sub)}" ${b.subOn ? "" : "disabled"} placeholder="2026 or 2025/Africa" aria-label="The subfolder, levels split with /" spellcheck="false" autocomplete="off">
+      <span id="basket-sub-note" class="basket-sub-note" role="status"></span>
+      <datalist id="basket-sub-list">${(basketPlaces.subs[b.root] || []).map((x) => `<option value="${esc(x)}"></option>`).join("")}</datalist>
+    </div>
+    <div class="basket-fullpath" id="basket-fullpath" title="The folder the import is copied into">${esc(b.target)}</div>`;
+}
+
+/// Where the import goes, asked of the backend (which checks the subfolder and says what exists): asked again only when the collection,
+/// the subfolder, the box or the import's name change. The answer is kept in the view (`target`) and shown wherever the path is.
+function basketResolve(gs, quiet) {
+  const b = basketState();
+  if (!b.root) return Promise.resolve(null);
+  const name = basketTitle(gs).trim();
+  const key = JSON.stringify([b.root, b.subOn, b.sub, name]);
+  if (basketPlaces.key === key) return basketPlaces.pending || Promise.resolve(basketPlaces.resolved);
+  basketPlaces.key = key;
+  basketPlaces.resolved = null;
+  const p = invoke("import_dest_resolve", { root: b.root, subOn: b.subOn, sub: b.sub, name })
+    .then(
+      (ok) => ({ ok }),
+      (e) => ({ error: String(e) })
+    )
+    .then((res) => {
+      if (basketPlaces.key !== key) return res; // a newer question has been asked since
+      basketPlaces.resolved = res;
+      basketPlaces.pending = null;
+      const dest = res.ok ? res.ok.dest : "";
+      const changed = basketState().target !== dest;
+      if (changed) SL.dispatch({ type: "import.basket.target.set", target: dest });
+      if (dest) document.querySelectorAll("#import-basket .basket-dest-text").forEach((x) => (x.textContent = dest));
+      const wrap = $("basket-dest-wrap");
+      if (wrap && dest) wrap.hidden = false;
+      const fp = $("basket-fullpath");
+      if (fp) {
+        fp.textContent = dest;
+        fp.classList.toggle("bad", !!res.error);
+      }
+      const note = $("basket-sub-note");
+      if (note) {
+        const fresh = res.ok && basketState().subOn && basketState().sub.trim() && !res.ok.sub_exists;
+        note.textContent = res.error ? res.error : fresh ? "new folder" : "";
+        note.classList.toggle("bad", !!res.error);
+      }
+      if (!quiet && basketState().step === "confirm") renderBasket(); // the list says whether the folder is made
+      return res;
+    });
+  basketPlaces.pending = p;
+  return p;
+}
+
+/// The import is starting: what it used becomes its collection's default (R18), stored with the settings through the one settings write (a merge: only these
+/// two fields change). The other collections keep the defaults the places answer gave. The next card asks for the places again.
+function basketRemember(snap) {
+  if (!snap.root) return;
+  const same = (a, c) => a.replace(/[\\/]+$/, "").toLowerCase() === c.replace(/[\\/]+$/, "").toLowerCase();
+  const sub = snap.sub.split(/[\\/]/).map((x) => x.trim()).filter(Boolean).join("/");
+  const others = (basketPlaces.places || []).filter((p) => !same(p.path, snap.root) && (p.subfolder || !p.on)).map((p) => ({ root: p.path, subfolder: p.subfolder, on: p.on }));
+  Bus.request("ingest.settings.set", { settings: { import_last: [{ root: snap.root, subfolder: sub, on: snap.subOn }, ...others], import_last_root: snap.root } }).catch((e) => slog(`could not keep the import's subfolder for next time: ${e}`, "error"));
+  basketPlaces.places = null;
+}
+
+/// The answer to `basketResolve` for what the card says now, or null while it is not in (or the choice changed since).
+function basketResolvedNow(gs) {
+  const b = basketState();
+  const key = JSON.stringify([b.root, b.subOn, b.sub, basketTitle(gs).trim()]);
+  return basketPlaces.key === key ? basketPlaces.resolved : null;
 }
 
 // loose: a cache of the last answer of ingest_destination (name and start asked, and what came back): bookkeeping, not view state
@@ -318,11 +454,13 @@ function renderBasket() {
     basketPreviewClose();
     return;
   }
+  basketPlacesEnsure();
+  basketPlacesPick(); // before the card is drawn from the state
   const b = basketState();
   const title = basketTitle(gs);
   // A field being typed in must not be redrawn from under the caret.
   const active = document.activeElement && aside.contains(document.activeElement) ? document.activeElement : null;
-  const typing = active && ["basket-title", "basket-target", "basket-rename-text"].includes(active.id) ? { id: active.id, value: active.value } : null;
+  const typing = active && ["basket-title", "basket-sub", "basket-rename-text"].includes(active.id) ? { id: active.id, value: active.value } : null;
   const step = basketStep();
   const idx = BASKET_STEPS.findIndex(([id]) => id === step);
   const shots = gs.flatMap((g) => basketShots(g));
@@ -420,21 +558,31 @@ function renderBasket() {
     };
     basketRenamePreview(gs, rnText.value);
   }
-  const target = $("basket-target");
-  if (target) {
-    target.onchange = () => {
-      SL.dispatch({ type: "import.basket.target.set", target: target.value.trim() });
+  // R17 to R19: a collection tile, the "Into subfolder" box and its one text box
+  aside.querySelectorAll("[data-basket-place]").forEach(
+    (t) =>
+      (t.onclick = () => {
+        const p = (basketPlaces.places || []).find((x) => x.path === t.dataset.basketPlace);
+        if (p) SL.dispatch(basketPlaceDefaults(p));
+        renderBasket();
+      })
+  );
+  const subOn = aside.querySelector("[data-basket-sub-on]");
+  if (subOn)
+    subOn.onchange = () => {
+      SL.dispatch({ type: "import.basket.subOn.set", on: subOn.checked });
       renderBasket();
     };
+  const sub = $("basket-sub");
+  if (sub) {
+    sub.oninput = () => {
+      SL.dispatch({ type: "import.basket.sub.set", sub: sub.value });
+      basketResolve(gs, true); // the path under it follows the typing; the card is not redrawn from under the caret
+    };
+    sub.onchange = () => renderBasket();
   }
-  const browse = aside.querySelector("[data-basket-browse]");
-  if (browse)
-    browse.onclick = async () => {
-      const dir = await open({ directory: true, title: "Choose the folder for this import" });
-      if (!dir) return;
-      SL.dispatch({ type: "import.basket.target.set", target: dir });
-      renderBasket();
-    };
+  basketSubsEnsure(b.root);
+  basketResolve(gs);
   const go = aside.querySelector("[data-basket-import]");
   if (go) go.onclick = importBasket;
 }
@@ -473,6 +621,14 @@ async function importBasket() {
   }
   if (!gs.some((g) => basketShots(g).length)) {
     await alert("Every photo is left out of this import. Put some back with the + on a greyed photo, or clear the import.");
+    return;
+  }
+  // Where it goes, as the backend says (R19): a subfolder it refuses stops the import here, with its reason.
+  const where = await basketResolve(gs);
+  if (where && where.error) {
+    await alert(where.error);
+    const t = $("basket-sub");
+    if (t) t.focus();
     return;
   }
   const snap = JSON.parse(JSON.stringify(basketState()));
@@ -522,6 +678,7 @@ async function importBasket() {
   const imported = new Set(gs.flatMap((g) => basketShots(g).map((s) => s.path)));
   const shots = target.shots.filter((s) => imported.has(s.path));
   const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter, rename: rename || null, autoColor: snap.autoColor, autoWb: snap.autoWb, stay: snap.stay, shots };
+  basketRemember(snap);
   if (snap.deleteAfter) deleteAfter.set(target.key, shots);
   // Going to the new collection leaves the screen, so the basket is emptied now; staying keeps the panel up until the import ends.
   if (!snap.stay) {
