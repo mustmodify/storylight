@@ -23,6 +23,7 @@ const NOT_PLACES = [
   { file: "fullview.js", has: 'EvLog.ask("fullview"', why: "the usage log's photo label (a name for counting), not a place shown or used" },
   { file: "bus.js", has: "const fileOf = (u)", why: "the leaf of a script URL in a bus error text, not a place" },
   { file: "main.js", has: "JS error: ${e.message}", why: "the leaf of the page's own script URL in an error line, not a place" },
+  { file: "import_basket.js", has: "const sub = snap.sub.split(", why: "the subfolder text the person typed in the card, tidied (stray separators and spaces) before it is kept for next time: a typed name, not a stored place; the backend resolves and checks it (import_dest_resolve)" },
 ];
 
 function scan(root) {
