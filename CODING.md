@@ -1,7 +1,7 @@
 # How we code
 
 The engineering standards and the working rules every change to Storylight follows. They put the principles into
-practice: the principles themselves, JW's primary directives, are at the top of [README.md](./README.md), and where a
+practice: the principles themselves, JW's primary directives, are in [README.md](./README.md), under "For contributors", and where a
 rule here seems to conflict with one, the principle wins. Code comments that say "principle 2" mean those.
 
 The working rules keep the section numbers they had in CONTRIBUTING.md (§5 to §6c), so a comment citing "CONTRIBUTING
