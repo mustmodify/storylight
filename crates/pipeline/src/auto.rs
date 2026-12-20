@@ -8,7 +8,7 @@
 
 /// Which Auto this is, kept with every run of it in the record (#864). Bump it whenever a constant below, or the way [`values`] uses them,
 /// changes, so a run is never read as if an older or newer Auto had made it (the test `the_version_goes_with_the_constants` fails until you do).
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Lightroom's Exposure as a line through the photo's [`log_mean`]: `EXPOSURE_A + EXPOSURE_B * log_mean`.
 pub const EXPOSURE_A: f32 = -0.24;
@@ -67,24 +67,40 @@ pub fn values(stat: f32) -> Vec<(&'static str, f64)> {
     out
 }
 
-// ---- Auto WB (#739): the gate and the pull toward 3200 K ------------------------------------------------------------------------------
-// JW (2026-11-08, 160): "Is it magically better? No but it's good enough." No image estimate beat the camera's own white balance (the 2026-10-11 grey
-// world and the bright-pixel tries were worse than as shot); what did was a fixed prior on the dark, high-ISO frames (the stage, the indoors), where
-// Lightroom's own Auto WB lands at 2850 to 3250 K: on a GATED frame the light is pulled WB_PULL of the way from the as-shot Kelvin toward
-// WB_TARGET_K, in mired, Tint untouched. An ungated frame's white balance is left alone. The numbers are in docs/design/auto-and-fix-it.md.
+// ---- Auto WB (#1069): as shot blended with grey world, held near as shot ------------------------------------------------------------------
+// JW (2026-12-12): Auto corrects the white balance. No single estimator matches Lightroom's Auto WB (#739's gated pull toward 3200 K is gone with its gate);
+// the best two-term line, fitted on JW's 296 raws against Lightroom's Auto Temp in mired and tested on the half it did not see, takes the camera's as-shot
+// light and the light that makes the scene's average grey (`wb::grey_world_k`): 18.8 mired median / 36.2 p90 from Lightroom's, where as shot alone is
+// 25.0 / 81.8. The move from as shot is held to WB_CLAMP_MIRED. Tint is left as shot. A camera or a frame that gives no grey-world light gets no move.
 
-/// The light Lightroom's Auto WB lands on, on the frames the gate takes (K).
-pub const WB_TARGET_K: f32 = 3200.0;
-/// How much of the way to [`WB_TARGET_K`], in mired, a run at full strength goes.
-pub const WB_PULL: f32 = 0.25;
-/// The gate: ISO at least this...
-pub const WB_MIN_ISO: u32 = 1600;
-/// ...and the photo at least this dark (the mean of log2(Y / 0.18), what [`log_mean`] reads), in stops.
-pub const WB_MAX_STOPS: f32 = -1.6;
+/// `target_mired = A + B * shot_mired + C * grey_world_mired`: the fit (JW's raws against Lightroom's Auto; the research tables are not in the repo, the numbers are all that is kept).
+pub const WB_BLEND: [f32; 3] = [-3.73, 0.57, 0.44];
+/// The move from the as-shot light is never more than this, in mired. Set from data (Tech Lead 4518): the 95th percentile of Lightroom's own Auto WB move from
+/// as shot over JW's raws is 113.2 mired (299 photos with both readings; median 25.0, p90 81.8, max 218), which rounds to 115, above 60, so the cap stays at 60.
+/// The 60 is the most Lightroom's Auto moves on about 3 photos in 4 and a move our blend only reaches when grey world and as shot disagree strongly.
+pub const WB_CLAMP_MIRED: f32 = 60.0;
 
-/// Is this a frame Auto WB acts on: a known ISO of [`WB_MIN_ISO`] or more, and a reading of [`WB_MAX_STOPS`] or darker?
-pub fn wb_gated(iso: Option<u32>, stops: f32) -> bool {
-    iso.is_some_and(|i| i >= WB_MIN_ISO) && stops.is_finite() && stops <= WB_MAX_STOPS
+/// The light Auto moves a frame to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WbTarget {
+    /// The light the blend asked for, in kelvin, before the clamp.
+    pub asked_k: f32,
+    /// The light Auto moves to, in kelvin: the asked one held within [`WB_CLAMP_MIRED`] of as shot.
+    pub target_k: f32,
+    /// Did the clamp hold it?
+    pub clamped: bool,
+}
+
+/// The light to move a frame to, from its as-shot and grey-world light (kelvin). `None` when either is not a usable light: no move.
+pub fn wb_target(shot_k: f32, grey_k: f32) -> Option<WbTarget> {
+    let ok = |k: f32| k.is_finite() && (1000.0..=40000.0).contains(&k);
+    if !ok(shot_k) || !ok(grey_k) {
+        return None;
+    }
+    let (shot, grey) = (1.0e6 / shot_k, 1.0e6 / grey_k);
+    let asked = WB_BLEND[0] + WB_BLEND[1] * shot + WB_BLEND[2] * grey;
+    let held = asked.clamp(shot - WB_CLAMP_MIRED, shot + WB_CLAMP_MIRED);
+    Some(WbTarget { asked_k: 1.0e6 / asked, target_k: 1.0e6 / held, clamped: held != asked })
 }
 
 /// The as-shot light in Kelvin from [`crate::color::daylight_weight`] (0 = tungsten, 2856 K; 1 = daylight, 6504 K; mired-linear between). Within 200 K of
@@ -115,12 +131,12 @@ fn blackbody_rgb(k: f32) -> [f32; 3] {
 }
 
 /// The Temp (Develop's Warmth, -100 to 100, warmer positive, as a move from the as-shot light, whole) that takes a frame shot at `shot_k` the share
-/// `WB_PULL * strength / 100` of the way, in mired, to [`WB_TARGET_K`]. Found through the blackbody colour of each light: the patch that should become
+/// `strength / 100` of the way, in mired, to `target_k`. Found through the blackbody colour of each light: the patch that should become
 /// neutral is rgb(new) / rgb(as shot), and with Tint at 0 its Temp is (b - r) / (r + b) / 0.3 (`color::white_balance_for_neutral` with k = 0).
-pub fn wb_temp(shot_k: f32, strength: f64) -> f64 {
-    let frac = WB_PULL * (strength as f32 / 100.0).clamp(0.0, 1.0);
+pub fn wb_temp(shot_k: f32, target_k: f32, strength: f64) -> f64 {
+    let frac = (strength as f32 / 100.0).clamp(0.0, 1.0);
     let m0 = 1.0e6 / shot_k.clamp(1667.0, 25000.0);
-    let m1 = m0 + frac * (1.0e6 / WB_TARGET_K - m0);
+    let m1 = m0 + frac * (1.0e6 / target_k.clamp(1667.0, 25000.0) - m0);
     let (a, b) = (blackbody_rgb(1.0e6 / m0), blackbody_rgb(1.0e6 / m1));
     let (r, bl) = (b[0] / a[0], b[2] / a[2]);
     let t = (((bl - r) / (r + bl)) / 0.3).clamp(-1.0, 1.0);
@@ -135,9 +151,9 @@ mod tests {
     /// write the new fingerprint here, so the record never mixes two Autos under one number.
     #[test]
     fn the_version_goes_with_the_constants() {
-        let now = format!("{EXPOSURE_A} {EXPOSURE_B} {EXPOSURE_RANGE:?} {RECIPE:?} {WB_TARGET_K} {WB_PULL} {WB_MIN_ISO} {WB_MAX_STOPS}");
-        let v2 = "-0.24 -0.3 (-2.0, 3.0) [(\"contrast\", 6.0), (\"highlights\", -65.0), (\"shadows\", 55.0), (\"whites\", 6.0), (\"blacks\", -18.0), (\"vibrance\", 20.0), (\"saturation\", 4.0)] 3200 0.25 1600 -1.6";
-        assert_eq!((VERSION, now.as_str()), (2, v2), "Auto's constants changed: bump auto::VERSION and put the new fingerprint here");
+        let now = format!("{EXPOSURE_A} {EXPOSURE_B} {EXPOSURE_RANGE:?} {RECIPE:?} {WB_BLEND:?} {WB_CLAMP_MIRED}");
+        let v3 = "-0.24 -0.3 (-2.0, 3.0) [(\"contrast\", 6.0), (\"highlights\", -65.0), (\"shadows\", 55.0), (\"whites\", 6.0), (\"blacks\", -18.0), (\"vibrance\", 20.0), (\"saturation\", 4.0)] [-3.73, 0.57, 0.44] 60";
+        assert_eq!((VERSION, now.as_str()), (3, v3), "Auto's constants changed: bump auto::VERSION and put the new fingerprint here");
     }
 
     /// A flat picture of one grey, as sRGB8.
@@ -228,17 +244,6 @@ mod tests {
         assert!((warm - off).abs() > 0.01, "a warmer white balance changes the reading ({warm} vs {off})");
     }
 
-    /// #739: the gate is a known ISO of 1600 or more AND a reading of -1.6 stops or darker.
-    #[test]
-    fn the_wb_gate_needs_a_high_iso_and_a_dark_photo() {
-        assert!(wb_gated(Some(1600), -1.6), "both on the line");
-        assert!(wb_gated(Some(12800), -2.4));
-        assert!(!wb_gated(Some(800), -2.4), "dark but a low ISO");
-        assert!(!wb_gated(Some(6400), -1.0), "a high ISO but bright");
-        assert!(!wb_gated(None, -3.0), "no ISO known: not gated");
-        assert!(!wb_gated(Some(6400), f32::NAN), "an unreadable reading is not gated");
-    }
-
     /// #739: the as-shot light from the daylight weight runs 2856 K (0) to 6504 K (1), mired-linear.
     #[test]
     fn the_as_shot_kelvin_runs_from_tungsten_to_daylight_in_mired() {
@@ -248,23 +253,72 @@ mod tests {
         assert_eq!(shot_kelvin(7.0), shot_kelvin(1.0), "clamped");
     }
 
-    /// #739: a gated frame moves 25% toward 3200 K in mired: a 4000 K frame cools (negative Temp), a 2900 K frame warms, one at 3200 K stays; strength scales it.
+    /// #1069: the blend is the fitted line, in mired: as shot 200 mired (5000 K) and grey world 220 mired (4545 K) ask for -3.73 + 0.57*200 + 0.44*220.
     #[test]
-    fn the_wb_pull_moves_the_light_a_quarter_of_the_way_to_3200_k_in_mired() {
-        let cool = wb_temp(4003.0, 100.0);
-        assert!(cool < 0.0, "a 4003 K frame is pulled toward the warmer 3200 K light by CORRECTING warm: Temp goes negative, {cool}");
-        assert!(wb_temp(2900.0, 100.0) > 0.0, "a frame shot warmer than... cooler than the target (2900 K) is pulled the other way");
-        assert_eq!(wb_temp(3200.0, 100.0), 0.0, "already at the target");
-        // 25 / 50 / 100 % of the strength, whole numbers, monotone and about linear in the share of the way
-        let (a, b, c) = (wb_temp(4003.0, 25.0), wb_temp(4003.0, 50.0), wb_temp(4003.0, 100.0));
+    fn the_target_is_the_fitted_line_in_mired() {
+        let t = wb_target(5000.0, 1.0e6 / 220.0).unwrap();
+        let asked = -3.73 + 0.57 * 200.0 + 0.44 * 220.0;
+        assert!((1.0e6 / t.asked_k - asked).abs() < 0.01, "asked {} mired, want {asked}", 1.0e6 / t.asked_k);
+        assert!(!t.clamped && (t.target_k - t.asked_k).abs() < 0.01, "{t:?}");
+        // the same light twice (the two estimates agree) moves it by the line's own offset only: about -3.7 + 0.01 * 200 = -1.7 mired
+        let same = wb_target(5000.0, 5000.0).unwrap();
+        assert!((1.0e6 / same.target_k - 200.0).abs() < 3.0, "{same:?}");
+        // a warmer grey world (lower Kelvin, more mired) moves the target warmer, a cooler one cooler
+        assert!(wb_target(5000.0, 4000.0).unwrap().target_k < 5000.0 && wb_target(5000.0, 6500.0).unwrap().target_k > 5000.0);
+    }
+
+    /// #1069: the cap is pinned to its derivation: Lightroom's own Auto moves the light 113.2 mired (p95, rounded to 115) from as shot on JW's raws; the cap is
+    /// that number or 60, whichever is lower, so 60. A refit that changes the rule changes this test with its numbers.
+    #[test]
+    fn the_cap_is_the_lower_of_sixty_and_lightrooms_own_95th_percentile_move() {
+        let p95_rounded = ((113.2f32 / 5.0).round() * 5.0).max(5.0);
+        assert_eq!(p95_rounded, 115.0);
+        assert_eq!(WB_CLAMP_MIRED, p95_rounded.min(60.0));
+    }
+
+    /// #1069: the move from as shot never exceeds 60 mired, on either side, and says when the clamp held.
+    #[test]
+    fn the_move_is_held_to_sixty_mired_either_way() {
+        // grey world far warmer than as shot: 5000 K shot (200 mired), 2500 K grey (400 mired) would ask +85 mired
+        let warm = wb_target(5000.0, 2500.0).unwrap();
+        assert!(warm.clamped);
+        assert!((1.0e6 / warm.target_k - 260.0).abs() < 0.05, "held at +60 mired: {warm:?}");
+        let cool = wb_target(3000.0, 20000.0).unwrap(); // 333 mired shot, 50 mired grey would ask -70
+        assert!(cool.clamped);
+        assert!((1.0e6 / cool.target_k - (1.0e6 / 3000.0 - 60.0)).abs() < 0.05, "held at -60 mired: {cool:?}");
+        // just inside the limit is not clamped
+        let inside = wb_target(5000.0, 4200.0).unwrap(); // 200 and 238 mired: asks -3.73 + 114 + 104.7 = 215
+        assert!(!inside.clamped, "{inside:?}");
+    }
+
+    /// #1069: no usable light, no move.
+    #[test]
+    fn a_missing_or_nonsense_light_gives_no_target() {
+        for (s, g) in [(f32::NAN, 5000.0), (5000.0, f32::NAN), (0.0, 5000.0), (5000.0, -1.0), (5000.0, f32::INFINITY), (500.0, 5000.0)] {
+            assert_eq!(wb_target(s, g), None, "{s} {g}");
+        }
+    }
+
+    /// #1069: a target equal to the as-shot light is no move; a warmer target is a negative Temp (the correction is cooler to bring a warm light to neutral),
+    /// strength scales it, it is whole and inside the slider.
+    #[test]
+    fn the_temp_follows_the_target_and_the_strength() {
+        assert_eq!(wb_temp(5000.0, 5000.0, 100.0), 0.0, "already there");
+        let warmer = wb_temp(5000.0, 4000.0, 100.0);
+        let cooler = wb_temp(5000.0, 6500.0, 100.0);
+        assert!(warmer < 0.0 && cooler > 0.0, "{warmer} {cooler}");
+        let (a, b, c) = (wb_temp(5000.0, 4000.0, 25.0), wb_temp(5000.0, 4000.0, 50.0), warmer);
         assert!(a.abs() < b.abs() && b.abs() < c.abs() && a != 0.0, "{a} {b} {c}");
-        assert!((c - 2.0 * b).abs() <= 2.0, "twice the strength is about twice the move: {b} {c}");
-        assert_eq!(wb_temp(4003.0, 0.0), 0.0, "no strength, no move");
-        for t in [a, b, c] {
+        assert!((c - 2.0 * b).abs() <= 3.0, "twice the strength is about twice the move: {b} {c}");
+        assert_eq!(wb_temp(5000.0, 4000.0, 0.0), 0.0, "no strength, no move");
+        for t in [a, b, c, cooler] {
             assert_eq!(t, t.round(), "a whole slider value");
         }
-        assert!(wb_temp(6504.0, 100.0).abs() <= 100.0, "inside the slider");
-        // the research numbers (docs/design/auto-and-fix-it.md, as-shot 4011 K: -3.1 b* at 25%) say it is a small move
-        assert!(cool.abs() < 30.0, "a quarter of the way is a small move, not a swing: {cool}");
+        assert!(wb_temp(2000.0, 25000.0, 100.0).abs() <= 100.0, "inside the slider");
+        // the largest move the clamp allows (60 mired) takes the slider to its end and no further: Temp at -100 is as far as it goes
+        let big = wb_temp(5000.0, 1.0e6 / 260.0, 100.0);
+        assert!(big <= -60.0 && big >= -100.0, "{big}");
+        let small = wb_temp(5000.0, 1.0e6 / 215.0, 100.0); // a 15 mired move
+        assert!(small < 0.0 && small > -60.0, "{small}");
     }
 }

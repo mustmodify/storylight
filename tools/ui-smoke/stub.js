@@ -149,6 +149,7 @@ const CANNED = {
     show_flag_in_preview: true,
     processing_cover: true,
     advance_on_flag: false,
+    auto_wb: true,
     border_flagged: 2,
     border_selected: 3,
     border_active: 3,
@@ -193,8 +194,7 @@ const CANNED = {
   library_crops: {}, // #880: the edits that change a photo's shape, [l, t, r, b, quarter turns] by path; a check sets __SL_CANNED.library_crops
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search
   home_gone: [],
-  home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, versions: {} },
-  collection_image_counts: [],
+  home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, versions: {}, counts: [], undecodable: {} },
   library_undecodable: {},
   ingest_skipped: [],
   ingest_importing: [],
@@ -463,6 +463,16 @@ window.__TAURI__ = {
           (stacks) => window.__SL_FACT("stacking/done", { path: payload.path, job, stacks: stacks || [], skipped: false }),
           (error) => window.__SL_FACT("stacking/failed", { path: payload.path, job, error: String(error) })
         );
+        return Promise.resolve(args.id);
+      }
+      // library.listing.get (#1044 step 2): answered at once, the folder follows as the fact library/listing. CANNED["library.listing"] is the files
+      // ({path, name, taken?}), or a function of the folder's path.
+      if (cmd === "bus_request" && args && args.topic === "library.listing.get") {
+        const payload = args.payload || {};
+        window.__SL_CALLS.push({ cmd: "library.listing.get", args: payload });
+        const v = CANNED["library.listing"];
+        const files = typeof v === "function" ? v(payload.path) : v || [];
+        setTimeout(() => window.__SL_FACT("library/listing", { path: payload.path, files }), 0);
         return Promise.resolve(args.id);
       }
       if (cmd === "bus_request" && args && args.id) {

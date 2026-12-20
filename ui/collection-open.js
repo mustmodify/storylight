@@ -236,6 +236,7 @@ async function enterCollection(c, focusFrame) {
       focusStack();
       slog(`opened ${c.name} from storage — ${groupings.length} stacks`);
     } else {
+      startBuildUp(c); // a folder never opened builds itself up on screen while the scan works (#1044)
       showScanPhase("sidecars"); // nothing to show yet: the bar says what the wait is (#113)
     }
     await invoke("library_seed_sidecars", { path: c.path });
@@ -491,11 +492,84 @@ Bus.on("stacking/", (p, m) => {
   }
 });
 
+// --- a never-opened folder builds itself up on screen (#1044 step 2, JW 382) -------------------------------------------------------
+// "A folder I've never opened starts showing some images at once. Preferably 2 to 5 at a time so it seems like there is a sense of this
+// is being built. And then eventually they start stacking." The row library.listing.get lists the folder (off the command lane, answered
+// as the fact library/listing); the photos are added as single tiles, the first few at once, then 2 to 5 a step at most every
+// BUILD_UP_EVERY_MS, at the END of the grid so nothing already shown moves. The scan's first partial ends it: the singles then gather
+// into stacks through applyPartialLive (the stacks' frames slide together), and the partial carries every photo the scan has placed.
+const BUILD_UP_FIRST = 3;
+const BUILD_UP_MIN = 2;
+const BUILD_UP_MAX = 5;
+const BUILD_UP_EVERY_MS = 150;
+const BUILD_UP_PRELOAD_MS = 400; // a thumbnail not decoded by then does not hold the step: it is drawn and fills in
+// The sequence's state is view.library.buildUp (ui/state/transforms.js): start, listed, shown, stop. A step is a timer that reads it and dispatches.
+const buildUpNow = () => SL.getState().view.library.buildUp;
+
+/// Still this folder, on screen, with its scan running?
+const buildUpLive = (gen) => { const b = buildUpNow(); return b.gen === gen && b.path !== null && !!openCollection && samePath(openCollection.path, b.path) && scanActive; };
+
+function startBuildUp(c) {
+  SL.dispatch({ type: "library.buildUp.start", path: c.path });
+  Promise.resolve(Bus.send("library.listing.get", { path: c.path })).catch(() => {});
+}
+
+function stopBuildUp() {
+  if (buildUpNow().path !== null) SL.dispatch({ type: "library.buildUp.stop" });
+}
+
+/// The single-photo tile a listed photo is drawn as, the shape of a stored singleton, until the scan places it.
+function provisionalSingle(dir, f) {
+  const key = `${pathKey(dir)}|${f.name}`; // the backend's singleton key: pathkey::canon(dir)|anchor
+  const taken = f.taken || 0;
+  const frame = { path: f.path, filename: f.name, captured: "", epoch: taken, mtime: taken, size: 0, phash: "", raw: !/\.(jpe?g|png|tiff?|heic|webp|avif)$/i.test(f.name) };
+  return { key, anchor_file: f.name, start: "", end: "", count: 1, name: null, seed: 0, is_stack: false, uuid: null, frames: [frame], provisional: true };
+}
+
+function preloadThumbs(files) {
+  const one = (f) => new Promise((resolve) => {
+    const img = new Image();
+    img.onload = img.onerror = () => resolve();
+    img.src = thumbSrc(f.path);
+    if (img.decode) img.decode().then(resolve, resolve);
+  });
+  return Promise.race([Promise.all(files.map(one)), new Promise((r) => setTimeout(r, BUILD_UP_PRELOAD_MS))]);
+}
+
+function buildUpStep() {
+  const b = buildUpNow();
+  if (b.path === null || !b.files || !buildUpLive(b.gen) || b.shown >= b.files.length) return stopBuildUp();
+  const n = b.shown === 0 ? BUILD_UP_FIRST : [4, 2, 5, 3][b.shown % 4]; // 2 to 5, the same every time
+  const batch = b.files.slice(b.shown, b.shown + n);
+  const gen = b.gen;
+  preloadThumbs(batch).then(() => {
+    const now = buildUpNow();
+    if (!buildUpLive(gen)) return;
+    const known = new Set((groupings || []).flatMap((g) => g.frames.map((f) => f.filename)));
+    const fresh = batch.filter((f) => !known.has(f.name)).map((f) => provisionalSingle(now.path, f));
+    SL.dispatch({ type: "library.buildUp.shown", n: now.shown + batch.length });
+    if (fresh.length) {
+      groupings = [...(groupings || []), ...fresh];
+      if (openCollection) groupingsCache.set(openCollection.path, groupings);
+      if (stackOpen() || dragState) pendingRegroup = true; // not under the user's hands: the grid catches up when they let go
+      else applyPartialLive(groupings);
+    }
+    setTimeout(buildUpStep, BUILD_UP_EVERY_MS);
+  });
+}
+
+Bus.on("library/", (p, m) => {
+  if (m.topic !== "library/listing" || !p || !Array.isArray(p.files)) return;
+  SL.dispatch({ type: "library.buildUp.listed", path: p.path, files: p.files });
+  if (buildUpNow().files) buildUpStep();
+});
+
 // Partial groupings streamed while the scan runs: stacks appear and merge live,
 // so a 1300-frame import is browsable within seconds. Fully interactive — the
 // user can open a stack and start culling while the rest keeps arriving.
 function applyStackingPartial(p) {
   if (!scanActive) return;
+  stopBuildUp(); // the scan has placed photos: the partial carries them, and the singles gather into stacks here (#1044)
   if (!Array.isArray(p.groupings) || !p.groupings.length) return;
   const held = openCollection && heldOrders.get(heldKey(openCollection.path));
   // An incremental scan's partial holds only the photos it is adding: fold it into

@@ -1298,7 +1298,7 @@ fn collection_media(cat: &Catalog, dir: &str) -> Result<Vec<std::path::PathBuf>,
     Ok(files)
 }
 
-fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset: usize) -> Result<Value, String> {
+fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset: usize, original: bool) -> Result<Value, String> {
     use base64::Engine;
     let count = count.clamp(1, SHEET_MAX_TILES);
 
@@ -1369,33 +1369,49 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     let flags = flags_for(cat, &paths);
     let frames = storylight_library::sheet::frames_from_paths(&paths, &|p: &str| flag_in(&flags, p));
     let cols = storylight_library::sheet::default_cols(frames.len());
-    // Each tile is the developed render when there is one for the photo as it is now, else the
-    // camera's own JPEG (#621, #646): the kind used is recorded so the reply can say.
-    let kinds = std::cell::RefCell::new(std::collections::HashMap::<String, crate::rendered::ThumbKind>::new());
+    // Each tile is the photo as it is NOW: the current render, or one drawn here when it is missing or stale (#1091). Never the camera's own JPEG: a photo
+    // that can't be drawn is a placeholder, named with its reason.
+    let drawn_now = std::cell::Cell::new(0usize);
+    let failed = std::cell::RefCell::new(Vec::<(String, String)>::new());
     let cancel = call_cancel();
     let tiles_done = std::cell::Cell::new(0usize);
     let source = |path: &str, px: u32| -> Option<Vec<u8>> {
-        use crate::rendered::ThumbKind;
         if cancel.is_set() {
             return None; // the rest of the tiles are placeholders at once; the call answers "cancelled" below
         }
         call_progress(tiles_done.get(), frames.len());
         tiles_done.set(tiles_done.get() + 1);
-        if crate::rendered::thumb_kind(cat, path) == ThumbKind::Generated {
-            if let Some(b) = crate::rendered::thumb(cat, path, px) {
-                kinds.borrow_mut().insert(path.to_string(), ThumbKind::Generated);
-                return Some(b);
+        if original {
+            return match crate::rendered::original_thumb(cat, path, px, &cancel) {
+                Ok(bytes) => {
+                    drawn_now.set(drawn_now.get() + 1);
+                    Some(bytes)
+                }
+                Err(why) => {
+                    failed.borrow_mut().push((path.to_string(), why));
+                    None
+                }
+            };
+        }
+        match crate::rendered::fresh_thumb(cat, path, px) {
+            Ok((bytes, made)) => {
+                if made {
+                    drawn_now.set(drawn_now.get() + 1);
+                }
+                Some(bytes)
+            }
+            Err(why) => {
+                failed.borrow_mut().push((path.to_string(), why));
+                None
             }
         }
-        kinds.borrow_mut().insert(path.to_string(), ThumbKind::Embedded);
-        storylight_ingest::thumbnail_cached(path, px).ok()
     };
     let sheet = storylight_library::sheet::render_with(&frames, &title, tile, cols, &source)
         .map_err(|e| format!("could not render the sheet: {e}"))?;
     if cancel.is_set() {
         return Err(CANCELLED.into());
     }
-    let kinds = kinds.into_inner();
+    let failed = failed.into_inner();
 
     let mut key = format!("{title}\n{} tiles, {} columns, reading order:\n", frames.len(), sheet.cols);
     for (n, name) in &sheet.index {
@@ -1404,7 +1420,7 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     if !sheet.undecodable.is_empty() {
         key.push_str(&format!("\nShown as placeholders, not decodable: {}\n", sheet.undecodable.join(", ")));
     }
-    key.push_str(&kinds_line(&frames, &kinds));
+    key.push_str(&pictures_line(&frames, drawn_now.get(), &failed, original));
     if let Some(next) = more {
         key.push_str(&format!(
             "\nMore frames remain ({total} in all): call again with offset {next} for the next sheet.\n"
@@ -1421,35 +1437,26 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     ]}))
 }
 
-/// The sheet's line naming the kind of picture each tile is (#621): `thumb-generated` is Storylight's
-/// render with the edits on it, `thumb-embedded` the camera's own JPEG, which never shows edits.
-fn kinds_line(frames: &[storylight_library::sheet::SheetFrame], kinds: &std::collections::HashMap<String, crate::rendered::ThumbKind>) -> String {
-    use crate::rendered::ThumbKind;
-    let embedded: Vec<&str> = frames
-        .iter()
-        .filter(|f| kinds.get(&f.path) == Some(&ThumbKind::Embedded))
-        .map(|f| f.filename.as_str())
-        .collect();
-    let generated = frames.iter().filter(|f| kinds.get(&f.path) == Some(&ThumbKind::Generated)).count();
+/// The sheet's line about its pictures (#1091): every tile is the photo as it is now (Storylight's own render, edits shown); how many had to be drawn for this
+/// call; and the frames that could not be drawn, named with the reason (their tiles are placeholders, never the camera's JPEG).
+fn pictures_line(frames: &[storylight_library::sheet::SheetFrame], drawn_now: usize, failed: &[(String, String)], original: bool) -> String {
+    let shown = frames.len().saturating_sub(failed.len());
     let mut s = String::new();
-    if generated > 0 {
-        s.push_str(&format!("
-Pictures: {generated} {} (Storylight's own render, edits shown)", ThumbKind::Generated.as_str()));
-        if embedded.is_empty() {
-            s.push_str(".
-");
+    if shown > 0 && original {
+        s.push_str(&format!("\nPictures: {shown} ORIGINALS (Storylight's own render of the raw with no edits, drawn fresh for this call; not the photos as they are now)"));
+        s.push_str(".\n");
+    } else if shown > 0 {
+        s.push_str(&format!("\nPictures: {shown} as the photos are now (Storylight's own render, edits shown)"));
+        if drawn_now > 0 {
+            s.push_str(&format!(", {drawn_now} drawn fresh for this call"));
         }
+        s.push_str(".\n");
     }
-    if !embedded.is_empty() {
-        let lead = if generated > 0 { "; " } else { "
-Pictures: " };
-        s.push_str(&format!(
-            "{lead}{} {} (the camera's own JPEG, edits not shown): {}.
-",
-            embedded.len(),
-            ThumbKind::Embedded.as_str(),
-            embedded.join(", ")
-        ));
+    if !failed.is_empty() {
+        let name_of = |p: &str| frames.iter().find(|f| f.path == p).map(|f| f.filename.clone()).unwrap_or_else(|| p.to_string());
+        s.push_str("Not drawn (no picture is given for these): ");
+        s.push_str(&failed.iter().map(|(p, why)| format!("{}: {why}", name_of(p))).collect::<Vec<_>>().join("; "));
+        s.push_str(".\n");
     }
     s
 }
@@ -1652,6 +1659,20 @@ fn shown_settings(cat: &Catalog, path: &str, settings: &serde_json::Map<String, 
     out
 }
 
+/// The `changed` map of develop_get with the four crop insets folded into the one `crop_box` an agent speaks (#1093); the crop's own values are
+/// not repeated (the box is in `settings`).
+fn crop_names_to_box(changed: serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    for (k, v) in changed {
+        if matches!(k.as_str(), "crop_left" | "crop_top" | "crop_right" | "crop_bottom") {
+            out.insert("crop_box".into(), Value::Null);
+        } else {
+            out.insert(k, v);
+        }
+    }
+    out
+}
+
 /// A photo's upright full size in pixels (#935): what every place a tool speaks is measured in. None while its size is not known.
 fn photo_frame(cat: &Catalog, path: &str) -> Option<crate::units::Frame> {
     let dir = std::path::Path::new(path).parent()?.to_string_lossy().into_owned();
@@ -1659,14 +1680,51 @@ fn photo_frame(cat: &Catalog, path: &str) -> Option<crate::units::Frame> {
     Some(crate::units::Frame { w: w as f64, h: h as f64 })
 }
 
-/// A spot as an agent gives it (#935): per-edge proportions, x of the photo's width and y of its height, 0 to 1 from the top-left of the
-/// upright, uncropped photo. Those are the fractions the colour readers take inside, so no photo size is needed. Refused, with the bounds
-/// named, when it is off the photo.
-fn agent_spot(x: f64, y: f64) -> Result<(f64, f64), String> {
-    if !(x.is_finite() && y.is_finite()) || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
-        return Err(format!("x and y are per-edge proportions, 0 to 1: x of the photo's width, y of its height (upright, uncropped, from the top-left). Got ({x}, {y}). units_convert turns pixels into them."));
+/// A spot as an agent gives it (#1093): long-edge proportions, the photo's LONG side is 1.0 and the short side its fraction (x across, y down, from
+/// the top-left of the upright, uncropped photo). Returned as fractions of the photo's width and height, which the colour readers take inside.
+/// Refused, with the bounds and the frame named, when it is off the photo.
+fn agent_spot(cat: &Catalog, path: &str, x: f64, y: f64) -> Result<(f64, f64), String> {
+    let f = photo_frame(cat, path).ok_or_else(|| format!("The size of {path} is not known yet, so a place on it cannot be read (open the collection once)."))?;
+    let (mx, my) = (f.w / f.long(), f.h / f.long());
+    if !(x.is_finite() && y.is_finite()) || x < 0.0 || y < 0.0 || x > mx + 1e-9 || y > my + 1e-9 {
+        return Err(format!(
+            "x and y are long-edge proportions (the photo's long side is 1.0; upright, uncropped, from the top-left). Got ({x}, {y}); on this photo x is 0 to {mx:.6} and y 0 to {my:.6}. The {}. units_convert turns pixels into them.",
+            f.note()
+        ));
     }
-    Ok((x, y))
+    Ok(((x / mx).clamp(0.0, 1.0), (y / my).clamp(0.0, 1.0)))
+}
+
+/// The crop and quarter turns between the uncropped photo an agent names places on and the view Develop shows (what the colour readers take). Refused
+/// when the edit straightens or flips, which this does not map.
+fn develop_view(cat: &Catalog, path: &str) -> Result<crate::units::CropView, String> {
+    let Some(e) = crate::stored_edit(cat, path).ok().flatten() else {
+        return Ok(crate::units::CropView { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, quarters: 0 });
+    };
+    if e.straighten != 0.0 || e.flip_h || e.flip_v {
+        return Err("This photo's edit straightens or flips it, and a place cannot be mapped through that yet.".into());
+    }
+    Ok(crate::units::CropView { left: e.crop_left.into(), top: e.crop_top.into(), right: e.crop_right.into(), bottom: e.crop_bottom.into(), quarters: e.rotate_quarters.into() })
+}
+
+/// An agent's spot (long-edge, uncropped) as fractions of the view Develop shows; refused when the crop leaves it out.
+fn view_spot(cat: &Catalog, path: &str, x: f64, y: f64) -> Result<(f64, f64), String> {
+    use crate::units::{point_from_pixels, Space};
+    let (fx, fy) = agent_spot(cat, path, x, y)?;
+    let f = photo_frame(cat, path).ok_or_else(|| format!("The size of {path} is not known yet."))?;
+    let [vx, vy] = point_from_pixels(Space::Cropped(develop_view(cat, path)?), f, [fx * f.w, fy * f.h])?;
+    if !(-1e-6..=1.0 + 1e-6).contains(&vx) || !(-1e-6..=1.0 + 1e-6).contains(&vy) {
+        return Err(format!("({x}, {y}) is outside the crop of {path}, so there is nothing there to read."));
+    }
+    Ok((vx.clamp(0.0, 1.0), vy.clamp(0.0, 1.0)))
+}
+
+/// Back again, for a reply: a fraction of the view as long-edge proportions of the uncropped photo.
+fn view_to_long(cat: &Catalog, path: &str, x: f64, y: f64) -> Option<[f64; 2]> {
+    use crate::units::{point_from_pixels, point_to_pixels, Space};
+    let f = photo_frame(cat, path)?;
+    let px = point_to_pixels(Space::Cropped(develop_view(cat, path).ok()?), f, [x, y]).ok()?;
+    point_from_pixels(Space::LongEdge, f, px).ok()
 }
 
 /// Which picture the proportions are of, for a reply (#935): always the whole UNCROPPED, upright photo, whatever crop the user or an agent has set;
@@ -1685,17 +1743,18 @@ fn frame_note(cat: &Catalog, path: &str) -> String {
     }
 }
 
-/// Where a place is, in both units, for a reply: "(0.500000, 0.250000) = (3000.00, 1000.00) px of the 6000 x 4000 frame". Proportions with 6
-/// decimals (pixel-exact work needs 6 or more); the pixels only when the photo's size is known.
+/// Where a place is, in both units, for a reply, given as FRACTIONS of the photo's width and height (what the readers take inside): "(0.500000, 0.333333)
+/// = (3000.00, 1333.33) px of the 6000 x 4000 frame", the first pair in the agents' long-edge unit (the long side is 1.0). 6 decimals (pixel-exact work
+/// needs 6 or more); the pixels only when the photo's size is known.
 fn place_text(cat: &Catalog, path: &str, x: f64, y: f64) -> String {
     match photo_frame(cat, path) {
-        Some(f) => format!("({x:.6}, {y:.6}) = ({:.2}, {:.2}) px of the {} x {} {}", x * f.w, y * f.h, f.w, f.h, frame_note(cat, path)),
+        Some(f) => format!("({:.6}, {:.6}) = ({:.2}, {:.2}) px of the {} x {} {}; {}", x * f.w / f.long(), y * f.h / f.long(), x * f.w, y * f.h, f.w, f.h, frame_note(cat, path), f.note()),
         None => format!("({x:.6}, {y:.6})"),
     }
 }
 
 /// Where each shape of a photo's masks landed, in both units (#935): a radial's centre and radii, a linear's ends, a polygon's corners, each as
-/// per-edge proportions (6 decimals) and as pixels of the full-size photo. Empty when the photo has no shape or its size is not known. A slip
+/// long-edge proportions (6 decimals) and as pixels of the full-size photo. Empty when the photo has no shape or its size is not known. A slip
 /// (an ellipse where a circle was meant, a place off by a factor of the other edge) shows in the pixels.
 fn shape_echo(cat: &Catalog, path: &str) -> String {
     let Some(frame) = photo_frame(cat, path) else { return String::new() };
@@ -1703,7 +1762,7 @@ fn shape_echo(cat: &Catalog, path: &str) -> String {
         return String::new();
     };
     crate::units::masks_from_stored(&mut masks, frame); // now in full-size pixels
-    let both = |px: f64, side: f64| format!("{:.6} ({:.2} px)", px / side, px);
+    let both = |px: f64, _side: f64| format!("{:.6} ({:.2} px)", px / frame.long(), px);
     let mut lines = Vec::new();
     for m in &masks {
         let name = m.get("name").and_then(Value::as_str).or_else(|| m.get("id").and_then(Value::as_str)).unwrap_or("mask");
@@ -1735,40 +1794,74 @@ fn shape_echo(cat: &Catalog, path: &str) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    format!("\nWhere the shapes landed, as per-edge proportions (x of the width, y of the height) and pixels of the {} x {} {}:\n{}", frame.w, frame.h, frame_note(cat, path), lines.join("\n"))
+    format!("\nWhere the shapes landed, as long-edge proportions (the long side is 1.0) and pixels of the {} x {} {}; {}:\n{}", frame.w, frame.h, frame_note(cat, path), frame.note(), lines.join("\n"))
 }
 
-/// The `masks` of a settings map, stored form -> the agent's per-edge proportions (#935).
+/// The `masks` of a settings map, stored form -> the agent's long-edge proportions (#935).
 fn masks_to_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<String, Value>) {
     if let (Some(Value::Array(masks)), Some(frame)) = (settings.get_mut("masks"), photo_frame(cat, path)) {
         crate::units::masks_stored_to_agent(masks, frame);
     }
+    if let (Some(Value::Array(spots)), Some(frame)) = (settings.get_mut("removals"), photo_frame(cat, path)) {
+        crate::units::spots_stored_to_agent(spots, frame);
+    }
+    // the crop: the stored insets (0..1 of each side of the turned frame) are an internal form; an agent gets ONE box in the long-edge unit (#1093)
+    if ["crop_left", "crop_top", "crop_right", "crop_bottom"].iter().any(|k| settings.contains_key(*k)) {
+        let get = |k: &str| settings.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let view = crate::units::CropView {
+            left: get("crop_left"),
+            top: get("crop_top"),
+            right: get("crop_right"),
+            bottom: get("crop_bottom"),
+            quarters: crate::stored_edit(cat, path).ok().flatten().map(|e| e.rotate_quarters).unwrap_or(0),
+        };
+        for k in ["crop_left", "crop_top", "crop_right", "crop_bottom"] {
+            settings.remove(k);
+        }
+        if let Some(frame) = photo_frame(cat, path) {
+            let a = crate::units::point_to_pixels(crate::units::Space::Cropped(view), frame, [0.0, 0.0]);
+            let b = crate::units::point_to_pixels(crate::units::Space::Cropped(view), frame, [1.0, 1.0]);
+            if let (Ok(a), Ok(b)) = (a, b) {
+                let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
+                let l = |v: f64| (v / frame.long() * 1e9).round() / 1e9;
+                settings.insert("crop_box".into(), json!([l(lo[0]), l(lo[1]), l(hi[0]), l(hi[1])]));
+            }
+        }
+    }
 }
 
-/// The `masks` of a request, the agent's per-edge proportions -> the stored form, for the photo at `path`. Refused by name when the photo's
+/// The `masks` of a request, the agent's long-edge proportions -> the stored form, for the photo at `path`. Refused by name when the photo's
 /// size is not known (a mask in pixels cannot be placed without it).
 fn masks_from_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<String, Value>) -> Result<(), String> {
-    // #935: crop_box [x1, y1, x2, y2] (per-edge proportions of the full-size photo, upright, top-left) is the crop in the same unit as everything
+    // #935: crop_box [x1, y1, x2, y2] (long-edge proportions of the full-size photo, upright, top-left) is the crop in the same unit as everything
     // else; the edit stores insets (0..1 of the turned frame), so it is converted here for this photo, through the photo's pixels (which is
     // where a crop is whole pixels)
     let exact = settings.remove("crop_exact").and_then(|v| v.as_bool()).unwrap_or(false);
+    if let Some(k) = ["crop_left", "crop_top", "crop_right", "crop_bottom"].iter().find(|k| settings.contains_key(**k)) {
+        return Err(format!("{k} is not an agent setting any more: a crop is ONE box, crop_box [x1, y1, x2, y2] in long-edge proportions (the photo's long side is 1.0), the same unit as every place; develop_get shows it. The whole photo is [0, 0, 1, {{short side}}] (see the frame in any reply)."));
+    }
     if let Some(b) = settings.remove("crop_box") {
         let v: Vec<f64> = b.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
         if v.len() != 4 || !(v[0] < v[2] && v[1] < v[3]) {
-            return Err("crop_box is [x1, y1, x2, y2] in per-edge proportions of the full-size photo (x of the width, y of the height, 0 to 1) with x1 < x2 and y1 < y2.".into());
-        }
-        if let Some(bad) = v.iter().find(|n| !(0.0..=1.0).contains(*n)) {
-            return Err(format!("crop_box is per-edge proportions, 0 to 1: {bad} is outside them."));
+            return Err("crop_box is [x1, y1, x2, y2] in long-edge proportions of the full-size photo (the long side is 1.0; x across, y down) with x1 < x2 and y1 < y2.".into());
         }
         let frame = photo_frame(cat, path).ok_or_else(|| format!("Not applied: the size of {path} is not known yet, so crop_box cannot be placed on it."))?;
+        let (mx, my) = (frame.w / frame.long(), frame.h / frame.long());
+        if let Some(bad) = v.iter().enumerate().find(|(i, n)| !(0.0..=if i % 2 == 0 { mx } else { my } + 1e-9).contains(*n)) {
+            return Err(format!("crop_box is long-edge proportions: {} is outside them; x is 0 to {mx:.6} and y 0 to {my:.6}. The {}.", bad.1, frame.note()));
+        }
         let quarters = crate::stored_edit(cat, path).ok().flatten().map(|e| e.rotate_quarters).unwrap_or(0);
         if quarters.rem_euclid(4) != 0 {
             return Err(format!("Not applied: {path} is turned by the user's quarter-turns, which crop_box does not map through yet; set crop_left, crop_top, crop_right and crop_bottom (insets, 0 to 1 of the turned frame), or turn it back first."));
         }
-        let ins = crate::units::crop_box_to_insets(frame, [v[0] * frame.w, v[1] * frame.h, v[2] * frame.w, v[3] * frame.h], exact)?;
+        let ins = crate::units::crop_box_to_insets(frame, [v[0] * frame.long(), v[1] * frame.long(), v[2] * frame.long(), v[3] * frame.long()], exact)?;
         for (k, val) in [("crop_left", ins[0]), ("crop_top", ins[1]), ("crop_right", ins[2]), ("crop_bottom", ins[3])] {
             settings.insert(k.into(), json!(val));
         }
+    }
+    if let Some(Value::Array(spots)) = settings.get_mut("removals") {
+        let frame = photo_frame(cat, path).ok_or_else(|| format!("Not applied: the size of {path} is not known yet, so places cannot be set on it."))?;
+        crate::units::spots_agent_to_stored(spots, frame)?;
     }
     if let Some(Value::Array(masks)) = settings.get_mut("masks") {
         let has_places = masks.iter().any(|m| m["components"].as_array().is_some_and(|c| c.iter().any(|c| matches!(c["kind"].as_str(), Some("radial" | "linear" | "polygon")))));
@@ -1827,16 +1920,17 @@ const REGION_MAX_BOXES: usize = 4;
 
 /// The places of one detected box in a `histogram_get` region reply (#935). `whole` is the box on the full-size photo, `on` the same box on the
 /// developed (cropped) picture, the one that was measured.
-/// - `box`: per-edge proportions of the full-size photo, 6 decimals: the unit every tool takes, so an agent that copies it into another tool
+/// - `box`: long-edge proportions of the full-size photo (the long side is 1.0), 6 decimals; null when the photo's size is not known: the unit every tool takes, so an agent that copies it into another tool
 ///   (a crop_box, a mask's place) gets the right place by default.
 /// - `box_pixels`: the same in pixels of the full-size photo.
 /// - `box_in_crop`: proportions of the DEVELOPED (cropped) picture, for reading the histogram's place only; it is never passed back to a tool.
 fn box_fields(whole: [f32; 4], on: [f32; 4], frame: Option<crate::units::Frame>) -> Value {
-    let photo = whole.map(|v| (v as f64 * 1e6).round() / 1e6);
+    // `whole` is fractions of the photo's width and height (what the detectors store); the agent's unit is long-edge, so it needs the frame
     let px = frame.map(|f| {
-        let (a, z) = (crate::units::fractions_to_spot(f, photo[0], photo[1]), crate::units::fractions_to_spot(f, photo[2], photo[3]));
+        let (a, z) = (crate::units::fractions_to_spot(f, whole[0] as f64, whole[1] as f64), crate::units::fractions_to_spot(f, whole[2] as f64, whole[3] as f64));
         [a[0], a[1], z[0], z[1]].map(|v| (v * 1e3).round() / 1e3)
     });
+    let photo = px.map(|p| p.map(|v| (v / frame.map(|f| f.long()).unwrap_or(1.0) * 1e6).round() / 1e6));
     json!({ "box": photo, "box_pixels": px, "box_in_crop": on.map(|v| (v as f64 * 1e6).round() / 1e6) })
 }
 
@@ -1915,10 +2009,14 @@ fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Resu
             let path = p.to_string_lossy().into_owned();
             let params = cat.develop_get(&path).ok().flatten().map(|(j, _)| j).unwrap_or_default();
             let (mut settings, changed) = crate::commands::develop::as_shown(&params, storylight_ingest::is_raw_path(&p));
+            let mut changed = crop_names_to_box(changed);
             // The lens correction as the photo shows it (#688): its own choice, else the setting; and the profile its lens has.
             let own = settings.get("lens_correction").and_then(Value::as_bool);
             settings.insert("lens_correction".into(), json!(crate::lens::wanted(cat, own)));
             masks_to_interface(cat, &path, &mut settings);
+            if changed.contains_key("crop_box") {
+                changed.insert("crop_box".into(), settings.get("crop_box").cloned().unwrap_or(Value::Null));
+            }
             // What Auto proposed (#71): shown with whether a slider has been moved since ("edited").
             let auto_edited = serde_json::from_str::<crate::DevelopEdit>(&params).ok().filter(|e| e.auto.is_some()).map(|e| crate::commands::auto::is_edited(&e));
             let mut photo = json!({ "filename": name, "edited": !changed.is_empty(), "settings": settings, "changed": changed });
@@ -1927,7 +2025,9 @@ fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Resu
             }
             if storylight_ingest::is_raw_path(&p) {
                 photo["lens_correction_is"] = json!(if own.is_some() { "the photo's own choice" } else { "the default (Settings: Apply lens corrections to new photos)" });
-                photo["lens_profile"] = json!(crate::lens::matched(cat, &path).map(|(_, n)| n));
+                let lens = crate::lens::explain(cat, &path);
+                photo["lens_profile"] = json!(lens.as_ref().ok().map(|(_, n)| n));
+                photo["lens_profile_reason"] = json!(lens.as_ref().err().map(crate::lens::Why::text));
             }
             photo
         })
@@ -2024,11 +2124,12 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
         let stored = crate::library_cmds::stored_facts(cat, &path_str);
         let report = storylight_library::presenter::photo_report(&path_str, stored);
         out.push_str(&format!("{name}\n{}\n", report.to_text()));
-        // #935: the boxes and landmarks as per-edge proportions of the full-size photo (6 decimals), the unit every tool takes, with the same place in pixels
+        // #935: the boxes and landmarks as long-edge proportions of the full-size photo (6 decimals), the unit every tool takes, with the same place in pixels
         if let (Some(o), Some(f)) = (&report.overlay, photo_frame(cat, &path_str)) {
             let px = |x: f32, y: f32| {
                 let p = crate::units::fractions_to_spot(f, x as f64, y as f64);
-                format!("({:.6}, {:.6}) [{:.1}, {:.1} px]", x, y, p[0], p[1])
+                let l = crate::units::pixels_to_long(f, p[0], p[1]);
+                format!("({:.6}, {:.6}) [{:.1}, {:.1} px]", l[0], l[1], p[0], p[1])
             };
             let mut lines = Vec::new();
             for b in o.persons.iter().chain(o.faces.iter()) {
@@ -2042,7 +2143,7 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
                 lines.push(format!("  {}: top-left {}, bottom-right {}", b.label, px(b.x1, b.y1), px(b.x2, b.y2)));
             }
             if !lines.is_empty() {
-                out.push_str(&format!("Places as per-edge proportions of the full-size photo (x of the width, y of the height, 0 to 1 from the top-left; the unit crop_get, develop_set and units_convert take), with pixels in brackets; the frame is {} x {} px, {}:\n{}\n\n", f.w, f.h, if f.w >= f.h { "landscape" } else { "portrait" }, lines.join("\n")));
+                out.push_str(&format!("Places as long-edge proportions of the full-size photo (the long side is 1.0, from the top-left; the unit crop_get, develop_set and units_convert take), with pixels in brackets; the frame is {} x {} px, {}:\n{}\n\n", f.w, f.h, f.note(), lines.join("\n")));
             }
         }
     }
@@ -2064,6 +2165,33 @@ fn flag_filter_arg(flag: Option<&str>) -> Result<Option<i8>, String> {
     }
 }
 
+/// The filenames of a collection's frames that pass `filter`, in collection order: the one rule (storylight_library::filter) over the stored flags and shortlist.
+fn filtered_names(cat: &Catalog, dir: &str, filter: &storylight_library::filter::Filter) -> Result<Vec<String>, String> {
+    let flags = cat.flags_under(dir).unwrap_or_default();
+    let shortlist = cat.shortlist_under(dir).unwrap_or_default();
+    Ok(collection_media(cat, dir)?
+        .iter()
+        .filter(|p| {
+            let ps = p.to_string_lossy();
+            filter.matches(flag_in(&flags, &ps), shortlist.contains(&pathkey::canon(ps.as_ref())))
+        })
+        .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+        .collect())
+}
+
+/// The frames a tool call asks for: `filter` (the Filter card's value, the page's string or {flags, shortlisted}) and/or the older one-flag `flag`; both
+/// together is refused. `None` is every frame.
+fn filter_arg(args: Option<&Value>, flag: Option<&str>) -> Result<Option<storylight_library::filter::Filter>, String> {
+    use storylight_library::filter::Filter;
+    let given = args.and_then(|a| a.get("filter")).filter(|v| !v.is_null());
+    match (given, flag_filter_arg(flag)?) {
+        (Some(_), Some(_)) => Err("Pass filter or flag, not both.".into()),
+        (Some(v), None) => Filter::from_value(v).map(Some),
+        (None, Some(w)) => Ok(Some(Filter { picks: w == 1, kept: w == 2, unflagged: w == 0, rejects: w == -1, shortlisted: false })),
+        (None, None) => Ok(None),
+    }
+}
+
 fn parse_flag_filter(s: &str) -> Option<i8> {
     match s.trim().to_ascii_lowercase().as_str() {
         "pick" | "picked" | "p" => Some(1),
@@ -2080,9 +2208,11 @@ fn parse_flag_filter(s: &str) -> Option<i8> {
 fn frame_list(
     cat: &Catalog,
     collection_id: &str,
-    flag_filter: Option<i8>,
+    filter: Option<storylight_library::filter::Filter>,
     sort_time: bool,
     limit: usize,
+    offset: usize,
+    counts_only: bool,
 ) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
     let files = collection_media(cat, &dir)?;
@@ -2106,15 +2236,19 @@ fn frame_list(
     let captions = cat.captions_under(&dir).unwrap_or_default();
     let shortlist = cat.shortlist_under(&dir).unwrap_or_default();
     let mut rows: Vec<(String, i8, String, Option<i64>, String)> = Vec::new(); // name, flag, canonical key, captured, caption
+    // the Filter card's counts over the whole collection (not what the filter shows): the one rule, storylight_library::filter (#1091)
+    let mut card = Vec::with_capacity(files.len());
     for p in &files {
         let ps = p.to_string_lossy();
         let flag = flag_in(&flags, &ps);
-        if let Some(w) = flag_filter {
-            if flag != w {
+        let key = pathkey::canon(ps.as_ref());
+        let on_list = shortlist.contains(&key);
+        card.push((flag, on_list));
+        if let Some(f) = &filter {
+            if !f.matches(flag, on_list) {
                 continue;
             }
         }
-        let key = pathkey::canon(ps.as_ref());
         let name = p
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
@@ -2129,27 +2263,30 @@ fn frame_list(
         rows.sort_by(|a, b| (a.3.is_none(), a.3, &a.0).cmp(&(b.3.is_none(), b.3, &b.0)));
     }
 
-    let scope = match flag_filter {
-        Some(1) => " flagged pick",
-        Some(-1) => " flagged reject",
-        Some(2) => " flagged keep",
-        Some(0) => " undecided",
-        _ => "",
+    let c = storylight_library::filter::counts(card);
+    let counts_line = format!("Filter card counts (the whole collection): {} picks, {} kept, {} undecided, {} rejects, {} shortlisted.\n", c.picks, c.kept, c.unflagged, c.rejects, c.shortlisted);
+    let scope_owned = match &filter {
+        Some(f) => format!(" matching filter '{}{}'", f.flags(), if f.shortlisted { "s" } else { "" }),
+        None => String::new(),
     };
+    let scope = scope_owned.as_str();
     let total = rows.len();
+    if counts_only {
+        return Ok(text_reply(format!("{} - {} media files.\n{counts_line}{total} match the filter.\n", pathkey::display(&dir), files.len())));
+    }
     let order = if sort_time { ", in capture-time order" } else { "" };
     // A caption column only when a frame of the folder has one (photo_caption_set writes them).
     let with_captions = !captions.is_empty();
     // A shortlist column only when the collection has a shortlist (photo_shortlist_set writes it, #839).
     let with_shortlist = !shortlist.is_empty();
     let mut out = format!(
-        "{} - {total}{scope} frame(s) (of {} media files){order}\n\nframe | flag | captured | tags{}{}\n",
+        "{} - {total}{scope} frame(s) (of {} media files){order}\n{counts_line}\nframe | flag | captured | tags{}{}\n",
         pathkey::display(&dir),
         files.len(),
         if with_captions { " | caption" } else { "" },
         if with_shortlist { " | shortlist" } else { "" }
     );
-    let tag_map = tags_of_shown(&facts, rows.iter().take(limit).map(|r| r.2.clone()), |p, exif, stats| {
+    let tag_map = tags_of_shown(&facts, rows.iter().skip(offset).take(limit).map(|r| r.2.clone()), |p, exif, stats| {
         let f = frame_tags_for(p, exif, stats, &edits);
         // Claude can tell a correction from a detection: a hand-added tag reads `bird (yours)`, a removed one is
         // listed as `removed: bear` (#691).
@@ -2157,14 +2294,14 @@ fn frame_list(
         t.extend(f.removed.iter().map(|r| format!("removed: {r}")));
         t
     });
-    for (name, flag, key, at, caption) in rows.iter().take(limit) {
+    for (name, flag, key, at, caption) in rows.iter().skip(offset).take(limit) {
         let tags = tag_map.get(key).map(|t| t.join(", ")).unwrap_or_default();
         let cap = if with_captions { format!(" | {}", caption.replace('\n', " ")) } else { String::new() };
         let sl = if with_shortlist { if shortlist.contains(key) { " | shortlisted" } else { " | " } } else { "" };
         out.push_str(&format!("{name} | {} | {} | {tags}{cap}{sl}\n", flag_word(*flag), fmt_stamp(*at)));
     }
-    if total > limit {
-        out.push_str(&format!("... and {} more\n", total - limit));
+    if total > offset + limit {
+        out.push_str(&format!("... and {} more (next offset {})\n", total - offset - limit, offset + limit));
     }
     out.push_str(
         "\nPer-frame quality is in frame_metrics_get / stack_rank_get. Flags and tags come from the app's index pass - open the collection once if they are blank.\n",
@@ -2174,7 +2311,7 @@ fn frame_list(
 
 /// One 100% crop for `crop_get` (#646): of the developed photo (`thumb-generated`, edits shown,
 /// through the full-resolution path) when `want` is Generated and the graphics device can draw it,
-/// else of the camera's own JPEG (`thumb-embedded`). Returns the crop, the frame's size, the crop's
+/// never of the camera's own JPEG (#1091). Returns the crop, the frame's size, the crop's
 /// corner, the kind used and, when it is not the kind asked for, why.
 fn crop_one(
     cat: &Catalog,
@@ -2184,35 +2321,33 @@ fn crop_one(
     size: u32,
     want: crate::rendered::ThumbKind,
     overlay: Option<(&str, bool)>,
+    original: bool,
 ) -> Result<(image::RgbImage, (u32, u32), (u32, u32), crate::rendered::ThumbKind, Option<String>), String> {
     if overlay.is_some() && want != crate::rendered::ThumbKind::Generated {
         return Err("A mask overlay needs the developed photo (kind thumb-generated).".into());
     }
     use crate::rendered::ThumbKind;
-    let mut why = None;
     if want == ThumbKind::Generated {
-        match crate::export::develop_crop(cat, src, x, y, size, overlay, &call_cancel()) {
+        match crate::export::develop_crop(cat, src, x, y, size, overlay, &call_cancel(), original) {
             Ok((img, dims, corner)) => {
                 let rgb = image::RgbImage::from_raw(img.w, img.h, img.rgb).ok_or("the developed crop does not match its size")?;
                 return Ok((rgb, dims, corner, ThumbKind::Generated, None));
             }
-            // an overlay is never swapped for the camera's JPEG: it would show no mask and say nothing
-            Err(f) if overlay.is_some() => return Err(f.message()),
-            Err(f) => why = Some(f.message()),
+            // never swapped for the camera's JPEG (#1091, JW: "No camera previews."): the frame is named with the reason and no picture is given
+            Err(f) => return Err(f.message()),
         }
     }
-    let (crop, dims, corner) = storylight_ingest::preview_crop_rgb(src, x, y, size).map_err(|e| e.to_string())?;
-    Ok((crop, dims, corner, ThumbKind::Embedded, why))
+    Err("no picture can be given for this frame".into())
 }
 
-/// `kind` of crop_get: `thumb-generated` (the default) or `thumb-embedded`.
+/// `kind` of crop_get: `thumb-generated` (the default, and the only one).
 fn parse_crop_kind(v: Option<&str>) -> Result<crate::rendered::ThumbKind, String> {
     use crate::rendered::ThumbKind;
     match v {
         None => Ok(ThumbKind::Generated),
         Some(w) if w == ThumbKind::Generated.as_str() => Ok(ThumbKind::Generated),
-        Some(w) if w == ThumbKind::Embedded.as_str() => Ok(ThumbKind::Embedded),
-        Some(w) => Err(format!("kind is 'thumb-generated' or 'thumb-embedded', not '{w}'.")),
+        Some(w) if w == ThumbKind::Embedded.as_str() => Err("kind 'thumb-embedded' is gone: no tool gives the camera's own JPEG. The default (thumb-generated) is the photo as it is now.".into()),
+        Some(w) => Err(format!("kind is 'thumb-generated' (the default), not '{w}'.")),
     }
 }
 
@@ -2221,8 +2356,7 @@ fn crop_source_note(kind: crate::rendered::ThumbKind, why: &Option<String>) -> S
     use crate::rendered::ThumbKind;
     match (kind, why) {
         (ThumbKind::Generated, _) => "Source: thumb-generated at 100%, the developed photo with the user's edits (the full-resolution path, not the camera's JPEG).".to_string(),
-        (ThumbKind::Embedded, Some(w)) => format!("Source: thumb-embedded at full size, the camera's own JPEG (in-camera sharpening, no edits); the developed picture could not be drawn: {w}"),
-        (ThumbKind::Embedded, None) => "Source: thumb-embedded at full size, the camera's own JPEG (in-camera sharpening, no edits), so judge focus from it, not fine raw detail.".to_string(),
+        (ThumbKind::Embedded, _) => String::new(), // never made: crops are only of the developed photo (#1091)
     }
 }
 
@@ -2250,12 +2384,13 @@ fn loupe_centre_from(af: Option<(f32, f32)>, faces: &[[f32; 4]]) -> ((f32, f32),
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
 /// rather than taken from a sharpness grade. With no `x`/`y` it is centred on the AF point, else the largest face, else the
 /// middle ([`default_loupe_centre`]), and the reply says which.
-fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind, overlay: Option<(&str, bool)>) -> Result<Value, String> {
+fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f64>, Option<f64>), size: u32, want: crate::rendered::ThumbKind, overlay: Option<(&str, bool)>, original: bool) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     let Some(src) = frame_file(&dir, filename) else {
         return Err(format!("{filename} is not in this collection (see frame_list)."));
     };
+    let at = long_xy_to_fractions(cat, &src.to_string_lossy(), at)?;
     let ((x, y), centred) = match at {
         (None, None) => {
             let (xy, how) = default_loupe_centre(&src);
@@ -2263,7 +2398,8 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
         }
         (x, y) => ((x.unwrap_or(0.5), y.unwrap_or(0.5)), "Centred where you asked (x/y).".to_string()),
     };
-    let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, overlay)?;
+    let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, overlay, original)?;
+    let long = w.max(h) as f64;
     let side = crop.width();
     let mut jpeg = Vec::new();
     image::DynamicImage::ImageRgb8(crop)
@@ -2271,14 +2407,15 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
         .map_err(|e| e.to_string())?;
     let key = format!(
         "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) \
-         = per-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} of the full-size photo (pixels x {left} to {}, y {top} to {}; scale 1: one image pixel is one photo pixel). {centred} {} Move with x/y: the centre, as per-edge proportions (x of the width, y of the height, 0 to 1, from the top-left of the upright, uncropped photo).\n",
-        left as f64 / w as f64,
-        (left + side) as f64 / w as f64,
-        top as f64 / h as f64,
-        (top + side) as f64 / h as f64,
+         = long-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} of the full-size photo (pixels x {left} to {}, y {top} to {}; scale 1: one image pixel is one photo pixel; the {}). {centred} {} Move with x/y: the centre, as long-edge proportions (the photo's long side is 1.0; x across, y down, from the top-left of the upright, uncropped photo).\n",
+        left as f64 / long,
+        (left + side) as f64 / long,
+        top as f64 / long,
+        (top + side) as f64 / long,
         left + side,
         top + side,
-        crop_source_note(kind, &why),
+        crate::units::Frame { w: w as f64, h: h as f64 }.note(),
+        if original { "Source: ORIGINAL, Storylight's own render of the raw with NO edits (no crop, Auto, masks or removals); not the photo as it is now.".to_string() } else { crop_source_note(kind, &why) },
     );
     Ok(json!({ "content": [
         { "type": "text", "text": key },
@@ -2290,6 +2427,15 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
     ]}))
 }
 
+/// An agent's long-edge x/y (each optional) as fractions of the photo's width and height, for the colour and crop code inside; refused with the bounds named.
+fn long_xy_to_fractions(cat: &Catalog, path: &str, at: (Option<f64>, Option<f64>)) -> Result<(Option<f32>, Option<f32>), String> {
+    if at.0.is_none() && at.1.is_none() {
+        return Ok((None, None));
+    }
+    let (fx, fy) = agent_spot(cat, path, at.0.unwrap_or(0.0), at.1.unwrap_or(0.0))?;
+    Ok((at.0.map(|_| fx as f32), at.1.map(|_| fy as f32)))
+}
+
 /// The most frames `crop_get` lays side by side: one Winnow page.
 const CROP_MAX_FRAMES: usize = 8;
 
@@ -2297,7 +2443,7 @@ const CROP_MAX_FRAMES: usize = 8;
 /// frame, so frames of different sizes show the same part of the picture), 100% each, in
 /// one image numbered like `sheet_get`, to compare focus, eyes or a face across a burst
 /// without one call and one image per frame.
-fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f32, y: f32, size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
+fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], at: (Option<f64>, Option<f64>), size: u32, want: crate::rendered::ThumbKind, original: bool) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() || filenames.len() > CROP_MAX_FRAMES {
@@ -2307,20 +2453,24 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
     if !missing.is_empty() {
         return Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")));
     }
+    // x/y are long-edge proportions of the FIRST frame; the same relative spot (fractions of the upright frame) is cut from each
+    let first = frame_file(&dir, &filenames[0]).expect("checked above");
+    let (fx, fy) = long_xy_to_fractions(cat, &first.to_string_lossy(), at)?;
+    let (x, y) = (fx.unwrap_or(0.5), fy.unwrap_or(0.5));
     let mut panels = Vec::with_capacity(filenames.len());
     let mut key = String::new();
     for name in filenames {
         let src = frame_file(&dir, name).expect("checked above");
         // One frame at a time: the picture is dropped once its square is cut.
-        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, None).map_err(|e| format!("{name}: {e}"))?;
+        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, None, original).map_err(|e| format!("{name}: {e}"))?;
         let side = crop.width();
         key.push_str(&format!(
-            "{}. {name} - {side}x{side} px at 100% (scale 1) from the {w}x{h} frame, box as per-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} (pixels x {left} to {}, y {top} to {}), {}.\n",
+            "{}. {name} - {side}x{side} px at 100% (scale 1) from the {w}x{h} frame, box as long-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} (pixels x {left} to {}, y {top} to {}), {}.\n",
             panels.len() + 1,
-            left as f64 / w as f64,
-            (left + side) as f64 / w as f64,
-            top as f64 / h as f64,
-            (top + side) as f64 / h as f64,
+            left as f64 / w.max(h) as f64,
+            (left + side) as f64 / w.max(h) as f64,
+            top as f64 / w.max(h) as f64,
+            (top + side) as f64 / w.max(h) as f64,
             left + side,
             top + side,
             kind.as_str(),
@@ -2331,7 +2481,7 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
     let title = format!("{} frames, the same spot (x {:.2}, y {:.2})", panels.len(), x, y);
     let sheet = storylight_library::sheet::render_crops(&panels, &title, cols).map_err(|e| format!("could not render the crops: {e}"))?;
     let head = format!(
-        "{title}\n{} panels, {} columns, reading order. Each panel names its source: thumb-generated is the developed photo at 100% (edits shown), thumb-embedded the camera's own JPEG (in-camera sharpening, no edits).\n",
+        "{title}\n{} panels, {} columns, reading order. Each panel is the developed photo at 100% (edits shown).\n",
         panels.len(),
         sheet.cols
     );
@@ -2466,7 +2616,7 @@ const MAX_RENDER_PATH: usize = 240;
 struct RenderRequest<'a> {
     filenames: Vec<String>,
     /// Render every frame with this flag (1 pick, 2 keep, -1 reject, 0 undecided) instead of `filenames`.
-    flag: Option<i8>,
+    flag: Option<storylight_library::filter::Filter>,
     exclude: Vec<String>,
     /// The long edges to write, largest first.
     edges: Vec<u32>,
@@ -2481,6 +2631,8 @@ struct RenderRequest<'a> {
     settings: Option<serde_json::Map<String, Value>>,
     /// Draw this mask (its id, and whether as its grey alpha alone) over the one frame, as Develop's overlay does (#935).
     mask: Option<(String, bool)>,
+    /// The raw with no edits at all (#1091 `original`).
+    original: bool,
 }
 
 /// One JPEG `frame_render` wrote.
@@ -2500,23 +2652,16 @@ fn select_render_frames(
     cat: &Catalog,
     dir: &str,
     filenames: &[String],
-    flag: Option<i8>,
+    flag: Option<storylight_library::filter::Filter>,
     exclude: &[String],
 ) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = match (filenames.is_empty(), flag) {
-        (false, Some(_)) => return Err("Pass filenames or flag, not both.".into()),
+        (false, Some(_)) => return Err("Pass filenames or flag/filter, not both.".into()),
         (true, None) => {
-            return Err("filenames (one or more frame filenames) or flag ('pick', 'keep', 'reject' or 'undecided') is required.".into())
+            return Err("filenames (one or more frame filenames) or flag ('pick', 'keep', 'reject' or 'undecided') or filter (the Filter card's value) is required.".into())
         }
         (false, None) => filenames.to_vec(),
-        (true, Some(want)) => {
-            let flags = cat.flags_under(dir).unwrap_or_default();
-            collection_media(cat, dir)?
-                .iter()
-                .filter(|p| flag_in(&flags, &p.to_string_lossy()) == want)
-                .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
-                .collect()
-        }
+        (true, Some(want)) => filtered_names(cat, dir, &want)?,
     };
     let skip: std::collections::HashSet<String> = exclude.iter().map(|n| n.to_ascii_lowercase()).collect();
     names.retain(|n| !skip.contains(&n.to_ascii_lowercase()));
@@ -2750,6 +2895,9 @@ static RENDER_DEVELOPS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// behind it. Writes files (never the catalog), so it keeps the server's catalog-read-only stance.
 fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Result<Value, String> {
     let (dir, collection_name) = collection_row(cat, collection_id)?;
+    if req.original && (req.settings.is_some() || req.mask.is_some()) {
+        return Err("original is the raw with no edits: it does not go with settings or mask.".into());
+    }
     let names = select_render_frames(cat, &dir, &req.filenames, req.flag, &req.exclude)?;
     // a mask the photo lacks is refused before anything is drawn or written (#935)
     if let Some((id, _)) = &req.mask {
@@ -2819,6 +2967,7 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
             return Err(CANCELLED.into());
         }
         let developed = match (&req.mask, &req.settings) {
+            _ if req.original => crate::export::develop_photo_as(cat, &src_str, Some(big), &cancel, &mut |_, _| true, false),
             (Some((id, alpha)), settings) => crate::export::develop_photo_masked(cat, &src_str, Some(big), &cancel, settings.as_ref(), (id, *alpha)),
             (None, Some(settings)) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
             (None, None) => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
@@ -3082,10 +3231,12 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
             let coord = |k: &str| {
-                args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a per-edge proportion, 0 to 1 (x of the photo's width, y of its height, from the top-left)."))
+                args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a long-edge proportion (the photo's long side is 1.0; x across, y down, from the top-left)."))
             };
-            let (fx, fy) = agent_spot(coord("x")?, coord("y")?)?;
-            let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
+            let (x, y) = (coord("x")?, coord("y")?);
+            let (ux, uy) = agent_spot(&ctx.catalog, &file.to_string_lossy(), x, y)?;
+            let at = place_text(&ctx.catalog, &file.to_string_lossy(), ux, uy);
+            let (fx, fy) = view_spot(&ctx.catalog, &file.to_string_lossy(), x, y)?;
             let reply = bus_request(
                 "develop.wb.eyedropper.run",
                 json!({ "path": file.to_string_lossy(), "x": fx, "y": fy, "actor": Actor::Assistant }),
@@ -3098,6 +3249,40 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 num("tint"),
                 num("was_tint"),
             )))
+        }
+        "develop.wb.match.run" => {
+            let mut p = args.cloned().unwrap_or_else(|| json!({}));
+            let from = text("from").ok_or("from is required: the photo whose spot to match.")?.to_string();
+            let coord = |v: Option<&Value>, k: &str| v.and_then(Value::as_f64).ok_or(format!("{k} is required: a long-edge proportion (the photo's long side is 1.0; x across, y down, from the top-left)."));
+            let (x, y) = view_spot(&ctx.catalog, &from, coord(p.get("x"), "x")?, coord(p.get("y"), "y")?)?;
+            p["x"] = json!(x);
+            p["y"] = json!(y);
+            if let Some(spots) = p.get_mut("spots").and_then(Value::as_object_mut) {
+                for (path, s) in spots.iter_mut() {
+                    let (x, y) = view_spot(&ctx.catalog, path, coord(s.get("x"), "x")?, coord(s.get("y"), "y")?)?;
+                    *s = json!({ "x": x, "y": y });
+                }
+            }
+            p["actor"] = json!(Actor::Assistant);
+            let mut reply = bus_request("develop.wb.match.run", p)?;
+            let back = |place: &mut Value, path: &str| {
+                if let (Some(x), Some(y)) = (place["x"].as_f64(), place["y"].as_f64()) {
+                    if let Some([lx, ly]) = view_to_long(&ctx.catalog, path, x, y) {
+                        place["x"] = json!(crate::units::round9(lx));
+                        place["y"] = json!(crate::units::round9(ly));
+                    }
+                }
+            };
+            if let Some(results) = reply.get_mut("results").and_then(Value::as_array_mut) {
+                for r in results {
+                    let path = r["path"].as_str().unwrap_or("").to_string();
+                    back(&mut r["measured_at"], &path);
+                }
+            }
+            if let Some(reference) = reply.get_mut("reference") {
+                back(reference, &from);
+            }
+            Ok(text_reply(serde_json::to_string_pretty(&reply).map_err(|e| e.to_string())?))
         }
         "photo.label.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
@@ -3297,9 +3482,12 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "photo.export.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let names = strings("filenames");
+            let mut names = strings("filenames");
+            if let (true, Some(f)) = (names.is_empty(), filter_arg(args, None)?) {
+                names = filtered_names(&ctx.catalog, &dir, &f)?;
+            }
             if names.is_empty() {
-                return Err("filenames is required: the photos to export (see frame_list).".into());
+                return Err("filenames (or a filter that matches some frames) is required: the photos to export (see frame_list).".into());
             }
             let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
             if !missing.is_empty() {
@@ -3456,13 +3644,13 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let one = strings("filenames");
             let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
-            let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a per-edge proportion, 0 to 1 (x of the photo's width, y of its height, from the top-left)."));
+            let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a long-edge proportion (the photo's long side is 1.0; x across, y down, from the top-left)."));
             // #935: with mask (a mask id of the photo) the answer is the histogram of the colours that mask selects; no spot is needed, and a box narrows it
             if let Some(mask) = text("mask") {
                 let boxed = ["x", "y", "x2", "y2"].iter().any(|k| args.and_then(|a| a.get(k)).is_some());
                 let rect = if boxed {
-                    let (a, b) = agent_spot(coord("x")?, coord("y")?)?;
-                    let (c, d) = agent_spot(coord("x2")?, coord("y2")?)?;
+                    let (a, b) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x")?, coord("y")?)?;
+                    let (c, d) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x2")?, coord("y2")?)?;
                     [a as f32, b as f32, c as f32, d as f32]
                 } else {
                     [0.0, 0.0, 1.0, 1.0]
@@ -3471,11 +3659,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 let what = format!("the mask '{mask}' of {filename}{}", if boxed { ", inside the box given" } else { "" });
                 return Ok(text_reply(hue_histogram_text(&what, &bins, used, of)));
             }
-            let (fx, fy) = agent_spot(coord("x")?, coord("y")?)?;
+            let (fx, fy) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x")?, coord("y")?)?;
             let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
             // #935: with x2 and y2 the answer is the colours in the box (x, y)-(x2, y2): a hue by saturation histogram
             if args.and_then(|a| a.get("x2")).is_some() || args.and_then(|a| a.get("y2")).is_some() {
-                let (fx2, fy2) = agent_spot(coord("x2")?, coord("y2")?)?;
+                let (fx2, fy2) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x2")?, coord("y2")?)?;
                 let at2 = place_text(&ctx.catalog, &file.to_string_lossy(), fx2, fy2);
                 let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], None, &call_cancel()).map_err(|f| f.message())?;
                 let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
@@ -3538,7 +3726,13 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             // said now, not by a job that fails later: a spot stored with no model to fill it would sit unfilled
             crate::fills_job::availability_for(args.and_then(|a| a.get("spots")), &storylight_library::subjects::model_dirs())?;
-            let spots = args.and_then(|a| a.get("spots")).cloned().ok_or("spots is required: a list of circles and brush strokes (an empty list with mode set takes them all away).")?;
+            let mut spots = args.and_then(|a| a.get("spots")).cloned().ok_or("spots is required: a list of circles and brush strokes (an empty list with mode set takes them all away).")?;
+            if let Value::Array(list) = &mut spots {
+                if !list.is_empty() {
+                    let frame = photo_frame(&ctx.catalog, &source.to_string_lossy()).ok_or_else(|| format!("The size of {file} is not known yet, so places cannot be set on it (open the collection once)."))?;
+                    crate::units::spots_agent_to_stored(list, frame)?;
+                }
+            }
             let mut payload = json!({ "path": source.to_string_lossy(), "spots": spots, "actor": Actor::Assistant });
             if let Some(m) = text("mode") {
                 payload["mode"] = json!(m);
@@ -3583,7 +3777,22 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "develop.vibe.list" => {
             let reply = bus_request(crate::commands::vibe::LIST, json!({}))?;
-            let vibes = reply.get("vibes").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut vibes = reply.get("vibes").and_then(Value::as_array).cloned().unwrap_or_default();
+            // a vibe is not tied to a photo, so its places (masks, removals, the crop) have no frame to be long-edge proportions of: they are named, not listed (#1093)
+            for v in vibes.iter_mut() {
+                let mut hidden: Vec<String> = Vec::new();
+                if let Some(settings) = v.get_mut("settings").and_then(Value::as_object_mut) {
+                    for k in ["masks", "removals", "crop_left", "crop_top", "crop_right", "crop_bottom"] {
+                        if settings.remove(k).is_some() {
+                            hidden.push(if k.starts_with("crop_") { "crop".to_string() } else { k.to_string() });
+                        }
+                    }
+                }
+                hidden.dedup();
+                if !hidden.is_empty() {
+                    v["places_not_listed"] = json!(format!("{}: places depend on the photo, so they are not listed here; develop_vibe_run puts them on a photo in that photo's own frame", hidden.join(", ")));
+                }
+            }
             // the built-ins first (built_in: true, with their group and a line), then the user's own
             serde_json::to_string_pretty(&vibes).map(text_reply).map_err(|e| e.to_string())
         }
@@ -4067,7 +4276,24 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("sheet_get") => {
-                    let names = strings("filenames");
+                    let mut names = strings("filenames");
+                    // a filter (the Filter card's value) is all the frames that pass it, in order, paged by count and offset
+                    let filtered = match filter_arg(args, None) {
+                        Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        Ok(None) => false,
+                        Ok(Some(f)) => match (text("collection_id"), names.is_empty()) {
+                            (Some(id), true) => match collection_dir(&ctx.catalog, id).and_then(|d| filtered_names(&ctx.catalog, &d, &f)) {
+                                Ok(n) if n.is_empty() => return ok(json!({ "content": [{ "type": "text", "text": "No frames pass that filter." }], "isError": true })),
+                                Ok(n) => {
+                                    names = n;
+                                    true
+                                }
+                                Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                            },
+                            _ => return ok(json!({ "content": [{ "type": "text", "text": "filter goes with collection_id and no filenames." }], "isError": true })),
+                        },
+                    };
+                    let _ = filtered;
                     let source = match (text("stack_id"), text("collection_id")) {
                         (Some(_), Some(_)) => Err(
                             "Pass stack_id OR collection_id, not both.".to_string(),
@@ -4093,6 +4319,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             int("tile").unwrap_or(storylight_library::sheet::DEFAULT_TILE as i64).clamp(120, 1024) as u32,
                             int("count").unwrap_or(30).max(1) as usize,
                             int("offset").unwrap_or(0).max(0) as usize,
+                            args.and_then(|a| a.get("original")).and_then(Value::as_bool).unwrap_or(false),
                         )
                     })
                 }
@@ -4180,13 +4407,15 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     Some(id) => {
                         let sort = text("sort").map(|s| s.trim().to_ascii_lowercase());
                         match sort.as_deref() {
-                            None | Some("name" | "time") => match flag_filter_arg(text("flag")) {
-                                Ok(flag) => frame_list(
+                            None | Some("name" | "time") => match filter_arg(args, text("flag")) {
+                                Ok(filter) => frame_list(
                                     &ctx.catalog,
                                     id,
-                                    flag,
+                                    filter,
                                     sort.as_deref() == Some("time"),
                                     int("limit").unwrap_or(200).clamp(1, 5000) as usize,
+                                    int("offset").unwrap_or(0).max(0) as usize,
+                                    args.and_then(|a| a.get("counts_only")).and_then(Value::as_bool).unwrap_or(false),
                                 ),
                                 Err(e) => Err(e),
                             },
@@ -4198,16 +4427,12 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("crop_get") => match text("collection_id") {
                     None => Err("collection_id is required (see collection_list).".into()),
                     Some(id) => {
-                        // #935: x and y are per-edge proportions (0 to 1 of the width and of the height): the fractions the crop works in
-                        for k in ["x", "y"] {
-                            if let Some(v) = args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()) {
-                                if let Err(e) = agent_spot(if k == "x" { v } else { 0.0 }, if k == "y" { v } else { 0.0 }) {
-                                    return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true }));
-                                }
-                            }
+                        // #1093: x and y are long-edge proportions (the photo's long side is 1.0); crop_get / crop_get_many convert them with the photo's size
+                        let given = |k: &str| -> Option<f64> { args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()) };
+                        let original = args.and_then(|a| a.get("original")).and_then(Value::as_bool).unwrap_or(false);
+                        if original && text("mask").is_some() {
+                            return ok(json!({ "content": [{ "type": "text", "text": "original has no masks: a mask is part of the edit." }], "isError": true }));
                         }
-                        let given = |k: &str| -> Option<f32> { args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 1.0) as f32) };
-                        let frac = |k: &str| given(k).unwrap_or(0.5);
                         let kind = match parse_crop_kind(text("kind")) {
                             Ok(k) => k,
                             Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
@@ -4220,10 +4445,10 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     &ctx.catalog,
                                     id,
                                     &strings("filenames"),
-                                    frac("x"),
-                                    frac("y"),
+                                    (given("x"), given("y")),
                                     int("size").unwrap_or(512).clamp(64, 1024) as u32,
                                     kind,
+                                    original,
                                 )
                             }
                         } else {
@@ -4236,6 +4461,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     int("size").unwrap_or(1024).clamp(64, 1600) as u32,
                                     kind,
                                     text("mask").map(|id| (id, text("overlay") == Some("alpha"))),
+                                    original,
                                 ),
                                 None => Err("filename (one frame, e.g. '_T1A7392.CR3') or filenames (up to 8) is required.".into()),
                             }
@@ -4244,12 +4470,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("frame_render") => match text("collection_id") {
                     Some(id) => {
-                        let flag = match text("flag") {
-                            None => Ok(None),
-                            Some(w) => parse_flag_filter(w)
-                                .map(Some)
-                                .ok_or_else(|| format!("flag is 'pick', 'keep', 'reject' or 'undecided', not '{w}'.")),
-                        };
+                        let flag = filter_arg(args, text("flag"));
                         // `long_edges` (several sizes from one develop) wins over `long_edge`.
                         let listed: Vec<u32> = args
                             .and_then(|a| a.get("long_edges"))
@@ -4304,6 +4525,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                         verbose: args.and_then(|a| a.get("verbose")).and_then(Value::as_bool).unwrap_or(false),
                                         settings: settings?,
                                         mask: mask?,
+                                        original: args.and_then(|a| a.get("original")).and_then(Value::as_bool).unwrap_or(false),
                                     },
                                 )
                             })
@@ -4749,7 +4971,7 @@ mod tests {
         cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
         // a circle on the red half only (stored form: percent, both radii of the height)
         cat.develop_set(&p_a, r#"{"masks":[{"id":"left","name":"Left","components":[{"op":"add","kind":"radial","cx":25.0,"cy":50.0,"rx":30.0,"ry":30.0}]}]}"#).unwrap();
-        let (all, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.0, "y": 0.0, "x2": 1.0, "y2": 1.0}));
+        let (all, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.0, "y": 0.0, "x2": 1.0, "y2": 0.75}));
         assert!(!e && all.contains("red") && all.contains("green"), "the whole photo has both: {all}");
         let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "left"}));
         assert!(!e, "a mask id needs no spot: {t}");
@@ -5032,6 +5254,151 @@ mod tests {
         let r = respond(&msg, ctx).unwrap();
         let res = &r["result"];
         (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
+    }
+
+    /// #1093: what develop_get returns, develop_set's own conversion takes back to the stored edit as it was (within the 9 decimals the unit is
+    /// given in): radial, linear and polygon masks, removals and the crop, on a landscape. The old per-edge unit name is refused with the new one named.
+    /// Not byte-identical: places are given to 9 decimals, so the numbers agree within 1e-6 percent, and a get -> set -> get cycle is stable after the first.
+    #[test]
+    fn develop_get_then_develop_set_leaves_the_stored_edit_as_it_was() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-roundtrip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        std::fs::write(coll.join("c.png"), b"x").unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p = pathkey::canon(&coll.join("c.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(6000), Some(4000))).unwrap();
+        // the stored form (percent): the edit as the app writes it
+        cat.develop_set(
+            &p,
+            r#"{"crop_left":0.1,"crop_top":0.075,"crop_right":0.1,"crop_bottom":0.1,"removals":[{"kind":"circle","cx":0.25,"cy":0.5,"r":0.02}],"masks":[{"id":"a","name":"A","components":[{"op":"add","kind":"radial","cx":30.0,"cy":40.0,"rx":12.5,"ry":12.5,"radial_feather":20},{"op":"add","kind":"linear","x0":10.0,"y0":20.0,"x1":60.0,"y1":70.0},{"op":"add","kind":"polygon","points":[[10.0,10.0],[50.0,10.0],[50.0,50.0]],"polygon_feather":5.0}]}]}"#,
+        )
+        .unwrap();
+        let before: Value = serde_json::from_str(&cat.develop_get(&p).unwrap().unwrap().0).unwrap();
+        let got = develop_get(&cat, &cid, &["c.png".to_string()]).unwrap();
+        let got: Value = serde_json::from_str(got["content"][0]["text"].as_str().unwrap()).unwrap();
+        let s = &got["photos"][0]["settings"];
+        assert!(s.get("crop_left").is_none() && s["crop_box"].is_array(), "the crop is one box: {s}");
+        let c0 = &s["masks"][0]["components"][0];
+        assert!((c0["rx"].as_f64().unwrap() - c0["ry"].as_f64().unwrap()).abs() < 1e-9, "a circle is rx = ry in the agent's unit: {c0}");
+        // what develop_set does with what it is given
+        let mut back = serde_json::Map::new();
+        for k in ["masks", "removals", "crop_box"] {
+            back.insert(k.into(), s[k].clone());
+        }
+        masks_from_interface(&cat, &p, &mut back).unwrap();
+        fn same(a: &Value, b: &Value, at: &str) {
+            match (a, b) {
+                (Value::Number(x), Value::Number(y)) => assert!((x.as_f64().unwrap() - y.as_f64().unwrap()).abs() < 1e-6, "{at}: {a} vs {b}"),
+                (Value::Array(x), Value::Array(y)) => {
+                    assert_eq!(x.len(), y.len(), "{at}");
+                    x.iter().zip(y).enumerate().for_each(|(i, (a, b))| same(a, b, &format!("{at}[{i}]")));
+                }
+                (Value::Object(x), Value::Object(y)) => {
+                    // the stored edit is what was written; develop_get adds each setting's default, so every key written must come back the same
+                    x.iter().for_each(|(k, a)| same(a, y.get(k).unwrap_or_else(|| panic!("{at}.{k} did not come back")), &format!("{at}.{k}")));
+                }
+                _ => assert_eq!(a, b, "{at}"),
+            }
+        }
+        for k in ["masks", "removals", "crop_left", "crop_top", "crop_right", "crop_bottom"] {
+            same(&before[k], &back[k], k);
+        }
+        let (t, e) = call(&ctx, "units_convert", json!({"collection_id": cid, "filename": "c.png", "from": "fractions", "to": "pixels", "points": [[0.5, 0.5]]}));
+        assert!(e && t.contains("places are long-edge proportions") && t.contains("long-edge"), "{t}");
+        let (t, e) = call(&ctx, "units_convert", json!({"collection_id": cid, "filename": "c.png", "from": "long-edge", "to": "pixels", "points": [[0.5, 1.0 / 3.0]]}));
+        assert!(!e && t.contains("3000") && t.contains("2000"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1093: ONE unit for every place an agent gives or gets. Every tool's input schema is walked: a property that looks like a place (cx cy rx ry
+    /// x y x0 y0 x1 y1 x2 y2 w h width height left top right bottom points box rects sizes, crop_*) may only be on a tool that takes it through
+    /// units.rs, and says the unit once, in the same words. The list may only GROW with a tool that converts through units.rs; a tool that adds a
+    /// place property without being listed fails here, which is the point. No description keeps the old per-edge words.
+    #[test]
+    fn every_place_an_agent_gives_goes_through_units_rs_and_says_the_unit() {
+        // (tool, property): each of these converts through crate::units (agent_spot, units::*) before it reaches the core
+        const THROUGH_UNITS: &[(&str, &str)] = &[
+            ("crop_get", "x"),
+            ("crop_get", "y"),
+            ("develop_hue_get", "x"),
+            ("develop_hue_get", "y"),
+            ("develop_hue_get", "x2"),
+            ("develop_hue_get", "y2"),
+            ("develop_wb_eyedropper_run", "x"),
+            ("develop_wb_eyedropper_run", "y"),
+            ("develop_remove_run", "spots"),
+            ("develop_wb_match_run", "spots"),
+            ("develop_wb_match_run", "x"),
+            ("develop_wb_match_run", "y"),
+            ("units_convert", "box"),
+            ("units_convert", "crop"),
+            ("units_convert", "height"),
+            ("units_convert", "points"),
+            ("units_convert", "rects"),
+            ("units_convert", "sizes"),
+            ("units_convert", "width"),
+        ];
+        fn place_like(k: &str) -> bool {
+            matches!(k, "cx" | "cy" | "rx" | "ry" | "x" | "y" | "x0" | "y0" | "x1" | "y1" | "x2" | "y2" | "w" | "h" | "width" | "height" | "left" | "top" | "right" | "bottom" | "points" | "box" | "rects" | "sizes" | "spots")
+                || k.starts_with("crop")
+                || k.ends_with("_box")
+        }
+        fn walk(tool: &str, schema: &Value, path: &str, found: &mut Vec<(String, String)>) {
+            if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+                for (k, v) in props {
+                    if place_like(k) {
+                        found.push((tool.to_string(), format!("{path}{k}")));
+                    }
+                    walk(tool, v, &format!("{path}{k}."), found);
+                }
+            }
+            if let Some(items) = schema.get("items") {
+                walk(tool, items, path, found);
+            }
+        }
+        let listed = listed_tools();
+        let mut found: Vec<(String, String)> = Vec::new();
+        for t in listed.as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            walk(name, &t["inputSchema"], "", &mut found);
+            let d = t["description"].as_str().unwrap_or("").to_lowercase();
+            assert!(!d.contains("per-edge") && !d.contains("per edge") && !d.contains("fractions of its width"), "{name} still says the old unit: {d}");
+        }
+        let allowed: Vec<(String, String)> = THROUGH_UNITS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let stray: Vec<&(String, String)> = found.iter().filter(|f| !allowed.contains(f)).collect();
+        assert!(stray.is_empty(), "these tools take a place that does not go through units.rs (add the conversion, then list it): {stray:?}");
+        for (tool, prop) in &allowed {
+            let t = listed.as_array().unwrap().iter().find(|t| t["name"] == tool.as_str());
+            let Some(t) = t else { continue }; // a tool that is only a command (not listed on its own) is checked by its own tests
+            let text = serde_json::to_string(&t["inputSchema"]).unwrap().to_lowercase() + &t["description"].as_str().unwrap_or("").to_lowercase();
+            assert!(found.contains(&(tool.clone(), prop.clone())) || text.contains(prop.as_str()), "{tool}.{prop} is listed but not in its schema");
+            assert!(text.contains("long-edge") || tool == "units_convert", "{tool} takes places but never says the unit (long-edge proportions)");
+        }
+    }
+
+    /// An agent names a place on the uncropped photo; the white-balance readers take the view Develop shows.
+    #[test]
+    fn a_spot_on_a_cropped_photo_is_read_where_the_view_has_it() {
+        let dir = std::env::temp_dir().join(format!("sl-mcp-viewspot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = Catalog::open_at(&dir.join("t.slcat"), None).unwrap().0;
+        let p = "c:/shoot/viewspot.cr3";
+        cat.photo_add(&[(p.into(), 1)]).unwrap();
+        cat.transaction(|tx| tx.set_exif(p, None, None, None, Some(3000), Some(2000))).unwrap();
+        assert_eq!(view_spot(&cat, p, 0.75, 0.5).unwrap(), (0.75, 0.75));
+        cat.develop_set(p, r#"{"crop_left":0.5}"#).unwrap();
+        let (x, y) = view_spot(&cat, p, 0.75, 0.5).unwrap();
+        assert!((x - 0.5).abs() < 1e-6 && (y - 0.75).abs() < 1e-6, "({x}, {y})");
+        assert!(view_spot(&cat, p, 0.25, 0.5).unwrap_err().contains("outside the crop"));
+        let back = view_to_long(&cat, p, 0.5, 0.75).unwrap();
+        assert!((back[0] - 0.75).abs() < 1e-6 && (back[1] - 0.5).abs() < 1e-6, "{back:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #625: an out_dir that is a junction into a registered collection is refused, as is a folder
@@ -5556,6 +5923,110 @@ mod tests {
         (root, cat, cid, dir)
     }
 
+    /// #1091: `frame_list` takes the Filter card's filter (the page's string, or {flags, shortlisted}), opens with the card's counts, pages by `offset` with the
+    /// next offset named, and `counts_only` gives the counts alone.
+    #[test]
+    fn frame_list_takes_the_filter_cards_value_and_pages() {
+        let (root, cat, cid, dir) = flagged_shoot("list-filter");
+        let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A9999.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0001.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0002.png")).unwrap(), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.transaction(|tx| tx.set_shortlisted(&storylight_ingest::location::File::parse(&path("_T1A0001.png")).unwrap(), true)).unwrap();
+        cat.transaction(|tx| tx.set_shortlisted(&storylight_ingest::location::File::parse(&path("_T1A0002.png")).unwrap(), true)).unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let names = |t: &str| -> Vec<String> { t.lines().filter(|l| l.starts_with("_T1A")).map(|l| l.split(" | ").next().unwrap().to_string()).collect() };
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid}));
+        assert!(!e && t.contains("2 picks, 0 kept, 0 undecided, 1 rejects, 2 shortlisted"), "the listing opens with the card's counts: {t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "ps"}));
+        assert!(!e && names(&t) == ["_T1A0001.png"], "picks that are shortlisted: {t}");
+        let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": {"flags": "p", "shortlisted": true}}));
+        assert!(names(&t) == ["_T1A0001.png"], "the object is the same filter: {t}");
+        let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "purs"}));
+        assert!(names(&t) == ["_T1A0001.png", "_T1A0002.png"], "{t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "picks", "counts_only": true}));
+        assert!(!e && names(&t).is_empty() && t.contains("2 match") && t.contains("2 picks"), "{t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "pick"}));
+        assert!(e && t.contains("filter"), "a mistyped filter is refused: {t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "p", "flag": "pick"}));
+        assert!(e && t.contains("not both"), "{t}");
+        // paging: nothing lost across pages
+        let (p1, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "limit": 2}));
+        assert!(names(&p1).len() == 2 && p1.contains("next offset 2"), "{p1}");
+        let (p2, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "limit": 2, "offset": 2}));
+        let mut all = names(&p1);
+        all.extend(names(&p2));
+        assert_eq!(all, ["_T1A0001.png", "_T1A0002.png", "_T1A9999.png"], "{p1} {p2}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1091: a filter over 600 frames pages to the end with no frame lost or doubled, and the opening counts are the Filter card's.
+    #[test]
+    fn a_600_frame_filter_pages_to_the_end_with_none_lost_or_doubled() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-page600-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let mut one = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([9, 9, 9]))).write_to(&mut std::io::Cursor::new(&mut one), image::ImageFormat::Png).unwrap();
+        let name = |i: usize| format!("F{i:04}.png");
+        for i in 0..600 {
+            std::fs::write(coll.join(name(i)), &one).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let path = |i: usize| pathkey::canon(&format!("{}/{}", dir.trim_end_matches(['/', '\\']), name(i)));
+        // every 3rd a pick, every 7th a reject (when not a pick), every 5th shortlisted
+        let flag_of = |i: usize| if i % 3 == 0 { 1i8 } else if i % 7 == 0 { -1 } else { 0 };
+        for i in 0..600 {
+            if flag_of(i) != 0 {
+                cat.set_flag(&storylight_ingest::location::File::parse(&path(i)).unwrap(), flag_of(i), Actor::Assistant, SeqId::or_new(None)).unwrap();
+            }
+        }
+        cat.transaction(|tx| (0..600).filter(|i| i % 5 == 0).try_for_each(|i| tx.set_shortlisted(&storylight_ingest::location::File::parse(&path(i)).unwrap(), true))).unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let names = |t: &str| -> Vec<String> { t.lines().filter(|l| l.starts_with('F') && l.contains(" | ")).map(|l| l.split(" | ").next().unwrap().to_string()).collect() };
+        let want: Vec<String> = (0..600).filter(|i| matches!(flag_of(*i), 1 | 0) && i % 5 == 0).map(name).collect(); // "pus": pick or unflagged, shortlisted
+        let mut got = Vec::new();
+        let mut offset = 0;
+        loop {
+            let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "pus", "limit": 17, "offset": offset}));
+            assert!(!e, "{t}");
+            if offset == 0 {
+                let picks = (0..600).filter(|i| flag_of(*i) == 1).count();
+                let unflagged = (0..600).filter(|i| flag_of(*i) == 0).count();
+                let rejects = (0..600).filter(|i| flag_of(*i) == -1).count();
+                assert!(t.contains(&format!("{picks} picks, 0 kept, {unflagged} undecided, {rejects} rejects, 120 shortlisted")), "the Filter card's counts: {t}");
+            }
+            got.extend(names(&t));
+            match t.split("next offset ").nth(1) {
+                Some(n) => offset = n.split(')').next().unwrap().trim().parse().unwrap(),
+                None => break,
+            }
+        }
+        assert_eq!(got, want, "every matching frame once, in order");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1091: the tools that act on "the frames the app's filter shows" (frame_render, photo_export_run, sheet_get) read the same filter as frame_list: the same
+    /// frames, in collection order, none lost.
+    #[test]
+    fn a_filter_names_the_same_frames_for_every_tool() {
+        let (root, cat, _cid, dir) = flagged_shoot("filter-names");
+        let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A9999.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0001.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.transaction(|tx| tx.set_shortlisted(&storylight_ingest::location::File::parse(&path("_T1A9999.png")).unwrap(), true)).unwrap();
+        let f = |s: &str| storylight_library::filter::Filter::parse(s).unwrap();
+        assert_eq!(filtered_names(&cat, &dir, &f("ps")).unwrap(), ["_T1A9999.png"]);
+        assert_eq!(filtered_names(&cat, &dir, &f("picks")).unwrap(), ["_T1A0001.png", "_T1A9999.png"]);
+        assert_eq!(filtered_names(&cat, &dir, &f("u")).unwrap(), ["_T1A0002.png"]);
+        assert_eq!(select_render_frames(&cat, &dir, &[], Some(f("picks")), &[]).unwrap(), ["_T1A0001.png", "_T1A9999.png"], "frame_render takes the same frames");
+        assert!(select_render_frames(&cat, &dir, &["_T1A0001.png".to_string()], Some(f("picks")), &[]).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #639: `flag` renders exactly the frames with that flag, `exclude` takes some away, and
     /// the two ways of naming frames are not mixed.
     #[test]
@@ -5567,18 +6038,19 @@ mod tests {
         cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0002.png")).unwrap(), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
 
         let names = |v: Result<Vec<String>, String>| v.unwrap();
-        assert_eq!(names(select_render_frames(&cat, &dir, &[], Some(1), &[])), ["_T1A0001.png", "_T1A9999.png"]);
+        let flagf = |w: i8| Some(storylight_library::filter::Filter { picks: w == 1, kept: w == 2, unflagged: w == 0, rejects: w == -1, shortlisted: false });
+        assert_eq!(names(select_render_frames(&cat, &dir, &[], flagf(1), &[])), ["_T1A0001.png", "_T1A9999.png"]);
         assert_eq!(
-            names(select_render_frames(&cat, &dir, &[], Some(1), &["_t1a0001.PNG".to_string()])),
+            names(select_render_frames(&cat, &dir, &[], flagf(1), &["_t1a0001.PNG".to_string()])),
             ["_T1A9999.png"],
             "exclude matches without regard to case"
         );
-        assert_eq!(names(select_render_frames(&cat, &dir, &[], Some(-1), &[])), ["_T1A0002.png"]);
+        assert_eq!(names(select_render_frames(&cat, &dir, &[], flagf(-1), &[])), ["_T1A0002.png"]);
         let named = ["_T1A0002.png".to_string(), "_T1A9999.png".to_string()];
         assert_eq!(names(select_render_frames(&cat, &dir, &named, None, &["_T1A0002.png".to_string()])), ["_T1A9999.png"]);
-        assert!(select_render_frames(&cat, &dir, &named, Some(1), &[]).unwrap_err().contains("not both"));
+        assert!(select_render_frames(&cat, &dir, &named, flagf(1), &[]).unwrap_err().contains("not both"));
         assert!(select_render_frames(&cat, &dir, &[], None, &[]).unwrap_err().contains("flag"));
-        assert!(select_render_frames(&cat, &dir, &[], Some(0), &[]).is_err(), "nothing unflagged: an error, not an empty render");
+        assert!(select_render_frames(&cat, &dir, &[], flagf(0), &[]).is_err(), "nothing unflagged: an error, not an empty render");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5864,7 +6336,7 @@ mod tests {
         assert!(box_on_picture([0.3, 0.3, 0.7, 0.7], [0.6, 0.0, 0.5, 0.0]).is_none(), "a crop with no area has no box");
     }
 
-    /// #935: a region's `box` is in the unit every tool takes (per-edge proportions of the full-size photo), so an agent that copies it into
+    /// #935, #1093: a region's `box` is in the unit every tool takes (long-edge proportions of the full-size photo), so an agent that copies it into
     /// another tool gets the right place; the developed picture's box is `box_in_crop`, and the old `box_photo` is gone.
     #[test]
     fn a_region_box_is_the_unit_every_tool_takes() {
@@ -5884,7 +6356,7 @@ mod tests {
         let fields = box_fields(whole, on, frame);
         assert!(fields.get("box_photo").is_none(), "no old name is kept: {fields}");
         let b: Vec<f64> = fields["box"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-        assert_eq!(b, vec![0.2f32 as f64, 0.25, 0.4f32 as f64, 0.5].iter().map(|v| (v * 1e6).round() / 1e6).collect::<Vec<_>>(), "box is of the full-size photo, 6 decimals: {fields}");
+        assert_eq!(b, vec![0.2, 0.166667, 0.4, 0.333333], "box is long-edge proportions of the full-size photo (6000 px is 1.0), 6 decimals: {fields}");
         let in_crop: Vec<f64> = fields["box_in_crop"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         assert!((in_crop[0] - 0.125).abs() < 1e-5 && (in_crop[2] - 0.375).abs() < 1e-5, "box_in_crop is of the developed picture: {fields}");
         assert_eq!(fields["box_pixels"], json!([1200.0, 1000.0, 2400.0, 2000.0]), "{fields}");
@@ -6005,12 +6477,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// #621: `sheet_get` says which kind of picture each tile is: `thumb-generated` where the
-    /// photo has a render as it is now (and the tile is that render, edits shown), else
-    /// `thumb-embedded`, naming the frames that are.
+    /// #1091: every `sheet_get` tile is the photo as it is NOW: a render that exists is used, a missing one is drawn for the call (and the reply says how many),
+    /// and a photo that can't be drawn is named with the reason and is a placeholder, never the camera's JPEG.
     #[test]
-    fn sheet_get_says_which_kind_of_picture_each_tile_is() {
+    fn sheet_get_draws_what_is_missing_and_names_what_it_cannot_draw() {
         use base64::Engine;
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("sheet_get_draws_what_is_missing") {
+            return;
+        }
         let root = std::env::temp_dir().join(format!("sl-mcp-sheetkind-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
@@ -6019,6 +6494,7 @@ mod tests {
         for f in ["a.png", "b.png"] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([200, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
         }
+        std::fs::write(coll.join("bad.png"), b"not a picture").unwrap();
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
@@ -6027,21 +6503,31 @@ mod tests {
             let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sheet_get","arguments":{"collection_id": cid, "filenames": names, "tile": 120}}});
             respond(&msg, &ctx).unwrap()["result"].clone()
         };
-        let r = ask(json!(["a.png", "b.png"]));
-        let text = r["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("2 thumb-embedded") && text.contains("a.png, b.png") && !text.contains("thumb-generated"), "{text}");
-
-        // a.png gets a render (solid green): its tile is that picture, and the reply says so.
+        // a.png has a render (solid green): its tile is that picture and is not drawn again; b.png has none: it is drawn now.
         let a = coll.join("a.png").to_string_lossy().into_owned();
         let green = storylight_ingest::export_file::encode_jpeg(&[0u8, 255, 0].repeat(64 * 48), 64, 48, 90, &Default::default()).unwrap();
         crate::rendered::put_current_for_test(&cat, &a, &green);
         let r = ask(json!(["a.png", "b.png"]));
         let text = r["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("1 thumb-generated") && text.contains("1 thumb-embedded") && text.contains("(the camera's own JPEG, edits not shown): b.png."), "{text}");
+        assert!(text.contains("2 as the photos are now") && text.contains("1 drawn fresh") && !text.contains("thumb-embedded") && !text.contains("camera's own JPEG"), "{text}");
         let jpeg = base64::engine::general_purpose::STANDARD.decode(r["content"][1]["data"].as_str().unwrap()).unwrap();
         let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
         let p = img.get_pixel(14 + 30, 44 + 14 + 20);
         assert!(p[1] > 200 && p[0] < 80, "the first tile is the render: {p:?}");
+        // original: true is the raw with no edits, drawn fresh, and says so
+        let a_edit = coll.join("b.png").to_string_lossy().replace('\\', "/");
+        cat.develop_set(&a_edit, &json!({"exposure": 2.0}).to_string()).unwrap();
+        let ask_original = |names: Value| {
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sheet_get","arguments":{"collection_id": cid, "filenames": names, "tile": 120, "original": true}}});
+            respond(&msg, &ctx).unwrap()["result"].clone()
+        };
+        let r = ask_original(json!(["b.png"]));
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("1 ORIGINALS"), "{text}");
+        // a photo that can't be drawn is named with its reason
+        let r = ask(json!(["a.png", "bad.png"]));
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Not drawn") && text.contains("bad.png:") && text.contains("1 as the photos are now"), "{text}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -6064,7 +6550,7 @@ mod tests {
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
 
-        // #935: x and y are per-edge proportions; the photo sizes let the reply say the box in pixels too
+        // #935: x and y are long-edge proportions; the photo sizes let the reply say the box in pixels too
         for (f, w, h) in [("a.png", 320u32, 240u32), ("b.png", 640, 480), ("c.png", 400, 400)] {
             let p = coll.join(f).to_string_lossy().into_owned();
             cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(w), Some(h))).unwrap();
@@ -6073,7 +6559,7 @@ mod tests {
             let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":args}});
             respond(&msg, &ctx).unwrap()["result"].clone()
         };
-        let r = ask(json!({"collection_id": cid, "filenames": ["a.png", "b.png", "c.png"], "x": 0.25, "y": 0.75, "size": 64}));
+        let r = ask(json!({"collection_id": cid, "filenames": ["a.png", "b.png", "c.png"], "x": 0.25, "y": 0.5625, "size": 64}));
         assert_ne!(r["isError"], json!(true), "{r}");
         let text = r["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("1. a.png") && text.contains("2. b.png") && text.contains("3. c.png"), "numbered like a sheet: {text}");
@@ -6105,7 +6591,7 @@ mod tests {
     }
 
     /// #646: `crop_get` cuts from the developed photo (edits shown) and says `thumb-generated`; with
-    /// `kind: thumb-embedded` it is the camera's JPEG; a crop never leaves a window engine kept.
+    /// `kind: thumb-embedded` is gone (#1091); a crop never leaves a window engine kept.
     #[test]
     fn crop_get_shows_the_developed_photo_and_names_its_kind() {
         use base64::Engine;
@@ -6140,9 +6626,18 @@ mod tests {
         let (text, developed) = middle(None);
         assert!(text.contains("thumb-generated") && text.contains("64x64"), "{text}");
         assert!(!crate::export::window_engine_kept(), "a crop does not keep full-view's engine");
-        let (text, plain) = middle(Some("thumb-embedded"));
-        assert!(text.contains("thumb-embedded") && !text.contains("thumb-generated"), "{text}");
-        assert!(developed > plain + 40, "+2 EV shows in the default crop: {developed} vs {plain}");
+        assert!(developed > 60 + 40, "+2 EV shows in the crop (the plain photo is 60): {developed}");
+        // original: true is the raw with no edits: the +2 EV is not in it, and the reply says so
+        let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "size": 64, "original": true}}});
+        let r = respond(&msg, &ctx).unwrap()["result"].clone();
+        assert_ne!(r["isError"], json!(true), "{r}");
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("ORIGINAL"), "{r}");
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(r["content"][1]["data"].as_str().unwrap()).unwrap();
+        let orig = image::load_from_memory(&jpeg).unwrap().to_rgb8().get_pixel(32, 32)[0];
+        assert!(developed > orig + 40, "the original shows no edit: edited {developed}, original {orig}");
+        let gone = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "kind": "thumb-embedded"}}}), &ctx).unwrap()["result"].clone();
+        assert_eq!(gone["isError"], json!(true), "the camera's JPEG is not a kind any more (#1091): {gone}");
+        assert!(gone["content"][0]["text"].as_str().unwrap().contains("gone"), "{gone}");
         let bad = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "kind": "thumb-raw"}}}), &ctx).unwrap()["result"].clone();
         assert_eq!(bad["isError"], json!(true), "thumb-raw is internal, not a kind to ask for: {bad}");
         let _ = std::fs::remove_dir_all(&root);
@@ -6152,6 +6647,10 @@ mod tests {
     /// middle; and the reply says which one it used.
     #[test]
     fn the_loupe_with_no_xy_centres_on_the_af_point_else_the_largest_face_else_the_middle() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("the_loupe_with_no_xy") {
+            return;
+        }
         use storylight_ingest::afpoint::fixture::{af_info, cr3};
         let root = std::env::temp_dir().join(format!("sl-mcp-loupe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -6183,6 +6682,7 @@ mod tests {
     /// #162: the reply of `crop_get` says what the crop is centred on; x/y given means "where you asked".
     #[test]
     fn crop_get_says_what_it_centred_on() {
+        let _own = crate::export::engine_test_lock();
         let root = std::env::temp_dir().join(format!("sl-mcp-loupe-reply-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
@@ -6195,7 +6695,7 @@ mod tests {
         let plain = coll.join("plain.png").to_string_lossy().into_owned();
         cat.transaction(|tx| tx.set_exif(&plain, None, None, None, Some(256), Some(192))).unwrap();
         let ask = |extra: Value| -> String {
-            let mut args = json!({"collection_id": cid, "filename": "plain.png", "size": 64, "kind": "thumb-embedded"});
+            let mut args = json!({"collection_id": cid, "filename": "plain.png", "size": 64});
             for (k, v) in extra.as_object().unwrap() {
                 args[k] = v.clone();
             }
@@ -6206,7 +6706,7 @@ mod tests {
         };
         let none = ask(json!({}));
         assert!(none.contains("Centred on the middle of the frame"), "a PNG has no AF point and nothing found: {none}");
-        let asked = ask(json!({"x": 0.25, "y": 0.75}));
+        let asked = ask(json!({"x": 0.25, "y": 0.5}));
         assert!(asked.contains("Centred where you asked"), "{asked}");
         let one = ask(json!({"x": 0.9}));
         assert!(one.contains("Centred where you asked"), "one of x/y given is still the caller's choice: {one}");
@@ -6225,15 +6725,17 @@ mod tests {
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let a_png = coll.join("a.png").to_string_lossy().into_owned();
+        cat.transaction(|tx| tx.set_exif(&a_png, None, None, None, Some(32), Some(32))).unwrap();
         let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "nope.png", "x": 0.5, "y": 0.5}));
         assert!(e && t.contains("nope.png"), "{t}");
         let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "a.png", "x": 0.5}));
         assert!(e && t.contains("y is required"), "{t}");
-        // #935: a spot is a per-edge proportion, 0 to 1: pixels (or anything off the photo) are refused with the bounds named, before the bus
+        // #935: a spot is a long-edge proportion: pixels (or anything off the photo) are refused with the bounds named, before the bus
         let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "a.png", "x": 16, "y": 16}));
-        assert!(e && t.contains("per-edge proportions, 0 to 1") && t.contains("units_convert"), "{t}");
+        assert!(e && t.contains("long-edge proportions") && t.contains("units_convert"), "{t}");
         let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.5, "y": -0.1}));
-        assert!(e && t.contains("per-edge proportions, 0 to 1"), "{t}");
+        assert!(e && t.contains("long-edge proportions"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -6605,6 +7107,9 @@ mod tests {
         }
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         let coll_path = pathkey::canon_keep_case(&coll.to_string_lossy());
+        // the global bus's receivers for this test only (declared before `_settled`, so dropped after it)
+        let _turn = crate::commands::GLOBAL_BUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _lanes = crate::commands::init_on(storylight_bus::bus(), cat.clone());
         struct Settled(String);
         impl Drop for Settled {
             fn drop(&mut self) {
@@ -6615,7 +7120,6 @@ mod tests {
         let _settled = Settled(coll_path.clone());
         cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        crate::commands::init(cat.clone());
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let stacks = || cat.stacks_with_ids(cat.collection_row_for_uuid(&cid).unwrap().unwrap()).unwrap();
 
@@ -6822,7 +7326,11 @@ mod tests {
         assert!(e, "filename or filenames, not both: {t}");
 
         // copy and paste (#647): a source photo's settings, by group, on a list of photos, as one step
-        call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "b.jpg", "settings": {"exposure": 1.0, "contrast": 20, "temp": 15, "crop_left": 0.1, "sharpen_amount": 60}}));
+        let p_b = coll.join("b.jpg").to_string_lossy().into_owned();
+        cat.transaction(|tx| tx.set_exif(&p_b, None, None, None, Some(6000), Some(4000))).unwrap();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "b.jpg", "settings": {"exposure": 1.0, "contrast": 20, "temp": 15, "crop_box": [0.1, 0.0, 1.0, 4000.0 / 6000.0], "sharpen_amount": 60}}));
+        assert!(!e, "{t}");
+        assert!((value("b.jpg", "crop_left") - 0.1).abs() < 1e-6, "the crop box is stored as insets inside");
         call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "d.jpg", "settings": {"exposure": 0.2, "highlights": -30}}));
         let steps_before = library();
         let own = || (value("c.jpg", "exposure"), value("c.jpg", "temp"), value("d.jpg", "contrast"), value("d.jpg", "sharpen_amount"));
@@ -6846,7 +7354,7 @@ mod tests {
         // only the chosen groups' settings: Geometry on request, Light left alone
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "groups": ["geometry"], "filenames": ["c.jpg"]}));
         assert!(!e, "{t}");
-        assert!(value("c.jpg", "crop_left") == 0.1f32 as f64 && value("c.jpg", "exposure") == own_before.0, "only Geometry came across");
+        assert!((value("c.jpg", "crop_left") - 0.1).abs() < 1e-6 && value("c.jpg", "exposure") == own_before.0, "only Geometry came across");
         // refusals name what is wrong and change nothing
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "groups": ["sparkle"], "filenames": ["c.jpg"]}));
         assert!(e && t.contains("sparkle") && t.contains("light"), "an unknown group is named, with the known ones: {t}");
@@ -7026,11 +7534,11 @@ mod tests {
         assert_eq!(masks_of("c.jpg").len(), 2, "redo puts both back");
 
         // #934: the limits are 16 masks and 16 components, REFUSED by name past them (never cut), by ONE check for the MCP and the Develop screen alike
-        // #935: agents give per-edge proportions of the full-size photo (6000 x 4000 here); the core is pixels, stored as percent inside
+        // #935, #1093: agents give long-edge proportions of the full-size photo (6000 x 4000 here: 6000 px is 1.0); the core is pixels, stored as percent inside
         let p_dims = coll.join("c.jpg").to_string_lossy().into_owned();
         cat.transaction(|tx| tx.set_exif(&p_dims, None, None, None, Some(6000), Some(4000))).unwrap();
-        // (per-edge proportions of 6000 x 4000: a 120 px circle is rx 0.02 of the width and ry 0.03 of the height)
-        let ring = |n: usize| (0..n).map(|k| json!({"op": "add", "kind": "radial", "cx": (300.0 + 300.0 * k as f64) / 6000.0, "cy": 0.5, "rx": 0.02, "ry": 0.03})).collect::<Vec<_>>();
+        // (long-edge proportions of 6000 x 4000: a 120 px circle is rx = ry = 0.02; the middle down is 0.333333)
+        let ring = |n: usize| (0..n).map(|k| json!({"op": "add", "kind": "radial", "cx": (300.0 + 300.0 * k as f64) / 6000.0, "cy": 1.0 / 3.0, "rx": 0.02, "ry": 0.02})).collect::<Vec<_>>();
         let lips = |n: usize| json!({"id": "lips", "name": "lips", "components": ring(n)});
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [lips(16)]}}));
         assert!(!e, "sixteen components are accepted: {t}");
@@ -7069,21 +7577,23 @@ mod tests {
         assert!(!e2, "develop_get takes filename too, like develop_set: {t2}");
         assert_eq!(serde_json::from_str::<Value>(&t2).unwrap()["photos"][0]["filename"], "c.jpg");
         let got: Value = serde_json::from_str(&t).unwrap();
-        // #935: the crop in per-edge proportions of the full-size photo (c.jpg is 6000 x 4000)
-        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.1, 0.9, 0.9]}}));
+        // #935, #1093: the crop in long-edge proportions of the full-size photo (c.jpg is 6000 x 4000: x 0 to 1, y 0 to 0.666667)
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.05, 0.9, 0.6]}}));
         assert!(!e, "crop_box is accepted: {t}");
         let (t, _) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": "c.jpg"}));
         let g: Value = serde_json::from_str(&t).unwrap();
         let s = &g["photos"][0]["settings"];
-        assert!((s["crop_left"].as_f64().unwrap() - 0.1).abs() < 1e-6 && (s["crop_bottom"].as_f64().unwrap() - 0.1).abs() < 1e-6, "{s}");
-        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.1, 1.1, 0.9]}}));
-        assert!(e && t.contains("per-edge proportions, 0 to 1"), "an out-of-bounds crop is refused with the bounds named: {t}");
+        let cb: Vec<f64> = s["crop_box"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!(cb.iter().zip([0.1, 0.05, 0.9, 0.6]).all(|(a, b)| (a - b).abs() < 1e-6) && s.get("crop_left").is_none(), "develop_get shows the crop as one long-edge box, not four insets: {s}");
+        assert!((cat.develop_get(&p_dims).unwrap().map(|(j, _)| serde_json::from_str::<Value>(&j).unwrap()["crop_top"].as_f64().unwrap()).unwrap() - 0.075).abs() < 1e-6, "stored as insets inside");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.1, 1.1, 0.5]}}));
+        assert!(e && t.contains("long-edge proportions"), "an out-of-bounds crop is refused with the bounds named: {t}");
         let g0 = &got["photos"][0]["settings"]["masks"][0]["components"][0];
-        assert_eq!((g0["cx"].as_f64(), g0["cy"].as_f64(), g0["rx"].as_f64(), g0["ry"].as_f64()), (Some(0.05), Some(0.5), Some(0.02), Some(0.03)), "develop_get speaks per-edge proportions: {g0}");
+        assert_eq!((g0["cx"].as_f64(), g0["cy"].as_f64(), g0["rx"].as_f64(), g0["ry"].as_f64()), (Some(0.05), Some(0.333333333), Some(0.02), Some(0.02)), "develop_get speaks long-edge proportions: {g0}");
         // units_convert: percent <-> pixels for this photo, and a returned image's pixels
         let (t, e) = call(&ctx, "units_convert", json!({"collection_id": cid, "filename": "c.jpg", "from": "percent", "to": "pixels", "points": [[50, 25]]}));
         assert!(!e && serde_json::from_str::<Value>(&t).unwrap()["points"][0] == json!([3000.0, 1000.0]), "{t}");
-        let (t, e) = call(&ctx, "units_convert", json!({"width": 6000, "height": 4000, "from": "image", "to": "fractions", "box": [1631, 1679], "scale": 1, "points": [[0, 0]]}));
+        let (t, e) = call(&ctx, "units_convert", json!({"width": 6000, "height": 4000, "from": "image", "to": "long-edge", "box": [1631, 1679], "scale": 1, "points": [[0, 0]]}));
         assert!(!e, "{t}");
         let (_, e) = call(&ctx, "units_convert", json!({"from": "percent", "to": "pixels", "points": [[1, 1]]}));
         assert!(e, "a photo or its size is needed");
@@ -7118,19 +7628,19 @@ mod tests {
         assert!(!e);
         let why = crate::commands::mask::flatten(&cat, &p, &masks_of("c.jpg"), "c1", Some(1.5)).unwrap_err();
         assert!(why.contains("'Skin' reads the photo's colours"), "a colour range is refused by name: {why}");
-        // #936: a polygon and a turned radial (per-edge proportions) round-trip, and the reply says where each landed in both units; fewer than 3 points and more than 256 are refused by name
+        // #936: a polygon and a turned radial (long-edge proportions) round-trip, and the reply says where each landed in both units; fewer than 3 points and more than 256 are refused by name
         let shapes = json!([{"id": "sh", "name": "Shapes", "components": [
             {"op": "add", "kind": "polygon", "points": [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]], "polygon_feather": 0.05},
-            {"op": "add", "kind": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.25, "ry": 0.125, "radial_feather": 20, "angle": 30}
+            {"op": "add", "kind": "radial", "cx": 0.5, "cy": 1.0 / 3.0, "rx": 0.25, "ry": 0.25, "radial_feather": 20, "angle": 30}
         ], "local": {"exposure": 0.2}}]);
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": shapes}}));
         assert!(!e, "a polygon and a turned radial are accepted: {t}");
-        assert!(t.contains("Where the shapes landed") && t.contains("6000 x 4000") && t.contains("rx 0.250000 (1500.00 px)") && t.contains("ry 0.125000 (500.00 px)") && t.contains("polygon, 3 corners"), "every shape edit echoes where it landed, in both units: {t}");
+        assert!(t.contains("Where the shapes landed") && t.contains("6000 x 4000") && t.contains("rx 0.250000 (1500.00 px)") && t.contains("ry 0.250000 (1500.00 px)") && t.contains("polygon, 3 corners"), "every shape edit echoes where it landed, in both units: {t}");
         // the crop (0.1 to 0.9 on each edge) was set above: the reply says the numbers stay of the UNCROPPED photo, and where the crop is
         assert!(t.contains("uncropped photo; a crop is set") && t.contains("x 0.100000 to 0.900000") && t.contains("not of the crop"), "with a crop set the reply says which picture the proportions are of: {t}");
-        let (t0, e0) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_left": 0.0, "crop_top": 0.0, "crop_right": 0.0, "crop_bottom": 0.0}}));
+        let (t0, e0) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.0, 0.0, 1.0, 4000.0 / 6000.0]}}));
         assert!(!e0, "{t0}");
-        let flat_shape = json!([{"id": "sh2", "name": "Ring", "components": [{"op": "add", "kind": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.1, "ry": 0.15}]}]);
+        let flat_shape = json!([{"id": "sh2", "name": "Ring", "components": [{"op": "add", "kind": "radial", "cx": 0.5, "cy": 1.0 / 3.0, "rx": 0.1, "ry": 0.1}]}]);
         let (t1, e1) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": flat_shape}}));
         assert!(!e1 && t1.contains("uncropped photo (no crop is set)"), "and with no crop it says so: {t1}");
         // put the shapes of the next checks back
@@ -7144,7 +7654,7 @@ mod tests {
         let few = json!([{"id": "f", "name": "Few", "components": [{"op": "add", "kind": "polygon", "points": [[0.1, 0.1], [0.2, 0.2]]}]}]);
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": few}}));
         assert!(e && t.contains("Few") && t.contains("at least 3"), "{t}");
-        let many: Vec<Value> = (0..257).map(|i| json!([(i + 1) as f64 / 300.0, ((i % 7) + 1) as f64 / 10.0])).collect();
+        let many: Vec<Value> = (0..257).map(|i| json!([(i + 1) as f64 / 300.0, ((i % 7) + 1) as f64 / 12.0])).collect();
         let big = json!([{"id": "b", "name": "Big", "components": [{"op": "add", "kind": "polygon", "points": many}]}]);
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": big}}));
         assert!(e && t.contains("Big") && t.contains("at most 256"), "{t}");

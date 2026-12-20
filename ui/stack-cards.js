@@ -134,6 +134,12 @@ const isStackTile = (g) => g.count > 1 || g.hidden > 0;
 /// of how many. A change (the filter, a flag moving a frame in or out) rebuilds it.
 const stackSig = (g) => `${g.hidden || 0}/${(g.frames || []).length}`;
 
+/// A single photo's note when a decode refused its camera (#1087): the engine's sentence is the tooltip, the words are short.
+function cantDevelopHtml(g) {
+  const p = g.frames.length === 1 && SL.getState().data.photos[SLState.keyOf(g.frames[0].path)];
+  return p && p.undevelopable ? ` <span class="cant-develop" title="${esc(p.undevelopable)}">Can't develop this camera yet</span>` : "";
+}
+
 function groupingInnerHtml(g) {
   // Up to 5 sheets so a big stack reads as a stack; cover = the ranked winner.
   const sheets = stackCardSheets(g);
@@ -151,7 +157,7 @@ function groupingInnerHtml(g) {
   const isStack = isStackTile(g);
   const c = stackFlagCounts(g);
   const badge = stackBadge(c);
-  const meta = isStack ? stackMetaHtml(g, c, tr) : esc(tr);
+  const meta = isStack ? stackMetaHtml(g, c, tr) : esc(tr) + cantDevelopHtml(g);
   return `
       <div class="stack" data-act="open">
         ${isStack ? `<span class="count ${badge.cls}" title="${plural(g.count, "photo")}">${badge.text}</span>` : singleFlagMarkHtml(c)}${isStack ? "" : singleShortlistMarkHtml(g)}
@@ -308,8 +314,10 @@ function applyPartialLive(next0) {
   const next = visibleStacks(next0, flagFilter);
   const container = document.querySelector("#library-body .groupings");
   if (!container) {
-    // No grid yet (first partial): establish it with a normal render.
+    // No grid yet (first partial): establish it with a normal render. While a scan runs that render is plain markup, so the cards are tagged with
+    // their frames here, or the next partial would find no card to match and draw every one again (#1044).
     renderCollection();
+    tagGroupingFrames();
     return;
   }
   releaseGrid(container);

@@ -33,6 +33,7 @@ pub mod develop;
 pub mod flag;
 pub mod hdr;
 pub mod sync;
+pub mod listing;
 pub mod overflow;
 pub mod hdr_mosaic;
 pub mod hdr_orient;
@@ -682,7 +683,7 @@ mod tests {
     /// compared in tools/ui-smoke/contract-values.js (#779), against the bindings written to tools/ui-smoke/rust-facts.json. This keeps the
     /// registry's side: the bound actions are these, and each binding's params is a JSON object.
     #[test]
-    fn the_default_bindings_are_the_twenty_one_actions_and_take_object_params() {
+    fn the_default_bindings_are_the_twenty_two_actions_and_take_object_params() {
         let mut seen = 0;
         for c in COMMANDS {
             for b in c.bindings {

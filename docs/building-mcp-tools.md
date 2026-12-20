@@ -120,6 +120,11 @@ receiver in `commands/` and a row in the command registry; read
 @docs/design/messaging.md and @docs/design/commands-and-ops.md first. Copy
 `photo_flag_set`.
 
+## Pictures and frame choices (#1091)
+
+- **A picture an agent gets is the photo as it is NOW.** Use `rendered::fresh_thumb` (a tile) or the `export::develop_*` functions; never `thumbnail_cached` or the camera's embedded JPEG. A frame that can't be drawn is named with its reason and no picture is given. Take an `original: true` param when the tool returns pictures: `rendered::original_thumb` / `develop_photo_as(.., false)` / `develop_crop(.., original)` (an empty edit through the normal path).
+- **A tool that chooses frames takes `filter`**, the Filter card's value (`filter_arg` in mcp.rs, `storylight_library::filter`). Do not write another flag or shortlist test. A new kind of filter goes into `filter.rs`, `ui/frame-flags.js` and `crates/library/filter_cases.json` in one change.
+
 ## Trying a tool you just added
 
 Your session's MCP tool list was fixed when it started, so a tool you add
@@ -161,3 +166,13 @@ Read to see them); exit 1 = tool error, 3 = app not running. `list <tool>` print
 - [ ] Smoke-tested with `storylight-mcp call` against a running build.
 - [ ] Tool table in `skills/storylight/SKILL.md` updated if a user of the
       tools needs to know; @docs/app.md's MCP paragraph if it's a new capability.
+
+## Places on a photo (#1093)
+
+An agent gives and gets every place in ONE unit: **long-edge proportions** of the full-size, upright, uncropped photo. The photo's LONG side is 1.0 and
+the short side is its fraction (a 3:2 landscape: x 0 to 1, y 0 to 0.666667), from the top-left; a size is in the same unit, so a circle is `rx = ry`.
+Inside the app the core stays in full-size pixels and the stored edit in percent: the conversion is done at the MCP edge only, in `units.rs`, and a
+tool that takes or returns a place calls it there and nowhere else. A tool that adds a place (a property named x, y, box, points, crop_* and the like)
+must be added to the list in the test `every_place_an_agent_gives_goes_through_units_rs_and_says_the_unit`, and its description says the unit in the
+same words as every other. Every reply that carries places names the frame ("frame 1.000000 x 0.666667, landscape"), an out-of-bounds value is refused with the
+bounds named, and a shape edit echoes where it landed in this unit and in pixels. The crop is one `crop_box` [x1, y1, x2, y2], never four insets.

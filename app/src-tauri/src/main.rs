@@ -66,6 +66,7 @@ mod work;
 #[cfg(test)]
 mod window_thread_commands;
 mod uistate;
+mod bundle_conf; // the installer's contract, tests only (#1086)
 
 // Parallel raw decodes contend in the Windows heap (#575, docs/old/decisions-2026-10.md).
 #[global_allocator]
@@ -564,6 +565,10 @@ struct OpenResult {
     /// (#604), and whether the correction is on for it now (#688). The Shape tab's checkbox shows both.
     lens_profile: Option<String>,
     lens_on: bool,
+    /// Why there is no profile, when there is none (#1084): the line the Develop panel shows, and which case it is (`no_database`, `unreadable`,
+    /// `no_facts`, `unknown_camera`, `unknown_lens`). Only the last two switch the checkbox off; for the others the profile will come.
+    lens_profile_reason: Option<String>,
+    lens_profile_kind: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -839,18 +844,20 @@ async fn open_image(
     // The lens correction, for a raw only: a JPEG or TIFF is often corrected in
     // camera already. Off the async thread, since the first one reads the
     // database from the user's lensfun folder.
-    let (lens, lens_profile, lens_on) = if is_raw {
+    let (lens, lens_profile, lens_on, lens_why) = if is_raw {
         let (cat, p) = (cat.clone(), path.clone());
         let own = edit.as_ref().and_then(|e| e.lens_correction);
         tokio::task::spawn_blocking(move || {
             let on = lens::wanted(&cat, own);
-            let matched = lens::matched(&cat, &p);
-            (matched.as_ref().filter(|_| on).map(|(profile, _)| *profile), matched.map(|(_, name)| name), on)
+            let matched = lens::explain(&cat, &p);
+            let why = matched.as_ref().err().cloned();
+            let matched = matched.ok();
+            (matched.as_ref().filter(|_| on).map(|(profile, _)| *profile), matched.map(|(_, name)| name), on, why)
         })
         .await
-        .unwrap_or((None, None, false))
+        .unwrap_or((None, None, false, None))
     } else {
-        (None, None, false)
+        (None, None, false, None)
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.state::<AppState>().render.send(render::Msg::Load {
@@ -928,6 +935,8 @@ async fn open_image(
         is_raw,
         notice: shrink_notice(is_raw, width, height, stats.full_width, stats.full_height),
         lens_profile,
+        lens_profile_reason: lens_why.as_ref().map(lens::Why::text),
+        lens_profile_kind: lens_why.as_ref().map(lens::Why::kind),
         lens_on,
     })
 }
@@ -1115,12 +1124,29 @@ pub(crate) struct AutoEdit {
     pub wb: Option<AutoWb>,
 }
 
-/// What Auto WB did to a frame: the as-shot light (K) it pulled from and the Temp (Develop's units) it put.
+/// What Auto WB did to a frame: the as-shot light (K) it started from, the grey-world light it blended and the light it went to, and the Temp (Develop's units) it
+/// put (#1069). A record from before the blend (#739's pull toward 3200 K) has only `shot_k` and `temp`: [`AutoWb::target_k`] gives the light that pull went to.
 #[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub(crate) struct AutoWb {
     pub shot_k: f64,
     pub temp: f64,
+    pub grey_k: f64,
+    pub target_k: f64,
+    /// The light the blend asked for, before the 60 mired limit held it (equal to `target_k` when the limit did not).
+    pub asked_k: f64,
+    pub clamped: bool,
+}
+
+impl AutoWb {
+    /// The light the move goes to: the record's own, or for a #739 record (no `target_k`) the light a quarter of the way in mired from as shot to 3200 K.
+    pub(crate) fn target_k(&self) -> f32 {
+        if self.target_k > 0.0 {
+            return self.target_k as f32;
+        }
+        let m0 = 1.0e6 / self.shot_k.max(1.0);
+        (1.0e6 / (m0 + 0.25 * (1.0e6 / 3200.0 - m0))) as f32
+    }
 }
 
 impl Default for AutoEdit {
@@ -3243,7 +3269,6 @@ fn main() {
             library_cmds::library_search,
             library_cmds::home_data,
             library_cmds::home_gone,
-            library_cmds::collection_image_counts,
             library_cmds::library_quality,
             library_cmds::library_exif,
             library_cmds::library_image_stats,

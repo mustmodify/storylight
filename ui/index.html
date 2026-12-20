@@ -2095,6 +2095,7 @@
     .hdr-name { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
     .hdr-base-tag { font-style: normal; font-size: 10px; background: var(--accent); color: #111; border-radius: 3px; padding: 0 5px; }
     .dng-badge { cursor: default; }
+    .cant-develop { color: var(--warn, #e0a050); white-space: nowrap; }
     /* On a stack tile (the cover is a DNG): the bottom-left corner, clear of the
        count (top right) and the flags (top left). */
     .stack .dng-badge { position: absolute; left: 8px; bottom: 8px; z-index: 20; box-shadow: 0 2px 6px rgba(0,0,0,.5); }
@@ -2854,6 +2855,12 @@
 
           <section class="settings-pane" data-section="develop" hidden>
             <h2>Develop</h2>
+            <div class="checkline">
+              <input type="checkbox" id="auto-wb" />
+              <label for="auto-wb" style="margin:0">Auto corrects white balance
+                <small>When Auto runs, it moves Temp too, from the camera&rsquo;s own white balance toward the light that makes the scene average out grey, by no more than a modest step. Off: Auto leaves Temp and Tint alone.</small>
+              </label>
+            </div>
             <div class="checkline">
               <input type="checkbox" id="hdr-confirm-undo" />
               <label for="hdr-confirm-undo" style="margin:0">Ask before undoing an HDR merge

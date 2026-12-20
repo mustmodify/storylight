@@ -315,7 +315,7 @@ fn a_started_histogram_read_gives_the_numbers_of_the_blocking_one() {
             let _ = tx.send(r);
         }))
         .expect("started");
-        let started = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker answered").expect("a histogram");
+        let started = rx.recv_timeout(crate::tests::gpu_wait(10)).expect("the worker answered").expect("a histogram");
         assert!(started.r == blocking.r && started.g == blocking.g && started.b == blocking.b && started.luma == blocking.luma, "round {round}: the same numbers");
     }
 }
@@ -328,7 +328,7 @@ fn read_histogram_of(vp: &mut Viewport, sampled: bool) -> crate::HistogramData {
         match vp.histogram_start(sampled, false, Box::new(move |r| {
             let _ = tx.send(r);
         })) {
-            Ok(()) => return rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker answered").expect("a histogram"),
+            Ok(()) => return rx.recv_timeout(crate::tests::gpu_wait(10)).expect("the worker answered").expect("a histogram"),
             Err(e) => {
                 tries += 1;
                 assert!(tries < 200, "the histogram never came ready: {e}");

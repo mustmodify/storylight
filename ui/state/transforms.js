@@ -32,6 +32,7 @@
         full: null,
         menu: null, // the open header menu's id (filter, sort, stack, utilities, develop-utilities), or null
         drawerOrder: [], // the file names of the open stack's drawer in the order it SHOWS them: set when the drawer is built or sorted again, not on every flag (a photo does not jump while it is being flagged)
+        buildUp: { gen: 0, path: null, files: null, shown: 0 }, // a never-opened folder building itself up on screen (#1044): gen counts the starts; path its folder (null: none); files the listing once it has come (null before); shown how many of them are drawn
         expandedBrackets: [], // the bracket ids the user opened in the grid (each shows its frames instead of its base)
         numbers: false, // a big faded number over each photo: its place in the stack's order (the palette word /numbers)
         justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
@@ -51,7 +52,7 @@
         techRows: [],
         // what the open photo's reply reported: the camera model (whose colour profiles the picker lists), and what the viewport shows now: the
         // profile it rendered with, the photo's lens profile (a name, or null) and whether the correction is on
-        model: "", shown: { profile: null, lensProfile: null, lensOn: false } },
+        model: "", shown: { profile: null, lensProfile: null, lensOn: false, lensReason: null, lensKind: null } },
       palette: { open: false, query: "", sel: 0, expanded: [] },
       gantt: { open: false }, // the live timeline docked at the bottom (#817, the palette word /gantt)
       // The HDR merge screen's session (ui/hdr.js): the bracket, its sources, the tab and layout, the merge and its preview, the Eligibility tab's state.
@@ -68,7 +69,7 @@
       // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Vibes
       // menu and of Auto fix (strength in percent; pooled = one set of values for a whole stack)
       titleParts: [], // the window title's parts, outermost last: what the callers of setWindowTitle said is where the user is
-      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, mixerBand: "red", gradeWheel: "shadows", vibeStrength: 100, vibePooled: false, autoFixStrength: 100, autoParts: { exposure: true, tone: true, colour: true, wb: true, texture: true } }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
+      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, mixerBand: "red", gradeWheel: "shadows", vibeStrength: 100, vibePooled: false, autoFixStrength: 100, autoParts: { exposure: true, tone: true, colour: true, texture: true } }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
     },
     data: {
       collections: {}, // uuid -> collection
@@ -271,6 +272,21 @@
   def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
   def("library.drawerOrder.set", (v, d, { names }) => same(lib(v, { drawerOrder: sameList(v.library.drawerOrder, names) ? v.library.drawerOrder : names.slice() }), d));
   def("library.brackets.set", (v, d, { ids }) => same(lib(v, { expandedBrackets: sameList(v.library.expandedBrackets, ids) ? v.library.expandedBrackets : ids.slice() }), d));
+  // The build-up of a never-opened folder (#1044): started for a folder, given its listing, told how many are shown, stopped. Each is the same state when it changes nothing.
+  def("library.buildUp.start", (v, d, { path }) => same(lib(v, { buildUp: { gen: v.library.buildUp.gen + 1, path: keyOf(path), files: null, shown: 0 } }), d));
+  def("library.buildUp.listed", (v, d, { path, files }) => {
+    const b = v.library.buildUp;
+    if (b.path === null || b.path !== keyOf(path) || b.files !== null || !Array.isArray(files)) return same(v, d);
+    return same(lib(v, { buildUp: with_(b, { files: files.slice() }) }), d);
+  });
+  def("library.buildUp.shown", (v, d, { n }) => {
+    const b = v.library.buildUp;
+    return same(b.path === null || !(n > b.shown) ? v : lib(v, { buildUp: with_(b, { shown: n }) }), d);
+  });
+  def("library.buildUp.stop", (v, d) => {
+    const b = v.library.buildUp;
+    return same(b.path === null ? v : lib(v, { buildUp: with_(b, { path: null, files: null, shown: 0 }) }), d);
+  });
   def("library.numbers.set", (v, d, { on }) => same(lib(v, { numbers: !!on }), d));
   def("library.justified.set", (v, d, { on }) => same(lib(v, { justified: !!on }), d));
   def("library.sort.set", (v, d, { which, key }) => same(lib(v, { sort: with_(v.library.sort, { [which]: key }) }), d));
@@ -536,8 +552,8 @@
   def("import.selected.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { selected: sameList(v.import.selected, keys) ? v.import.selected : keys.slice() }) }), d));
   def("fact/settings.loaded", (v, d, { settings }) => same(v, with_(d, { settings: settings || null })));
   def("settings.section.set", (v, d, { section }) => same(with_(v, { settings: with_(v.settings, { section }) }), d));
-  def("fact/home.loaded", (v, d, { home }) => same(v, with_(d, { home: with_(d.home, { data: home || null }) })));
-  def("fact/home.counts.loaded", (v, d, { rows }) => same(v, with_(d, { home: with_(d.home, { counts: rows || [] }) })));
+  // the plan carries the image counts of every collection (#1059): plan and counts are one fact, so Home is drawn once, with its sizes
+  def("fact/home.loaded", (v, d, { home }) => same(v, with_(d, { home: with_(d.home, { data: home || null, counts: home && home.counts ? home.counts : d.home.counts }) })));
   def("fact/stacks.cached", (v, d, { collection, stacks }) => same(v, with_(d, { cache: with_(d.cache, { [keyOf(collection)]: stacks }) })));
   def("fact/stacks.dropped", (v, d, { collection }) => {
     const k = keyOf(collection);
@@ -545,6 +561,13 @@
     const cache = Object.assign({}, d.cache);
     delete cache[k];
     return same(v, with_(d, { cache }));
+  });
+  // A decode refused this photo's camera (#1087): the engine's sentence rides on the photo, for its tile. The same sentence again changes nothing.
+  def("fact/photo.undevelopable", (v, d, { path, why }) => {
+    const k = keyOf(path);
+    const cur = d.photos[k];
+    if (!k || !why || (cur && cur.undevelopable === why)) return same(v, d);
+    return same(v, with_(d, { photos: Object.assign({}, d.photos, { [k]: Object.assign({}, cur, { undevelopable: why }) }) }));
   });
   def("fact/photo.flag.changed", (v, d, { changes }) => {
     // each change is { path, after }: 0 clears the flag. Idempotent: a change to what the mirror holds is not a change.

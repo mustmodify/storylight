@@ -339,11 +339,34 @@
   section("lens correction checkbox", () => {
     const sent = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
     const mark = window.__SL_CALLS.length;
-    const saved = { profile: lensProfile, on: lensOn, own: developState.lens_correction, path: currentDevelopPath, loaded: developEditLoaded, tab: developTab };
+    const saved = { profile: lensProfile, on: lensOn, own: developState.lens_correction, path: currentDevelopPath, loaded: developEditLoaded, tab: developTab, reason: lensReason, kind: lensKind };
     const box = () => document.getElementById("lens-correction");
     try {
       lensProfile = null;
       lensOn = false;
+      lensReason = null;
+      lensKind = null;
+      setDevelopTab("shape");
+      // #1084: the line says WHY there is no profile, and the box is off only when the database was read and has no answer
+      const why = [
+        ["no_database", "Lens corrections need the lens database: set the Lensfun folder in Settings > Integrations", false],
+        ["unreadable", "The lens database in D:/lensfun could not be read", false],
+        ["no_facts", "Reading this photo's camera details…", false],
+        ["unknown_camera", "No lens data for the Canon EOS R5", true],
+        ["unknown_lens", "No profile for RF15-35mm F2.8L IS USM", true],
+      ];
+      for (const [kind, text, off] of why) {
+        lensReason = text;
+        lensKind = kind;
+        lensOn = true;
+        setDevelopTab("light");
+        setDevelopTab("shape");
+        ok(`#1084: with no profile because of ${kind} the line says why, and the box is ${off ? "disabled" : "left on"}`, document.getElementById("lens-profile").textContent === text && box().disabled === off && box().checked, `${document.getElementById("lens-profile").textContent} / ${box().disabled}`);
+      }
+      lensReason = null;
+      lensKind = null;
+      lensOn = false;
+      setDevelopTab("light");
       setDevelopTab("shape");
       ok("with no profile for the lens the box is off and disabled, and says so", box().disabled && !box().checked && /No profile for this lens/.test(document.getElementById("lens-profile").textContent));
       lensProfile = "Canon RF 15-35mm f/2.8L IS USM, lensfun";
@@ -369,6 +392,8 @@
       window.__SL_CALLS.splice(mark);
       lensProfile = saved.profile;
       lensOn = saved.on;
+      lensReason = saved.reason;
+      lensKind = saved.kind;
       developState.lens_correction = saved.own;
       currentDevelopPath = saved.path;
       developEditLoaded = saved.loaded;
@@ -1148,6 +1173,28 @@
       ok("the Filter card has a Shortlisted row with its count, beside the flag rows", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("ps", flagCounts()); const r = h.querySelector('input[data-flag="s"]'); return !!r && r.checked && !h.querySelector('input[data-flag="p"]:not(:checked)') === true && h.querySelector('input[data-flag="u"]').checked === false && h.querySelector('.hcount[data-count="s"]').textContent === "4" && h.querySelectorAll("input").length === 5; })());
       ok("...unticked when the filter has no s", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pkur", flagCounts()); return h.querySelector('input[data-flag="s"]').checked === false; })());
       ok("flagCounts counts the shortlisted photos of the collection, not what the filter shows", flagCounts().s === 4 && flagCounts().p === 2);
+
+      // the shared cases (#1091): the tools' Rust filter (crates/library/src/filter.rs) is run against the same file
+      {
+        const fc = window.__SL_FILTER_CASES;
+        const savedGroupings = groupings, savedFlags = { ...flagMap }, savedShortlist = { ...shortlistMap };
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+        groupings = [{ key: "kc", uuid: "u-kc", count: fc.frames.length, seed: 1, frames: fc.frames.map((f) => ({ filename: `${f.id}.cr3`, path: `E:/x/${f.id}.cr3` })) }];
+        setFlags(Object.fromEntries(fc.frames.filter((f) => f.flag).map((f) => [`e:/x/${f.id}.cr3`, f.flag])));
+        for (const f of fc.frames) if (f.shortlisted) shortlistMap[pathKey(`E:/x/${f.id}.cr3`)] = true;
+        ok("the filter's fields are the shared cases' fields", Object.keys(filterParts("all")).join() === fc.fields.join(), Object.keys(filterParts("all")).join());
+        const parseBad = fc.parse.filter((p) => { const r = filterParts(p.filter); return r.flags !== p.flags || r.shortlisted !== p.shortlisted; });
+        ok("filterParts agrees with every shared parse case", parseBad.length === 0, JSON.stringify(parseBad));
+        const passBad = fc.passing.filter((p) => groupings[0].frames.filter((f) => framePassesFilter(p.filter, f.path)).map((f) => f.filename.replace(".cr3", "")).join("") !== p.frames);
+        ok("framePassesFilter agrees with every shared passing case", passBad.length === 0, JSON.stringify(passBad));
+        const n = flagCounts();
+        ok("flagCounts agrees with the shared counts", n.p === fc.counts.picks && n.k === fc.counts.kept && n.u === fc.counts.unflagged && n.r === fc.counts.rejects && n.s === fc.counts.shortlisted, JSON.stringify(n));
+        groupings = savedGroupings;
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        Object.assign(flagMap, savedFlags);
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+        Object.assign(shortlistMap, savedShortlist);
+      }
 
       // the header count
       openCollection = { name: "x", path: "E:/x", count: 5 };
@@ -10480,6 +10527,50 @@
       results.push({ name: "dev tab (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+  // --- a never-opened folder builds itself up on screen (#1044 step 2, JW 382) ---------------------------
+  {
+    const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED } };
+    const dir = "E:/Photography/NeverOpened";
+    const files = Array.from({ length: 40 }, (_, i) => ({ path: `${dir}/IMG_${String(i + 1).padStart(3, "0")}.cr3`, name: `IMG_${String(i + 1).padStart(3, "0")}.cr3`, taken: 1000 + i }));
+    let finish;
+    try {
+      window.__SL_CALLS.length = 0;
+      window.__SL_CANNED.library_open = [];
+      window.__SL_CANNED["library.listing"] = files;
+      window.__SL_CANNED["stacking.ensure"] = new Promise((r) => { finish = r; });
+      const entering = enterCollection({ path: dir, name: "NeverOpened", count: 40 });
+      const tiles = () => [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key);
+      const counts = [];
+      for (let i = 0; i < 40; i++) { await wait(60); const n = tiles().length; if (n > 0 && counts[counts.length - 1] !== n) counts.push(n); if (n >= 40) break; }
+      ok("the folder is listed once, by the row (not a Tauri command)", window.__SL_CALLS.filter((c) => c.cmd === "library.listing.get").length === 1);
+      ok("the first tiles are drawn before the scan answers (3 at first)", counts[0] === 3 && scanActive, JSON.stringify(counts));
+      ok("...then grow in steps of 2 to 5, never more", counts.slice(1).every((n, i) => n - counts[i] >= 1 && n - counts[i] <= 5) && counts.length > 4, JSON.stringify(counts));
+      // (the steps are seen by polling, so a step can be seen cut across two polls: 1 to 5)
+      ok("...in capture order, every one a single", tiles().join("|") === files.map((f) => `${dir.toLowerCase()}|${f.name}`).slice(0, tiles().length).join("|") && groupings.every((g) => g.count === 1), `${tiles().slice(0, 3).join(",")} / ${groupings.length} / ${files.slice(0,2).map((f)=>f.name)}`);
+      // appending moves nothing: the nodes already there are the same ones
+      const before = [...document.querySelectorAll("#library-body .grouping")].slice(0, 6);
+      const tops = before.map((n) => n.offsetTop), lefts = before.map((n) => n.offsetLeft);
+      await wait(400);
+      const after = [...document.querySelectorAll("#library-body .grouping")].slice(0, 6);
+      ok("a group appended leaves the tiles already shown in place (the same elements, the same layout positions)", before.every((n, i) => n === after[i] && n.offsetTop === tops[i] && n.offsetLeft === lefts[i]));
+      // the scan's partial gathers singles into a stack on the same elements
+      const first = document.querySelector("#library-body .grouping");
+      const two = [files[0], files[1]].map((f) => ({ filename: f.name, path: f.path }));
+      window.__SL_FACT("stacking/partial", { path: dir, job: (window.__SL_JOBS || {})[dir] || 1, groupings: [{ key: "k-pair", uuid: null, count: 2, seed: 1, name: null, start: "", end: "", anchor_file: files[0].name, is_stack: false, frames: two }] });
+      await wait(600);
+      ok("the scan's first answer stops the build-up and gathers the two photos into one stack, without a rebuild of the grid", buildUpNow().path === null && !!first.isConnected && groupings.some((g) => g.count === 2), `${buildUpNow().path} ${first.isConnected}`);
+    } catch (e) {
+      results.push({ name: "open: a never-opened folder builds up (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      if (finish) finish([]);
+      await wait(100);
+      stopBuildUp();
+      for (const k of Object.keys(window.__SL_CANNED)) delete window.__SL_CANNED[k];
+      Object.assign(window.__SL_CANNED, saved.canned);
+      openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+    }
+  }
+
   // --- a Home stack tile opens its drawer once (#218) ---------------------
   // enterCollection(c, focusFrame) expanded the focus stack after library_open
   // and again after the scan; expandStack toggles, so the second shut the first.
@@ -13763,6 +13854,68 @@
       results.push({ name: "vignette midpoint row (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Welcome is drawn ONCE, at its final layout (#1059 step 2) --------------------------------------------
+    // home_data's answer carries the image counts and the undecodable list, so the first draw is the last: a later undecodable list, a broken
+    // picture, a second visit and a missing chosen folder draw nothing again (a tile is swapped in place), and collection_image_counts is never asked.
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
+      const callsOf = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const wasRun = { ...homeRun }, wasCanned = { home_data: window.__SL_CANNED.home_data, home_gone: window.__SL_CANNED.home_gone, library_undecodable: window.__SL_CANNED.library_undecodable }, wasUndec = undecodable;
+      try {
+        setScreen("home");
+        const P = (n, f) => `E:/Photography/Once/${n}/${f}.jpg`;
+        const C = (n, count) => ({ path: `E:/Photography/Once/${n}`, name: n, count, start: "2026-01-01", end: "2026-01-02", sample: [P(n, "1"), P(n, "2")], stacks: [], portrait: null, locked: false, closed: false, sensitive: false, tier: "recent" });
+        const Ph = (n, f) => ({ path: P(n, f), filename: f + ".jpg", collection: `E:/Photography/Once/${n}`, tier: "recent" });
+        const plan = {
+          recent_collections: [C("a", 400), C("b", 3), C("c", 40)], random_stacks: [], has_any: true, unfinished_imports: 0, versions: {},
+          recent_photos: [Ph("a", "f1"), Ph("b", "f2"), Ph("c", "f3"), Ph("a", "f4"), Ph("b", "f5"), Ph("c", "f6")],
+          reserve: { collections: [], stacks: [], photos: [Ph("a", "r1"), Ph("b", "r2"), Ph("c", "r3")] },
+          counts: [["e:/photography/once/a", 400], ["e:/photography/once/b", 3], ["e:/photography/once/c", 40], ["e:/photography/once/z", 9]],
+          undecodable: { [pathKey(P("a", "f4"))]: "bad header" },
+        };
+        const redraws = () => (window.__SL_CALLS || []).filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add").map((c) => String((c.args.payload || {}).msg || "")).filter((m) => /^welcome: full redraw/.test(m));
+        Object.assign(homeRun, { seed: 0, plan: null, checking: false, slotSize: new Map(), fillers: null, skip: null });
+        undecodable = {};
+        window.__SL_CANNED.home_data = plan;
+        window.__SL_CANNED.home_gone = [];
+        window.__SL_CANNED.library_undecodable = plan.undecodable;
+        const r0 = redraws().length, c0 = callsOf("collection_image_counts").length;
+        await showHome();
+        await wait(150);
+        const drawn = () => document.querySelectorAll("#home-body .home-tile").length;
+        const afterFirst = redraws().slice(r0);
+        ok("#1059: the run's first visit draws Welcome ONCE, from the plan", afterFirst.length === 1 && /\(plan\)/.test(afterFirst[0]), JSON.stringify(afterFirst));
+        ok("...the counts came with the plan, so the sizes are in the first draw (countForCollection reads them), and collection_image_counts is never asked", countForCollection({ path: "E:/Photography/Once/a", count: 1 }) === 400 && countForCollection({ path: "E:/Photography/Once/b", count: 1 }) === 3 && callsOf("collection_image_counts").length === c0);
+        ok("...and so did the undecodable list: it is held before the draw", !!undecodable[pathKey(P("a", "f4"))]);
+        const tilesNow = drawn();
+        // a second visit, with the undecodable list asked again and now saying one more file: swapped in place, no draw
+        window.__SL_CANNED.library_undecodable = { ...plan.undecodable, [pathKey(P("b", "f5"))]: "bad header" };
+        await showHome();
+        await wait(150);
+        ok("#1059: a second visit and a CHANGED undecodable list draw nothing again, and the tile count does not change", redraws().length === r0 + 1 && drawn() === tilesNow, `${redraws().length - r0} draws; ${tilesNow} -> ${drawn()}`);
+        ok("...the new undecodable file is out of the plan (taken out in place, its place filled from the reserve)", !(homeRun.plan.recent_photos || []).some((x) => x.path === P("b", "f5")));
+        // a picture found broken by the test-load goes the same way
+        const bad = P("c", "f6");
+        thumbStatus.set(bad, "bad");
+        homeApplyGone([bad]);
+        await wait(60);
+        ok("...a picture found broken is swapped in place too: still one draw, same tile count", redraws().length === r0 + 1 && drawn() === tilesNow, `${redraws().length - r0} draws; ${tilesNow} -> ${drawn()}`);
+        // only a resize draws again
+        renderHome("resize");
+        ok("...and a window resize is the one thing that draws Welcome again", redraws().length === r0 + 2 && /\(resize\)/.test(redraws()[redraws().length - 1]));
+      } finally {
+        Object.assign(homeRun, wasRun);
+        undecodable = wasUndec;
+        Object.assign(window.__SL_CANNED, wasCanned);
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+        if (!saved.wasActive) clearScreen("home");
+      }
+    } catch (e) {
+      results.push({ name: "welcome is drawn once (threw)", pass: false, detail: String((e && e.stack) || e) });
+      }
+
     // --- sliders that wait on another say so (#1079) ---------------------------------------------------------
     try {
       const keep = { ...developState };
@@ -13826,9 +13979,9 @@
         const framed = await drawnFrames();
         if (!framed) skip("a home fact draws Home", "no frames were drawn: the page is probably not visible");
         else ok("a fact/home.loaded alone draws Home (no direct call)", /2 imports didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || ""), document.querySelector(".home-import")?.textContent);
-        SL.dispatch({ type: "fact/home.counts.loaded", rows: [["E:/hc/a", 3], ["E:/hc/b", 300]] });
+        SL.dispatch({ type: "fact/home.loaded", home: { ...base, counts: [["E:/hc/a", 3], ["E:/hc/b", 300]] } });
         ok("the held counts give countForCollection its numbers", countForCollection({ path: "E:/hc/b", count: 1 }) === 300 && countForCollection({ path: "E:/hc/zz", count: 7 }) === 7);
-        SL.dispatch({ type: "fact/home.counts.loaded", rows: [] });
+        SL.dispatch({ type: "fact/home.loaded", home: { ...base, counts: [] } });
       } finally {
         SL.dispatch({ type: "fact/home.loaded", home: saved.data });
         $("home-body").innerHTML = saved.html;
@@ -15079,6 +15232,34 @@
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
     } catch (e) {
       results.push({ name: "superseded open (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a tile says a refused camera can't be developed yet (#1087) ---------
+    try {
+      const g0 = { key: "e:/x|a.raf", name: "", seed: 1, start: 1700000000, end: 1700000000, frames: [{ path: "E:/x/a.raf", filename: "a.raf", captured: 1700000000 }] };
+      const one = { ...g0, count: 1, hidden: 0 };
+      ok("a tile says nothing before a refusal", !/cant-develop/.test(groupingInnerHtml(one)));
+      const why = "Storylight can't develop this camera's raw files yet (Fujifilm X-T5): an X-Trans raw";
+      window.__SL_FACT("library/undevelopable", { path: g0.frames[0].path, why });
+      ok("...and its note after the fact, with the engine's sentence on hover", /class="cant-develop" title="Storylight can&#39;t develop this camera&#39;s raw files yet \(Fujifilm X-T5\)|class="cant-develop" title="Storylight can't develop this camera's raw files yet \(Fujifilm X-T5\)/.test(groupingInnerHtml(one)), groupingInnerHtml(one).slice(-300));
+    } catch (e) {
+      results.push({ name: "refused-camera tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a raw we can't develop says so, with the camera named (#1087) --------
+    try {
+      const real = CANNED.open_image;
+      const why = "Storylight can't develop this camera's raw files yet (Fujifilm X-T5): this is an X-Trans raw (6x6 colour pattern), and Storylight can only develop plain Bayer sensors for now";
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, get: () => Promise.reject(why) });
+      const stats = document.getElementById("stats");
+      stats.textContent = "";
+      await loadDevelopPhoto(currentDevelopPath || "E:/a.cr3");
+      ok("a refused raw says the sentence with the camera", stats.textContent.startsWith("Storylight can't develop this camera's raw files yet (Fujifilm X-T5)"), stats.textContent);
+      ok("...and not 'Open failed'", !/Open failed/.test(stats.textContent), stats.textContent);
+      stats.textContent = "";
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
+    } catch (e) {
+      results.push({ name: "refused raw (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the Detail defaults are per photo (TODO #78) ------------------------
@@ -20506,7 +20687,7 @@
     try {
       setScreen("develop");
       currentDevelopPath = "E:/x/a.cr3";
-      setAutoParts({ exposure: true, tone: true, colour: true, wb: false, texture: false });
+      setAutoParts({ exposure: true, tone: true, colour: true, texture: false });
       setAutoFixStrength(100);
       setDevelopTab("light");
       const bar = () => document.getElementById("dev-autobar");
@@ -20527,7 +20708,7 @@
       ok("ticking a box keeps the card open (it is not rebuilt) and saves the choice", !card().hidden && autoParts.tone === false && autoParts.exposure === true);
       document.getElementById("dev-auto-go").click();
       let calls = sent();
-      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
+      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
       ok("...and the arrow's card closed with it", card().hidden);
       // the drawer's Auto fix and the Utilities rows read the SAME options
       const settle = () => autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]); // each request's reply has not come (a sync check): count it as ended, or the next press is held (#1009)
@@ -20535,7 +20716,7 @@
       const n0 = sent().length;
       autoRun(["E:/x/b.cr3", "E:/x/c.cr3"], true, "drawer");
       const d = sent().slice(n0)[0];
-      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
+      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
       document.getElementById("menu-develop-auto").click();
       box("tone").checked = true;
       box("tone").dispatchEvent(new Event("change", { bubbles: true }));
@@ -20545,19 +20726,15 @@
       const n1 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "utilities");
       const t = sent().slice(n1)[0];
-      ok("with all three slider parts on and Texture ticked, the request says so: parts all on (White balance off, as it was left) and texture: true", !!t && JSON.stringify(t.parts) === '{"exposure":true,"tone":true,"colour":true,"wb":false}' && t.texture === true, JSON.stringify(t));
-      box("wb").checked = true;
-      box("wb").dispatchEvent(new Event("change", { bubbles: true }));
-      settle();
-      const n3 = sent().length;
-      autoRun(["E:/x/a.cr3"], false, "button");
-      ok("the card has White balance (#739): its box, with what it does, and ticking it sends wb: true", !!box("wb") && /White balance/.test(card().textContent) && /3200 K/.test(card().textContent) && sent().slice(n3)[0].parts.wb === true, JSON.stringify(sent().slice(n3)));
+      ok("with all three slider parts on and Texture ticked, the request says so: parts all on (no White balance part: it is Settings') and texture: true", !!t && JSON.stringify(t.parts) === '{"exposure":true,"tone":true,"colour":true}' && t.texture === true, JSON.stringify(t));
+      ok("the card has no White balance box any more (#1069): it is Settings > Develop's 'Auto corrects white balance', and no request names wb", !box("wb") && !/White balance/.test(card().textContent) && !/"wb"/.test(JSON.stringify(sent().slice(n1))), card().textContent);
+      ok("Settings has 'Auto corrects white balance', ticked by default (#1069)", !!document.getElementById("auto-wb") && /Auto corrects white balance/.test(document.querySelector('.settings-pane[data-section="develop"]').textContent) && settings.auto_wb === true);
       const sl = document.getElementById("dev-auto-card-strength");
       sl.value = "60";
       sl.dispatchEvent(new Event("input", { bubbles: true }));
       ok("the card's Strength is the strength of the next run, shown as a percent", autoFixStrength === 60 && /60%/.test(document.getElementById("dev-auto-card-out").textContent));
       // nothing chosen
-      for (const k of ["exposure", "tone", "colour", "wb", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
+      for (const k of ["exposure", "tone", "colour", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
       const go = document.getElementById("dev-auto-go");
       ok("with every box off the Auto button is off, with the reason as its tip", go.disabled && go.title === "Nothing chosen in Auto", go.title);
       settle();
@@ -20924,7 +21101,7 @@
       await wait(80); // the earlier checks' requests are answered with the reply that stood then, before this one sets its own
       setScreen("develop");
       currentDevelopPath = "E:/x/busy.cr3";
-      setAutoParts({ exposure: true, tone: true, colour: true, wb: false, texture: false });
+      setAutoParts({ exposure: true, tone: true, colour: true, texture: false });
       setDevelopTab("light");
       window.__SL_BUS_FAIL = {};
       const go = () => document.getElementById("dev-auto-go");
@@ -22003,6 +22180,36 @@
       window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
       if (window.__SL_BUS_REPLY) delete window.__SL_BUS_REPLY["describe.words.set"];
       fillSettingsForm();
+    }
+
+    // --- a stranger's first start: Welcome with nothing asks for photos, two ways (#1087) -------------------
+    try {
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML };
+      try {
+        SL.dispatch({ type: "fact/home.loaded", home: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, unfinished_imports: 0, versions: {} } });
+        renderHome("first-start");
+        const body = $("home-body");
+        const btns = [...body.querySelectorAll("button")].map((b) => b.textContent.trim());
+        ok("first start: Welcome offers Import", btns.some((t) => /^Import/.test(t)), btns.join(" / "));
+        ok("...and adding a folder you already have", btns.some((t) => /^Add a folder/.test(t)), btns.join(" / "));
+        ok("...and says nothing about a drive, Lightroom or a card the stranger may not have", !/\b[A-Z]:[\\/]|Lightroom/.test(body.textContent), body.textContent);
+      } finally {
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+      }
+    } catch (e) {
+      results.push({ name: "first start (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- no usable graphics adapter: the app says so (#1087) ---------------------------------------
+    try {
+      const entry = () => StatusModel.get("notice:gpu");
+      ok("no graphics notice before any trouble", !entry());
+      window.__SL_FACT("render/unavailable", { message: "Storylight can't find a graphics adapter it can use on this computer (it needs DirectX 12). The Library still works; Develop needs one." });
+      ok("the app says so when the viewport can't be made", !!entry() && /graphics adapter/.test(entry().text) && /DirectX 12/.test(entry().text), JSON.stringify(entry()));
+      StatusModel.drop("notice:gpu");
+    } catch (e) {
+      results.push({ name: "no graphics adapter notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #754: collection hits are tiles on the command grid (JW, 2026-10-11: "Let's start with the 3:1") ---

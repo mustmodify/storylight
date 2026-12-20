@@ -879,6 +879,20 @@ fn auto_targets(copied: &[ing::CopiedFile]) -> Vec<String> {
     copied.iter().filter(|c| ing::is_media_path(std::path::Path::new(&c.dest))).map(|c| c.dest.clone()).collect()
 }
 
+/// What the Auto pass over an import's photos declares about itself. The person asked for it when they started the import ("auto color on import"), so
+/// it is part of that import: an action, slowed under pressure and never parked (JW 2026-08-23: "If I ask for an import, it's user-initiated. Better do it
+/// slowly but not as a chore", #968).
+fn auto_after_import_spec(label: &str, total: usize) -> crate::tasks::Spec {
+    crate::tasks::Spec {
+        kind: "auto",
+        label: format!("Auto color on {total} photos of {}", if label.trim().is_empty() { "the import" } else { label.trim() }),
+        resource: crate::tasks::Resource::GpuDecode,
+        class: crate::tasks::Class::Action,
+        total,
+        writes_disk: false,
+    }
+}
+
 /// Auto color correction after an import (#794 S4): as a background chore (paced and held at red like the other chores) that starts once
 /// the copy has ended, Auto is read for each photo and put on all of them as ONE history step ("Auto on import: <name>, N photos"), so
 /// one Undo takes it off the import and the history is not buried. A photo that already has an edit is skipped (its edit wins). It only
@@ -888,14 +902,7 @@ fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: boo
         return;
     }
     let total = paths.len();
-    let spec = crate::tasks::Spec {
-        kind: "auto",
-        label: format!("Auto color on {total} photos of {}", if label.trim().is_empty() { "the import" } else { label.trim() }),
-        resource: crate::tasks::Resource::GpuDecode,
-        class: crate::tasks::Class::Chore,
-        total,
-        writes_disk: false,
-    };
+    let spec = auto_after_import_spec(label, total);
     let name = label.to_string();
     // These photos are waiting for their Auto from now to the end of the task, however it ends (#995); announced now, so an open photo says so.
     let waiting = crate::auto_pending::Pending::begin(&paths);
@@ -905,7 +912,7 @@ fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: boo
         crate::tasks::register_cancel(task, cancel.clone());
         crate::tasks::progress(task, 0);
         let mut tick = |i: usize| {
-            crate::tasks::throttle_for_item(crate::tasks::Resource::GpuDecode, task, false);
+            crate::tasks::pace(); // slower under pressure, never parked: the person asked for it with the import (#968)
             crate::tasks::progress(task, i);
         };
         match crate::commands::auto::apply_to_import(&name, paths, color, wb, &cancel, &mut tick) {
@@ -996,6 +1003,12 @@ fn verify_job_report(job: &VerifyJob, mut announce: impl FnMut(serde_json::Value
     })
 }
 
+/// What the verify of an import's copies declares about itself: part of the import the person asked for ("If I ask for an import, it's user-initiated.
+/// Better do it slowly but not as a chore", DECISIONS 2026-08-23), so an action: paced under pressure, never parked (#968).
+fn verify_spec(event: &str, total: usize) -> crate::tasks::Spec {
+    crate::tasks::Spec { kind: "verify", label: format!("Verifying {event}"), resource: crate::tasks::Resource::Io, class: crate::tasks::Class::Action, total, writes_disk: false }
+}
+
 /// Verify an import's fresh copies as a background chore: one file at a time on
 /// a thread of its own at the lowest OS priority ([`verify_job_copies`]),
 /// held at red and trickled at orange like the other chores, and waiting on no
@@ -1009,14 +1022,7 @@ fn start_verify(app: tauri::AppHandle, cat: std::sync::Arc<storylight_catalog::C
         let total = job.files.len();
         let announce_to = app.clone();
         let done = crate::tasks::run_job_task(
-            crate::tasks::Spec {
-                kind: "verify",
-                label: format!("Verifying {event}"),
-                resource: crate::tasks::Resource::Io,
-                class: crate::tasks::Class::Chore,
-                total,
-                writes_disk: false,
-            },
+            verify_spec(&event, total),
             move |task| {
                 // The health throttle runs ahead of each file (#381), progress after.
                 let report = verify_job_report(
@@ -1026,7 +1032,7 @@ fn start_verify(app: tauri::AppHandle, cat: std::sync::Arc<storylight_catalog::C
                     },
                     |i| {
                         crate::tasks::progress(task, i);
-                        crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task, false); // verify only reads
+                        crate::tasks::pace(); // verify only reads; slower under pressure, never parked: part of the import the person asked for (#968)
                     },
                 );
                 crate::tasks::progress(task, total);
@@ -2341,5 +2347,27 @@ mod import_row_tests {
         assert_eq!(request(bus, "row|samekey|1", &dest, json!({})).unwrap_err(), ALREADY_IMPORTING);
         assert!(!dest.exists() && cat.import_get("row|samekey|1").unwrap().is_none(), "nothing was started");
         drop(running);
+    }
+}
+
+#[cfg(test)]
+mod chore_968_tests {
+    use super::*;
+
+    /// #968: the Auto pass of an import the person asked for is an action, not a chore.
+    #[test]
+    fn the_auto_pass_of_an_import_is_an_action_not_a_chore() {
+        let spec = auto_after_import_spec("Dad's Christmas Party", 21);
+        assert!(spec.class == crate::tasks::Class::Action, "asked for with the import, so not held at red");
+        assert_eq!((spec.kind, spec.total), ("auto", 21));
+        assert!(spec.label.contains("Dad's Christmas Party"));
+    }
+
+    /// #968: so is the verify of the copies.
+    #[test]
+    fn the_verify_of_an_import_is_an_action_not_a_chore() {
+        let spec = verify_spec("Dad's Christmas Party", 21);
+        assert!(spec.class == crate::tasks::Class::Action, "part of the import asked for, so not held at red");
+        assert_eq!((spec.kind, spec.total, spec.label.as_str()), ("verify", 21, "Verifying Dad's Christmas Party"));
     }
 }

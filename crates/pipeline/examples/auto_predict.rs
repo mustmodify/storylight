@@ -223,16 +223,14 @@ fn evalmix(rows: &[Row], cand_path: &str, mask: &str) -> anyhow::Result<()> {
         let (w, h) = (base.w, base.h);
         let target = theirs(&r.jpg, w, h)?;
         let log_mean = auto::log_mean(&base.rgb).unwrap_or(0.0);
-        let shot_k = vp.as_shot_kelvin();
-        let iso = storylight_ingest::capture::read_exif(std::path::Path::new(&r.raw)).and_then(|e| e.iso);
         let mut today = [0.0f32; 10];
         today[0] = (auto::EXPOSURE_A + auto::EXPOSURE_B * log_mean).clamp(auto::EXPOSURE_RANGE.0, auto::EXPOSURE_RANGE.1);
         for (k, (_, v)) in auto::RECIPE.iter().enumerate() {
             today[1 + k] = *v as f32;
         }
-        if auto::wb_gated(iso, log_mean) {
-            if let Some(k) = shot_k {
-                today[8] = auto::wb_temp(k, 100.0) as f32;
+        if let Some((s, g)) = vp.wb_lights() {
+            if let Some(t) = auto::wb_target(s, g) {
+                today[8] = auto::wb_temp(s, t.target_k, 100.0) as f32;
             }
         }
         let mut mix = today;
@@ -275,7 +273,7 @@ fn eval(rows: &[Row], cand_path: &str) -> anyhow::Result<()> {
             (f[0].to_string(), v)
         })
         .collect();
-    // today's Auto: the Exposure line over the neutral render, the medians of the others (the recipe's constants), WB per #739's gate
+    // today's Auto: the Exposure line over the neutral render, the medians of the others (the recipe's constants), WB as #1069 blends it
     println!("{:<30} {:>8} {:>8} {:>8} {:>8} {:>8}   (mean px dE76 against Lightroom's Auto, middle 60 %)", "photo", "shot", "today", "predict", "LR+shot", "LR+best");
     let names = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation", "temp", "tint"];
     let (mut tot, mut swap_sum, mut swap_win) = ([0.0f64; 5], [0.0f64; 10], [0u32; 10]);
@@ -289,16 +287,14 @@ fn eval(rows: &[Row], cand_path: &str) -> anyhow::Result<()> {
         let (w, h) = (base.w, base.h);
         let target = theirs(&r.jpg, w, h)?;
         let log_mean = auto::log_mean(&base.rgb).unwrap_or(0.0);
-        let shot_k = vp.as_shot_kelvin();
-        let iso = storylight_ingest::capture::read_exif(std::path::Path::new(&r.raw)).and_then(|e| e.iso);
         let mut today = [0.0f32; 10];
         today[0] = (auto::EXPOSURE_A + auto::EXPOSURE_B * log_mean).clamp(auto::EXPOSURE_RANGE.0, auto::EXPOSURE_RANGE.1);
         for (k, (_, v)) in auto::RECIPE.iter().enumerate() {
             today[1 + k] = *v as f32;
         }
-        if auto::wb_gated(iso, log_mean) {
-            if let Some(k) = shot_k {
-                today[8] = auto::wb_temp(k, 100.0) as f32;
+        if let Some((s, g)) = vp.wb_lights() {
+            if let Some(t) = auto::wb_target(s, g) {
+                today[8] = auto::wb_temp(s, t.target_k, 100.0) as f32;
             }
         }
         let mut draw = |p: &PipelineParams| -> anyhow::Result<Vec<u8>> {

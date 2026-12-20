@@ -139,6 +139,11 @@ fn check(rows: &[(String, String)], what: &str) {
 
 #[test]
 fn the_raw_look_matches_the_fingerprint_table() {
+    // The table is this GPU's own pixels, bit for bit; the software adapter (STORYLIGHT_GPU=warp, #1087) draws others, so it is run to run only there.
+    if crate::tests::on_software_adapter() {
+        eprintln!("skipping: the fingerprint table is the reference GPU's; the software adapter is checked run to run (ten_runs_draw_the_same_pictures)");
+        return;
+    }
     let Some(rows) = rows() else { return };
     let mine: Vec<(String, String)> = rows.into_iter().filter(|(n, _)| n.starts_with("raw/") || n.starts_with("table:")).collect();
     check(&mine, "raw path");

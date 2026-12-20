@@ -492,6 +492,8 @@ function noteProfile(res) {
   changeTrained.on = developState.trained_denoise; // the backend drew this photo with that already
   refreshTrained();
   lensProfile = res?.lens_profile ?? null;
+  lensReason = res?.lens_profile_reason ?? null;
+  lensKind = res?.lens_profile_kind ?? null;
   lensOn = !!res?.lens_on;
   paintLensRow();
   // The Detail defaults are per photo: Lightroom's for a raw, 0 for a
@@ -564,9 +566,9 @@ function geometryExtrasHtml() {
       <button class="geo-btn" data-geo="reset" title="Undo all cropping and rotation">↺ all</button>
     </div>
     <div class="geo-row lens-row">
-      <label title="${esc(lensProfile ? "Correct the distortion, dark corners and colour fringes this lens is known for" : "There is no profile for this lens in the lensfun database")}">
-        <input type="checkbox" id="lens-correction"${lensOn ? " checked" : ""}${lensProfile ? "" : " disabled"}> Lens corrections</label>
-      <span class="geo-readout" id="lens-profile">${esc(lensProfile || "No profile for this lens")}</span>
+      <label title="${esc(lensProfile ? "Correct the distortion, dark corners and colour fringes this lens is known for" : lensLine())}">
+        <input type="checkbox" id="lens-correction"${lensOn ? " checked" : ""}${lensBlocked() ? " disabled" : ""}> Lens corrections</label>
+      <span class="geo-readout" id="lens-profile">${esc(lensLine())}</span>
     </div>`;
 }
 
@@ -910,10 +912,22 @@ function paintLensRow() {
   const box = document.getElementById("lens-correction");
   if (box) {
     box.checked = lensOn;
-    box.disabled = !lensProfile;
+    box.disabled = lensBlocked();
   }
   const name = document.getElementById("lens-profile");
-  if (name) name.textContent = lensProfile || "No profile for this lens";
+  if (name) name.textContent = lensLine();
+}
+
+/// The Lens corrections line (#1084): the database's name for the lens, else the reason there is none (the backend's words), else the old line (an older reply).
+function lensLine() {
+  return lensProfile || lensReason || "No profile for this lens";
+}
+
+/// The checkbox is off (disabled) when the database was read and has no answer for the camera or lens; while it is missing, unreadable or the camera
+/// facts are not read yet, it stays on: the profile will come.
+function lensBlocked() {
+  if (lensProfile) return false;
+  return lensKind == null || lensKind === "unknown_camera" || lensKind === "unknown_lens";
 }
 
 function syncLens() {
@@ -2160,13 +2174,12 @@ function renderGroupActions() {
 
 /// The Auto button and its card (#864), above the first slider group on every tab that has sliders (not Info, and not Masks, which has its own scope). A click
 /// on Auto runs it on this photo with the saved options (`autoParts`, the same ones the stack drawer's Auto buttons read); the arrow opens the
-/// card: a box for Exposure, Tone, Colour and Texture, and the Strength of the run. An option that is off leaves its sliders or its mask exactly as they are; with
+/// card: a box for Exposure, Tone, Colour and Texture, and the Strength of the run (white balance is Settings > Develop's "Auto corrects white balance", #1069). An option that is off leaves its sliders or its mask exactly as they are; with
 /// every box off the button is off, and says so.
 const AUTO_PART_ROWS = [
   ["exposure", "Exposure", "How bright the photo is"],
   ["tone", "Tone", "Contrast, Highlights, Shadows, Whites, Blacks"],
   ["colour", "Colour", "Vibrance, Saturation"],
-  ["wb", "White balance", "Dark, high-ISO photos only: the light pulled a quarter of the way toward 3200 K"],
   ["texture", "Texture", "A mask that adds Texture where the photo wants it"],
 ];
 

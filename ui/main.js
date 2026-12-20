@@ -657,6 +657,8 @@ function updateSidecarNotice(p) {
   setNotice("sidecars", count !== 0 && count > sidecarNoticeDismissed, text, SIDECAR_ACTIONS, { count });
 }
 Bus.on("sidecars/unwritable", (payload) => updateSidecarNotice(payload));
+// The viewport can't be made because the computer has no usable graphics adapter (#1087): say so, in the app's words, not a blank Develop.
+Bus.on("render/unavailable", (p) => setNotice("gpu", !!(p && p.message), p && p.message, []));
 // A request the app refused for the photos it named (a bare file name, a photo it does not know): say so, naming the entry.
 Bus.on("request/refused", (p) => {
   if (p && p.error) showKeyHint(p.error);
@@ -2242,6 +2244,7 @@ function fillSettingsForm() {
   $("processing-cover").checked = settings.processing_cover !== false; // on unless turned off (#939)
   $("check-for-updates").checked = settings.check_for_updates !== false; // on unless turned off (#1090)
   $("advance-on-flag").checked = settings.advance_on_flag === true;
+  $("auto-wb").checked = settings.auto_wb !== false; // on unless turned off (#1069)
   $("allow-archiving").checked = settings.allow_archiving !== false;
   $("allow-sensitive").checked = settings.allow_sensitive !== false;
   $("allow-locked").checked = settings.allow_locked === true;
@@ -2778,6 +2781,7 @@ function settingsFromForm() {
     processing_cover: $("processing-cover").checked,
     check_for_updates: $("check-for-updates").checked,
     advance_on_flag: $("advance-on-flag").checked,
+    auto_wb: $("auto-wb").checked,
     allow_archiving: $("allow-archiving").checked,
     allow_sensitive: $("allow-sensitive").checked,
     allow_locked: $("allow-locked").checked,

@@ -104,6 +104,24 @@ pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
     from(&rendered_last_get(path)?)
 }
 
+/// The tile picture of `path` at `px` as the photo IS NOW, for a tool that hands pictures to an agent (#1091): the current render's tile, and when the render is
+/// missing or stale (an edit since) it is drawn here, now, and kept (so the grid gains it too). Never the camera's JPEG. The flag says a render was made
+/// for it. A photo that can't be drawn is an Err with the reason, and no picture.
+pub fn fresh_thumb(cat: &Catalog, path: &str, px: u32) -> Result<(Vec<u8>, bool), String> {
+    let made = !has_current(cat, path);
+    if made {
+        render(cat, path, LONG_EDGE)?; // draws and keeps the render and its tile
+    }
+    thumb(cat, path, px).map(|b| (b, made)).ok_or_else(|| "the drawn picture could not be read back".to_string())
+}
+
+/// The tile picture of `path` at `px` as Storylight's own render of the raw with NO edits (#1091 `original: true`, and Develop's whole-photo Before, #1092):
+/// an empty edit through the normal develop path (no crop, Auto, masks or removals), shrunk to `px`. Never cached: it is not "the photo now".
+pub fn original_thumb(cat: &Catalog, path: &str, px: u32, cancel: &storylight_pipeline::CancelFlag) -> Result<Vec<u8>, String> {
+    let d = crate::export::develop_photo_as(cat, path, Some(px), cancel, &mut |_, _| true, false).map_err(|f| f.message())?;
+    thumb_jpeg(&d.image.rgb, d.image.w, d.image.h, px).ok_or_else(|| "the picture could not be encoded".to_string())
+}
+
 /// Keep the tile-size picture Develop read off its own viewport (#699) as `path`'s thumbnail as it is now, and say
 /// so (`rendered/ready`), so its tiles pick it up. The 2560 px render replaces it when it lands. Whether the picture
 /// is the photo with its stored edit is the caller's to know: it asks while Develop shows this photo, after the save.
@@ -641,6 +659,31 @@ mod tests {
         cat.develop_set(&a, r#"{"exposure_ev":0.5}"#).unwrap();
         assert_eq!(thumb_kind(&cat, &a), ThumbKind::Embedded, "an edit makes the render stale: embedded (marked) until the new one lands");
         assert_eq!((ThumbKind::Generated.as_str(), ThumbKind::Embedded.as_str()), ("thumb-generated", "thumb-embedded"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1091: a tool's picture is the photo as it is now: drawn when missing, drawn again after an edit (never the camera's JPEG), and a photo that can't be
+    /// drawn is an error that says why.
+    #[test]
+    fn a_fresh_thumb_is_drawn_when_missing_again_after_an_edit_and_an_error_when_it_cannot_be_drawn() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("a_fresh_thumb") {
+            return;
+        }
+        let (root, cat, coll) = fixture("fresh");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        let (first, made) = fresh_thumb(&cat, &a, 128).expect("a picture");
+        assert!(made, "nothing was drawn: it is drawn now");
+        assert_eq!(image::load_from_memory(&first).unwrap().to_rgb8().dimensions(), (128, 64));
+        let (again, made) = fresh_thumb(&cat, &a, 128).unwrap();
+        assert!(!made && again == first, "a current render is read, not drawn again");
+        cat.develop_set(&a, r#"{"exposure":2.0}"#).unwrap();
+        let (edited, made) = fresh_thumb(&cat, &a, 128).unwrap();
+        assert!(made && edited != first, "an edit since: drawn again, and it shows the edit");
+        let gone = coll.join("gone.png").to_string_lossy().into_owned();
+        assert!(fresh_thumb(&cat, &gone, 128).is_err(), "a photo that can't be drawn is an error, not a stand-in");
         let _ = std::fs::remove_dir_all(&root);
     }
 

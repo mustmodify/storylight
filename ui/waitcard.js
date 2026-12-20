@@ -77,6 +77,7 @@ const { WaitCard, waitCardClock } = (() => {
     "hdr.merge.get": "read",
     "hdr.mosaic.get": "read",
     "ingest.event.step.get": "read",
+    "library.listing.get": "read", // answers at once; the folder arrives as the fact library/listing (#1044)
     "models.list": "read",
     "update.notice.get": "read", // #1090: the notice the backend holds, asked once at start
     "photo.caption.get": "read",

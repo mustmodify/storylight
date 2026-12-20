@@ -1,7 +1,7 @@
 // ====================================================================== home
 // Larger-tile landing: Import, recent collections, random stacks, recent photos.
 
-/// Home's state is in the store: data.home.data is what home_data answered, data.home.counts the image count of every collection. A fact
+/// Home's state is in the store: data.home.data is what home_data answered, data.home.counts the image count of every collection (it comes in the same answer, #1059). A fact
 /// changes it and a store renderer draws Home from it (below); nothing about Home is kept in a variable.
 const homeNow = () => SL.getState().data.home;
 SL.render((next, prev) => {
@@ -212,7 +212,7 @@ async function showHome() {
     // a later visit of the run: the plan stands (#1012). It is drawn only if the page does not already hold it.
     if (homeNow().data !== homeRun.plan) SL.dispatch({ type: "fact/home.loaded", home: homeRun.plan });
     if (!host.querySelector(".home-tile") && onScreen("home")) renderHome("visit, nothing drawn yet");
-    homeLoadAround();
+    homeLoadUndecodable();
     homeCheckGone(); // (the fallback: the facts ask too, while Welcome shows; a fact that came while it did not leaves homeRun.dirty)
     return;
   }
@@ -220,11 +220,12 @@ async function showHome() {
   slog("welcome: asking for the plan (home_data)");
   const fresh = invoke("home_data", { seed: homeRunSeed() });
   if (!homeNow().data) host.innerHTML = '<div class="home-empty">Loading…</div>';
-  homeLoadAround();
   try {
     const plan = await fresh;
     slog(`welcome: the plan came after ${Math.round(performance.now() - asked)} ms (${(plan.recent_collections || []).length} collections, ${(plan.random_stacks || []).length} stacks, ${(plan.recent_photos || []).length} photos)`);
     homeRun.plan = plan;
+    // the answer carries the image counts and the undecodable list (#1059): they are in place before the one draw, so nothing later lays Welcome out again
+    undecodable = plan.undecodable || {};
     SL.dispatch({ type: "fact/home.loaded", home: plan });
   } catch (e) {
     if (!homeNow().data) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
@@ -233,24 +234,17 @@ async function showHome() {
   }
 }
 
-/// What a visit reads besides the plan: Home shows tiles from every collection, so it needs the whole catalog's undecodable list (not the per-collection
-/// slice the library uses), and the image counts of every collection for the tile sizes. Fetched, not awaited, so the screen paints at once.
-function homeLoadAround() {
+/// What a later visit reads besides the plan: the whole catalog's undecodable list (the first visit's came with the plan). Fetched, not awaited. A file that
+/// became undecodable since is taken out of Welcome in place, the way a gone file is (#1041, #1059): Welcome is not drawn again for it.
+function homeLoadUndecodable() {
   const asked = performance.now();
   invoke("library_undecodable", { path: null })
     .then((m) => {
       slog(`welcome: the undecodable list came after ${Math.round(performance.now() - asked)} ms (${Object.keys(m || {}).length} entries)`);
-      // redrawn only if the list is not the one already drawn from: a visit that finds nothing changed draws nothing (#1012)
       const next = m || {};
-      const changed = JSON.stringify(next) !== JSON.stringify(undecodable);
+      const added = Object.keys(next).filter((k) => !(k in undecodable));
       undecodable = next;
-      if (changed && onScreen("home")) renderHome("undecodable list changed");
-    })
-    .catch(() => {});
-  invoke("collection_image_counts")
-    .then((rows) => {
-      slog(`welcome: the image counts came after ${Math.round(performance.now() - asked)} ms (${(rows || []).length} collections)`);
-      SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] });
+      if (added.length && homeRun.plan && onScreen("home")) homeApplyGone(added);
     })
     .catch(() => {});
 }
@@ -653,8 +647,13 @@ function renderHome(reason = "unnamed") {
   noteThumbVersions(Object.entries(d.versions || {}).map(([path, mtime]) => ({ path, mtime })));
 
   if (!d.has_any) {
+    // A first start (#1087): nothing assumes where the photos are, so ask: from a card or camera, or a folder already on the computer.
     host.innerHTML =
-      '<div class="home-empty">Nothing in your library yet. Start by importing a card.</div>';
+      '<div class="home-empty">Nothing in your library yet. Where are your photos?<br>' +
+      '<button type="button" class="btn" id="home-first-import">Import from a card or camera</button> ' +
+      '<button type="button" class="btn" id="home-first-add">Add a folder you already have</button></div>';
+    $("home-first-import").onclick = () => showView("import");
+    $("home-first-add").onclick = () => addCollectionFromFolder().then((added) => added && showView("library"));
     return;
   }
 
@@ -762,7 +761,9 @@ function renderHome(reason = "unnamed") {
   }
   if (toValidate.size) {
     Promise.all([...toValidate].map(validateThumb)).then(() => {
-      if (onScreen("home")) renderHome("tile pictures tested");
+      // a picture that turned out broken is taken out in place (#1059, #1041's way); Welcome is not drawn again for it
+      const bad = [...toValidate].filter((p) => thumbStatus.get(p) === "bad");
+      if (bad.length && homeRun.plan && onScreen("home")) homeApplyGone(bad);
     });
   }
 
