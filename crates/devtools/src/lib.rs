@@ -4974,11 +4974,11 @@ mod tests {
     fn the_open_items_of_537_are_seeded_once_with_their_own_numbers() {
         let w = World::new("questions-seed");
         let t = w.ok("question_list", json!({"id": 34}));
-        assert!(t.contains("Analysis view"), "34 (#535) keeps its number: {t}");
-        assert!(w.ok("question_list", json!({"id": 32, "status": "all"})).contains("HDR 2/4"), "answered items import as answered");
+        assert!(t.contains("the sidebar use"), "34 (#535) keeps its number: {t}");
+        assert!(w.ok("question_list", json!({"id": 32, "status": "all"})).contains("backup folder"), "answered items import as answered");
         assert!(w.ok("question_list", json!({"status": "answered", "limit": 500})).contains("32 |"));
         assert!(w.ok("question_list", json!({"id": 108})).contains("dropped"), "108 was withdrawn twice and stays used");
-        assert!(w.ok("question_list", json!({"id": 111})).contains("you do it"), "numbers handed out after #537 was last copied");
+        assert!(w.ok("question_list", json!({"id": 111})).contains("review the toolbar"), "numbers handed out after #537 was last copied");
         w.refused("question_set", json!({"id": 34, "answer": "x"}), "agent is required");
         let q = question_id(&w.ok("question_add", json!({"agent": "a", "kind": "do", "text": "zzq fresh"})));
         assert_eq!(q, 171, "the next new number follows the numbers chat used (#617)");
