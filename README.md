@@ -1,6 +1,8 @@
-<h1 align="center"><img src="docs/brand/storylight-wordmark.svg" alt="Storylight" width="420"></h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/storylight-wordmark-dark.svg"><img src="docs/brand/storylight-wordmark.svg" alt="Storylight" width="460"></picture></h1>
 
 <p align="center"><em>Elevating your images and experience, centered on your vision.</em></p>
+
+<p align="center"><sub>The light in the logo: the Webb telescope's Cosmic Cliffs, cropped. Image: NASA, ESA, CSA, and STScI, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</sub></p>
 
 You look fine in jeans. Then you try a tailored suit from Savile Row, and clothes
 feel different. That's Storylight. Hand us your photo and we tailor it — fitted to
