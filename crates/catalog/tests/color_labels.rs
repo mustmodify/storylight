@@ -13,7 +13,7 @@ const A: &str = "e:/photography/2026/zoo/img_0001.cr3";
 fn catalog_with_photo(name: &str) -> (Catalog, std::path::PathBuf) {
     let db = tmp(name);
     let (cat, _) = Catalog::open_at(&db, None).unwrap();
-    cat.transaction(|tx| tx.set_flag(A, 0, Actor::User, SeqId::next())).unwrap();
+    cat.transaction(|tx| tx.set_flag(&storylight_ingest::location::File::parse(A).unwrap(), 0, Actor::User, SeqId::next())).unwrap();
     (cat, db)
 }
 
@@ -109,7 +109,7 @@ fn a_sidecar_label_lands_by_name_then_by_colour_word() {
     let by_name = photo("b.cr3", "Maybe");
     let none = photo("c.cr3", "Select");
     cat.seed_dir_from_sidecars(&shoot).unwrap();
-    let slot = |m: &std::path::Path| cat.transaction(|tx| tx.label_of(&m.to_string_lossy())).unwrap();
+    let slot = |m: &std::path::Path| cat.transaction(|tx| tx.label_of(&storylight_ingest::location::File::parse(&m.to_string_lossy()).unwrap())).unwrap();
     assert_eq!(slot(&by_word), Some(2), "Lightroom's colour word");
     assert_eq!(slot(&by_name), Some(2), "the slot's own name");
     assert_eq!(slot(&none), None, "a custom label set's word has no slot");
@@ -157,7 +157,7 @@ const B: &str = "e:/photography/2026/zoo/img_0002.cr3";
 #[test]
 fn renaming_a_label_slot_round_trips_and_rewrites_only_its_photos_sidecars() {
     let (cat, _) = catalog_with_photo("rename");
-    cat.transaction(|tx| tx.set_flag(B, 0, Actor::User, SeqId::next())).unwrap();
+    cat.transaction(|tx| tx.set_flag(&storylight_ingest::location::File::parse(B).unwrap(), 0, Actor::User, SeqId::next())).unwrap();
     for (p, s) in [(A, 1), (B, 2)] {
         cat.transaction(|tx| Op::SetLabel { path: p.into(), slot: Some(s) }.apply(tx, &by())).unwrap();
         let (_, stamps) = cat.sidecar_state(p).unwrap();

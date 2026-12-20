@@ -14,7 +14,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 fn last_change(cat: &Catalog, key: &str) -> Option<String> {
     let key = storylight_catalog::canon(key);
-    cat.transaction(|tx| tx.last_change(&key, "flag")).unwrap()
+    cat.transaction(|tx| tx.last_change(&storylight_catalog::ChangeKey::photo_text(&key), "flag")).unwrap()
 }
 
 /// The drain: write the photo's sidecar from the catalog, then mark it clean.
@@ -71,16 +71,16 @@ fn reading_back_a_sidecar_storylight_just_wrote_changes_nothing() {
     std::fs::write(&media, b"raw").unwrap();
     let key = media.to_string_lossy().into_owned();
 
-    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     cat.develop_set(&key, r#"{"exposure":0.5}"#).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(60)); // the drain comes later than the edit
     drain(&cat, &media);
 
-    let edited = cat.photo_edited_at(&key).unwrap();
+    let edited = cat.photo_edited_at(&storylight_ingest::location::File::parse(&key).unwrap()).unwrap();
     let change = last_change(&cat, &key);
     let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags, edits), (0, 0), "its own sidecar seeds nothing");
-    assert_eq!(cat.photo_edited_at(&key).unwrap(), edited, "the row is not re-stamped");
+    assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(&key).unwrap()).unwrap(), edited, "the row is not re-stamped");
     assert_eq!(last_change(&cat, &key), change, "the history's guard for the flag is left alone");
     assert_eq!(cat.flags_under(&shoot.to_string_lossy()).unwrap().values().next(), Some(&1));
 
@@ -123,18 +123,18 @@ fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
     std::fs::write(&media, b"raw").unwrap();
     let key = media.to_string_lossy().into_owned();
     let canon = storylight_catalog::canon(&key);
-    let caption = |cat: &Catalog| cat.transaction(|tx| tx.caption_of(&canon)).unwrap();
+    let caption = |cat: &Catalog| cat.transaction(|tx| tx.caption_of(&storylight_ingest::location::File::parse(&canon).unwrap())).unwrap();
 
-    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
-    cat.transaction(|tx| tx.set_caption(&canon, Some("misty morning"))).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&canon).unwrap(), Some("misty morning"))).unwrap();
     assert!(cat.sidecar_dirty().unwrap().iter().any(|p| storylight_catalog::canon(p) == canon), "a caption marks the sidecar dirty");
     std::thread::sleep(std::time::Duration::from_millis(60));
     drain(&cat, &media);
     assert_eq!(xmp::read_sidecar(&media).unwrap().caption.as_deref(), Some("misty morning"), "the drain writes dc:description");
 
-    let edited = cat.photo_edited_at(&key).unwrap();
+    let edited = cat.photo_edited_at(&storylight_ingest::location::File::parse(&key).unwrap()).unwrap();
     assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0), "its own sidecar seeds nothing");
-    assert_eq!(cat.photo_edited_at(&key).unwrap(), edited, "the row is not re-stamped");
+    assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(&key).unwrap()).unwrap(), edited, "the row is not re-stamped");
     assert_eq!(caption(&cat).as_deref(), Some("misty morning"));
 
     // Typed in Lightroom (the sidecar is newer than the row): taken in.
@@ -151,7 +151,7 @@ fn a_caption_goes_to_the_sidecar_and_comes_back_on_a_reseed() {
     assert_eq!(caption(&cat), None);
 
     // A caption the catalog changed after the sidecar was written is not overwritten by it.
-    cat.transaction(|tx| tx.set_caption(&canon, Some("newer in the app"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&canon).unwrap(), Some("newer in the app"))).unwrap();
     assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0));
     assert_eq!(caption(&cat).as_deref(), Some("newer in the app"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -177,9 +177,9 @@ fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
     std::thread::sleep(std::time::Duration::from_millis(60));
     // ...then a catalog row NEWER than it, with no caption (so the reseed would never take it in), and a
     // flag change waiting to be drained.
-    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     assert_eq!(cat.seed_dir_from_sidecars(&shoot).unwrap().counts(), (0, 0), "the newer row wins: nothing is seeded");
-    assert_eq!(cat.transaction(|tx| tx.caption_of(&canon)).unwrap(), None);
+    assert_eq!(cat.transaction(|tx| tx.caption_of(&storylight_ingest::location::File::parse(&canon).unwrap())).unwrap(), None);
     drain(&cat, &media);
     let after = xmp::read_sidecar(&media).unwrap();
     assert_eq!(after.caption.as_deref(), Some("typed in Lightroom"), "the drain left the Lightroom caption alone");
@@ -187,11 +187,11 @@ fn a_drain_never_deletes_a_lightroom_caption_the_catalog_never_saw() {
 
     // Setting a caption here replaces it; clearing it here removes it; clearing a caption that was never
     // set changes nothing.
-    cat.transaction(|tx| tx.set_caption(&canon, Some("ours"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&canon).unwrap(), Some("ours"))).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(60));
     drain(&cat, &media);
     assert_eq!(xmp::read_sidecar(&media).unwrap().caption.as_deref(), Some("ours"));
-    cat.transaction(|tx| tx.set_caption(&canon, None)).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&canon).unwrap(), None)).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(60));
     drain(&cat, &media);
     assert_eq!(xmp::read_sidecar(&media).unwrap().caption, None, "cleared here, removed there");
@@ -212,12 +212,12 @@ fn a_change_landing_during_the_drains_read_is_never_marked_clean() {
     let key = media.to_string_lossy().into_owned();
     let canon = storylight_catalog::canon(&key);
 
-    cat.set_flag(&key, 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20)); // distinct edited_at stamps (they are milliseconds)
     let (state, stamps) = cat
         .sidecar_state_hooked(&key, || {
             // the user rejects the photo while the drain is between its two reads
-            cat.set_flag(&key, -1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), -1, Actor::User, SeqId::next()).unwrap();
         })
         .unwrap();
     xmp::write_sidecar(&media, &state).unwrap();

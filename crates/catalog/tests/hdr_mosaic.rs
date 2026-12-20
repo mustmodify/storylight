@@ -88,7 +88,7 @@ fn an_edit_that_changes_nothing_records_nothing_and_an_edit_of_a_missing_mosaic_
 fn the_op_names_its_guard_key_and_its_fact() {
     let c = with_row("fact");
     let op = Op::SetHdrRegions { merge: MERGE.into(), regions: EDITED.into() };
-    assert_eq!(op.targets(), vec![("hdr:m-0123".to_string(), "hdr")]);
+    assert_eq!(op.targets(), vec![(storylight_catalog::ChangeKey::hdr("m-0123"), "hdr")]);
     let facts = c
         .transaction(|tx| {
             let inverse = op.apply(tx, &by())?;

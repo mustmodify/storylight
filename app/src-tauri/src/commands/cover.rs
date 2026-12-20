@@ -15,8 +15,6 @@ use crate::commands::{apply_change, Change, Run};
 pub const TOPIC: &str = "stack.cover.set";
 pub const CHANGED: &str = "collection.cover.changed";
 
-pub use storylight_catalog::ops::cover_key as key;
-
 /// Parse the request into the change it asks for; the reply re-describes the
 /// collection with its new cover so the sender can repaint.
 pub fn run(msg: &Message) -> Result<Run, String> {
@@ -55,7 +53,11 @@ pub fn set(cat: &Catalog, msg_id: &str, collection: &str, cover: Option<&str>, a
 
 #[cfg(test)]
 mod tests {
-    use super::key;
+    use storylight_catalog::ChangeKey;
+
+    fn key(c: &str) -> ChangeKey {
+        ChangeKey::cover(c)
+    }
 
     #[test]
     fn the_cover_guard_key_ignores_slashes_case_and_a_trailing_slash() {

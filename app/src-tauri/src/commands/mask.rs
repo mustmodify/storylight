@@ -73,7 +73,7 @@ fn default_name(group: &str) -> String {
 
 /// The photo's masks as its stored edit has them now.
 pub(crate) fn masks_of(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Value>, String> {
-    let params = cat.transaction(|tx| Ok(tx.develop_params(path)?.unwrap_or_default())).map_err(|e| e.to_string())?;
+    let params = cat.transaction(|tx| Ok(tx.develop_params(&storylight_ingest::location::File::parse(path)?)?.unwrap_or_default())).map_err(|e| e.to_string())?;
     let (shown, _) = develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
     Ok(shown.get("masks").and_then(Value::as_array).cloned().unwrap_or_default())
 }
@@ -128,7 +128,7 @@ pub(crate) fn flatten_plan(cat: &storylight_catalog::Catalog, path: &str, masks:
     let long = storylight_library::ai_mask::RASTER_LONG;
     let (w, h) = if aspect >= 1.0 { (long, ((long as f32 / aspect).round() as u32).max(1)) } else { (((long as f32 * aspect).round() as u32).max(1), long) };
     let alpha = storylight_pipeline::masks::selection_grid(&pm, at, &rasters, aspect, w, h).ok_or_else(|| format!("Not flattened: {name} could not be drawn."))?;
-    let row = cat.photo_id_of(path).map_err(|e| e.to_string())?.ok_or_else(|| format!("Not flattened: {path} is not in the catalog."))?;
+    let row = storylight_ingest::location::File::parse(path).ok().map(|f| cat.photo_id_of(&f)).transpose().map_err(|e| e.to_string())?.flatten().ok_or_else(|| format!("Not flattened: {path} is not in the catalog."))?;
     let raster = storylight_library::ai_mask::AiRaster { w, h, alpha, source: format!("flatten of {name} {w}x{h}") };
     let rid = raster.id();
     let mut out = masks.to_vec();
@@ -184,7 +184,7 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
     let (group, face_part, face) = read_request(p, &storylight_library::subjects::model_dirs())?;
     let given = p.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let name = given.clone().unwrap_or_else(|| if face_part { storylight_library::face_parts::base_name(&group) } else { default_name(&group) });
-    if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
+    if !crate::commands::photo_known(c.cat, &path).map_err(|e| e.to_string())? {
         return Err(format!("Not made: {path} is not in the catalog."));
     }
     if masks_of(c.cat, &path)?.len() >= MAX_MASKS {
@@ -210,7 +210,7 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
         let made = storylight_library::ai_mask::make(&path, &job_group).map_err(anyhow::Error::msg)?;
         tasks::progress(task, 2);
         let id = made.id();
-        let row = cat.photo_id_of(&path)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
+        let row = cat.photo_id_of(&storylight_ingest::location::File::parse(&path)?)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
         cat.mask_raster_put(&id, row, made.w, made.h, &made.alpha, &made.source)?;
         // The masks as they are NOW: the user may have changed them while the model ran.
         let mut masks = masks_of(cat, &path).map_err(anyhow::Error::msg)?;
@@ -351,7 +351,7 @@ pub fn sky(c: &Ctx) -> Result<Run, String> {
     if mode.is_none() && precise.is_none() {
         return Err("mode (clear or whole) or precise (true or false) is required.".to_string());
     }
-    if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
+    if !crate::commands::photo_known(c.cat, &path).map_err(|e| e.to_string())? {
         return Err(format!("Not changed: {path} is not in the catalog."));
     }
     let masks = masks_of(c.cat, &path)?;
@@ -382,8 +382,10 @@ pub fn sky(c: &Ctx) -> Result<Run, String> {
         writes_disk: false,
     };
     let mask_id = id.clone();
+    // the catalog this row was served on (the app's, and a test's own), not the global one
+    let cat = crate::commands::arc_of(c.cat).or_else(|| crate::CATALOG.get().cloned()).ok_or("the catalog is not ready")?;
     let task = tasks::spawn_job_task(spec, move |task| {
-        let cat = crate::CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
+        let cat = &cat;
         tasks::progress(task, 0);
         // the selection, made and stored first when there is none yet; the mask is changed after, as it is then
         let raster = match &plan {
@@ -391,7 +393,7 @@ pub fn sky(c: &Ctx) -> Result<Run, String> {
             SkyPlan::Make { whole, precise } => {
                 let made = storylight_library::ai_mask::make_sky(&path, *whole, *precise, &mut |done| tasks::progress(task, done)).map_err(anyhow::Error::msg)?;
                 let rid = made.id();
-                let row = cat.photo_id_of(&path)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
+                let row = cat.photo_id_of(&storylight_ingest::location::File::parse(&path)?)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
                 cat.mask_raster_put(&rid, row, made.w, made.h, &made.alpha, &made.source)?;
                 rid
             }
@@ -428,6 +430,55 @@ mod tests {
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let rx = crate::commands::init_on(bus, cat.clone());
         (bus, cat, rx)
+    }
+
+    /// #1074 (#1076, JW 327): the page and an agent change the same sky mask through the one row, each as ONE change of the photo's edit, so one undo step each,
+    /// and the undo puts the mask back. The selections are stored already (a swap: no model runs).
+    #[test]
+    fn the_page_and_an_agent_change_the_same_sky_mask_through_one_row_each_one_undo_step() {
+        let _turn = crate::commands::GLOBAL_BUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("sl-sky-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let path = "c:/shoot/sky1074.cr3";
+        cat.photo_add(&[(path.into(), 1)]).unwrap();
+        let bus = storylight_bus::bus();
+        let _lanes = crate::commands::init_on(bus, cat.clone());
+        let sky = json!({"id": "s1", "name": "Sky", "group": "sky", "sky_mode": "clear", "precise": false, "rasters": {"clear": "r-clear", "whole": "r-whole"},
+            "invert": false, "amount": 100, "components": [{"op": "add", "invert": false, "kind": "raster", "raster": "r-clear"}], "local": {}});
+        let turn = std::time::Duration::from_secs(10);
+        bus.call(storylight_bus::Message::backend(develop::TOPIC, json!({"path": path, "after": {"masks": [sky]}, "step": false})), turn).unwrap();
+        let mode = || masks_of(&cat, path).unwrap()[0]["sky_mode"].as_str().unwrap_or_default().to_string();
+        let raster = || masks_of(&cat, path).unwrap()[0]["components"][0]["raster"].as_str().unwrap_or_default().to_string();
+        // a change written for `paths` (as the sky job writes it) is a step of the library history, not of the photo's own
+        let steps = || cat.history_list("library", 20).unwrap().len();
+        let wait_for = |want: &str| {
+            for _ in 0..400 {
+                if mode() == want {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            bus.wait_idle(std::time::Duration::from_secs(5));
+        };
+        assert_eq!((mode().as_str(), steps()), ("clear", 0), "the page's save is no history step");
+        let ask = |actor: &str, mode: &str| bus.call(storylight_bus::Message::backend(SKY, json!({"path": path, "mask": "s1", "mode": mode, "actor": actor})), turn).unwrap();
+        // the page
+        assert!(ask("user", "whole")["task"].is_u64(), "the row starts the change as a task");
+        wait_for("whole");
+        assert_eq!((raster().as_str(), steps()), ("r-whole", 1), "one change, one step");
+        // an agent
+        assert!(ask("assistant", "clear")["task"].is_u64());
+        wait_for("clear");
+        assert_eq!((raster().as_str(), steps()), ("r-clear", 2), "the agent's change is a step of its own");
+        // undo takes them back one at a time
+        let undo = || bus.call(storylight_bus::Message::backend("history.undo", json!({"scope": "library"})), turn).unwrap();
+        undo();
+        assert_eq!((mode().as_str(), raster().as_str()), ("whole", "r-whole"), "the agent's change is undone");
+        undo();
+        assert_eq!((mode().as_str(), raster().as_str()), ("clear", "r-clear"), "and the page's");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn disc() -> Value {

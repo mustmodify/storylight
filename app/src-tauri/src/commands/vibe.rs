@@ -272,7 +272,10 @@ pub fn save(c: &Ctx) -> Result<Run, String> {
         (Some(src), None) => {
             let (params, exists) = c
                 .cat
-                .transaction(|tx| Ok((tx.develop_params(src)?.unwrap_or_default(), tx.photo_exists(src)?)))
+                .transaction(|tx| match storylight_ingest::location::File::parse(src) {
+                    Ok(file) => Ok((tx.develop_params(&file)?.unwrap_or_default(), tx.photo_exists(&file)?)),
+                    Err(_) => Ok((String::new(), false)), // text that is no place is no photo row
+                })
                 .map_err(|e| e.to_string())?;
             if !exists {
                 return Err(format!("Not saved: {src} (the photo to save the look of) is not in the catalog."));
@@ -465,7 +468,7 @@ fn copied_absolute(absolute: &Map<String, Value>, strength: f32) -> Map<String, 
 
 /// A photo's own values as Develop shows them; none (every number then reads as the default) when it has no stored edit or the catalog cannot say.
 fn current_values(cat: &storylight_catalog::Catalog, path: &str) -> Map<String, Value> {
-    let params = cat.transaction(|tx| tx.develop_params(path)).ok().flatten().unwrap_or_default();
+    let params = storylight_ingest::location::File::parse(path).ok().and_then(|f| cat.transaction(|tx| tx.develop_params(&f)).ok().flatten()).unwrap_or_default();
     develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path))).0
 }
 
@@ -642,7 +645,7 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
             return Err(format!("A dry run covers at most {SYNC_MAX} photos (each takes a couple of seconds to solve); run it on fewer, or apply for real, which runs as a task."));
         }
         for path in &list {
-            if !c.cat.photo_exists(path).map_err(|e| e.to_string())? {
+            if !crate::commands::photo_known(c.cat, path).map_err(|e| e.to_string())? {
                 return Err(format!("Not applied: {path} is not in the catalog."));
             }
         }
@@ -1101,7 +1104,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
         let path = "E:/blend/a.cr3";
-        cat.transaction(|tx| tx.develop_write(path, &json!({ "clarity": 10.0, "grading_shadows_hue": 230.0, "grading_shadows_sat": 50.0, "hsl_sat_orange": 4.0 }).to_string())).unwrap();
+        cat.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(path).unwrap(), &json!({ "clarity": 10.0, "grading_shadows_hue": 230.0, "grading_shadows_sat": 50.0, "hsl_sat_orange": 4.0 }).to_string())).unwrap();
         let have = current_values(&cat, path);
         assert_eq!((have["clarity"].as_f64(), have["grading_shadows_sat"].as_f64(), have["hsl_sat_orange"].as_f64()), (Some(10.0), Some(50.0), Some(4.0)));
         let vibe = obj(json!({ "clarity": 40.0, "grading_shadows_hue": 190.0, "grading_shadows_sat": 30.0, "hsl_sat_orange": 12.0 }));

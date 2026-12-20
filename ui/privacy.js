@@ -81,7 +81,7 @@ function privacyRowsHostHtml() {
 
 /// The last component of a path, for "from <parent>".
 function displayNameOf(path) {
-  return String(path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(path || "");
+  return Places.leaf(String(path || ""));
 }
 
 /// The checkboxes for one collection, from `info` (the backend's `collection_privacy_get`). Only features switched on in Settings get a
@@ -89,17 +89,17 @@ function displayNameOf(path) {
 function privacyRowsHtml(info) {
   const s = typeof settings === "object" && settings ? settings : {};
   const rows = [];
-  const from = (p) => (p ? ` <span class="hcount">from ${esc(displayNameOf(p))}</span>` : "");
+  const from = (p, leaf) => (p ? ` <span class="hcount">from ${esc(leaf || Places.leaf(p))}</span>` : "");
   if (s.allow_archiving !== false || info.own_archived) {
     const inherited = info.archived && !info.own_archived;
     rows.push(
-      `<label class="hrow"><input type="checkbox" data-privacy="archived"${info.archived ? " checked" : ""}${inherited || info.sensitive ? " disabled" : ""}> Archived${from(inherited ? info.archived_from : null)}</label>`
+      `<label class="hrow"><input type="checkbox" data-privacy="archived"${info.archived ? " checked" : ""}${inherited || info.sensitive ? " disabled" : ""}> Archived${from(inherited ? info.archived_from : null, info.archived_from_leaf)}</label>`
     );
   }
   if (s.allow_sensitive !== false || info.own_sensitive) {
     const inherited = info.sensitive && !info.own_sensitive;
     rows.push(
-      `<label class="hrow"><input type="checkbox" data-privacy="sensitive"${info.sensitive ? " checked" : ""}${inherited ? " disabled" : ""}> Sensitive${from(inherited ? info.sensitive_from : null)}</label>`
+      `<label class="hrow"><input type="checkbox" data-privacy="sensitive"${info.sensitive ? " checked" : ""}${inherited ? " disabled" : ""}> Sensitive${from(inherited ? info.sensitive_from : null, info.sensitive_from_leaf)}</label>`
     );
   }
   if (LOCKED_AVAILABLE && (s.allow_locked === true || info.own_locked)) {
@@ -308,7 +308,7 @@ function sensitiveResultRows(sensitiveHits, open) {
   const seen = new Map();
   for (const h of sensitiveHits) if (!seen.has(h.collection)) seen.set(h.collection, h);
   for (const [collection, h] of seen) {
-    const name = String(collection).split(/[\\/]/).filter(Boolean).pop() || collection;
+    const name = h.collection_leaf || Places.leaf(collection);
     rows.push({ kind: "else", hit: { kind: "collection", name, path: collection, collection, member: null, fuzzy: false, facts: null }, label: `Go to collection: ${name}${h.locked ? " (locked)" : ""}` });
   }
   return rows;

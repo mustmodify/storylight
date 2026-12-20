@@ -51,7 +51,7 @@ const registered = [
   ),
 ].sort();
 
-// Every field of the Rust `DevelopEdit` (the edit the catalog stores; serde writes each one, none skipped), scraped from main.rs: the page's `develop.edit.set`
+// Every field of the Rust `DevelopEdit` (the edit the catalog stores; serde writes each one, none skipped), scraped from main.rs: the page's `develop.set` (`step: false`)
 // payload has to carry all of them or a save writes the field's default over what is stored (#913: `removals`, the agent's spots, were wiped that way).
 const developEditKeys = (() => {
   const at = mainRs.indexOf("pub(crate) struct DevelopEdit {");
@@ -87,6 +87,8 @@ const contractProblems = [
 ];
 // one button style (#1072): tools/ui-smoke/buttons.js
 for (const p of require("./buttons.js").check(root)) contractProblems.push(`${p.file}:${p.line}: a <button> with no .btn / .link class and none of the allowed components (tools/ui-smoke/buttons.js): ${p.text}`);
+// no slash rule in the page (#1070 A3): tools/ui-smoke/place-scan.js
+for (const p of require("./place-scan.js").check(root)) contractProblems.push(`${p.file}:${p.line}: ${p.text}`);
 if (contractProblems.length) {
   console.error("the UI/backend contract does not hold:\n  " + contractProblems.join("\n  "));
   process.exit(1);

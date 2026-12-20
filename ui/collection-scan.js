@@ -301,8 +301,8 @@ const localStamp = (sec) => {
 
 /// A frame for a photo that has just landed. The mtime stands in for the capture
 /// time until the EXIF pass finds the real one, as it does for the scan.
-function landedFrame(path, mtime) {
-  const filename = String(path).split(/[\\/]/).pop();
+function landedFrame(path, mtime, leaf) {
+  const filename = leaf || String(path); // the fact names each file (`leaves`); a fact without them shows the key whole, never a split of it
   const ext = filename.split(".").pop().toLowerCase();
   const stamp = localStamp(mtime || 0);
   return { path, filename, captured: stamp, epoch: mtime || 0, mtime: mtime || 0, size: 0, phash: "", raw: RAW_EXTS.includes(ext) };
@@ -331,7 +331,7 @@ function onPhotoAdded(p) {
   const fresh = [];
   (p.paths || []).forEach((path, i) => {
     if (st.frames.has(PathMap.key(path))) return;
-    const f = landedFrame(path, (p.mtimes || [])[i]);
+    const f = landedFrame(path, (p.mtimes || [])[i], (p.leaves || [])[i]);
     st.frames.set(PathMap.key(path), f);
     fresh.push(f);
   });

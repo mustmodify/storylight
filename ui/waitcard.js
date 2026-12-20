@@ -40,7 +40,6 @@ const { WaitCard, waitCardClock } = (() => {
     "photo.restore.run": "bringing photos back",
     "models.download.run": "downloading a model",
     "collection.add": "adding the collection",
-    "develop.edit.set": "saving your edit",
     "develop.set": "saving your edit",
     // the rows the page sends that can be slow (#1048 step 4, Tech Lead 4221)
     "photo.shot.get": "reading the photo's camera details",
@@ -57,6 +56,7 @@ const { WaitCard, waitCardClock } = (() => {
     "ingest.event.edits.reset": "forgetting the edits",
     "ingest.event.folder.set": "finding the moved folder",
     "ingest.card.delete.run": "deleting the copied photos from the card",
+    "ingest.import.run": "starting the import",
     "hdr.mosaic.render": "drawing the HDR draft", // Tech Lead, #1048 step 6
     "stack.reset": "regrouping the stacks",
     "trace.run": "writing a trace",
@@ -82,6 +82,8 @@ const { WaitCard, waitCardClock } = (() => {
     "photo.pending.list": "read",
     "photo.removed.list": "read",
     "photo.tags.list": "read",
+    "photo.path.shown.get": "read",
+    "import.template.example.get": "read",
     "tag.vocabulary.list": "read",
     // write: one small write on the lane
     "app.link.open": "write", // #1064: hands one listed address to the system browser; nothing waits on it

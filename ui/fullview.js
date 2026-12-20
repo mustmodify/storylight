@@ -59,7 +59,7 @@ function collectionCoverFrames() {
 
 /// The photos Welcome shows as tiles, in their on-screen order (#928): the list full-view steps through when a tile opened it.
 function homePhotoFrames() {
-  return [...document.querySelectorAll("#home-body .home-photo[data-path]")].map((el) => ({ path: el.dataset.path, filename: el.dataset.path.split(/[\/]/).pop() }));
+  return [...document.querySelectorAll("#home-body .home-photo[data-path]")].map((el) => ({ path: el.dataset.path, filename: el.dataset.name || el.dataset.path })); // the tile carries the reply's name for its photo
 }
 
 /// One photo on its own in full-view, over whatever screen is showing (#942): a search hit in a collection that has not been grouped yet has no
@@ -212,7 +212,7 @@ function fullViewEl() {
     // Nothing could be drawn (an unplugged card, a format that does not draw): the stand-in stays.
     pic.classList.remove("shown");
     pic.dataset.failed = pic.getAttribute("src");
-    slog(`full-view: the rendered picture did not load (${(fvShown || "").split(/[\\/]/).pop()}); the camera's stays`, "warn");
+    slog(`full-view: the rendered picture did not load (${(fvShown || "")}); the camera's stays`, "warn");
     renderPillSyncViews();
     fullViewChipPaint();
   });
@@ -256,7 +256,7 @@ function fullViewOpen(path, g, { fromPreview = false, collection = false, home =
       if (fvMemo.g === sg && fvMemo.paths === f.paths) return fvMemo.frames;
       const byPath = new Map(((sg && sg.frames) || []).map((fr) => [fr.path, fr]));
       // a photo that left the stack while full-view is open keeps its place in the list (the index stays right)
-      const frames = (f.paths || []).map((p) => byPath.get(p) || { path: p, filename: String(p || "").split(/[\\/]/).pop() });
+      const frames = (f.paths || []).map((p) => byPath.get(p) || { path: p, filename: Places.leaf(String(p || "")) });
       fvMemo = { g: sg, paths: f.paths, frames };
       return frames;
     },
@@ -273,7 +273,7 @@ function fullViewOpen(path, g, { fromPreview = false, collection = false, home =
   EvLog.click("open.fullview", { path: openCollection ? openCollection.path : undefined, photo: path.split(/[\\/]/).pop() });
   fullViewEl().hidden = false;
   applyBodyClasses();
-  slog(`full-view open: ${path.split(/[\\/]/).pop()}`);
+  slog(`full-view open: ${path}`);
   fullViewShow();
   return true;
 }
@@ -317,14 +317,14 @@ function fullViewShow() {
   fullView.full = null;
   // the picture appearing, for the event log (#818): the thumbnail first, then the rendered one over it
   const seenAs = (src) => () => {
-    if (fvShown === f.path) EvLog.visible("fullview", { path: openCollection ? openCollection.path : undefined, photo: f.filename || f.path.split(/[\\/]/).pop(), extra: { src } });
+    if (fvShown === f.path) EvLog.visible("fullview", { path: openCollection ? openCollection.path : undefined, photo: f.filename || f.path, extra: { src } });
   };
   el.querySelector(".fv-thumb").addEventListener("load", seenAs("thumb"), { once: true });
   pic.addEventListener("load", seenAs("rendered"), { once: true });
   el.querySelector(".fv-thumb").src = thumbSrc(f.path, 1024);
   renderPicAsk(pic, renderedSrc(f.path), true);
   renderPillSyncViews();
-  el.querySelector(".fv-name").textContent = f.filename || f.path.split(/[\\/]/).pop();
+  el.querySelector(".fv-name").textContent = f.filename || Places.leaf(f.path);
   el.querySelector(".fv-pos").textContent = frames.length > 1 ? `${index + 1} of ${frames.length}` : "";
   fullViewPaintFlag();
   Bus.send("recent.photo.add", { path: f.path });
@@ -557,7 +557,7 @@ function fullViewAskDeep() {
   fullView.deepHeld = true;
   fullView.deepUrl = url;
   const seq = ++fullView.deepSeq;
-  slog(`full-view zoom past ${FV_RENDER_PX} px: asking for the raw, ${path.split(/[\\/]/).pop()}`);
+  slog(`full-view zoom past ${FV_RENDER_PX} px: asking for the raw, ${path}`);
   const img = new Image();
   fullView.deepLoading = true; // the window is being drawn: "Rendering…" (#837)
   renderPillSyncViews();
@@ -708,7 +708,7 @@ function fullViewFlag(flag) {
   if (!fullView) return;
   const path = fullView.frames[fullView.index].path;
   flagSet([path], flag, "flag set in full-view");
-  slog(`flag ${flagForRequest(flag) || "clear"} in full-view: ${path.split(/[\\/]/).pop()}`);
+  slog(`flag ${flagForRequest(flag) || "clear"} in full-view: ${path}`);
 }
 
 /// Leave full-view. `focus` puts the drawer's cursor on the photo that was shown (Back and S);

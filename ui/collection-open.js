@@ -406,7 +406,7 @@ async function checkStackingAlive(path) {
   if (!w || performance.now() - w.heard < GROUPING_SILENCE_MS) return;
   w.heard = performance.now();
   w.strikes++;
-  const base = String(path).split(/[\\/]/).filter(Boolean).pop() || path;
+  const base = Places.leaf(path); // the folder's own name: the job's task label carries it
   slog(`grouping ${base}: no word from the job for ${GROUPING_SILENCE_MS / 1000} s (${w.strikes} of ${GROUPING_STALL_STRIKES})`, "warn");
   if (w.strikes >= GROUPING_STALL_STRIKES) {
     endStackingWait(path);

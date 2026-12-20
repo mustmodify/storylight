@@ -69,6 +69,22 @@ use serde_json::{json, Value};
 use storylight_bus::{timing, Message};
 use storylight_catalog::{Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
+/// Is there a catalog row for this photo's path text? Text that is no place has none (the answer the lookup always gave for an unknown path).
+pub(crate) fn photo_known(cat: &Catalog, text: &str) -> anyhow::Result<bool> {
+    match storylight_ingest::location::File::parse(text) {
+        Ok(file) => cat.photo_exists(&file),
+        Err(_) => Ok(false),
+    }
+}
+
+/// [`photo_known`] inside a transaction.
+pub(crate) fn photo_known_tx(tx: &CatalogTx, text: &str) -> anyhow::Result<bool> {
+    match storylight_ingest::location::File::parse(text) {
+        Ok(file) => tx.photo_exists(&file),
+        Err(_) => Ok(false),
+    }
+}
+
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
     pub cat: &'a Catalog,
@@ -77,6 +93,10 @@ pub struct Ctx<'a> {
     /// (`stack.reset`) sends them through it.
     pub bus: &'a storylight_bus::Bus,
 }
+
+/// Test only: the tests that register the command lanes on the process-wide bus take turns (a topic takes one receiver, and the lanes drop with their test).
+#[cfg(test)]
+pub(crate) static GLOBAL_BUS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The catalog handles the command lane serves, by address: a row that starts background work needs the `Arc` (a job outlives the call) and its `Ctx` holds
 /// only a reference. [`init_on`] records its catalog here; a catalog nobody recorded has none (a test that runs a row by hand).
@@ -181,6 +201,7 @@ impl Effects {
     pub const CATALOG_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable };
     /// A step that changes a photo's flag or stored edit: the sidecar writer wakes on `photo.flag.` and `develop.` (main.rs) and rewrites the
     /// photo's .xmp beside the file, so it writes the photo files too.
+    /// (`develop.set` is this too, with one exception the table cannot say: the Develop screen's own save mid-drag, `step: false`, stores the edit and writes no history step.)
     pub const EDIT_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Undoable };
     /// A question the catalog answers: writes nothing.
     pub const CATALOG_QUERY: Effects = Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not };
@@ -306,7 +327,7 @@ fn check_photo_paths(cat: &Catalog, payload: &Value) -> Result<(), String> {
         }
         // A photo the catalog does not have yet is fine when it is a photo file that exists (the change creates its row, as it always did);
         // a file that is not there, or is not a photo, is refused by name.
-        if !cat.photo_exists(p).map_err(|e| e.to_string())? {
+        if !crate::commands::photo_known(cat, p).map_err(|e| e.to_string())? {
             let file = std::path::Path::new(p);
             if !file.exists() {
                 return Err(format!("{p} does not exist: no photo there, and none in the catalog"));
@@ -718,7 +739,7 @@ mod tests {
             bus.request(Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"}))).unwrap();
             let undo = bus.call(Message::backend("history.undo", json!({"scope": "library"})), wait).unwrap();
             assert_eq!(undo["status"], "applied", "round {i}: the undo ran before the edit: {undo}");
-            assert_eq!(cat.transaction(|tx| tx.flag_of("c:/shoot/a.cr3")).unwrap(), 0, "round {i}: the flag is back off");
+            assert_eq!(cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse("c:/shoot/a.cr3").unwrap())).unwrap(), 0, "round {i}: the flag is back off");
         }
     }
 
@@ -871,14 +892,14 @@ mod tests {
         let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
-            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         }
         let spec = find("photo.caption.set").unwrap();
         let send = |caption: Value| {
             let m = Message::backend("photo.caption.set", json!({"paths": [a, b], "caption": caption}));
             execute(spec, &cat, storylight_bus::bus(), &m)
         };
-        let caption = |p: &str| cat.transaction(|tx| tx.caption_of(p)).unwrap();
+        let caption = |p: &str| cat.transaction(|tx| tx.caption_of(&storylight_ingest::location::File::parse(p).unwrap())).unwrap();
         let steps = |c: &Catalog| c.history_list("library", 20).unwrap().len();
         let before = steps(&cat);
         assert_eq!(send(json!("misty morning")).unwrap()["count"], 2);
@@ -908,7 +929,7 @@ mod tests {
         let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
-            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         }
         let measure = || {
             let dark = storylight_library::ImageStats { luma_mean: 40.0, luma_std: 30.0, chroma_mean: 0.2, ..Default::default() };
@@ -916,7 +937,7 @@ mod tests {
         };
         measure();
         let tags_of = |p: &str| {
-            let stats = cat.photo_record(p).unwrap().and_then(|r| r.stats_json);
+            let stats = cat.photo_record(&storylight_ingest::location::File::parse(p).unwrap()).unwrap().and_then(|r| r.stats_json);
             let c = crate::library_cmds::tag_corrections_of(&cat, p);
             storylight_library::tags::FrameTags::stored(p, None, stats.as_deref(), &c)
         };
@@ -935,7 +956,7 @@ mod tests {
         assert_eq!(send(json!({"add": ["bird"]})).unwrap()["count"], 0, "the same tag again changes nothing");
         assert_eq!(send(json!({"add": ["underexposed"]})).unwrap()["count"], 1, "b lacks it, a has it: only b changes");
         assert_eq!(steps(&cat), before + 2, "adding what a photo already has records nothing for that photo");
-        assert_eq!(cat.tag_edits_of(a).unwrap().get("underexposed"), None, "the analysis's own tag is not stored as an addition");
+        assert_eq!(cat.tag_edits_of(&storylight_ingest::location::File::parse(a).unwrap()).unwrap().get("underexposed"), None, "the analysis's own tag is not stored as an addition");
 
         assert_eq!(send(json!({"remove": ["underexposed"]})).unwrap()["count"], 2);
         assert_eq!(tags_of(a).removed, ["underexposed"]);
@@ -967,14 +988,14 @@ mod tests {
         let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let (a, b) = ("c:/shoot/a.cr3", "c:/shoot/b.cr3");
         for p in [a, b] {
-            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         }
         let spec = find("photo.label.set").unwrap();
         let send = |label: Value| {
             let m = Message::backend("photo.label.set", json!({"paths": [a, b], "label": label}));
             execute(spec, &cat, storylight_bus::bus(), &m)
         };
-        let label = |p: &str| cat.transaction(|tx| tx.label_of(p)).unwrap();
+        let label = |p: &str| cat.transaction(|tx| tx.label_of(&storylight_ingest::location::File::parse(p).unwrap())).unwrap();
         let steps = |c: &Catalog| c.history_list("library", 20).unwrap().len();
         let before = steps(&cat);
         assert_eq!(send(json!("green")).unwrap()["count"], 2);
@@ -1052,9 +1073,9 @@ mod tests {
         // a photo file that exists but the catalog has not met yet is accepted: its row is created, as before
         std::fs::write(d.join("new.cr3"), b"raw").unwrap();
         let fresh = d.join("new.cr3").to_string_lossy().replace('\\', "/");
-        assert!(!cat.photo_exists(&fresh).unwrap());
+        assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&fresh).unwrap()).unwrap());
         assert_eq!(send(flag, json!({"paths": [fresh.clone()], "flag": "reject"})).unwrap()["count"], 1);
-        assert!(cat.photo_exists(&fresh).unwrap(), "the change created its row");
+        assert!(cat.photo_exists(&storylight_ingest::location::File::parse(&fresh).unwrap()).unwrap(), "the change created its row");
     }
 
     #[test]

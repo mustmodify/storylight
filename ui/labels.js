@@ -17,8 +17,9 @@ function labelWordOf(act) {
 const labelOf = (path) => labelMap[pathKey(path)] || null;
 
 /// Read a folder's labels once (when a collection opens, or for a photo outside the open one).
+/// `dir` is a collection's folder, or `{ photo }`: the folder of that photo (the backend finds it).
 function loadLabels(dir, here) {
-  return invoke("library_labels", { dir })
+  return invoke("library_labels", typeof dir === "string" ? { dir } : dir)
     .then((m) => {
       if (here && !here()) return;
       SL.dispatch({ type: "fact/labels.loaded", labels: m || {}, replace: !!here });

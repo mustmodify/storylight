@@ -1950,7 +1950,7 @@ async fn histogram(app: tauri::AppHandle, why: Option<String>, sampled: Option<b
     Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
 }
 
-// Saving a develop edit (`develop.edit.set`), the UI's log lines (`ui.log.add`),
+// Saving a develop edit (`develop.set` with `step: false`), the UI's log lines (`ui.log.add`),
 // the key bindings, the UI's location and the recent lists are requests now:
 // @app/src-tauri/src/ui_writes.rs.
 
@@ -2077,7 +2077,7 @@ fn skill_text(body: &str) -> String {
     let relay = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.join("storylight-mcp.exe")))
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .map(|p| storylight_catalog::pathkey::slashes(&p.to_string_lossy()))
         .unwrap_or_else(|| "storylight-mcp.exe".into());
     body.replace("{{STORYLIGHT_MCP}}", &relay)
 }
@@ -3184,7 +3184,6 @@ fn main() {
             ingest_cmds::import_places,
             ingest_cmds::import_subfolders,
             ingest_cmds::import_dest_resolve,
-            ingest_cmds::ingest_import,
             ingest_cmds::ingest_delete_preview,
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,

@@ -1379,9 +1379,20 @@ fn count_media(dir: &str) -> usize {
 #[tauri::command(async)]
 pub fn library_flags(
     cat: tauri::State<'_, CatalogState>,
-    dir: String,
+    dir: Option<String>,
+    photo: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, i8>, String> {
-    cat.0.flags_under(&dir).map_err(err)
+    cat.0.flags_under(&folder_for(dir, photo)?).map_err(err)
+}
+
+/// The folder a per-folder read is for: `dir` as given, or the folder a photo is in (`photo`), cut by the location module so the page never cuts a path
+/// (#1070 A3).
+pub fn folder_for(dir: Option<String>, photo: Option<String>) -> Result<String, String> {
+    match (dir, photo) {
+        (Some(d), _) => Ok(d),
+        (None, Some(p)) => ing::location::File::parse(&p).map(|f| f.folder().key_keep_case()).map_err(|e| format!("{p}: {e}")),
+        (None, None) => Err("dir or photo is required".into()),
+    }
 }
 
 /// The colour labels of the photos under a collection folder, keyed like [`library_flags`], as the colour word
@@ -1389,9 +1400,10 @@ pub fn library_flags(
 #[tauri::command(async)]
 pub fn library_labels(
     cat: tauri::State<'_, CatalogState>,
-    dir: String,
+    dir: Option<String>,
+    photo: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    cat.0.labels_under(&dir).map_err(err)
+    cat.0.labels_under(&folder_for(dir, photo)?).map_err(err)
 }
 
 /// The five colour labels as the catalog has them: slot, colour word and the user's name for it (#665).
@@ -1405,15 +1417,16 @@ pub fn library_label_names(cat: tauri::State<'_, CatalogState>) -> Result<Vec<st
 #[tauri::command(async)]
 pub fn library_scores(
     cat: tauri::State<'_, CatalogState>,
-    dir: String,
+    dir: Option<String>,
+    photo: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, f64>, String> {
-    Ok(cat.0.scores_under(&dir).map_err(err)?.into_iter().map(|(p, h)| (p, f64::from(h) / 100.0)).collect())
+    Ok(cat.0.scores_under(&folder_for(dir, photo)?).map_err(err)?.into_iter().map(|(p, h)| (p, f64::from(h) / 100.0)).collect())
 }
 
 /// The photos on a collection's shortlist (#839): the canonical paths of the photos under the folder that are on it.
 #[tauri::command(async)]
-pub fn library_shortlist(cat: tauri::State<'_, CatalogState>, dir: String) -> Result<Vec<String>, String> {
-    Ok(cat.0.shortlist_under(&dir).map_err(err)?.into_iter().collect())
+pub fn library_shortlist(cat: tauri::State<'_, CatalogState>, dir: Option<String>, photo: Option<String>) -> Result<Vec<String>, String> {
+    Ok(cat.0.shortlist_under(&folder_for(dir, photo)?).map_err(err)?.into_iter().collect())
 }
 
 /// Stored display-oriented dimensions for photos under a collection folder,
@@ -1605,7 +1618,7 @@ pub fn words_hits(cat: &storylight_catalog::Catalog, state: &crate::privacy::Pri
         .into_iter()
         .map(|h| storylight_catalog::SearchHit {
             kind: storylight_catalog::SearchKind::Photo,
-            name: h.path.rsplit(['/', '\\']).next().unwrap_or(&h.path).to_string(),
+            name: ing::pathkey::file_name(&h.path).to_string(),
             collection: roots.iter().find(|r| ing::pathkey::is_under(&h.path, r)).cloned().unwrap_or_default(),
             path: h.path,
             member: None,
@@ -1658,8 +1671,15 @@ pub struct StackCard {
     pub count: usize,
     /// A few frame paths to draw the little stack, earliest first.
     pub sample: Vec<String>,
+    /// Each sample frame's file name, in the same order (the page names the anchor frame without splitting a path, #1070 A3).
+    pub sample_leaves: Vec<String>,
     /// The tier of its collection (#919): recent, less_recent or older.
     pub tier: &'static str,
+}
+
+/// The file names of `paths`, one for each, as the place module reads them.
+pub fn leaves_of(paths: &[String]) -> Vec<String> {
+    paths.iter().map(|p| storylight_ingest::place::Place::file_text(p).map(|pl| pl.leaf).unwrap_or_else(|| p.clone())).collect()
 }
 
 #[derive(serde::Serialize)]
@@ -2179,7 +2199,7 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
         // The stack's own name, or the grouping name the user gave it in the library view (keyed by "dir|anchor"; the anchor is one of the
         // stack's files) — older renames only wrote the latter.
         let name = p.name.clone().or_else(|| p.files.iter().find_map(|f| grouping_names.get(&lib::grouping_key(&dir, f)).cloned()));
-        random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample, tier: tier.name() });
+        random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample_leaves: leaves_of(&sample), sample, tier: tier.name() });
         if k >= HOME_STACKS {
             times.reserve_ms.set(times.reserve_ms.get() + step.elapsed().as_secs_f64() * 1000.0);
         }
@@ -2919,7 +2939,7 @@ pub(crate) fn recycle(path: &std::path::Path) -> Result<(), String> {
 /// The path with native separators: the catalog keeps forward slashes, which the shell's
 /// file-operation API may not take.
 fn native_path(path: &std::path::Path) -> String {
-    path.to_string_lossy().replace('/', "\\")
+    storylight_catalog::pathkey::native(&path.to_string_lossy())
 }
 
 /// `GetDriveTypeW` for the drive a native path is on: 3 (fixed), 2 (removable), 4 (network),
@@ -2945,6 +2965,54 @@ fn recycle_refusal(native: &str, drive_type: u32) -> Option<String> {
         return Some("the path is too long for the Recycle Bin (260 characters or more)".into());
     }
     None
+}
+
+#[cfg(test)]
+mod leaves_tests {
+    /// #1070 A3: a per-folder read for "the folder this photo is in" is asked with the photo; the location module cuts the path.
+    #[test]
+    fn the_folder_of_a_photo_is_read_by_the_backend() {
+        assert_eq!(super::folder_for(None, Some("D:\\Shoots\\A\\IMG_1.CR3".into())).unwrap(), "D:/Shoots/A");
+        assert_eq!(super::folder_for(Some("x".into()), Some("y".into())).unwrap(), "x", "a dir wins");
+        assert!(super::folder_for(None, None).is_err());
+    }
+
+    /// #1070 A3: every reply type that carries a place also carries what a screen shows of it (the platform's form, the last part), so the page never cuts a path.
+    /// Each entry is a source file, the text that opens the reply type there, and the keys it must have (a field name, or a quoted JSON key for a reply built as a
+    /// value). THE LIST GROWS BY HAND: a new reply type that carries a place joins it, with its keys, in the sha that adds the type.
+    #[test]
+    fn every_reply_type_that_carries_a_place_also_carries_its_shown_and_leaf() {
+        const LIB: &str = include_str!("../../../crates/library/src/lib.rs");
+        const PRIVACY: &str = include_str!("privacy.rs");
+        const CMDS: &str = include_str!("library_cmds.rs");
+        const LANDING: &str = include_str!("landing.rs");
+        const INGEST: &str = include_str!("ingest_cmds.rs");
+        const HDR: &str = include_str!("commands/hdr.rs");
+        let list: &[(&str, &str, &str, &[&str])] = &[
+            ("library Collection", LIB, "pub struct Collection {", &["pub shown:", "pub leaf:"]),
+            ("PrivacyHit", PRIVACY, "pub struct PrivacyHit {", &["pub collection_shown:", "pub collection_leaf:", "pub member_path:"]),
+            ("PrivacyInfo", PRIVACY, "pub struct PrivacyInfo {", &["pub archived_from_leaf:", "pub sensitive_from_leaf:"]),
+            ("StackCard", CMDS, "pub struct StackCard {", &["pub sample_leaves:"]),
+            ("photo.added payload", LANDING, "pub fn added_payload(", &["\"leaves\":"]),
+            ("ingest://verified", INGEST, "bad_leaves", &["bad_leaves"]),
+            ("hdr.merge.get", HDR, "fn answer_of(", &["file_leaf"]),
+        ];
+        for (name, src, opens, keys) in list {
+            let at = src.find(opens).unwrap_or_else(|| panic!("{name}: \"{opens}\" is not in its source any more"));
+            let body = &src[at..src.len().min(at + 6000)];
+            for k in *keys {
+                assert!(body.contains(k), "{name} carries a place and must carry {k}");
+            }
+        }
+    }
+
+    /// #1070 A3: Welcome's stack tile names each sample frame, so the page never splits a path to find the anchor.
+    #[test]
+    fn a_stack_card_names_its_sample_frames() {
+        let sample = vec!["D:/Shoots/A/IMG_1.CR3".to_string(), "D:/Shoots/A/IMG_2.CR3".to_string()];
+        assert_eq!(super::leaves_of(&sample), vec!["IMG_1.CR3".to_string(), "IMG_2.CR3".to_string()]);
+        assert!(super::leaves_of(&[]).is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -3323,7 +3391,8 @@ mod stacking_marker_tests {
 /// What the catalog holds about one photo, in the shape the analysis report
 /// wants. A path with no catalog row gives the empty record.
 pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib::presenter::Stored {
-    let Ok(Some(rec)) = cat.photo_record(path) else { return Default::default() };
+    let Some(file) = storylight_ingest::location::File::parse(path).ok() else { return Default::default() }; // text that is no place is no photo row
+    let Ok(Some(rec)) = cat.photo_record(&file) else { return Default::default() };
     lib::presenter::Stored {
         flag: rec.flag,
         label: rec.label,
@@ -3338,7 +3407,7 @@ pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib
 /// One photo's hand corrections of its tags (#691), in the shape [`lib::tags::FrameTags::corrected`] takes. A catalog read
 /// that fails is no corrections (the tags are then the analysis's own).
 pub(crate) fn tag_corrections_of(cat: &storylight_catalog::Catalog, path: &str) -> lib::tags::TagCorrections {
-    corrections_from(cat.tag_edits_of(path).unwrap_or_default())
+    corrections_from(storylight_ingest::location::File::parse(path).ok().and_then(|f| cat.tag_edits_of(&f).ok()).unwrap_or_default())
 }
 
 /// The corrections among a photo's stored edits.
@@ -3401,7 +3470,7 @@ mod new_collection_tests {
             &[NewDraftStack { name: None, files: ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"].map(String::from).to_vec() }],
         )
         .unwrap();
-        cat.set_flag(&src.join("IMG_0001.CR3").to_string_lossy(), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&src.join("IMG_0001.CR3").to_string_lossy()).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         cat.develop_set(&src.join("IMG_0001.CR3").to_string_lossy(), r#"{"exposure":0.5}"#).unwrap();
         std::fs::create_dir_all(&dest).unwrap();
         (TempRoot(root), cat, src, dest)
@@ -3450,7 +3519,7 @@ mod new_collection_tests {
         assert!(m.finish(&disk).is_empty());
         assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "photos and sidecars are back");
         assert!(names(&dest).is_empty(), "nothing is left in the new folder");
-        assert_eq!(cat.transaction(|tx| tx.flag_of(&src.join("IMG_0001.CR3").to_string_lossy())).unwrap(), 1, "the pick is back at the old path");
+        assert_eq!(cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(&src.join("IMG_0001.CR3").to_string_lossy()).unwrap())).unwrap(), 1, "the pick is back at the old path");
         assert!(!cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&dest.to_string_lossy())), "the collection the move made is gone from the library");
         let _ = key;
     }
@@ -3643,7 +3712,7 @@ mod new_collection_tests {
     fn a_failed_catalog_step_undoes_the_copies_and_leaves_the_source_whole() {
         let (_root, cat, src, dest) = setup("fails");
         // A photo row already at one of the new paths makes the catalog step fail.
-        cat.set_flag(&dest.join("IMG_0002.CR3").to_string_lossy(), -1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&dest.join("IMG_0002.CR3").to_string_lossy()).unwrap(), -1, Actor::User, SeqId::next()).unwrap();
         let r = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user());
         assert!(r.is_err(), "the clash must fail the move");
         assert!(names(&dest).is_empty(), "verified copies and sidecars were removed: {:?}", names(&dest));
@@ -3952,7 +4021,7 @@ mod seed_fact_tests {
         let dir = shoot.to_string_lossy().into_owned();
         open_stacks(&cat, &dir).unwrap(); // the first paint
         // the user rejects one photo before the seed has run
-        cat.set_flag(&a.to_string_lossy(), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&a.to_string_lossy()).unwrap(), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         seed_sidecars(&cat, &dir);
         let flags = cat.flags_under(&dir).unwrap();
         let flag_of = |p: &std::path::Path| flags.get(&storylight_catalog::canon(&p.to_string_lossy())).copied();
@@ -4583,7 +4652,7 @@ mod home_mix_tests {
         cat.0.set_collection_privacy(&dirs[1], true, false).unwrap(); // the next Archived
         // reject every photo of a third but one
         for f in 1..8 {
-            cat.0.set_flag(&format!("{}/p{f:02}.jpg", dirs[2]), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+            cat.0.set_flag(&storylight_ingest::location::File::parse(&format!("{}/p{f:02}.jpg", dirs[2])).unwrap(), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         }
         for seed in 0..6 {
             let d = home_data_now(&cat, seed);
@@ -4645,7 +4714,7 @@ mod home_mix_tests {
     #[test]
     fn a_collections_picks_come_before_its_other_photos() {
         let (cat, root, dirs) = world("picks", 1, 10);
-        cat.0.set_flag(&format!("{}/p07.jpg", dirs[0]), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        cat.0.set_flag(&storylight_ingest::location::File::parse(&format!("{}/p07.jpg", dirs[0])).unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         for seed in 0..5 {
             let d = home_data_now(&cat, seed);
             assert!(d.recent_photos[0].path.ends_with("p07.jpg"), "seed {seed}: {:?}", d.recent_photos.first().map(|p| &p.path));

@@ -17,7 +17,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
-use storylight_ingest::location::LocationArg;
 
 pub mod backup;
 mod search;
@@ -63,6 +62,7 @@ fn lens_snapshot(existing: Option<&str>, new_json: &str, setting: bool, carry: b
     serde_json::to_string(&Value::Object(new)).unwrap_or_else(|_| new_json.to_string())
 }
 pub use sync::SyncReport;
+pub mod change_key;
 pub mod ops;
 mod remove;
 pub use remove::{Removed, RemovedListed, RemovedPhoto, RemovedRow};
@@ -70,6 +70,7 @@ pub mod timing;
 pub mod writer;
 pub mod xmp;
 
+pub use change_key::ChangeKey;
 pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit, MAX_HAND_SCORE};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
@@ -557,9 +558,9 @@ impl CatalogTx<'_> {
     /// sequences are in-memory (§5). The seam exists so the completion/attribution
     /// layer and the `photo.flag.set` bus event can name them without another signature
     /// change; today the caller is what forwards them onto the bus.
-    pub fn set_flag(&self, path: &(impl LocationArg + ?Sized), flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
+    pub fn set_flag(&self, path: &ing::location::File, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
         let _ = (actor, seq); // origin carried for the event/completion layer; see doc
-        let key = path.arg_key();
+        let key = path.key();
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -576,19 +577,19 @@ impl CatalogTx<'_> {
     }
 
     /// The flag currently on one photo (0 when unflagged or unknown).
-    pub fn flag_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<i8> {
+    pub fn flag_of(&self, path: &ing::location::File) -> Result<i8> {
         Ok(self
             .tx
-            .query_row("SELECT flag FROM photos WHERE path=?1", [path.arg_key()], |r| r.get(0))
+            .query_row("SELECT flag FROM photos WHERE path=?1", [path.key()], |r| r.get(0))
             .optional()?
             .unwrap_or(0))
     }
 
     /// The colour label slot on one photo (None when it has none or is unknown).
-    pub fn label_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<u8>> {
+    pub fn label_of(&self, path: &ing::location::File) -> Result<Option<u8>> {
         Ok(self
             .tx
-            .query_row("SELECT label_slot FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, Option<u8>>(0))
+            .query_row("SELECT label_slot FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, Option<u8>>(0))
             .optional()?
             .flatten())
     }
@@ -596,7 +597,7 @@ impl CatalogTx<'_> {
     /// Set (or, with None, clear) a photo's colour label (#111). The slot must be one the catalog has, and the
     /// photo must exist: a label never makes a row (a phantom frame). Clearing remembers that it was cleared here
     /// (`label_clear`), which tells the sidecar drain to remove the `xmp:Label` it wrote; setting forgets it.
-    pub fn set_label(&self, path: &(impl LocationArg + ?Sized), slot: Option<u8>) -> Result<()> {
+    pub fn set_label(&self, path: &ing::location::File, slot: Option<u8>) -> Result<()> {
         if let Some(s) = slot {
             let known = self.tx.query_row("SELECT 1 FROM labels WHERE slot=?1", [s], |r| r.get::<_, i64>(0)).optional()?.is_some();
             if !known {
@@ -605,7 +606,7 @@ impl CatalogTx<'_> {
         }
         self.tx.execute(
             "UPDATE photos SET label_slot=?2, label_clear=?3, xmp_dirty=1 WHERE path=?1",
-            params![path.arg_key(), slot, slot.is_none() as i64],
+            params![path.key(), slot, slot.is_none() as i64],
         )?;
         Ok(())
     }
@@ -675,10 +676,10 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
-    pub fn caption_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<String>> {
+    pub fn caption_of(&self, path: &ing::location::File) -> Result<Option<String>> {
         Ok(self
             .tx
-            .query_row("SELECT caption FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, Option<String>>(0))
+            .query_row("SELECT caption FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten()
             .filter(|c| !c.is_empty()))
@@ -687,10 +688,10 @@ impl CatalogTx<'_> {
     /// Set (or, with None, clear: stores `''`, which tells the sidecar drain to remove its description) a
     /// photo's caption. The photo must exist: a caption never makes a row (a phantom frame). Marks the sidecar for the drain; the `photos_edited` trigger stamps
     /// `edited_at`.
-    pub fn set_caption(&self, path: &(impl LocationArg + ?Sized), caption: Option<&str>) -> Result<()> {
+    pub fn set_caption(&self, path: &ing::location::File, caption: Option<&str>) -> Result<()> {
         self.tx.execute(
             "UPDATE photos SET caption=?2, xmp_dirty=1 WHERE path=?1",
-            params![path.arg_key(), caption.unwrap_or("")],
+            params![path.key(), caption.unwrap_or("")],
         )?;
         Ok(())
     }
@@ -760,62 +761,62 @@ impl CatalogTx<'_> {
     }
 
     /// Is the photo on its collection's shortlist (#839)?
-    pub fn shortlisted(&self, path: &(impl LocationArg + ?Sized)) -> Result<bool> {
-        Ok(self.tx.query_row("SELECT 1 FROM shortlist WHERE path=?1", params![path.arg_key()], |_| Ok(())).optional()?.is_some())
+    pub fn shortlisted(&self, path: &ing::location::File) -> Result<bool> {
+        Ok(self.tx.query_row("SELECT 1 FROM shortlist WHERE path=?1", params![path.key()], |_| Ok(())).optional()?.is_some())
     }
 
     /// Put a photo on its collection's shortlist, or take it off (#839). Catalog only: nothing reaches the sidecar.
-    pub fn set_shortlisted(&self, path: &(impl LocationArg + ?Sized), on: bool) -> Result<()> {
+    pub fn set_shortlisted(&self, path: &ing::location::File, on: bool) -> Result<()> {
         if on {
-            self.tx.execute("INSERT OR IGNORE INTO shortlist(path) VALUES (?1)", params![path.arg_key()])?;
+            self.tx.execute("INSERT OR IGNORE INTO shortlist(path) VALUES (?1)", params![path.key()])?;
         } else {
-            self.tx.execute("DELETE FROM shortlist WHERE path=?1", params![path.arg_key()])?;
+            self.tx.execute("DELETE FROM shortlist WHERE path=?1", params![path.key()])?;
         }
         Ok(())
     }
 
     /// A photo's hand score (#710), in hundredths, if it has one.
-    pub fn score_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<u16>> {
+    pub fn score_of(&self, path: &ing::location::File) -> Result<Option<u16>> {
         Ok(self
             .tx
-            .query_row("SELECT score FROM score_edits WHERE path=?1", params![path.arg_key()], |r| r.get::<_, i64>(0))
+            .query_row("SELECT score FROM score_edits WHERE path=?1", params![path.key()], |r| r.get::<_, i64>(0))
             .optional()?
             .map(|s| s as u16))
     }
 
     /// Set (or, with None, clear) a photo's hand score (#710). The photo must exist (the Op checks it): a score never
     /// makes a row. Catalog only: nothing reaches the sidecar, and a re-measure leaves it alone.
-    pub fn set_score(&self, path: &(impl LocationArg + ?Sized), score: Option<u16>) -> Result<()> {
+    pub fn set_score(&self, path: &ing::location::File, score: Option<u16>) -> Result<()> {
         match score {
             Some(s) => self.tx.execute(
                 "INSERT INTO score_edits(path, score) VALUES (?1, ?2)
                  ON CONFLICT(path) DO UPDATE SET score=excluded.score, at=unixepoch('subsec')",
-                params![path.arg_key(), s as i64],
+                params![path.key(), s as i64],
             )?,
-            None => self.tx.execute("DELETE FROM score_edits WHERE path=?1", params![path.arg_key()])?,
+            None => self.tx.execute("DELETE FROM score_edits WHERE path=?1", params![path.key()])?,
         };
         Ok(())
     }
 
     /// The hand correction of `tag` on one photo (#691), if there is one.
-    pub fn tag_edit_of(&self, path: &(impl LocationArg + ?Sized), tag: &str) -> Result<Option<TagEdit>> {
+    pub fn tag_edit_of(&self, path: &ing::location::File, tag: &str) -> Result<Option<TagEdit>> {
         Ok(self
             .tx
-            .query_row("SELECT edit FROM tag_edits WHERE path=?1 AND tag=?2", params![path.arg_key(), tag], |r| r.get::<_, String>(0))
+            .query_row("SELECT edit FROM tag_edits WHERE path=?1 AND tag=?2", params![path.key(), tag], |r| r.get::<_, String>(0))
             .optional()?
             .and_then(|e| TagEdit::parse(&e)))
     }
 
     /// Set (or, with None, clear) a photo's correction of `tag` (#691). The photo must exist (the Op checks it): a
     /// correction never makes a row. It touches nothing else, the sidecar included: corrections live in the catalog only.
-    pub fn set_tag_edit(&self, path: &(impl LocationArg + ?Sized), tag: &str, edit: Option<TagEdit>) -> Result<()> {
+    pub fn set_tag_edit(&self, path: &ing::location::File, tag: &str, edit: Option<TagEdit>) -> Result<()> {
         match edit {
             Some(e) => self.tx.execute(
                 "INSERT INTO tag_edits(path, tag, edit) VALUES (?1, ?2, ?3)
                  ON CONFLICT(path, tag) DO UPDATE SET edit=excluded.edit, at=unixepoch('subsec')",
-                params![path.arg_key(), tag, e.as_str()],
+                params![path.key(), tag, e.as_str()],
             )?,
-            None => self.tx.execute("DELETE FROM tag_edits WHERE path=?1 AND tag=?2", params![path.arg_key(), tag])?,
+            None => self.tx.execute("DELETE FROM tag_edits WHERE path=?1 AND tag=?2", params![path.key(), tag])?,
         };
         Ok(())
     }
@@ -835,41 +836,41 @@ impl CatalogTx<'_> {
 
     /// Is there a photo row at `path`? Undo checks it, so that reversing a flag
     /// never creates a row (and a phantom frame) for a photo that is not there.
-    pub fn photo_exists(&self, path: &(impl LocationArg + ?Sized)) -> Result<bool> {
+    pub fn photo_exists(&self, path: &ing::location::File) -> Result<bool> {
         Ok(self
             .tx
-            .query_row("SELECT 1 FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, i64>(0))
+            .query_row("SELECT 1 FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
     }
 
     /// The stored display-oriented size of one photo, `None` when none is stored yet (the camera-data pass has not reached it). The paste of spots compares shapes (#913).
-    pub fn photo_dims(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<(u32, u32)>> {
+    pub fn photo_dims(&self, path: &ing::location::File) -> Result<Option<(u32, u32)>> {
         Ok(self
             .tx
-            .query_row("SELECT width, height FROM photos WHERE path=?1 AND width > 0 AND height > 0", [path.arg_key()], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)))
+            .query_row("SELECT width, height FROM photos WHERE path=?1 AND width > 0 AND height > 0", [path.key()], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)))
             .optional()?)
     }
 
     /// Record that message `msg_id` is the last thing to change `field`
     /// (`"flag"`, later `"develop"`) on this photo — the undo conflict check.
-    pub fn set_last_change(&self, path: &(impl LocationArg + ?Sized), field: &str, msg_id: &str) -> Result<()> {
+    pub fn set_last_change(&self, key: &ChangeKey, field: &str, msg_id: &str) -> Result<()> {
         self.tx.execute(
             "INSERT INTO last_change(path, field, msg_id) VALUES(?1, ?2, ?3)
              ON CONFLICT(path, field) DO UPDATE SET msg_id=excluded.msg_id",
-            params![path.arg_key(), field, msg_id],
+            params![key.as_str(), field, msg_id],
         )?;
         Ok(())
     }
 
     /// The id of the last message that changed `field` on this photo, if any
     /// message did since the history began (a sidecar or import write clears it).
-    pub fn last_change(&self, path: &(impl LocationArg + ?Sized), field: &str) -> Result<Option<String>> {
+    pub fn last_change(&self, key: &ChangeKey, field: &str) -> Result<Option<String>> {
         Ok(self
             .tx
             .query_row(
                 "SELECT msg_id FROM last_change WHERE path=?1 AND field=?2",
-                params![path.arg_key(), field],
+                params![key.as_str(), field],
                 |r| r.get(0),
             )
             .optional()?)
@@ -919,10 +920,10 @@ impl CatalogTx<'_> {
 
     /// Forget which message last changed `field` on this photo — an undo back to
     /// before any recorded change.
-    pub fn clear_last_change(&self, path: &(impl LocationArg + ?Sized), field: &str) -> Result<()> {
+    pub fn clear_last_change(&self, key: &ChangeKey, field: &str) -> Result<()> {
         self.tx.execute(
             "DELETE FROM last_change WHERE path=?1 AND field=?2",
-            params![path.arg_key(), field],
+            params![key.as_str(), field],
         )?;
         Ok(())
     }
@@ -1155,10 +1156,10 @@ impl CatalogTx<'_> {
     }
 
     /// One photo's stored develop edit (the params JSON), if it has one.
-    pub fn develop_params(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<String>> {
+    pub fn develop_params(&self, path: &ing::location::File) -> Result<Option<String>> {
         Ok(self
             .tx
-            .query_row("SELECT params FROM develop_edits WHERE path=?1", [path.arg_key()], |r| r.get(0))
+            .query_row("SELECT params FROM develop_edits WHERE path=?1", [path.key()], |r| r.get(0))
             .optional()?)
     }
 
@@ -1169,14 +1170,14 @@ impl CatalogTx<'_> {
 
     /// Store one photo's develop edit and mark its sidecar dirty — the same
     /// write as [`Catalog::develop_set`], inside this transaction.
-    pub fn develop_write(&self, path: &(impl LocationArg + ?Sized), params_json: &str) -> Result<()> {
+    pub fn develop_write(&self, path: &ing::location::File, params_json: &str) -> Result<()> {
         // A row the app cannot read is kept before this write replaces it (#267): the gestures and undo write through here,
         // and by the time `develop_set` ran the row was already gone.
-        let old: Option<String> = self.tx.query_row("SELECT params FROM develop_edits WHERE path=?1", [path.arg_key()], |r| r.get(0)).optional()?;
+        let old: Option<String> = self.tx.query_row("SELECT params FROM develop_edits WHERE path=?1", [path.key()], |r| r.get(0)).optional()?;
         if let Some(old) = old.filter(|o| !develop_row_readable(o)) {
             self.tx.execute(
                 "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                params![format!("develop_corrupt_backup:{}", path.arg_key()), old],
+                params![format!("develop_corrupt_backup:{}", path.key()), old],
             )?;
         }
         self.tx.execute(
@@ -1184,7 +1185,7 @@ impl CatalogTx<'_> {
              VALUES(?1, ?2, 1, unixepoch('subsec'), 1)
              ON CONFLICT(path) DO UPDATE SET params=excluded.params,
                edited_at=max(unixepoch('subsec'), edited_at + 0.001), xmp_dirty=1",
-            params![path.arg_key(), params_json],
+            params![path.key(), params_json],
         )?;
         Ok(())
     }
@@ -1475,8 +1476,8 @@ impl CatalogTx<'_> {
 
     /// Record one image's develop-state stats (the image-stats pass, v11).
     /// Creates the photo row if new; updates only `stats` (non-content).
-    pub fn set_stats(&self, path: &(impl LocationArg + ?Sized), stats_json: &str) -> Result<()> {
-        let key = path.arg_key();
+    pub fn set_stats(&self, path: &ing::location::File, stats_json: &str) -> Result<()> {
+        let key = path.key();
         if Self::gone_from_its_folder(&key) {
             return Ok(()); // a move took the file while this scan was reading it: no row at the old path (#486)
         }
@@ -2729,8 +2730,8 @@ impl Catalog {
     }
 
     /// Dismiss a photo's failed-copy mark.
-    pub fn clear_verify_failed(&self, path: &(impl LocationArg + ?Sized)) -> Result<()> {
-        self.writer().execute("UPDATE photos SET verify_failed=NULL, verify_source=NULL WHERE path=?1", [path.arg_key()])?;
+    pub fn clear_verify_failed(&self, path: &ing::location::File) -> Result<()> {
+        self.writer().execute("UPDATE photos SET verify_failed=NULL, verify_source=NULL WHERE path=?1", [path.key()])?;
         Ok(())
     }
 
@@ -2844,11 +2845,11 @@ impl Catalog {
     }
 
     /// One photo's hand corrections of its tags (#691), by tag.
-    pub fn tag_edits_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<BTreeMap<String, TagEdit>> {
+    pub fn tag_edits_of(&self, path: &ing::location::File) -> Result<BTreeMap<String, TagEdit>> {
         let conn = self.reader();
         let mut st = conn.prepare("SELECT tag, edit FROM tag_edits WHERE path=?1")?;
         let mut out = BTreeMap::new();
-        for row in st.query_map([path.arg_key()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        for row in st.query_map([path.key()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (t, e) = row?;
             if let Some(e) = TagEdit::parse(&e) {
                 out.insert(t, e);
@@ -3059,7 +3060,7 @@ impl Catalog {
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.
     /// `actor`/`seq` are the mutation origin (see [`CatalogTx::set_flag`]).
-    pub fn set_flag(&self, path: &str, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
+    pub fn set_flag(&self, path: &ing::location::File, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
         self.transaction(|tx| tx.set_flag(path, flag, actor, seq))
     }
 
@@ -3108,10 +3109,10 @@ impl Catalog {
     }
 
     /// The photo row's id at `path` (what rows that belong to a photo, like its mask rasters, point at).
-    pub fn photo_id_of(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<i64>> {
+    pub fn photo_id_of(&self, path: &ing::location::File) -> Result<Option<i64>> {
         Ok(self
             .reader()
-            .query_row("SELECT id FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, i64>(0))
+            .query_row("SELECT id FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, i64>(0))
             .optional()?)
     }
 
@@ -3491,7 +3492,7 @@ impl Catalog {
     /// Store develop-state stats for a batch of images in one transaction (the
     /// image-stats pass, v11).
     pub fn set_stats_rows(&self, rows: &[StatsRow]) -> Result<()> {
-        self.in_chunks(rows, STATS_CHUNK, |tx, r| tx.set_stats(&r.path, &r.stats_json))
+        self.in_chunks(rows, STATS_CHUNK, |tx, r| tx.set_stats(&ing::location::File::parse(&r.path)?, &r.stats_json))
     }
 
     /// Of the images under `dir` (a collection folder), the canonical paths that
@@ -3984,10 +3985,10 @@ impl Catalog {
     }
 
     /// When the photo's flag/label last changed (the sidecar freshness stamp).
-    pub fn photo_edited_at(&self, path: &(impl LocationArg + ?Sized)) -> Result<f64> {
+    pub fn photo_edited_at(&self, path: &ing::location::File) -> Result<f64> {
         Ok(self
             .reader()
-            .query_row("SELECT edited_at FROM photos WHERE path=?1", [path.arg_key()], |r| r.get(0))?)
+            .query_row("SELECT edited_at FROM photos WHERE path=?1", [path.key()], |r| r.get(0))?)
     }
 
     /// A file that has been recycled leaves its collection (#314), in one
@@ -3996,8 +3997,8 @@ impl Catalog {
     /// collection's cover cleared if it was this file. Develop edits and history
     /// keyed by the path are left as they are. A path the catalog does not know is
     /// not an error.
-    pub fn photo_forget(&self, path: &(impl LocationArg + ?Sized)) -> Result<()> {
-        let key = path.arg_key();
+    pub fn photo_forget(&self, path: &ing::location::File) -> Result<()> {
+        let key = path.key();
         let mut conn = self.writer();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?; // reads, then writes (#634)
         let row: Option<(i64, i64, String)> = tx
@@ -4018,10 +4019,10 @@ impl Catalog {
     }
 
     /// Is there a photo row at `path`? (Undo uses it to refuse to create one.)
-    pub fn photo_exists(&self, path: &(impl LocationArg + ?Sized)) -> Result<bool> {
+    pub fn photo_exists(&self, path: &ing::location::File) -> Result<bool> {
         Ok(self
             .reader()
-            .query_row("SELECT 1 FROM photos WHERE path=?1", [path.arg_key()], |r| r.get::<_, i64>(0))
+            .query_row("SELECT 1 FROM photos WHERE path=?1", [path.key()], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
     }
@@ -4558,14 +4559,14 @@ impl Catalog {
     /// What the catalog holds about one photo besides its edits: the flag, the
     /// colour label's name, the capture time, the stored camera-facts blob and
     /// any decode error. `None` for a path the catalog has no row for.
-    pub fn photo_record(&self, path: &(impl LocationArg + ?Sized)) -> Result<Option<PhotoRecord>> {
+    pub fn photo_record(&self, path: &ing::location::File) -> Result<Option<PhotoRecord>> {
         Ok(self
             .reader()
             .query_row(
                 "SELECT p.flag, l.name, p.captured_at, p.exif, p.decode_error, p.stats
                  FROM photos p LEFT JOIN labels l ON l.slot = p.label_slot
                  WHERE p.path = ?1",
-                [path.arg_key()],
+                [path.key()],
                 |r| {
                     Ok(PhotoRecord {
                         flag: r.get(0)?,
@@ -6030,7 +6031,7 @@ mod tests {
         let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
         cat.transaction(|tx| tx.set_exif(&path(0), None, None, None, Some(6000), Some(4000))).unwrap();
         let t = std::time::Instant::now();
-        let dims = cat.transaction(|tx| (0..1000).map(|i| tx.photo_dims(&path(i))).collect::<anyhow::Result<Vec<_>>>()).unwrap();
+        let dims = cat.transaction(|tx| (0..1000).map(|i| tx.photo_dims(&storylight_ingest::location::File::parse(&path(i)).unwrap())).collect::<anyhow::Result<Vec<_>>>()).unwrap();
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         println!("photo_dims: 1000 reads in one transaction held the writer {ms:.1} ms");
         assert_eq!(dims[0], Some((6000, 4000)));
@@ -6105,7 +6106,7 @@ mod tests {
         grow_the_log(&cat, 1000);
         eventually("the thread is inside its checkpoint", || cat.checkpointer.is_paused());
         // a write while it is stuck: its wake is pending, and counts only when the checkpoint ends
-        cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00001.cr3").unwrap(), 1, super::Actor::User, super::SeqId::next()).unwrap();
         let let_go = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let helper = {
             let (cat, let_go) = (cat.clone(), let_go.clone());
@@ -6178,7 +6179,7 @@ mod tests {
         for _ in 0..100 {
             // Reads do not wake it (only the writer's guard does).
             let _ = cat.labels().unwrap();
-            let _ = cat.photo_exists("c:/bench/shoot/img_00001.cr3").unwrap();
+            let _ = cat.photo_exists(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00001.cr3").unwrap()).unwrap();
             // Read in this order: a run follows its wake and a wake follows a note, so each count is read before the one it is held to.
             let (runs, wakes, notes) = (cp.runs(), cp.wakes(), cp.notes());
             assert!(runs - runs0 <= wakes - wakes0, "a checkpoint ran without a wake: {runs0}->{runs} runs, {wakes0}->{wakes} wakes");
@@ -6253,7 +6254,7 @@ mod tests {
         r.expect("stack_detach_files waited for the lock");
         waited(took);
 
-        let (r, took) = while_the_write_lock_is_held(&dir, || cat.photo_forget("c:/bench/shoot/img_00003.cr3"));
+        let (r, took) = while_the_write_lock_is_held(&dir, || cat.photo_forget(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00003.cr3").unwrap()));
         r.expect("photo_forget waited for the lock");
         waited(took);
         let _ = std::fs::remove_dir_all(&dir);
@@ -6298,7 +6299,7 @@ mod tests {
         let presser = {
             let cat = cat.clone();
             std::thread::spawn(move || {
-                let r = cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next());
+                let r = cat.set_flag(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00001.cr3").unwrap(), 1, super::Actor::User, super::SeqId::next());
                 let _ = done.send(r.is_ok());
             })
         };
@@ -6327,7 +6328,7 @@ mod tests {
             })
         };
         std::thread::sleep(std::time::Duration::from_millis(15));
-        cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse("c:/bench/shoot/img_00001.cr3").unwrap(), 1, super::Actor::User, super::SeqId::next()).unwrap();
         let finished_first = done.load(std::sync::atomic::Ordering::SeqCst);
         writer.join().unwrap();
         assert!(!finished_first, "the press waited for the whole write instead of getting in between its chunks");

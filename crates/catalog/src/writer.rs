@@ -238,7 +238,7 @@ mod tests {
         let media = dir.join("IMG_0001.CR3");
         std::fs::write(&media, b"raw").unwrap();
         let key = media.to_string_lossy().into_owned();
-        cat.set_flag(&key, 1, crate::Actor::User, crate::SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&key).unwrap(), 1, crate::Actor::User, crate::SeqId::next()).unwrap();
         let blocker = crate::xmp::sidecar_path(&media);
         std::fs::create_dir_all(&blocker).unwrap();
 
@@ -292,7 +292,7 @@ mod tests {
         let cat = Arc::new(cat);
         let media = dir.join("IMG_0002.CR3");
         std::fs::write(&media, b"raw").unwrap();
-        cat.set_flag(&media.to_string_lossy(), 1, crate::Actor::User, crate::SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&media.to_string_lossy()).unwrap(), 1, crate::Actor::User, crate::SeqId::next()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let writer = SidecarWriter::spawn(cat.clone(), Arc::new(Told::default()), move |n| {
             let _ = tx.send(n);

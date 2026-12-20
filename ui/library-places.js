@@ -185,7 +185,7 @@ function libraryPlaces() {
   const s = typeof settings === "object" && settings ? settings : {};
   return (s.folders || [])
     .filter((f) => (f.path || "").trim() !== "")
-    .map((f) => ({ id: f.path, label: (f.name || "").trim() || folderLeaf(f.path), tip: `Collections in ${f.path}` }));
+    .map((f) => ({ id: f.path, label: (f.name || "").trim() || f.path, tip: `Collections in ${f.path}` }));
 }
 
 const samePlace = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();

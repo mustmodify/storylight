@@ -806,7 +806,7 @@ function homeTileHtml(x, sizeOf, d) {
   }
   if (!x.path) return `<div class="home-tile home-blank" data-t="filler" data-path=""></div>`;
   // 1x1 filler: a single frame of film — sprocket bands top & bottom, the image inset and the whole frame scaled to ~80% of the cell. The `.holes` bands are painted by CSS.
-  return `<div class="home-tile home-photo" data-t="filler" data-path="${esc(x.path)}">
+  return `<div class="home-tile home-photo" data-t="filler" data-path="${esc(x.path)}" data-name="${esc(x.filename || "")}">
     <div class="art"><div class="holes"></div><div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(x.path))}" alt=""></div><div class="holes"></div></div></div>`;
 }
 
@@ -832,7 +832,7 @@ function homeWireTile(el, d, fixed) {
     if (!fixed && !el.classList.contains("tier-small"))
       probeOrientation(el, (coll.sample || []).filter(homeShowable), Number(el.dataset.wport || 0), Number(el.dataset.hport || 0), coll.portrait);
   } else if (t === "filler") {
-    el.onclick = () => { if (!openHomePhotoInFullView(el.dataset.path)) openInDevelop(el.dataset.path); }; // looking at a photo is not editing it (#928)
+    el.onclick = () => { if (!openHomePhotoInFullView(el.dataset.path)) openInDevelop(el.dataset.path, null, { name: el.dataset.name }); }; // looking at a photo is not editing it (#928)
     // A filler is disposable: if its thumbnail can't load, drop the whole tile rather than leave a broken-image glyph in the grid. The dense layout re-packs to close the hole.
     const im = el.querySelector("img");
     if (im) {
@@ -842,7 +842,8 @@ function homeWireTile(el, d, fixed) {
   } else if (t === "stack") {
     const p = d.random_stacks[i];
     const ps = homeFrames(p.sample);
-    const anchor = ps[0] && ps[0].split(/[\\/]/).pop();
+    const at = ps[0] ? (p.sample || []).indexOf(ps[0]) : -1;
+    const anchor = ps[0] && ((p.sample_leaves || [])[at] || ps[0]); // the reply names each sample frame; without, the key whole
     el.onclick = () => homeOpenColl(p.collection, anchor);
     wireStackScrub(el, ps);
   }
@@ -874,7 +875,7 @@ function paletteOpenStack() {
 function paletteTargets(forSearch = false) {
   const develop = onScreen("develop");
   if (develop && !forSearch) {
-    return currentDevelopPath ? [{ filename: currentDevelopPath.split(/[\\/]/).pop(), path: currentDevelopPath }] : [];
+    return currentDevelopPath ? [{ filename: Places.leaf(currentDevelopPath), path: currentDevelopPath }] : [];
   }
   if (!develop && !onScreen("library")) return [];
   // Only what the filter leaves on screen: a match must name a photo you can see (#591).

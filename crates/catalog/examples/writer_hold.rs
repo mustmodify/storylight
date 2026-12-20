@@ -52,7 +52,7 @@ fn run(cat: &Arc<Catalog>, all: &[StatsRow], batch: usize, spacing_ms: u64) -> (
     let mut i = 0i8;
     while !done.load(SeqCst) {
         let t = Instant::now();
-        cat.set_flag("c:/bench/shoot/IMG_00001.cr3", i % 2, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse("c:/bench/shoot/IMG_00001.cr3").unwrap(), i % 2, Actor::User, SeqId::next()).unwrap();
         waits.push(t.elapsed().as_secs_f64() * 1000.0);
         i = i.wrapping_add(1);
         std::thread::sleep(std::time::Duration::from_millis(2));

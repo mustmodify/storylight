@@ -36,165 +36,47 @@
 //!
 //! Stored keys are migrated to this form by schema v3 (see `schema.rs`).
 
-/// The canonical key form: forward slashes, ASCII-lowercased, no trailing
-/// separator (so `x/y` and `x/y/` are one key).
-pub fn canon(path: &str) -> String {
-    // a drive or share path is read by the location module (#1070 A1); everything else keeps the text rules below
-    if let Some(key) = crate::location::canon_if_windows_place(path) {
-        return key;
-    }
-    let swapped = path.replace('\\', "/");
-    let trimmed = swapped.trim_end_matches('/');
-    // A bare drive root ("e:") must keep its separator to remain a valid path.
-    if trimmed.len() == 2 && trimmed.ends_with(':') {
-        return format!("{}/", trimmed.to_ascii_lowercase());
-    }
-    trimmed.to_ascii_lowercase()
+// **Deprecated (#1070 A4b): every function here is the same as one in the location module, which is where they live now and say what they do.** This file stays
+// until A4z deletes it, so the call sites can move crate by crate.
+use crate::location as l;
+
+pub use crate::location::DirPrefix;
+
+/// Now [`location::key_of_text`](crate::location::key_of_text).
+pub fn canon(path: &str) -> String { l::key_of_text(path) }
+/// Now [`location::grouping_key_of`](crate::location::grouping_key_of).
+pub fn canon_grouping_key(key: &str) -> String { l::grouping_key_of(key) }
+/// Now [`location::keep_case_of_text`](crate::location::keep_case_of_text).
+pub fn canon_keep_case(path: &str) -> String { l::keep_case_of_text(path) }
+/// Now [`location::join_name`](crate::location::join_name).
+pub fn join(dir: &str, name: &str) -> String { l::join_name(dir, name) }
+/// Now [`location::keep_case_of_path`](crate::location::keep_case_of_path).
+pub fn from_path(p: &std::path::Path) -> String { l::keep_case_of_path(p) }
+/// Now [`location::key_of_path`](crate::location::key_of_path).
+pub fn key_from_path(p: &std::path::Path) -> String { l::key_of_path(p) }
+/// Now [`location::dir_prefix`](crate::location::dir_prefix).
+pub fn dir_prefix(dir: &str) -> DirPrefix { l::dir_prefix(dir) }
+/// Now [`location::is_under`](crate::location::is_under).
+pub fn is_under(path: &str, dir: &str) -> bool { l::is_under(path, dir) }
+/// Now [`location::native_text`](crate::location::native_text).
+pub fn display(path: &str) -> String { l::native_text(path) }
+
+/// `s` with its forward slashes made backslashes and nothing else: a path in the form the Windows shell wants (Explorer, file operations) (#1070 A2c). Kept
+/// here, with its callers, until A4 moves them to the location module.
+pub fn native(s: &str) -> String {
+    s.replace('/', "\\")
 }
 
-/// A grouping's key, "<collection dir>|<anchor file>", with the dir canonical
-/// and the file name as it is. Windows paths cannot contain `|`, so the last one
-/// splits the key. Anything without a `|` is returned unchanged.
-pub fn canon_grouping_key(key: &str) -> String {
-    match key.rsplit_once('|') {
-        Some((dir, file)) => format!("{}|{}", canon(dir), file),
-        None => key.to_string(),
-    }
-}
-
-/// Like [`canon`] but preserving case — for paths that are a *location* shown
-/// to the user (a collection's folder, an import destination) rather than a
-/// key matched against other keys.
-pub fn canon_keep_case(path: &str) -> String {
-    if let Some(key) = crate::location::keep_case_if_windows_place(path) {
-        return key;
-    }
-    let swapped = path.replace('\\', "/");
-    let trimmed = swapped.trim_end_matches('/');
-    if trimmed.len() == 2 && trimmed.ends_with(':') {
-        return format!("{trimmed}/");
-    }
-    trimmed.to_string()
-}
-
-/// Join a canonical directory and a file name into a canonical path.
-///
-/// Deliberately not `Path::join`, which would reintroduce a native separator
-/// on Windows and put a backslash back into a key.
-pub fn join(dir: &str, name: &str) -> String {
-    format!("{}/{}", canon_keep_case(dir).trim_end_matches('/'), name.trim_start_matches('/'))
-}
-
-/// Canonical, case-preserving form of a `Path` — the single conversion point
-/// from the filesystem's own type into the string form everything else uses.
-///
-/// Use this instead of `to_string_lossy()` for anything that will be stored,
-/// compared, sent to the UI, or put in a URL. `to_string_lossy()` yields the
-/// platform's native separators, which is precisely what this module exists to
-/// keep out of those places.
-pub fn from_path(p: &std::path::Path) -> String {
-    canon_keep_case(&p.to_string_lossy())
-}
-
-/// Canonical *key* form of a `Path`: [`from_path`] plus ASCII lowercasing.
-pub fn key_from_path(p: &std::path::Path) -> String {
-    canon(&p.to_string_lossy())
-}
-
-/// The canonical form of a directory used as a match prefix: [`canon`] plus
-/// exactly one trailing separator.
-///
-/// The separator is the entire point — it is what stops `…/Concert` from
-/// matching `…/Concert2`. Every "everything under this folder" query must
-/// build its prefix here rather than appending a separator itself.
-pub fn dir_prefix(dir: &str) -> DirPrefix {
-    let c = canon(dir);
-    DirPrefix(if c.ends_with('/') { c } else { format!("{c}/") })
-}
-
-/// A folder as a match prefix, made only by [`dir_prefix`]. Its own type, not a
-/// `String`, so it can't be passed to [`canon`] or the other path functions,
-/// which would strip the trailing separator and let `…/Concert` match
-/// `…/Concert2`. Use [`DirPrefix::as_str`] where the text itself is needed (a
-/// SQL parameter, `starts_with`).
-///
-/// ```compile_fail
-/// use storylight_ingest::pathkey::{canon, dir_prefix};
-/// canon(&dir_prefix("e:/photos/concert")); // a prefix can't be re-canonicalised
-/// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DirPrefix(String);
-
-impl DirPrefix {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for DirPrefix {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Whether `path` sits under `dir`, on a separator boundary.
-pub fn is_under(path: &str, dir: &str) -> bool {
-    canon(path).starts_with(dir_prefix(dir).as_str())
-}
-
-/// Native separators, for showing a path to a human. The only place the
-/// platform's own spelling is reintroduced.
-pub fn display(path: &str) -> String {
-    if cfg!(windows) {
-        path.replace('/', "\\")
-    } else {
-        path.to_string()
-    }
-}
-
-/// The name to show for a folder: its last component, falling back to the
-/// whole path when there isn't one (a drive root).
-///
-/// Four call sites open-coded this same `file_name().map(...).unwrap_or_else(...)`
-/// dance (CODE-REVIEW-FINDINGS.md #29), each converting through `to_string_lossy`
-/// and so each capable of drifting on separator handling.
-pub fn display_name(path: &str) -> String {
-    let canonical = canon_keep_case(path);
-    let f = file_name(&canonical);
-    if f.is_empty() {
-        path.to_string()
-    } else {
-        f.to_string()
-    }
-}
-
-/// A canonical path or key without its trailing separators (a bare drive root `e:/` becomes `e:`): the text form a "starts with this folder, then a
-/// separator" test wants. The one place that trims them.
-pub fn trim_trailing(path: &str) -> &str {
-    path.trim_end_matches('/')
-}
-
-/// `s` with its backslashes made forward slashes and nothing else: for a string that only has a path inside it (a scope key such as `image:E:\\x`), where
-/// [`canon`] would fold what it must not.
-pub fn slashes(s: &str) -> String {
-    s.replace('\\', "/")
-}
-
-/// The file name portion of a canonical path.
-pub fn file_name(path: &str) -> &str {
-    let p = path.trim_end_matches('/');
-    match p.rfind('/') {
-        Some(i) => &p[i + 1..],
-        None => p,
-    }
-}
-
-/// The parent directory of a canonical path, or `None` at a root.
-pub fn parent(path: &str) -> Option<&str> {
-    let p = path.trim_end_matches('/');
-    let i = p.rfind('/')?;
-    Some(&p[..i])
-}
+/// Now [`location::leaf_of_text`](crate::location::leaf_of_text).
+pub fn display_name(path: &str) -> String { l::leaf_of_text(path) }
+/// Now [`location::trim_trailing`](crate::location::trim_trailing).
+pub fn trim_trailing(path: &str) -> &str { l::trim_trailing(path) }
+/// Now [`location::forward_slashes`](crate::location::forward_slashes).
+pub fn slashes(s: &str) -> String { l::forward_slashes(s) }
+/// Now [`location::file_name_of`](crate::location::file_name_of).
+pub fn file_name(path: &str) -> &str { l::file_name_of(path) }
+/// Now [`location::parent_of`](crate::location::parent_of).
+pub fn parent(path: &str) -> Option<&str> { l::parent_of(path) }
 
 #[cfg(test)]
 mod tests {
@@ -287,6 +169,7 @@ mod tests {
         walk(&here.join("src"), &mut files);
         walk(&here.join("../cli/src"), &mut files);
         walk(&here.join("../catalog/src"), &mut files);
+        walk(&here.join("../../app/src-tauri/src"), &mut files);
         let mut found = Vec::new();
         for f in files {
             let name = f.file_name().unwrap().to_string_lossy().into_owned();
@@ -315,6 +198,8 @@ mod tests {
         assert_eq!(trim_trailing("e:/photos/"), "e:/photos");
         assert_eq!(trim_trailing("e:/"), "e:");
         assert_eq!(trim_trailing("e:/a"), "e:/a");
+        assert_eq!(native("d:/Shoots/A/x.cr3"), r"d:\Shoots\A\x.cr3");
+        assert_eq!(native(r"d:\a/b"), r"d:\a\b");
         assert_eq!(slashes(r"image:E:\x\Y"), "image:E:/x/Y");
     }
 

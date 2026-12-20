@@ -50,8 +50,9 @@ pub fn refresh_under(cat: &Catalog, dir: &str) -> usize {
 /// Recompute one photo's line (after a hand correction).
 pub fn refresh_photo(cat: &Catalog, path: &str) {
     let key = storylight_ingest::pathkey::canon(path);
-    let (exif, stats) = cat.photo_record(&key).ok().flatten().map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
-    let edits = cat.tag_edits_of(&key).unwrap_or_default();
+    let place = storylight_ingest::location::File::parse(&key).ok(); // text that is no place is no photo row
+    let (exif, stats) = place.as_ref().and_then(|f| cat.photo_record(f).ok().flatten()).map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
+    let edits = place.as_ref().and_then(|f| cat.tag_edits_of(f).ok()).unwrap_or_default();
     let line = line_of(&key, exif.as_deref(), stats.as_deref(), edits);
     let _ = cat.set_photo_tags(&[(key, line)]);
 }

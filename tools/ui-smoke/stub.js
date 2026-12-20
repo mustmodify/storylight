@@ -343,11 +343,28 @@ const READS = {
 };
 window.__SL_READS = READS;
 const STUCK = new Set();
+// What the backend answers to ingest.settings.set: the stored settings after the merge, normalized (Settings::normalized: each folder named by its own
+// last part when it has no name, the library root and the other writable folders, the Read-only ones, the import folder inside the writable one that holds it).
+function storedSettings(payload) {
+  const inside = (p, r) => { const n = (x) => String(x || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); const [a, b] = [n(p), n(r)]; return b !== "" && (a === b || a.startsWith(b + "/")); };
+  const merged = { ...(window.__SL_STORED || CANNED.ingest_settings), ...((payload && payload.settings) || {}) };
+  const folders = (merged.folders || []).filter((f) => (f.path || "").trim() !== "").map((f) => ({ ...f, path: f.path.trim(), name: (f.name || "").trim() || String(f.path).trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(), read_only: !!f.read_only }));
+  const writable = folders.filter((f) => !f.read_only);
+  let dest = (merged.import_destination || "").trim();
+  const holder = writable.find((f) => inside(dest, f.path)) || writable[0] || null;
+  if (!holder) dest = "";
+  else if (!inside(dest, holder.path)) dest = holder.path;
+  const out = { ...merged, folders, import_destination: dest, library_root: holder ? holder.path : "", library_more: writable.filter((f) => f !== holder), overflow: folders.filter((f) => f.read_only) };
+  window.__SL_STORED = out;
+  return out;
+}
 // Answer every read still waiting with "nothing" (the silent develop_peek never answers on its own): a check that needs the page idle calls it first.
 window.__SL_SETTLE_STUCK = () => { for (const s of [...STUCK]) { STUCK.delete(s); window.__SL_EMIT("bus://message", { topic: `${s.topic}/done`, reply_to: s.id, payload: s.shape(null), origin: "backend" }); } };
 
 const BUS_READS = {
   "photo.caption.get": ["photo_caption_get", (p) => ({ path: p.path }), (v) => ({ caption: v })],
+  "import.template.example.get": ["template_example", (p) => ({ template: p.template, root: p.root }), (v) => ({ example: v })],
+  "photo.path.shown.get": ["path_shown", (p) => ({ paths: p.paths }), (v) => ({ shown: v })],
   "photo.tags.list": ["frames_tags", (p) => ({ paths: p.paths }), (v) => ({ tags: v })],
   "tag.vocabulary.list": ["tag_vocabulary", () => ({}), (v) => ({ words: v })],
   "crop.hints.get": ["crop_hints", (p) => ({ paths: p.paths }), (v) => ({ hints: v })],
@@ -356,6 +373,7 @@ const BUS_READS = {
   "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
   "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge }), (v) => ({ task: v })],
   "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
+  "ingest.import.run": ["ingest_import", (p) => ({ key: p.key, name: p.name, start: p.start, contentHash: p.content_hash, shots: p.shots, overrideDest: p.dest, extraCopy: p.extra_copy, forceVerify: p.force_verify, rename: p.rename, autoColor: p.auto_color, autoWb: p.auto_wb }), (v) => v],
   "ingest.card.delete.run": ["ingest_delete_from_card", (p) => ({ key: p.key, shots: p.shots, partial: p.partial }), (v) => v],
   "ingest.event.merge.run": ["ingest_merge", (p) => ({ root: p.root, volumeId: p.volume_id, keys: p.keys }), (v) => ({ groups: v, step: window.__SL_MERGE_STEP === undefined ? 41 : window.__SL_MERGE_STEP })], // step: the history step the merge recorded (null: none)
   "ingest.event.split.run": ["ingest_split", (p) => ({ root: p.root, volumeId: p.volume_id, key: p.key, filename: p.filename }), (v) => ({ groups: v })],
@@ -405,21 +423,23 @@ window.__TAURI__ = {
       }
       if (cmd === "bus_request" && args && args.id) {
         const t = args.topic;
-        if ((window.__SL_BUS_SILENT || {})[t]) STUCK.add({ topic: t, id: args.id, shape: (v) => v }); // left unanswered on purpose; __SL_SETTLE_STUCK answers it
-        if (!(window.__SL_BUS_SILENT || {})[t]) {
+        // the page's save of a whole edit (develop.set with step:false) is held, failed or answered under its own key, apart from the gestures (#1074)
+        const k = t === "develop.set" && args.payload && args.payload.step === false ? "develop.set#save" : t;
+        if ((window.__SL_BUS_SILENT || {})[k]) STUCK.add({ topic: t, id: args.id, shape: (v) => v }); // left unanswered on purpose; __SL_SETTLE_STUCK answers it
+        if (!(window.__SL_BUS_SILENT || {})[k]) {
           // __SL_BUS_FAIL_NEXT[topic] = "why" fails only the next request of
           // that topic, then clears itself (an earlier request failing while a
           // later one is accepted).
-          let err = (window.__SL_BUS_FAIL || {})[t];
-          if (window.__SL_BUS_FAIL_NEXT && window.__SL_BUS_FAIL_NEXT[t]) {
-            err = window.__SL_BUS_FAIL_NEXT[t];
-            delete window.__SL_BUS_FAIL_NEXT[t];
+          let err = (window.__SL_BUS_FAIL || {})[k];
+          if (window.__SL_BUS_FAIL_NEXT && window.__SL_BUS_FAIL_NEXT[k]) {
+            err = window.__SL_BUS_FAIL_NEXT[k];
+            delete window.__SL_BUS_FAIL_NEXT[k];
           }
           setTimeout(() =>
             window.__SL_EMIT("bus://message", {
               topic: `${t}/${err ? "failed" : "done"}`,
               reply_to: args.id,
-              payload: err ? { error: err } : (window.__SL_BUS_REPLY || {})[t] ?? (window.__SL_BUS_DEFAULT || {})[t] ?? null,
+              payload: err ? { error: err } : (window.__SL_BUS_REPLY || {})[k] ?? (window.__SL_BUS_DEFAULT || {})[k] ?? (t === "ingest.settings.set" ? storedSettings(args.payload) : null),
               origin: "backend",
             })
           );
@@ -429,6 +449,14 @@ window.__TAURI__ = {
         return Promise.resolve(args.id);
       }
       // photo_caption_get (the Info card's caption field): window.__SL_CAPTION = text or null.
+      // path_shown: the backend writes each path the platform's way; this stub plays Windows
+      // template_example: the backend's destination rule, played for Windows with the made-up event
+      if (cmd === "template_example") {
+        const root = String((args && args.root) || "").trim() || "<library>";
+        const rel = String((args && args.template) || "").replaceAll("{name}", "Oak Chorus Prom").replaceAll("{yyyy}", "2026").replaceAll("{mm}", "08").replaceAll("{dd}", "29").replaceAll("{date}", "2026-08-29").split(/[\\/]/).filter(Boolean).join("\\");
+        return Promise.resolve(`${root.replace(/\//g, "\\")}\\${rel}`);
+      }
+      if (cmd === "path_shown") return Promise.resolve(Object.fromEntries(((args && args.paths) || []).map((p) => [p, String(p).replace(/\//g, "\\")])));
       if (cmd === "photo_caption_get") return Promise.resolve(window.__SL_CAPTION === undefined ? null : window.__SL_CAPTION);
       // wb_sample (the white balance eyedropper): the Warmth and Tint of the spot. A check sets
       // window.__SL_WB = { temp, tint }, or makes it reject with __SL_INVOKE_FAIL.
