@@ -13898,7 +13898,17 @@
         window.__SL_CANNED.home_gone = [];
         window.__SL_CANNED.library_undecodable = plan.undecodable;
         const r0 = redraws().length, c0 = callsOf("collection_image_counts").length;
-        await showHome();
+        thumbStatus.clear(); // a launch: no tile picture has been test-loaded yet
+        const firstPaint = showHome().then(() => [...document.querySelectorAll("#home-body .home-photo")].map((e) => e.dataset.path));
+        const firstFillers = await firstPaint;
+        // a filler whose picture fails to load, before anything else has looked at it
+        {
+          const broken = document.querySelector("#home-body .home-photo img"), before = document.querySelectorAll("#home-body .home-tile").length;
+          if (broken) broken.dispatchEvent(new Event("error"));
+          const after = document.querySelectorAll("#home-body .home-tile").length;
+          ok("(#1102) a filler whose picture fails is swapped in place: the tile count does not change", !!broken && !broken.isConnected && after === before, `${!!broken} ${before} -> ${after}`);
+        }
+        ok("(#1102) the first Welcome drawn is already the whole layout: its filler photos are in it", firstFillers.length > 0, `${firstFillers.length} filler photos of ${document.querySelectorAll("#home-body .home-tile").length} tiles`);
         await wait(150);
         const drawn = () => document.querySelectorAll("#home-body .home-tile").length;
         const afterFirst = redraws().slice(r0);
