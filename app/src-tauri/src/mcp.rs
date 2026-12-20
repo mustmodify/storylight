@@ -1819,17 +1819,7 @@ fn box_on_picture(b: [f32; 4], crop: [f32; 4]) -> Option<[f32; 4]> {
 
 /// The numbers of the pixels inside `b` (fractions of the picture); None for a box with no pixels.
 fn measure_box(w: u32, h: u32, rgb: &[u8], b: [f32; 4]) -> Option<storylight_library::histogram::PictureHistogram> {
-    let (x0, x1) = (((b[0] * w as f32).floor() as u32).min(w), ((b[2] * w as f32).ceil() as u32).min(w));
-    let (y0, y1) = (((b[1] * h as f32).floor() as u32).min(h), ((b[3] * h as f32).ceil() as u32).min(h));
-    if x1 <= x0 || y1 <= y0 {
-        return None;
-    }
-    let mut part = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 3) as usize);
-    for y in y0..y1 {
-        let from = ((y * w + x0) * 3) as usize;
-        part.extend_from_slice(&rgb[from..from + ((x1 - x0) * 3) as usize]);
-    }
-    storylight_library::histogram::measure_rgb8(x1 - x0, y1 - y0, &part)
+    storylight_library::histogram::measure_rgb8_box(w, h, rgb, b)
 }
 
 /// The most boxes of a kind `histogram_get` measures in one photo (the largest faces; people in the order found).
@@ -3692,6 +3682,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let dry_run = args.and_then(|a| a.get("dry_run")).and_then(Value::as_bool).unwrap_or(false);
             if dry_run {
                 payload["dry_run"] = json!(true);
+            }
+            if let Some(only) = args.and_then(|a| a.get("only")) {
+                payload["only"] = only.clone();
             }
             let reply = bus_request(crate::commands::look_match::RUN, payload)?;
             if let Some(task) = reply.get("task").and_then(Value::as_u64) {

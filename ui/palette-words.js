@@ -54,6 +54,8 @@ const PALETTE_WORDS = [
   { words: ["removespots", "spots"], view: "removeSpotsTool", label: "Remove spots…", takes: "none", needs: "develop" },
   { words: ["clearspots", "clearspot"], command: "develop.remove.run", params: {}, label: "Clear spots", takes: "none", generic: true, needs: "develop" },
   { words: ["match", "matchlook"], command: "develop.look.run", params: {}, label: "Match look…", takes: "photo", value: "text", generic: true, needs: "develop" },
+  // #1095: the spot picked with the eyedropper on the open photo is the reference; the named photo or the selection takes its colour at the same place
+  { words: ["matchwb", "matchwhitebalance"], command: "develop.wb.match.run", params: {}, label: "Match white balance…", takes: "photos", generic: true, needs: "develop" },
   { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" , needs: "collection" },
   { words: ["winnow", "survey"], view: "winnow", label: "Winnow the open stack", takes: "none" , needs: "collection" },
   { words: ["preview", "prev"], view: "previewView", label: "Preview-view of the focused photo", takes: "none" , needs: "collection" },

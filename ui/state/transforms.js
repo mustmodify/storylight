@@ -40,7 +40,7 @@
       },
       // Develop's screen options: the group of sliders showing, the group held back from the picture (before/after), the crop tool and its guide and
       // aspect, the white-balance eyedropper, and the zoom: the centres of the nested zoom windows, {cx, cy} in frame space, level 0 being the whole frame.
-      develop: { photo: null, from: null, tab: "light", bypassTab: null, cropOn: false, cropGuide: 0, cropAspect: "", wbOn: false, zoomCentres: [],
+      develop: { photo: null, from: null, tab: "light", bypassTab: null, cropOn: false, cropGuide: 0, cropAspect: "", wbOn: false, wbPick: null, zoomCentres: [],
         // Where Develop was opened from, as it was when it opened: { collection, key, title, frames, index, from*, home, shown }. One value; the arrows
         // walk its frames (the stack as it was), so it is not derived from live data. `photo` (above) is the photo open; `life` is its edit's life.
         context: null,

@@ -703,12 +703,42 @@ function paletteStageB(entry, rest, p, spaced = false) {
     else if (!open) plan = need("open a photo in Develop first");
     else if (pathKey(open) === pathKey(one.frame.path)) plan = need("that is the open photo: name another one");
     else {
-      const given = String(value || "").trim();
+      // after the photo: "light" or "colour" (only that group, #1095) and/or how much, 0 to 100, in either order
+      const parts = String(value || "").trim().split(/\s+/).filter(Boolean);
+      const wordOnly = parts.filter((x) => /^(light|colou?r)$/i.test(x));
+      const nums = parts.filter((x) => !/^(light|colou?r)$/i.test(x));
+      const given = nums.join(" ");
       const strength = given === "" ? null : Number(given);
-      if (given !== "" && !(Number.isFinite(strength) && strength >= 0 && strength <= 100)) plan = need(`${word} takes a photo, then optionally how much, 0 to 100`);
-      else plan = { topic: "develop.look.run", payload: { from: one.frame.path, paths: [open], ...(strength === null ? {} : { strength }), actor: "user" }, what: `Match the look of ${one.frame.filename}`, word };
+      const only = wordOnly.length ? (/^light$/i.test(wordOnly[0]) ? "light" : "colour") : null;
+      if (wordOnly.length > 1 || (given !== "" && !(Number.isFinite(strength) && strength >= 0 && strength <= 100))) plan = need(`${word} takes a photo, then optionally light or colour, then how much, 0 to 100`);
+      else plan = { topic: "develop.look.run", payload: { from: one.frame.path, paths: [open], ...(strength === null ? {} : { strength }), ...(only ? { only } : {}), actor: "user" }, what: `Match the ${only ? only + " " : ""}look of ${one.frame.filename}`, word };
     }
     return { p, rows: palettePhotoRows(paletteMatchPhotos(targetTok, pool)), plan, entry, stage: "target", marks: one.frame ? [one.frame.path] : [] };
+  }
+
+  if (entry.command === "develop.wb.match.run") {
+    // /matchwb <photo | .> (#1095): the open photo's last eyedropper spot is the reference; the named photo (from the whole open collection, like /match) or
+    // the selection takes its colour at the same place: Temp and Tint only, one undo step. Without a pick on this photo it says to pick one.
+    const pool = groupings.flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path })));
+    const dot = targetTok === ".";
+    const one = dot ? null : paletteOnePhoto(targetTok, pool);
+    let paths = [];
+    let plan;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const open = typeof currentDevelopPath === "string" ? currentDevelopPath : "";
+      const pick = wbPick && open && pathKey(wbPick.path) === pathKey(open) ? wbPick : null;
+      paths = paths.filter((q) => pathKey(q) !== pathKey(open));
+      if (!pick) plan = need("pick the spot on this photo with the eyedropper first");
+      else if (!paths.length) plan = need("name another photo: that one is the open photo");
+      else if (value) plan = need(`${word} takes a photo or ".", nothing after it`);
+      else plan = { topic: "develop.wb.match.run", payload: { from: pick.path, x: pick.x, y: pick.y, paths, actor: "user" }, what: `Match white balance of ${paths.length} photo${paths.length === 1 ? "" : "s"} to the spot`, word };
+    }
+    return { p, rows: dot ? [paletteSelectionRow()] : palettePhotoRows(paletteMatchPhotos(targetTok, pool)), plan, entry, stage: "target", marks: one && one.frame ? [one.frame.path] : [] };
   }
 
   const frames = paletteTargets();

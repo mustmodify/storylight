@@ -40,6 +40,7 @@ pub mod hdr_region;
 pub mod history;
 mod change;
 pub mod look_match;
+pub mod wb_match;
 pub mod mask;
 pub mod models;
 pub mod name;
@@ -595,6 +596,7 @@ mod tests {
             ("label", &["photo.label.set"]),
             ("label_name", &["label.name.set"]),
             ("look_match", &["develop.look.run"]),
+            ("wb_match", &["develop.wb.match.run"]),
             ("mask", &["develop.mask.add", "develop.mask.sky.set"]),
             ("photo_collection", &["photo.collection.set"]),
             ("remove", &["develop.remove.run"]),
