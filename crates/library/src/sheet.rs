@@ -53,6 +53,16 @@ const TEXT: Rgb<u8> = Rgb([222, 220, 216]);
 const ACCENT: Rgb<u8> = Rgb([217, 164, 65]);
 const REJECT: Rgb<u8> = Rgb([205, 90, 85]);
 
+/// The word stamped on a frame's tile for its flag, and its colour: none for an undecided frame. A Keep (2) is its own word, never a PICK.
+fn flag_stamp(flag: i8) -> Option<(&'static str, Rgb<u8>)> {
+    match flag {
+        1 => Some(("PICK", ACCENT)),
+        2 => Some(("KEEP", ACCENT)),
+        -1 => Some(("REJECT", REJECT)),
+        _ => None,
+    }
+}
+
 /// Columns that keep tiles big enough to judge. Vision models downscale an
 /// upload to roughly 1.15 MP, so more columns means smaller effective tiles:
 /// 4-up leaves ~700 px per tile (edit-quality judgments), 9-up ~520 px
@@ -179,8 +189,7 @@ pub fn render_with(
         let label_scale = PxScale::from(18.0);
         let label_y = (cy + rh + 6) as i32;
         draw_text_mut(&mut sheet, TEXT, cx as i32, label_y, label_scale, &font, &f.filename);
-        if f.flag != 0 {
-            let (txt, color) = if f.flag > 0 { ("PICK", ACCENT) } else { ("REJECT", REJECT) };
+        if let Some((txt, color)) = flag_stamp(f.flag) {
             let (tw, _) = text_size(label_scale, &font, txt);
             draw_text_mut(
                 &mut sheet,
@@ -276,6 +285,15 @@ fn load_font() -> Result<FontVec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1073: a Keep is stamped KEEP; it must never read as a pick (the stamp used to be "any flag above 0 is a pick").
+    #[test]
+    fn the_stamp_says_pick_keep_or_reject_and_nothing_for_undecided() {
+        assert_eq!(flag_stamp(1).map(|s| s.0), Some("PICK"));
+        assert_eq!(flag_stamp(2).map(|s| s.0), Some("KEEP"));
+        assert_eq!(flag_stamp(-1).map(|s| s.0), Some("REJECT"));
+        assert!(flag_stamp(0).is_none());
+    }
 
     /// MCP-50: a tile of 0 px is refused, not a placeholder that panics.
     #[test]

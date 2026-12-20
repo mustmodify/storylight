@@ -223,7 +223,7 @@ function paletteCompute(text) {
 function paletteUsage(e) {
   const w = e.words[0];
   const target = e.takes === "photos" || e.takes === "photo" ? " <photo | .>" : e.takes === "stack" ? " ." : "";
-  const value = e.value === "flag" ? " <pick | reject | clear>" : e.value === "text" ? " <text>" : e.value === "flags" ? " [pick unflagged reject | pur]" : "";
+  const value = e.value === "flag" ? " <pick | keep | reject | clear>" : e.value === "text" ? " <text>" : e.value === "flags" ? " [pick kept undecided reject | pkur]" : "";
   return `/${w}${target}${value}`;
 }
 
@@ -610,8 +610,8 @@ function paletteStageB(entry, rest, p, spaced = false) {
   if (entry.view === "show") {
     const parsed = paletteParseShow(rest);
     const inLibrary = onScreen("library");
-    const names = { p: "picked", u: "unflagged", r: "rejected" };
-    const label = parsed.error ? parsed.error : parsed.letters === "pur" ? "show everything" : parsed.letters === "" ? "show nothing" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
+    const names = { p: "picked", k: "kept", u: "undecided", r: "rejected" };
+    const label = parsed.error ? parsed.error : parsed.letters === "pkur" ? "show everything" : parsed.letters === "" ? "show nothing" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
     return {
       p,
       rows: [{ kind: parsed.error ? "note" : "selection", label }],
@@ -727,12 +727,12 @@ function paletteStageB(entry, rest, p, spaced = false) {
       } else {
         const v = paletteFlagValue(value);
         if (!v) {
-          plan = need(`${word} what? pick, reject or clear`);
-          rows.push(...[["pick", "pick"], ["reject", "reject"], ["clear", "clear the flag"]].map(([w, l]) => ({ kind: "note", label: `${word} ${dot ? "." : targetTok} ${w}: ${l}` })));
+          plan = need(`${word} what? pick, keep, reject or clear`);
+          rows.push(...[["pick", "pick"], ["keep", "keep"], ["reject", "reject"], ["clear", "clear the flag"]].map(([w, l]) => ({ kind: "note", label: `${word} ${dot ? "." : targetTok} ${w}: ${l}` })));
         } else flag = v.flag;
       }
       if (!plan) {
-        const verb = flag === "pick" ? "Pick" : flag === "reject" ? "Reject" : "Clear the flag on";
+        const verb = flag === "pick" ? "Pick" : flag === "keep" ? "Keep" : flag === "reject" ? "Reject" : "Clear the flag on";
         plan = { topic: "photo.flag.set", payload: { paths, flag }, what: `${verb} ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
       }
     }

@@ -18,8 +18,8 @@
   "use strict";
   const S = root.SLState || (root.SLState = {});
 
-  /// The letters of the flags a filter shows ("all" = "pur", "picks" = "p", "keep" = "pu", "" = none; else the letters themselves).
-  const FILTER_LETTERS = { all: "pur", picks: "p", keep: "pu" };
+  /// The letters of the flags a filter shows ("all" = "pkur", "picks" = "p", "" = none; else the letters themselves).
+  const FILTER_LETTERS = { all: "pkur", picks: "p" };
   S.filterLetters = (filter) => (FILTER_LETTERS[filter] !== undefined ? FILTER_LETTERS[filter] : String(filter));
 
   S.reconcile = (view, data, prev, prevView) => {

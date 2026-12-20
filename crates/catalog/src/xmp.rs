@@ -271,11 +271,21 @@ pub fn owns_sidecar(media: &Path) -> bool {
     })
 }
 
+/// The `xmpDM:pick` a flag is written as: 1 pick, -1 reject, 0 for anything else. A Keep (2) is 0 on purpose: Lightroom has no such flag and
+/// sees the photo as unflagged (#1073); `storylight:Flag` carries the 2 beside it.
+pub fn pick_of(flag: i8) -> i8 {
+    match flag {
+        1 => 1,
+        -1 => -1,
+        _ => 0,
+    }
+}
+
 /// The (namespace, local, value) properties we own, for the given state.
 /// `None` values mean "remove the property" (e.g. xmpDM:good when unflagged).
 fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String>)> {
     let mut out: Vec<(&'static str, &'static str, Option<String>)> = Vec::new();
-    out.push(("xmpDM", "pick", Some(s.flag.to_string())));
+    out.push(("xmpDM", "pick", Some(pick_of(s.flag).to_string())));
     out.push((
         "xmpDM",
         "good",
@@ -980,7 +990,7 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
                     let uri = prefixes.get(p).map(|s| s.as_str()).unwrap_or("");
                     let val = || a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(Cow::into_owned).ok();
                     match (uri, local) {
-                        (NS_STORYLIGHT, "Flag") => out.flag = val().and_then(|v| v.parse().ok()),
+                        (NS_STORYLIGHT, "Flag") => out.flag = val().and_then(|v| v.parse::<i8>().ok()).filter(|f| (-1..=2).contains(f)),
                         (NS_STORYLIGHT, "Params") => out.params_json = val(),
                         (NS_STORYLIGHT, "ParamsVersion") => {
                             out.params_version = val().and_then(|v| v.parse().ok())
@@ -1029,7 +1039,8 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
     // and the flag we would otherwise prefer is stale (#333).
     if let Some(p) = pick_fallback {
         let p = p.clamp(-1, 1);
-        if out.flag != Some(p) {
+        // A Keep is written with pick 0, so Flag 2 beside pick 0 is ours and unchanged; any other difference is the outside tool's.
+        if out.flag.map(pick_of) != Some(p) {
             out.flag = Some(p);
             out.foreign = true;
         }
@@ -1150,6 +1161,33 @@ mod tests {
             assert!(x.contains(needle), "missing {needle} in:\n{x}");
         }
         assert!(!x.contains("crs:Temperature"), "must never write crs Temperature");
+    }
+
+    /// A Keep (#1073) is written as pick 0 (Lightroom sees it as unflagged) with `storylight:Flag` 2, and reads back as a Keep that nobody
+    /// else touched; a pick or reject set outside wins, and so does an outside tool clearing a pick.
+    #[test]
+    fn a_keep_is_written_as_pick_zero_and_reads_back_as_a_keep() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-keep-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0040.CR3");
+        write_sidecar(&media, &SidecarState { flag: 2, ..state() }).unwrap();
+        let text = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+        assert!(text.contains(r#"xmpDM:pick="0""#), "Lightroom reads a Keep as unflagged: {text}");
+        assert!(!text.contains("xmpDM:good"), "a Keep is not a 'good' either: {text}");
+        let r = read_sidecar(&media).unwrap();
+        assert_eq!(r.flag, Some(2));
+        assert!(!r.foreign, "what we wrote reads back as ours");
+        // Lightroom picks it: the newer pick wins over our Keep.
+        std::fs::write(sidecar_path(&media), text.replace(r#"xmpDM:pick="0""#, r#"xmpDM:pick="1""#)).unwrap();
+        let r = read_sidecar(&media).unwrap();
+        assert_eq!(r.flag, Some(1));
+        assert!(r.foreign);
+        // A pick that Lightroom un-flags reads as undecided, not as the stale pick.
+        write_sidecar(&media, &SidecarState { flag: 1, ..state() }).unwrap();
+        let text = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+        std::fs::write(sidecar_path(&media), text.replace(r#"xmpDM:pick="1""#, r#"xmpDM:pick="0""#)).unwrap();
+        assert_eq!(read_sidecar(&media).unwrap().flag, Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
