@@ -3639,6 +3639,34 @@ impl Catalog {
         Ok(lo.zip(hi))
     }
 
+    /// Every given folder's direct photo count and newest capture time (subfolders included) in ONE read of the photos table, grouped by folder
+    /// and rolled up here: Welcome used to ask a query per collection (#1059). Answers in the order of `dirs`.
+    pub fn folder_stats_for(&self, dirs: &[String]) -> Result<Vec<FolderStat>> {
+        // The folder of each row is its path without the file name (the stored `filename` is the path's own last part).
+        let conn = self.reader();
+        let mut stmt = conn.prepare(
+            "SELECT substr(path, 1, length(path) - length(filename)), COUNT(*), MAX(captured_at) FROM photos GROUP BY 1",
+        )?;
+        let mut by_folder: std::collections::BTreeMap<String, (usize, Option<i64>)> = std::collections::BTreeMap::new();
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?)))?;
+        for row in rows {
+            let (dir, n, newest) = row?;
+            by_folder.insert(dir, (n as usize, newest));
+        }
+        Ok(dirs
+            .iter()
+            .map(|d| {
+                let prefix = pathkey::dir_prefix(d);
+                let photos = by_folder.get(prefix.as_str()).map_or(0, |(n, _)| *n);
+                let under: Box<dyn Iterator<Item = (&String, &(usize, Option<i64>))>> = match prefix_upper(&prefix) {
+                    Some(upper) => Box::new(by_folder.range(prefix.as_str().to_string()..upper)),
+                    None => Box::new(by_folder.iter()),
+                };
+                FolderStat { photos, newest: under.filter_map(|(_, (_, hi))| *hi).max() }
+            })
+            .collect())
+    }
+
     /// What the catalog knows about the photos directly in `dir` (not its
     /// subfolders): how many, how many the index pass has read EXIF for, and
     /// the EXIF capture range. Catalog-only, so all zeros for a folder that has
@@ -5204,6 +5232,15 @@ impl Catalog {
         }
         Ok(())
     }
+}
+
+/// One collection's numbers for Welcome, from [`Catalog::folder_stats_for`] (#1059).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct FolderStat {
+    /// Photos directly in the folder (what [`Catalog::photo_summary_in`] counts).
+    pub photos: usize,
+    /// The newest capture time among photos under the folder, subfolders included (what [`Catalog::captured_range_under`] says).
+    pub newest: Option<i64>,
 }
 
 /// The catalog's count of one folder's photos — see [`Catalog::photo_summary_in`].

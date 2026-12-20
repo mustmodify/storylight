@@ -13658,6 +13658,68 @@
       results.push({ name: "vignette midpoint row (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Welcome is drawn ONCE, at its final layout (#1059 step 2) --------------------------------------------
+    // home_data's answer carries the image counts and the undecodable list, so the first draw is the last: a later undecodable list, a broken
+    // picture, a second visit and a missing chosen folder draw nothing again (a tile is swapped in place), and collection_image_counts is never asked.
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
+      const callsOf = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const wasRun = { ...homeRun }, wasCanned = { home_data: window.__SL_CANNED.home_data, home_gone: window.__SL_CANNED.home_gone, library_undecodable: window.__SL_CANNED.library_undecodable }, wasUndec = undecodable;
+      try {
+        setScreen("home");
+        const P = (n, f) => `E:/Photography/Once/${n}/${f}.jpg`;
+        const C = (n, count) => ({ path: `E:/Photography/Once/${n}`, name: n, count, start: "2026-01-01", end: "2026-01-02", sample: [P(n, "1"), P(n, "2")], stacks: [], portrait: null, locked: false, closed: false, sensitive: false, tier: "recent" });
+        const Ph = (n, f) => ({ path: P(n, f), filename: f + ".jpg", collection: `E:/Photography/Once/${n}`, tier: "recent" });
+        const plan = {
+          recent_collections: [C("a", 400), C("b", 3), C("c", 40)], random_stacks: [], has_any: true, unfinished_imports: 0, versions: {},
+          recent_photos: [Ph("a", "f1"), Ph("b", "f2"), Ph("c", "f3"), Ph("a", "f4"), Ph("b", "f5"), Ph("c", "f6")],
+          reserve: { collections: [], stacks: [], photos: [Ph("a", "r1"), Ph("b", "r2"), Ph("c", "r3")] },
+          counts: [["e:/photography/once/a", 400], ["e:/photography/once/b", 3], ["e:/photography/once/c", 40], ["e:/photography/once/z", 9]],
+          undecodable: { [pathKey(P("a", "f4"))]: "bad header" },
+        };
+        const redraws = () => (window.__SL_CALLS || []).filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add").map((c) => String((c.args.payload || {}).msg || "")).filter((m) => /^welcome: full redraw/.test(m));
+        Object.assign(homeRun, { seed: 0, plan: null, checking: false, slotSize: new Map(), fillers: null, skip: null });
+        undecodable = {};
+        window.__SL_CANNED.home_data = plan;
+        window.__SL_CANNED.home_gone = [];
+        window.__SL_CANNED.library_undecodable = plan.undecodable;
+        const r0 = redraws().length, c0 = callsOf("collection_image_counts").length;
+        await showHome();
+        await wait(150);
+        const drawn = () => document.querySelectorAll("#home-body .home-tile").length;
+        const afterFirst = redraws().slice(r0);
+        ok("#1059: the run's first visit draws Welcome ONCE, from the plan", afterFirst.length === 1 && /\(plan\)/.test(afterFirst[0]), JSON.stringify(afterFirst));
+        ok("...the counts came with the plan, so the sizes are in the first draw (countForCollection reads them), and collection_image_counts is never asked", countForCollection({ path: "E:/Photography/Once/a", count: 1 }) === 400 && countForCollection({ path: "E:/Photography/Once/b", count: 1 }) === 3 && callsOf("collection_image_counts").length === c0);
+        ok("...and so did the undecodable list: it is held before the draw", !!undecodable[pathKey(P("a", "f4"))]);
+        const tilesNow = drawn();
+        // a second visit, with the undecodable list asked again and now saying one more file: swapped in place, no draw
+        window.__SL_CANNED.library_undecodable = { ...plan.undecodable, [pathKey(P("b", "f5"))]: "bad header" };
+        await showHome();
+        await wait(150);
+        ok("#1059: a second visit and a CHANGED undecodable list draw nothing again, and the tile count does not change", redraws().length === r0 + 1 && drawn() === tilesNow, `${redraws().length - r0} draws; ${tilesNow} -> ${drawn()}`);
+        ok("...the new undecodable file is out of the plan (taken out in place, its place filled from the reserve)", !(homeRun.plan.recent_photos || []).some((x) => x.path === P("b", "f5")));
+        // a picture found broken by the test-load goes the same way
+        const bad = P("c", "f6");
+        thumbStatus.set(bad, "bad");
+        homeApplyGone([bad]);
+        await wait(60);
+        ok("...a picture found broken is swapped in place too: still one draw, same tile count", redraws().length === r0 + 1 && drawn() === tilesNow, `${redraws().length - r0} draws; ${tilesNow} -> ${drawn()}`);
+        // only a resize draws again
+        renderHome("resize");
+        ok("...and a window resize is the one thing that draws Welcome again", redraws().length === r0 + 2 && /\(resize\)/.test(redraws()[redraws().length - 1]));
+      } finally {
+        Object.assign(homeRun, wasRun);
+        undecodable = wasUndec;
+        Object.assign(window.__SL_CANNED, wasCanned);
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+        if (!saved.wasActive) clearScreen("home");
+      }
+    } catch (e) {
+      results.push({ name: "welcome is drawn once (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Home says an import did not finish (#551) ---------------------------------------------------------
     try {
       const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
@@ -13679,9 +13741,9 @@
         const framed = await drawnFrames();
         if (!framed) skip("a home fact draws Home", "no frames were drawn: the page is probably not visible");
         else ok("a fact/home.loaded alone draws Home (no direct call)", /2 imports didn't finish/.test(document.querySelector(".home-import .home-unfinished")?.textContent || ""), document.querySelector(".home-import")?.textContent);
-        SL.dispatch({ type: "fact/home.counts.loaded", rows: [["E:/hc/a", 3], ["E:/hc/b", 300]] });
+        SL.dispatch({ type: "fact/home.loaded", home: { ...base, counts: [["E:/hc/a", 3], ["E:/hc/b", 300]] } });
         ok("the held counts give countForCollection its numbers", countForCollection({ path: "E:/hc/b", count: 1 }) === 300 && countForCollection({ path: "E:/hc/zz", count: 7 }) === 7);
-        SL.dispatch({ type: "fact/home.counts.loaded", rows: [] });
+        SL.dispatch({ type: "fact/home.loaded", home: { ...base, counts: [] } });
       } finally {
         SL.dispatch({ type: "fact/home.loaded", home: saved.data });
         $("home-body").innerHTML = saved.html;
