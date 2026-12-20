@@ -66,8 +66,8 @@ try {
     Remove-Item (Join-Path $Dest 'unlock.txt') -Force -ErrorAction SilentlyContinue
 
     # 3. Claude Code's managed settings.
-    New-Item -ItemType Directory -Force -Path $ManagedDir | Out-Null
-    Copy-Item (Join-Path $src 'tools\build\managed-settings.json') (Join-Path $ManagedDir '50-storylight-build.json') -Force
+    # removed 2026-12-20 jw - New-Item -ItemType Directory -Force -Path $ManagedDir | Out-Null
+    # removed 2026-12-20 jw - Copy-Item (Join-Path $src 'tools\build\managed-settings.json') (Join-Path $ManagedDir '50-storylight-build.json') -Force
 
     # 4. The manifest.
     function Sha([string]$f) {
