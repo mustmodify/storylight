@@ -6,7 +6,8 @@
 //   profile  a Windows user-profile path (C:\Users\<name>) whose name is not a placeholder, EVERYWHERE, tests included.
 //   email    an email address outside the licence and credit files, and not a placeholder domain.
 //   private  a word from the PRIVATE WORDS file (folder, collection and people names), EVERYWHERE, tests included. The file is NOT in the repo: its
-//            path is in the environment variable STORYLIGHT_PRIVATE_WORDS, one word or phrase per line, matched case-insensitively. Unset or absent:
+//            path is in the environment variable STORYLIGHT_PRIVATE_WORDS, one word or phrase per line, matched case-insensitively as a whole word or phrase (no letter
+//            right before or after it). Unset or absent:
 //            this step is skipped and the run says so; with --release (the release check) the run FAILS instead. A finding prints the file, the line and "private word #N", NEVER the word, so logs stay clean.
 //
 // A finding never prints the text it matched for `profile`, `email` or `private`. `known.json` is a ratchet: the counts of findings that still stand
@@ -39,6 +40,15 @@ function isTestFile(file) {
   return TEST_FILE.some((r) => r.test(file)) || DRIVE_DOC.some((r) => r.test(file));
 }
 
+// Is `w` in `low` with no letter right before or after it? (A substring of a longer word is not the word.)
+const LETTER = /\p{L}/u;
+function hasWord(low, w) {
+  for (let i = low.indexOf(w); i >= 0; i = low.indexOf(w, i + 1)) {
+    if (!LETTER.test(low[i - 1] || "") && !LETTER.test(low[i + w.length] || "")) return true;
+  }
+  return false;
+}
+
 // Findings of one file's text: [{ line, kind, n? }]. `words` are the private words, lower case.
 function scanText(file, text, words) {
   const out = [];
@@ -63,7 +73,7 @@ function scanText(file, text, words) {
     }
     const low = line.toLowerCase();
     words.forEach((w, n) => {
-      if (w && low.includes(w)) out.push({ line: lineNo, kind: "private", n: n + 1 });
+      if (w && hasWord(low, w)) out.push({ line: lineNo, kind: "private", n: n + 1 });
     });
   });
   return out;
@@ -175,6 +185,8 @@ function selfTest() {
   ok("an email in a licence file is a credit", kinds("crates/vision/licenses/x.txt", "by a@b.org").length === 0);
   ok("a placeholder email domain is fine", kinds("docs/a.md", "a@example.com").length === 0);
   ok("a private word is found everywhere, case-insensitively, with its number", scanText("crates/x/src/tests.rs", "see the Zebra folder", ["apple", "zebra"]).some((f) => f.kind === "private" && f.n === 2));
+  ok("a private word inside a longer word is not a hit", kinds("docs/a.md", "zebrafish and azebra", ["zebra"]).length === 0 && kinds("docs/a.md", "a red foxglove", ["red fox"]).length === 0);
+  ok("a whole word or phrase is, between punctuation, _ or digits", ["a Zebra.", "my_zebra_2", "zebra1.cr3", "(ZEBRA)"].every((l) => kinds("docs/a.md", l, ["zebra"]).length === 1) && kinds("docs/a.md", "saw a Red Fox, then", ["red fox"]).length === 1);
   ok("with no words nothing private is found", kinds("docs/a.md", "see the Zebra folder", []).length === 0);
   ok("the ratchet fails on more, on fewer, passes on equal", compare({ "a drive": 2 }, { "a drive": 1 }).length === 1 && compare({ "a drive": 1 }, { "a drive": 2 }).length === 1 && compare({ "a drive": 1 }, { "a drive": 1 }).length === 0);
   ok("a release run with no private words fails, and says why", /STORYLIGHT_PRIVATE_WORDS/.test(releaseProblem(true, []) || ""));
