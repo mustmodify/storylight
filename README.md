@@ -1,6 +1,6 @@
-# Storylight
+<h1 align="center"><img src="docs/brand/storylight-wordmark.svg" alt="Storylight" width="420"></h1>
 
-Elevating your images and experience, centered on your vision.
+<p align="center"><em>Elevating your images and experience, centered on your vision.</em></p>
 
 You look fine in jeans. Then you try a tailored suit from Savile Row, and clothes
 feel different. That's Storylight. Hand us your photo and we tailor it — fitted to
