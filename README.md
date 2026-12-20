@@ -36,7 +36,7 @@ shows photos as each file lands. Or add a folder you already have.
 **Stacks.** A shoot groups itself into stacks of similar frames as it's scanned, so you cull a burst as one thing,
 not forty. Brackets are found and kept together.
 
-**Culling.** Pick, Keep or Nope with a single key, and K and N move straight on to the next photo. **Winnow** puts a stack's frames side by side, large,
+**Culling.** Pick, Keep or Nope with a single key (Y, K or N), and on to the next photo. **Winnow** puts a stack's frames side by side, large,
 a page at a time; press and hold to compare details. A shortlist holds the photos you mean to publish.
 
 **Develop, on the graphics card.** The full basic panel, Texture, Clarity and Dehaze, a Color Mixer, crop and
