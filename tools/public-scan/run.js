@@ -10,6 +10,8 @@
 //            right before or after it). Unset or absent:
 //            this step is skipped and the run says so; with --release (the release check) the run FAILS instead. A finding prints the file, the line and "private word #N", NEVER the word, so logs stay clean.
 //
+//   image    a JPEG, PNG or WebP embedded as a base64 data URI, anywhere: it may be a photo. Only the files in IMAGE_OK may
+//            hold one, and only a tiny one (an icon or a test pixel). Never written to known.json.
 // A finding never prints the text it matched for `profile`, `email` or `private`. `known.json` is a ratchet: the counts of findings that still stand
 // in each file while they are being cleaned (#1088). The run fails when a file has MORE than its entry (something new) and when it has FEWER (clean the
 // entry up too), so the list only ever shrinks and ends empty.
@@ -49,6 +51,10 @@ function hasWord(low, w) {
   return false;
 }
 
+const IMAGE = /data:image\/(?:jpe?g|png|webp);base64,([A-Za-z0-9+/=]+)/gi;
+const IMAGE_OK = new Set(["tools/ui-smoke/checks.js"]); // checked 2026-12-20: test pixels and stub bytes
+const IMAGE_TINY = 4096; // base64 characters, about 3 KB of picture
+
 // Findings of one file's text: [{ line, kind, n? }]. `words` are the private words, lower case.
 function scanText(file, text, words) {
   const out = [];
@@ -70,6 +76,9 @@ function scanText(file, text, words) {
       for (const m of line.matchAll(EMAIL)) {
         if (!EMAIL_OK_DOMAIN.has(m[1].toLowerCase())) out.push({ line: lineNo, kind: "email" });
       }
+    }
+    for (const m of line.matchAll(IMAGE)) {
+      if (!IMAGE_OK.has(file) || m[1].length > IMAGE_TINY) out.push({ line: lineNo, kind: "image" });
     }
     const low = line.toLowerCase();
     words.forEach((w, n) => {
@@ -158,7 +167,7 @@ function run() {
   const unrun = releaseProblem(process.argv.includes("--release"), words);
   if (unrun) console.log(`public-scan: ${unrun}`);
   if (process.argv.includes("--write-known")) {
-    fs.writeFileSync(path.join(__dirname, "known.json"), JSON.stringify(Object.fromEntries(Object.entries(found).filter(([k]) => !k.endsWith(" private")).sort()), null, 1) + "\n");
+    fs.writeFileSync(path.join(__dirname, "known.json"), JSON.stringify(Object.fromEntries(Object.entries(found).filter(([k]) => !/ (private|image)$/.test(k)).sort()), null, 1) + "\n");
     console.log("known.json written (private-word findings are never written down)");
     return 0;
   }
@@ -187,6 +196,10 @@ function selfTest() {
   ok("a private word is found everywhere, case-insensitively, with its number", scanText("crates/x/src/tests.rs", "see the Zebra folder", ["apple", "zebra"]).some((f) => f.kind === "private" && f.n === 2));
   ok("a private word inside a longer word is not a hit", kinds("docs/a.md", "zebrafish and azebra", ["zebra"]).length === 0 && kinds("docs/a.md", "a red foxglove", ["red fox"]).length === 0);
   ok("a whole word or phrase is, between punctuation, _ or digits", ["a Zebra.", "my_zebra_2", "zebra1.cr3", "(ZEBRA)"].every((l) => kinds("docs/a.md", l, ["zebra"]).length === 1) && kinds("docs/a.md", "saw a Red Fox, then", ["red fox"]).length === 1);
+  const uri = (type, chars) => `src="data:image/` + `${type};base64,${"A".repeat(chars)}"`;
+  ok("an embedded photo type is found in any file, tests too", ["jpeg", "png", "webp"].every((x) => kinds("docs/a.html", uri(x, 400)).includes("image") && kinds("crates/x/src/tests.rs", uri(x, 8)).includes("image")));
+  ok("an empty template is not an image", kinds("app/src/a.rs", uri("jpeg", 0)).length === 0);
+  ok("a listed file may hold a tiny UI image, never a large one", kinds("tools/ui-smoke/checks.js", uri("png", 100)).length === 0 && kinds("tools/ui-smoke/checks.js", uri("png", 20000)).includes("image"));
   ok("with no words nothing private is found", kinds("docs/a.md", "see the Zebra folder", []).length === 0);
   ok("the ratchet fails on more, on fewer, passes on equal", compare({ "a drive": 2 }, { "a drive": 1 }).length === 1 && compare({ "a drive": 1 }, { "a drive": 2 }).length === 1 && compare({ "a drive": 1 }, { "a drive": 1 }).length === 0);
   ok("a release run with no private words fails, and says why", /STORYLIGHT_PRIVATE_WORDS/.test(releaseProblem(true, []) || ""));
