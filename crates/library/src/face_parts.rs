@@ -444,11 +444,11 @@ mod tests {
         c
     }
 
-    /// With the face models on this machine and raws of E:\random (JW's play set, never his library): `STORYLIGHT_FACE_PHOTOS` is a `;`-separated list. For each
+    /// With the face models on this machine and copies of test raws (never the user's library): `STORYLIGHT_FACE_PHOTOS` is a `;`-separated list. For each
     /// photo that has a face, prints numbers only (faces, points per part, where the lips' ring and mouth opening fall), and the first two with faces end it.
     /// Not run by default: `cargo test -p storylight-library real_faces -- --ignored --nocapture`.
     #[test]
-    #[ignore = "needs the face models and raws from E:\\random"]
+    #[ignore = "needs the face models and test raws"]
     fn real_faces_give_simple_polygons_in_the_right_places() {
         let Some(list) = std::env::var_os("STORYLIGHT_FACE_PHOTOS") else { return };
         let mut with_faces = 0;

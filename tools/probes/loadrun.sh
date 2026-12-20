@@ -2,7 +2,7 @@
 # #735/#632: N concurrent copies of the catalog lib test binary, ROUNDS times; counts the failures of each test.
 # Usage: loadrun.sh <test-exe> <copies> <rounds> <label>
 EXE="$1"; N="$2"; R="$3"; L="$4"
-OUT=/c/Users/jw/AppData/Local/Temp/idleck-$L
+OUT=${TMPDIR:-/tmp}/idleck-$L
 rm -rf "$OUT"; mkdir -p "$OUT"
 for r in $(seq 1 $R); do
   for i in $(seq 1 $N); do

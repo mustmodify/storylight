@@ -3121,7 +3121,7 @@ mod stacking_marker_tests {
 
     /// The app's own scan path on a real bracketed shoot: HDR WP2's "the app was not
     /// run" check. Photos are only read; the catalog and every cache are the test's
-    /// own. Set `STORYLIGHT_LIVE_SUNRISE` to the folder (JW's Juniper Picnic 91, 2026:
+    /// own. Set `STORYLIGHT_LIVE_SUNRISE` to the folder (a real shoot:
     /// 40 sets of 3 raws and a camera JPG, files numbered in fours from 5811).
     #[test]
     #[ignore = "needs a real bracketed shoot: STORYLIGHT_LIVE_SUNRISE=<folder>"]
@@ -4460,7 +4460,10 @@ mod library_open_timing {
     #[test]
     #[ignore = "measures on a copy of a real catalog: STORYLIGHT_TIMING_CATALOG=<copy.slcat>"]
     fn library_open_timing() {
-        let copy = std::env::var("STORYLIGHT_TIMING_CATALOG").unwrap_or_else(|_| "E:/research/library-open/copy.slcat".into());
+        let Ok(copy) = std::env::var("STORYLIGHT_TIMING_CATALOG") else {
+            eprintln!("set STORYLIGHT_TIMING_CATALOG to a copy of a catalog; nothing to run");
+            return;
+        };
         if !std::path::Path::new(&copy).exists() {
             return;
         }

@@ -376,8 +376,8 @@ mod tests {
     /// photos; a copy of the catalog showed 162 of 162 current and 0 of 162 found by their on-disk spelling).
     #[test]
     fn a_frame_with_current_stats_is_skipped_whatever_the_case_of_its_folder() {
-        let current: HashSet<String> = ["e:/photography/2026/juniper picnic 91, 2026/_t1a5811.cr3", "e:/photography/2026/juniper picnic 91, 2026/_t1a5812.cr3"].iter().map(|s| s.to_string()).collect();
-        let on_disk = |n: u32| format!("E:/Photography/2026/Juniper Picnic 91, 2026/_T1A{n}.CR3");
+        let current: HashSet<String> = ["e:/photography/2026/morning hike/_t1a5811.cr3", "e:/photography/2026/morning hike/_t1a5812.cr3"].iter().map(|s| s.to_string()).collect();
+        let on_disk = |n: u32| format!("E:/Photography/2026/Morning Hike/_T1A{n}.CR3");
         let frames = || [(on_disk(5811), false), (on_disk(5812), false), (on_disk(5813), false)].into_iter();
         let skipped = frames_to_skip(frames(), &current, false);
         assert_eq!(skipped, [on_disk(5811), on_disk(5812)].into_iter().collect::<HashSet<_>>(), "the two with current stats are skipped, as spelled on disk; the third is not");

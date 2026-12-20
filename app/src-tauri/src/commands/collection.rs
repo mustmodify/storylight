@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn a_collection_is_added_renamed_removed_and_every_step_undoes() {
         let (d, cat) = catalog("round");
-        let folder = d.join("Elk Falls");
+        let folder = d.join("Hike");
         std::fs::create_dir_all(&folder).unwrap();
         let photo = folder.join("a.cr3");
         std::fs::write(&photo, b"raw bytes").unwrap();
@@ -131,15 +131,15 @@ mod tests {
         let before = steps();
         let r = send(ADD, json!({ "path": path })).unwrap();
         assert_eq!(r["count"], 1);
-        assert_eq!(names(), vec!["Elk Falls"], "named for its folder");
+        assert_eq!(names(), vec!["Hike"], "named for its folder");
         assert_eq!(steps(), before + 1);
         assert_eq!(send(ADD, json!({ "path": path })).unwrap()["count"], 0, "adding it again changes nothing");
         assert!(send(ADD, json!({ "path": d.join("nowhere").to_string_lossy() })).is_err(), "not a folder");
 
         // a flag on a photo of the collection survives a remove
         cat.set_flag(&storylight_ingest::location::File::parse(&format!("{path}/a.cr3")).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
-        send(RENAME, json!({ "path": path, "name": "Elk Falls 2026" })).unwrap();
-        assert_eq!(names(), vec!["Elk Falls 2026"]);
+        send(RENAME, json!({ "path": path, "name": "Hike 2026" })).unwrap();
+        assert_eq!(names(), vec!["Hike 2026"]);
         assert!(send(RENAME, json!({ "path": path, "name": "  " })).is_err());
         assert!(send(RENAME, json!({ "path": "e:/nowhere", "name": "x" })).is_err());
         let r = send(REMOVE, json!({ "path": path, "actor": "assistant" })).unwrap();
@@ -158,13 +158,13 @@ mod tests {
             r
         };
         undo1();
-        assert_eq!(names(), vec!["Elk Falls 2026"], "undo of the remove brings it back, named as it was");
+        assert_eq!(names(), vec!["Hike 2026"], "undo of the remove brings it back, named as it was");
         undo1();
-        assert_eq!(names(), vec!["Elk Falls"], "undo of the rename");
+        assert_eq!(names(), vec!["Hike"], "undo of the rename");
         undo1();
         assert!(names().is_empty(), "undo of the add: the collection is gone again");
         assert!(photo.exists() && folder.is_dir(), "and still no file touched");
-        let expected: [Vec<&str>; 3] = [vec!["Elk Falls"], vec!["Elk Falls 2026"], vec![]];
+        let expected: [Vec<&str>; 3] = [vec!["Hike"], vec!["Hike 2026"], vec![]];
         for expect in expected {
             execute(find("history.redo").unwrap(), &cat, storylight_bus::bus(), &redo).unwrap();
             assert_eq!(names(), expect.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "redo");

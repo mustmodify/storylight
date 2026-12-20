@@ -224,7 +224,7 @@ mod tests {
 
     const GB: u64 = 1024 * 1024 * 1024;
 
-    /// What the real exports measured (#1050): width, height, bytes of the q100 JPEG Export wrote for 12 raws of `E:\random` (a spread of cameras, light and
+    /// What the real exports measured (#1050): width, height, bytes of the q100 JPEG Export wrote for 12 test raws (a spread of cameras, light and
     /// noise), at the original size, 2048 and 1024 px. Numbers only. A q100 JPEG's size follows the picture's noise: 0.46 to 1.71 bytes per pixel at the
     /// original size, so no constant is right for one photo; the estimate is built so that a whole export is never under (see the pins).
     pub(super) const MEASURED_ORIGINAL: [(u32, u32, u64); 12] = [

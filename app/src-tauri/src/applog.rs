@@ -543,8 +543,8 @@ mod tests {
     /// #997: the boot line names the build sha and the exe, in the old shape otherwise.
     #[test]
     fn the_boot_line_names_the_build_and_the_exe() {
-        let line = super::starting_line("0.1.0", "31c851dee", "C:\\Users\\jw\\storylight.exe", 12, "C:\\logs\\storylight-2026-12-12.log");
-        assert_eq!(line, "──── storylight 0.1.0 (31c851dee) starting · C:\\Users\\jw\\storylight.exe · 12 logical cores · log C:\\logs\\storylight-2026-12-12.log");
+        let line = super::starting_line("0.1.0", "31c851dee", "C:\\Users\\user\\storylight.exe", 12, "C:\\logs\\storylight-2026-12-12.log");
+        assert_eq!(line, "──── storylight 0.1.0 (31c851dee) starting · C:\\Users\\user\\storylight.exe · 12 logical cores · log C:\\logs\\storylight-2026-12-12.log");
     }
 
     use super::*;

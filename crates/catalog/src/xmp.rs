@@ -1102,7 +1102,7 @@ mod tests {
     /// whatever its form), taken away again with None, and read back exactly, specials included.
     #[test]
     fn the_caption_is_dc_description_written_replaced_cleared_and_read_back() {
-        let tricky = "Em & the cauldron <misty> \"morning\" - caf\u{e9}\nsecond line";
+        let tricky = "A witch & the cauldron <misty> \"morning\" - caf\u{e9}\nsecond line";
         let with = SidecarState { caption: Some(tricky.into()), ..state() };
         let fresh = fresh_sidecar(&with);
         assert!(fresh.contains("dc:description") && fresh.contains(r#"xml:lang="x-default""#), "{fresh}");

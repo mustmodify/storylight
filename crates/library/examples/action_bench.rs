@@ -18,7 +18,7 @@
 //! `--only` runs one way alone (and its warm-up), so an outside sampler can read
 //! that process's peak memory.
 //!
-//! Results, 60 CR3s from the PRHS Prom folder, 5 workers, 3 runs, median (min-max)
+//! Results, 60 CR3s from one event's folder, 5 workers, 3 runs, median (min-max)
 //! seconds, 2026-09-13. Quiet machine: inline 4.8 (4.6-4.9); in the queue at Action
 //! 3.5 (3.3-3.6). **The machine was busy (other sessions building) during the second
 //! run, so its spreads are wide:** inline 16.4 (6.0-19.4), measured at once on the

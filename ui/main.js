@@ -119,7 +119,7 @@ const thumbSrc = (path, px = tileDefaultPx(), blur = false) => {
 };
 
 // ---- a tile picture that did not come (#841) ------------------------------------------------------------------------------
-// The merged HDR DNG's tile stayed blank for hours (JW, 2026-11-01, Elk Falls): the backend had made its thumbnails within half a second of the
+// The merged HDR DNG's tile stayed blank for hours (JW, 2026-11-01): the backend had made its thumbnails within half a second of the
 // file being written (the cache has them, they decode), yet the page never showed one, and nothing in the log said so. An <img> that fails
 // (a 404, a file that was locked a moment) shows as nothing, and the webview keeps a failed address for the page's life, so the tile never
 // asks again. Now the failure is logged, once per address, and the tile asks again under a fresh one (`&t=n`, which the backend ignores) after a
@@ -949,7 +949,7 @@ function deriveScreen() {
   if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: view === "home" && typeof homeMixMode === "function" ? homeMixMode() : null, place };
   const coll = openCollection;
   const grouping = openGrouping;
-  // the screen word first and unchanged; what part of it comes after (screen_get: 'stack (Elk Falls): preview')
+  // the screen word first and unchanged; what part of it comes after (screen_get: 'stack (Hike): preview')
   if (grouping) return { screen: "stack", detail: coll ? coll.name : null, mode: stackMode(), place };
   if (coll) return { screen: "collection", detail: coll.name, mode: null, place };
   return { screen: "collections", detail: null, mode: null, place };

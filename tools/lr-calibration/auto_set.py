@@ -44,12 +44,15 @@ def exif_time(path):
     return datetime.datetime.strptime(dt, "%Y:%m:%d %H:%M:%S") if dt else None
 
 
-PHOTOS = os.environ.get("PHOTOS", "E:/Photography")
+PHOTOS = os.environ.get("PHOTOS")  # the folder of the shoots (year/shoot/file); unset: no look on disk
 
 
 def on_disk(raw, when):
     """The raw by name and by its sidecar's capture time, for shoots the catalog copy does not hold (frame numbers repeat)."""
     out, unchecked = [], []
+    if not PHOTOS:
+        print(f"set PHOTOS to the folder of the shoots to look for {raw} on disk")
+        return out
     for p in glob.glob(PHOTOS + "/*/*/*"):
         if os.path.basename(p).lower() != raw.lower():
             continue

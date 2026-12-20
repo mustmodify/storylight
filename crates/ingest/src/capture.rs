@@ -700,7 +700,7 @@ mod shot_info_tests {
     #[ignore]
     fn real_lightroom_merged_dngs() {
         let readable = Path::new("E:/Photography/2025/_GP_8866-HDR.dng"); // Lightroom 12.5: DNG 1.4, Deflate float
-        let unreadable = Path::new("E:/Photography/2025/Aruba/_GP_0793-HDR.dng"); // Lightroom 14+: JPEG XL float
+        let unreadable = Path::new("E:/Photography/2025/Beach/_GP_0793-HDR.dng"); // Lightroom 14+: JPEG XL float
         assert_eq!(dng_pixels_readable(readable), Some(true), "{}", readable.display());
         assert_eq!(dng_pixels_readable(unreadable), Some(true), "{}", unreadable.display());
     }

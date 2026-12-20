@@ -1,4 +1,15 @@
-"""Which Lightroom export holds which single-slider value (read from each file's embedded crs settings)."""
+"""Which Lightroom export holds which single-slider value (read from each file's embedded crs settings).
+
+The raws are named by file only; STORYLIGHT_CALIBRATION_RAWS names the folder that holds them (see raw_path)."""
+import os
+
+def raw_path(photo):
+    """Where a photo's raw is, from the folder in STORYLIGHT_CALIBRATION_RAWS."""
+    folder = os.environ.get("STORYLIGHT_CALIBRATION_RAWS")
+    if not folder:
+        raise SystemExit("set STORYLIGHT_CALIBRATION_RAWS to the folder of the calibration raws")
+    return os.path.join(folder, PHOTOS[photo]["raw"])
+
 def n(stem, k):
     return f"{stem}-{k}"
 
@@ -8,7 +19,7 @@ H4 = "_T1A4597-2"
 
 PHOTOS = {
     "prom": dict(
-        raw="E:/Photography/2026/PRHS Prom 2026/_T1A3847.CR3", zero=f"{P3} zeroed",
+        raw="_T1A3847.CR3", zero=f"{P3} zeroed",
         blacks={-20: f"{P3} black -20 ", -60: f"{P3} black -60", 40: f"{P3} black plus 40"},
         whites={-20: f"{P3} white down 20", -60: f"{P3} white down 60", 40: f"{P3} white up 40"},
         highlights={-20: f"{P3} highlights down 20", -60: f"{P3} highlights down 60", 40: f"{P3} highlights up 40"},
@@ -17,7 +28,7 @@ PHOTOS = {
         exposure={-50: P3, -150: n(P3, 2), -250: n(P3, 3), 50: n(P3, 4), 150: n(P3, 5)},
     ),
     "bird": dict(
-        raw="E:/Photography/2026/Alderbrook Beach Bird Sanctuary/_T1A4849-2.CR3", zero=f"{B4} zeroed", zero_end=n(B4, 40),
+        raw="_T1A4849-2.CR3", zero=f"{B4} zeroed", zero_end=n(B4, 40),
         blacks={-20: B4, -60: n(B4, 2), 40: n(B4, 3), 80: n(B4, 4), 100: n(B4, 52), -100: n(B4, 53)},
         whites={-20: n(B4, 5), -60: n(B4, 6), 40: n(B4, 7), 80: n(B4, 8), 100: n(B4, 50), -100: n(B4, 51)},
         shadows={-20: n(B4, 9), 40: n(B4, 10), 80: n(B4, 11), -40: n(B4, 12), 100: n(B4, 48), -100: n(B4, 49)},
@@ -31,7 +42,7 @@ PHOTOS = {
         dehaze={100: n(B4, 58), -100: n(B4, 59)},
     ),
     "huntsp": dict(
-        raw="E:/Photography/2026/Meadow Rally 55, 2026/_T1A4597-2.CR3", zero=H4,
+        raw="_T1A4597-2.CR3", zero=H4,
         blacks={-20: n(H4, 17), -60: n(H4, 18), 40: n(H4, 19), 80: n(H4, 20), 100: n(H4, 41), -100: n(H4, 42)},
         whites={-20: n(H4, 13), -60: n(H4, 14), 40: n(H4, 15), 80: n(H4, 16), 100: n(H4, 40), -100: n(H4, 39)},
         shadows={40: n(H4, 7), 20: n(H4, 8), 80: n(H4, 9), -40: n(H4, 10), -20: n(H4, 11), -60: n(H4, 12), 100: n(H4, 38), -100: n(H4, 37)},

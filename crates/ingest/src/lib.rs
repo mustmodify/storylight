@@ -1315,7 +1315,7 @@ mod blur_tests {
     fn a_stored_backslash_destination_imports_into_the_same_folder_and_is_shown_as_stored() {
         let old = "D:\\Shoots\\Imports";
         let s = Settings { library_root: "D:\\Shoots".into(), import_destination: old.into(), folder_template: "{yyyy}".into(), ..Settings::default() }.normalized();
-        let into = destination_for(&s, "Oak Chorus Prom", "2026-08-29 12:00:00");
+        let into = destination_for(&s, "Spring Concert", "2026-08-29 12:00:00");
         assert_eq!(pathkey::canon(&into.to_string_lossy()), "d:/shoots/imports/2026", "the same folder, by key");
         assert_eq!(pathkey::canon(&s.import_destination), pathkey::canon(old), "the stored destination is the same place by key");
         if cfg!(windows) {
@@ -5708,16 +5708,16 @@ mod adopt_key_tests {
         assert_eq!(out[0].anchor.start_epoch, 1_000_000);
         assert_eq!(out[1].key, other_key, "an event that matched already is as it was");
         let mut names = BTreeMap::new();
-        names.insert(record_key.clone(), "Witchy".to_string());
+        names.insert(record_key.clone(), "Forest".to_string());
         let mut imports = BTreeMap::new();
         imports.insert(
             record_key,
-            ImportRecord { destination: "E:/Photography/Witchy".into(), imported_at: "t".into(), file_count: 4, verified: true, content_hash: at_import.content_hash, copies: vec![] },
+            ImportRecord { destination: "E:/Photography/Forest".into(), imported_at: "t".into(), file_count: 4, verified: true, content_hash: at_import.content_hash, copies: vec![] },
         );
         let mut out = out;
         decorate(&mut out, &names, &imports);
         assert!(out[0].imported.is_some() && !out[0].changed_since_import, "it reads Imported");
-        assert_eq!(out[0].name.as_deref(), Some("Witchy"));
+        assert_eq!(out[0].name.as_deref(), Some("Forest"));
         assert!(out[1].imported.is_none());
     }
 

@@ -7,7 +7,7 @@
 //! face found gets no face grade at all.
 //!
 //! The ends are fitted to the largest face of every frame of the Witchy shoot
-//! (1688 faces, outdoors in dappled sun) and the Gertrude Award Ceremony (283,
+//! (1688 faces, outdoors in dappled sun) and an awards ceremony (283,
 //! indoors), with the extremes checked by eye on annotated frames; each
 //! constant says where it sits. First-pass, not fitted to labels
 //! (docs/old/decisions-2026-10.md, 2026-08-29 people and faces in analysis).
@@ -22,7 +22,7 @@ fn ramp(x: f64, good: f64, bad: f64) -> Score {
 }
 
 /// The smallest face judged, as a share of the frame's SHORT side (the largest
-/// face was under it in 5% of Witchy frames, none of Gertrude's). A landscape
+/// face was under it in 5% of Witchy frames, none of the ceremony's). A landscape
 /// frame's short side is its height, so this is the share of the height there;
 /// a portrait frame has the same bar in pixels, not a higher one (#374). Use
 /// [`min_height`] to compare a face's `rect.height()` with it.
@@ -47,7 +47,7 @@ pub const MIN_FACE_SCORE: f32 = 0.75;
 /// `DARK_BAD` and below or `BRIGHT_BAD` and above. The dark end is low on
 /// purpose: a well-exposed dark skin tone reads well under mid-grey, so
 /// darkness alone must not count against a face; "too dark for its setting" is
-/// [`FaceAgainstRest`]'s job. 55 is Witchy's 1st and Gertrude's 1st
+/// [`FaceAgainstRest`]'s job. 55 is Witchy's 1st and the ceremony's 1st
 /// percentile; the faces under 40 seen were plainly underexposed (a face in
 /// deep shade at 26, a dark stage at 13). 215 is above Witchy's 99th
 /// percentile (210); the brightest face, 236, was blown by direct sun.
@@ -58,7 +58,7 @@ pub const BRIGHT_BAD: f64 = 245.0;
 
 /// Face against the rest of the frame, stops: 4 down to `DARKER_GOOD` darker,
 /// 0 at `DARKER_BAD` darker. A face brighter than the rest isn't judged here.
-/// Witchy's 1st percentile is -1.2, Gertrude's 5th -1.5; the face in shade
+/// Witchy's 1st percentile is -1.2, the ceremony's 5th -1.5; the face in shade
 /// against bright sky JW described measured -3.6 (`_T1A9609`), and -2.0 was
 /// plainly a shaded face against a bright background (`_T1A9194`).
 pub const DARKER_GOOD: f64 = -1.5;
@@ -71,14 +71,14 @@ pub const SIDE_GOOD: f64 = 1.5;
 pub const SIDE_BAD: f64 = 3.0;
 
 /// Spread inside the face (90th over 10th percentile of 8 x 8 block means),
-/// stops. Witchy's 95th percentile is 3.7, Gertrude's 4.1; the hat-brim
+/// stops. Witchy's 95th percentile is 3.7, the ceremony's 4.1; the hat-brim
 /// shadow and sun-patch faces seen measured 6.6 to 7.2.
 pub const SPREAD_GOOD: f64 = 3.5;
 pub const SPREAD_BAD: f64 = 7.0;
 
 /// Face sharpness, variance of the Laplacian at the 1000 px grid's scale: 4 at
 /// `SHARP_GOOD` and above, 0 at `SHARP_BAD` and below, on a log scale between.
-/// It depends on the light and ISO: Witchy's median face is 430, Gertrude's
+/// It depends on the light and ISO: Witchy's median face is 430, the ceremony's
 /// (indoors) 79. The two plainly blurred faces seen measured 6.6 and 9.4, an
 /// out-of-focus background face 4.0. Set low so an indoor shoot isn't marked
 /// soft wholesale; tentative.
@@ -89,7 +89,7 @@ pub const SHARP_BAD: f64 = 5.0;
 /// at [`SHARP_BAD`] (the plainly blurred faces) to 4 at [`RANK_SHARP_TOP`], the
 /// whole-frame rank ramp's top (`rubric::sharpness::SharpnessRamp`), so it
 /// keeps separating faces that are all sharp enough to pass [`FaceSharpness`]
-/// (Witchy's median face is 430, Gertrude's 79; [`SHARP_GOOD`]'s 30 would
+/// (Witchy's median face is 430, the ceremony's 79; [`SHARP_GOOD`]'s 30 would
 /// flatten both shoots to 4).
 pub const RANK_SHARP_TOP: f64 = 800.0;
 
@@ -386,8 +386,8 @@ pub fn judged(s: &Subjects) -> Option<&Face> {
 
 /// A face counts toward a group's blinks when it is at least this share of the
 /// height of the tallest face that could be judged: the group, not the crowd or
-/// the passers-by behind it (#174; a starting value, checked on the Gertrude,
-/// Asheville and PRHS frames: it dropped 167 of 3,592 faces, mostly the choir
+/// the passers-by behind it (#174; a starting value, checked on the ceremony,
+/// concert and dance frames: it dropped 167 of 3,592 faces, mostly the choir
 /// and audience behind a group).
 pub(crate) const COUNT_HEIGHT_SHARE: f32 = 0.5;
 /// Up to this many faces one blink is the whole penalty; with more faces each

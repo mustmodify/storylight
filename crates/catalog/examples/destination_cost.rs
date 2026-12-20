@@ -40,11 +40,11 @@ fn main() {
         std::hint::black_box(cat.settings());
     });
     report("destination_for alone", &mut || {
-        std::hint::black_box(ing::destination_for(&settings, "Juniper Picnic 91, 2026", "2026-07-30 05:41:12"));
+        std::hint::black_box(ing::destination_for(&settings, "Morning Hike", "2026-07-30 05:41:12"));
     });
     report("ingest_destination body (both)", &mut || {
         std::hint::black_box(
-            ing::destination_for(&cat.settings(), "Juniper Picnic 91, 2026", "2026-07-30 05:41:12")
+            ing::destination_for(&cat.settings(), "Morning Hike", "2026-07-30 05:41:12")
                 .to_string_lossy()
                 .into_owned(),
         );

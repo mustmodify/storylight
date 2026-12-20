@@ -21,7 +21,7 @@ fn exif(path: &str, at: i64) -> ExifRow {
 fn summary_counts_only_the_folders_own_photos() {
     let (cat, _) = Catalog::open_at(&tmp("own"), None).unwrap();
     cat.collection_add("e:/photography/2025", "2025", "registered").unwrap();
-    cat.collection_add("e:/photography/2025/aruba", "Aruba", "registered").unwrap();
+    cat.collection_add("e:/photography/2025/beach", "Beach", "registered").unwrap();
 
     cat.set_exif_rows(&[exif("e:/photography/2025/a.cr3", 100), exif("e:/photography/2025/b.cr3", 300)])
         .unwrap();
@@ -29,21 +29,21 @@ fn summary_counts_only_the_folders_own_photos() {
     cat.load_images(&[LoadedImage { path: "e:/photography/2025/c.cr3".into(), captured_at: Some(200) }])
         .unwrap();
     // A subfolder's photo belongs to the subfolder's collection, not the parent's.
-    cat.set_exif_rows(&[exif("e:/photography/2025/aruba/d.cr3", 900)]).unwrap();
+    cat.set_exif_rows(&[exif("e:/photography/2025/beach/d.cr3", 900)]).unwrap();
 
     assert_eq!(
         cat.photo_summary_in("e:/photography/2025").unwrap(),
         PhotoSummary { photos: 3, indexed: 2, captured: Some((100, 300)), undecodable: 0 }
     );
     assert_eq!(
-        cat.photo_summary_in(r"E:\Photography\2025\Aruba").unwrap(),
+        cat.photo_summary_in(r"E:\Photography\2025\Beach").unwrap(),
         PhotoSummary { photos: 1, indexed: 1, captured: Some((900, 900)), undecodable: 0 }
     );
     assert_eq!(cat.photo_summary_in("e:/photography/never-opened").unwrap(), PhotoSummary::default());
     // #90: a file the decoder could not read is counted, so a folder of nothing but those can be told from one with photos in it
     cat.set_decode_error("e:/photography/2025/c.cr3", "not a raw").unwrap();
     assert_eq!(cat.photo_summary_in("e:/photography/2025").unwrap().undecodable, 1);
-    assert_eq!(cat.photo_summary_in(r"E:\Photography\2025\Aruba").unwrap().undecodable, 0, "another folder's photos are not counted");
+    assert_eq!(cat.photo_summary_in(r"E:\Photography\2025\Beach").unwrap().undecodable, 0, "another folder's photos are not counted");
 }
 
 #[test]

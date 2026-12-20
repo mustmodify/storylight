@@ -7,7 +7,7 @@
 //   email    an email address outside the licence and credit files, and not a placeholder domain.
 //   private  a word from the PRIVATE WORDS file (folder, collection and people names), EVERYWHERE, tests included. The file is NOT in the repo: its
 //            path is in the environment variable STORYLIGHT_PRIVATE_WORDS, one word or phrase per line, matched case-insensitively. Unset or absent:
-//            this step is skipped and the run says so. A finding prints the file, the line and "private word #N", NEVER the word, so logs stay clean.
+//            this step is skipped and the run says so; with --release (the release check) the run FAILS instead. A finding prints the file, the line and "private word #N", NEVER the word, so logs stay clean.
 //
 // A finding never prints the text it matched for `profile`, `email` or `private`. `known.json` is a ratchet: the counts of findings that still stand
 // in each file while they are being cleaned (#1088). The run fails when a file has MORE than its entry (something new) and when it has FEWER (clean the
@@ -100,6 +100,12 @@ function loadWords() {
   return { words, note: `private words: ${words.length} read from the file outside the repo` };
 }
 
+// The release check (`--release`) may not pass without the word list: a skipped step reads like a passed one (#1118).
+function releaseProblem(release, words) {
+  if (!release || words.length) return null;
+  return "FAILED: the private-words step did not run. A release check needs STORYLIGHT_PRIVATE_WORDS to name the word file (outside the repo, one word per line).";
+}
+
 // The ratchet. Counts per "file kind" -> number; the file is tools/public-scan/known.json.
 function compare(found, known) {
   const problems = [];
@@ -139,12 +145,14 @@ function run() {
     const key = p.split(": ")[0];
     console.log(`  ${p}${where[key] ? ` (lines ${where[key].slice(0, 8).join(", ")})` : ""}`);
   }
+  const unrun = releaseProblem(process.argv.includes("--release"), words);
+  if (unrun) console.log(`public-scan: ${unrun}`);
   if (process.argv.includes("--write-known")) {
     fs.writeFileSync(path.join(__dirname, "known.json"), JSON.stringify(Object.fromEntries(Object.entries(found).filter(([k]) => !k.endsWith(" private")).sort()), null, 1) + "\n");
     console.log("known.json written (private-word findings are never written down)");
     return 0;
   }
-  return problems.length ? 1 : 0;
+  return problems.length || unrun ? 1 : 0;
 }
 
 // ------------------------------------------------------------------ the scan checks itself
@@ -169,6 +177,9 @@ function selfTest() {
   ok("a private word is found everywhere, case-insensitively, with its number", scanText("crates/x/src/tests.rs", "see the Zebra folder", ["apple", "zebra"]).some((f) => f.kind === "private" && f.n === 2));
   ok("with no words nothing private is found", kinds("docs/a.md", "see the Zebra folder", []).length === 0);
   ok("the ratchet fails on more, on fewer, passes on equal", compare({ "a drive": 2 }, { "a drive": 1 }).length === 1 && compare({ "a drive": 1 }, { "a drive": 2 }).length === 1 && compare({ "a drive": 1 }, { "a drive": 1 }).length === 0);
+  ok("a release run with no private words fails, and says why", /STORYLIGHT_PRIVATE_WORDS/.test(releaseProblem(true, []) || ""));
+  ok("an ordinary run may skip the private words", releaseProblem(false, []) === null);
+  ok("a release run with words is fine", releaseProblem(true, ["zebra"]) === null);
   const bad = t.filter(([, c]) => !c);
   for (const [n] of bad) console.log(`SELFTEST FAILED: ${n}`);
   console.log(`public-scan selftest: ${t.length - bad.length}/${t.length}`);

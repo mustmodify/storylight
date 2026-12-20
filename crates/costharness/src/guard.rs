@@ -122,12 +122,12 @@ mod tests {
     #[test]
     fn a_sibling_with_the_same_start_is_not_the_folder() {
         assert!(check_writable(&[Path::new(r"C:\Users\alex\AppData\Roaming\StorylightOld\x")], &root()).is_ok());
-        assert!(check_writable(&[Path::new(r"E:\research\980\2026-12-11")], &root()).is_ok());
+        assert!(check_writable(&[Path::new(r"D:\scratch\980\2026-12-11")], &root()).is_ok());
     }
 
     #[test]
     fn every_path_is_checked_and_the_bad_one_is_named() {
-        let good = Path::new(r"E:\research\980");
+        let good = Path::new(r"D:\scratch\980");
         let bad = Path::new(r"C:\Users\alex\AppData\Roaming\Storylight\catalog");
         let e = check_writable(&[good, bad], &root()).unwrap_err();
         assert!(e.contains("catalog"), "{e}");

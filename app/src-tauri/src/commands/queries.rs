@@ -70,12 +70,12 @@ pub fn path_shown_get(c: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "shown": texts(c, "paths").into_iter().map(|p| { let s = shown_of(&p); (p, s) }).collect::<HashMap<_, _>>() })))
 }
 
-/// The Settings > Import example folder: where an event named "Oak Chorus Prom", shot 2026-08-08, would go under `root` with `template`, as the platform writes it (the same
+/// The Settings > Import example folder: where an event named "Spring Concert", shot 2026-08-08, would go under `root` with `template`, as the platform writes it (the same
 /// `destination_for` the import uses).
 pub fn template_example(template: &str, root: &str) -> String {
     let root = if root.trim().is_empty() { "<library>" } else { root.trim() };
     let s = storylight_ingest::Settings { folder_template: template.to_string(), import_destination: root.to_string(), ..Default::default() };
-    shown_of(&storylight_ingest::destination_for(&s, "Oak Chorus Prom", "2026-08-29 12:00:00").to_string_lossy())
+    shown_of(&storylight_ingest::destination_for(&s, "Spring Concert", "2026-08-29 12:00:00").to_string_lossy())
 }
 
 pub fn template_preview_get(c: &Ctx) -> Result<Run, String> {
@@ -169,7 +169,7 @@ mod tests {
     /// #1070 A3: the Settings > Import example comes from the import's own destination rule: every placeholder filled, no empty segment.
     #[test]
     fn the_import_example_is_the_destination_the_import_uses() {
-        let want = storylight_ingest::location::Folder::parse("E:/Lib/2026/2026-08 Oak Chorus Prom/29").unwrap().to_string();
+        let want = storylight_ingest::location::Folder::parse("E:/Lib/2026/2026-08 Spring Concert/29").unwrap().to_string();
         assert_eq!(template_example("{yyyy}/{yyyy}-{mm} {name}//{dd}", "E:/Lib"), want);
     }
 

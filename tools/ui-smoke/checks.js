@@ -8032,7 +8032,7 @@
   section("window title", () => {
     const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
     const last = () => titles().slice(-1)[0];
-    ok("the title is the app name, then the page from general to specific", windowTitleFor(["Witchy Photo Shoot", "_T1A9103.CR3 (3 of 12)"], false, null) === "Storylight \u2014 Witchy Photo Shoot \u2014 _T1A9103.CR3 (3 of 12)", windowTitleFor(["Witchy Photo Shoot", "_T1A9103.CR3 (3 of 12)"], false, null));
+    ok("the title is the app name, then the page from general to specific", windowTitleFor(["Forest Photo Shoot", "_T1A9103.CR3 (3 of 12)"], false, null) === "Storylight \u2014 Forest Photo Shoot \u2014 _T1A9103.CR3 (3 of 12)", windowTitleFor(["Forest Photo Shoot", "_T1A9103.CR3 (3 of 12)"], false, null));
     ok("Home is just the app name", windowTitleFor([], false, null) === "Storylight");
     const info = { branch: "main", hash: "8e96dd1+", epoch: Date.UTC(2026, 9, 26, 5, 53) / 1000 };
     const local = new Date(info.epoch * 1000);
@@ -10173,7 +10173,7 @@
       ok("Settings reads the developer settings when it opens", calls("dev_settings_get").length === asked + 1);
       ok("developer mode shows off by default", document.getElementById("dev-mode").checked === false);
       ok("an empty worktree folder shows where it resolves to",
-        document.getElementById("dev-wt-root").placeholder === "C:/Users/jw/storylight-wt",
+        document.getElementById("dev-wt-root").placeholder === "C:/Users/user/storylight-wt",
         document.getElementById("dev-wt-root").placeholder);
       // The reminder (JW, 2026-09-06): once dev tools are on, the config says
       // Claude Code needs the storylight-dev MCP server added too.
@@ -10188,16 +10188,16 @@
         ok("it names the server to add and its installer", /storylight-dev/.test(note.textContent) && note.textContent.includes('scripts\\install-dev-mcp.ps1'), note.textContent);
         ok("a server that is not installed says so", /not installed/i.test(note.textContent), note.textContent);
         const canned = window.__SL_CANNED.dev_settings_get;
-        canned.server = { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: true, registered: false };
+        canned.server = { path: "C:/Users/user/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: true, registered: false };
         paintDevSettings(canned);
         document.getElementById("dev-mode").checked = true;
         document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
-        ok("an installed server shows where", note.textContent.includes("C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe") && !/not installed/i.test(note.textContent), note.textContent);
+        ok("an installed server shows where", note.textContent.includes("C:/Users/user/AppData/Local/Storylight/bin/storylight-dev-mcp.exe") && !/not installed/i.test(note.textContent), note.textContent);
         ok("a repo whose .mcp.json does not list it says that", /\.mcp\.json/.test(note.textContent), note.textContent);
         document.getElementById("dev-mode").checked = false;
         document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
         ok("unticking hides it again", !shown());
-        canned.server = { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: false, registered: true };
+        canned.server = { path: "C:/Users/user/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: false, registered: true };
         paintDevSettings(canned);
       }
       document.getElementById("dev-mode").checked = true;
@@ -10448,7 +10448,7 @@
       tr.querySelector("[data-trace-show]").click();
       ok("...Show file opens it in the file manager", calls("ingest_reveal").slice(-1)[0]?.args.path.endsWith("on-demand.json"), JSON.stringify(calls("ingest_reveal").slice(-1)[0]?.args));
       window.__SL_BUS_REPLY = window.__SL_BUS_REPLY || {};
-      window.__SL_BUS_REPLY["trace.run"] = { path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001783100-0003-on-demand.json", name: "trace-000001783100-0003-on-demand.json" };
+      window.__SL_BUS_REPLY["trace.run"] = { path: "C:/Users/user/AppData/Local/Storylight/traces/trace-000001783100-0003-on-demand.json", name: "trace-000001783100-0003-on-demand.json" };
       const traceAsks = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === "trace.run").length;
       const nTr = traceAsks();
       tr.querySelector("[data-trace-now]").click();
@@ -11411,16 +11411,16 @@
       const saved = { coll: openCollection, key: openGrouping, last: lastScreen };
       const wasScreen = SL.getState().view.screen;
       try {
-        openCollection = { name: "Elk Falls", path: "E:/x" };
+        openCollection = { name: "Hike", path: "E:/x" };
         openGrouping = "k1";
         showView("library");
         const d = deriveScreen();
-        ok("an open stack reports the screen word, the collection and the part (here the drawer)", d && d.screen === "stack" && d.detail === "Elk Falls" && d.mode === "drawer", JSON.stringify(d));
+        ok("an open stack reports the screen word, the collection and the part (here the drawer)", d && d.screen === "stack" && d.detail === "Hike" && d.mode === "drawer", JSON.stringify(d));
         lastScreen = null;
         const n0 = window.__SL_CALLS.length;
         screenReportTick();
         const sent = window.__SL_CALLS.slice(n0).find((x) => x.cmd === "ui_screen_report");
-        ok("the report sent to the app carries the part beside the screen and the detail", !!sent && sent.args.screen === "stack" && sent.args.detail === "Elk Falls" && sent.args.mode === "drawer", JSON.stringify(sent && sent.args));
+        ok("the report sent to the app carries the part beside the screen and the detail", !!sent && sent.args.screen === "stack" && sent.args.detail === "Hike" && sent.args.mode === "drawer", JSON.stringify(sent && sent.args));
         openGrouping = null;
         const c = deriveScreen();
         ok("a collection has no part", c && c.screen === "collection" && c.mode === null, JSON.stringify(c));
@@ -11652,7 +11652,7 @@
         openCollection = { name: "c1042", path: "E:/c1042" };
         const mkf = (n) => ({ filename: `${n}.CR3`, path: `E:/c1042/${n}.CR3`, captured: "10:00", epoch: 1000 });
         const mkg = (key, names) => ({ key, uuid: `u-${key}`, is_stack: true, count: names.length, start: 0, end: 0, name: "", frames: names.map(mkf) });
-        groupings = [mkg("e1", ["a", "b", "c", "d"]), mkg("e2", ["e", "f", "g", "h"])]; // Elk Falls' shape: two stacks of four, one shortlisted photo in each
+        groupings = [mkg("e1", ["a", "b", "c", "d"]), mkg("e2", ["e", "f", "g", "h"])]; // Hike' shape: two stacks of four, one shortlisted photo in each
         setFlags({});
         for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
         shortlistMap[pathKey("E:/c1042/a.CR3")] = true;
@@ -16067,7 +16067,7 @@
       const reveals = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_reveal");
       const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "catalog.damage.close");
       ok("(#87) a sound catalog shows no catalog notice", !entry());
-      const path = "C:/Users/jw/AppData/Local/Storylight/catalog.slcat.corrupt-20261110-080000";
+      const path = "C:/Users/user/AppData/Local/Storylight/catalog.slcat.corrupt-20261110-080000";
       CANNED.catalog_damage_get = { text: `Storylight's catalog was damaged, so it was set aside and rebuilt from your photos and their sidecars. Flags, ratings and edits saved in sidecars are back. Stacks you made by hand, names and anything only in the catalog may be missing. The damaged copy is kept: ${path}.`, path, at: "20261110-080000" };
       await startCatalogNotice();
       ok("a rebuilt catalog shows the note (a warning in the status card)", !!entry() && /catalog was damaged/.test(row().textContent), row() && row().textContent.slice(0, 120));
@@ -16838,10 +16838,10 @@
       // A headless page has no focus to lose: send the blur the browser would.
       const leave = (b) => { b.dispatchEvent(new Event("blur")); b.blur(); };
       box.focus();
-      box.value = "Em at the cauldron";
+      box.value = "A witch at the cauldron";
       leave(box);
       const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.caption.set");
-      ok("leaving the field saves the caption through photo.caption.set, once", sets().length === 1 && sets()[0].args.payload.caption === "Em at the cauldron" && sets()[0].args.payload.paths[0] === "E:/x/cap.cr3", JSON.stringify(sets().map((c) => c.args.payload)));
+      ok("leaving the field saves the caption through photo.caption.set, once", sets().length === 1 && sets()[0].args.payload.caption === "A witch at the cauldron" && sets()[0].args.payload.paths[0] === "E:/x/cap.cr3", JSON.stringify(sets().map((c) => c.args.payload)));
       box.focus();
       leave(box);
       ok("a blur with nothing new asks for nothing", sets().length === 1);
@@ -18475,7 +18475,7 @@
             $("lib-root").value = "E:/Lib";
             $("tmpl").value = "{yyyy}/{yyyy}-{mm} {name}//{dd}";
             await updateTmplPreview();
-            ok("the template preview replaces every placeholder and has no empty segment (IMP-41)", $("tmpl-preview").textContent === "Example: E:\\Lib\\2026\\2026-08 Oak Chorus Prom\\29", $("tmpl-preview").textContent);
+            ok("the template preview replaces every placeholder and has no empty segment (IMP-41)", $("tmpl-preview").textContent === "Example: E:\\Lib\\2026\\2026-08 Spring Concert\\29", $("tmpl-preview").textContent);
           } finally {
             $("tmpl").value = was.tmpl;
             $("lib-root").value = was.root;
@@ -21610,7 +21610,7 @@
       {
         const panel = document.getElementById("tasks-panel");
         const was = panel.hidden;
-        tasksList = [{ id: 901, kind: "scan", label: "Measuring Witchy", state: "running", waiting: true, cancellable: false, done: 0, total: 5, started_ms: Date.now(), finished_ms: null, detail: "" }];
+        tasksList = [{ id: 901, kind: "scan", label: "Measuring Forest", state: "running", waiting: true, cancellable: false, done: 0, total: 5, started_ms: Date.now(), finished_ms: null, detail: "" }];
         panel.hidden = false;
         window.__SL_EMIT("health://tick", { score: 0.5, band: "red", waitLine: "Waiting: memory is low (1.2 GB free)." });
         ok("a held task row shows the shared line", /Waiting: memory is low \(1\.2 GB free\)\./.test(panel.textContent) && !/less busy/.test(panel.textContent), panel.textContent);
@@ -21838,7 +21838,7 @@
         const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: member || null });
         window.__SL_CANNED.library_search = [
           hit("collection", "Sunset probly dup", "E:/other/sunset"),
-          hit("stack", "golden hour", "E:/other/pisgah", "_T1A0001.CR3"),
+          hit("stack", "golden hour", "E:/other/ridge", "_T1A0001.CR3"),
           ...["a", "b", "c", "d", "e"].map((n) => hit("photo", "_T1A5811" + n + ".CR3", "E:/other/zoo")),
         ];
         window.__SL_CANNED.library_describe = { path: "E:/other/zoo", name: "zoo", present: true };
@@ -21858,7 +21858,7 @@
         ok("elsewhere: a divider follows the local rows, which have not moved", div === local.length && after.slice(0, div).join("|") === local.join("|"), after.join(" / "));
         const rest = after.slice(div + 1);
         ok("elsewhere: at most 3 rows per collection, then '+N more'; 8 rows at most", rest.length <= 8 && rest.some((t) => t.startsWith("+2 more in zoo")) && rest.filter((t) => /_T1A5811/.test(t)).length === 3, rest.join(" / "));
-        ok("elsewhere: each row says where it is", rest.some((t) => t === "Sunset probly dup (collection)") && rest.some((t) => t === "golden hour (stack · pisgah)") && rest.some((t) => t === "_T1A5811a.CR3 · zoo"), rest.join(" / "));
+        ok("elsewhere: each row says where it is", rest.some((t) => t === "Sunset probly dup (collection)") && rest.some((t) => t === "golden hour (stack · ridge)") && rest.some((t) => t === "_T1A5811a.CR3 · zoo"), rest.join(" / "));
         // #757: "+N more" opens its group in place; the input keeps the keyboard.
         const moreRow = r.rows().find((n) => n.classList.contains("more"));
         moreRow.click();
@@ -21909,7 +21909,7 @@
         const tile = (kind, name, collection, member, facts, more) => ({ kind, name, path: kind === "photo" ? collection + "/" + name : collection, collection, member: member || null, facts, ...(more || {}) });
         window.__SL_CANNED.library_search = [
           tile("collection", "Zoo trip", "E:/other/zoo", null, { cover: "E:/other/zoo/a.CR3", first_at: at, photos: 40, stacks: 9 }),
-          tile("stack", "golden hour", "E:/other/pisgah", "_T1A0001.CR3", { cover: "E:/other/pisgah/_T1A0001.CR3", first_at: at, photos: 3, stacks: 0 }),
+          tile("stack", "golden hour", "E:/other/ridge", "_T1A0001.CR3", { cover: "E:/other/ridge/_T1A0001.CR3", first_at: at, photos: 3, stacks: 0 }),
           tile("photo", "_T1A7777.CR3", "E:/other/zoo", null, { cover: "E:/other/zoo/_T1A7777.CR3", first_at: at, photos: 1, stacks: 0 }),
           tile("photo", "_T1A8888.CR3", "E:/other/priv", null, { cover: "E:/other/priv/_T1A8888.CR3", first_at: at, photos: 1, stacks: 0 }, { sensitive: true }),
         ];
@@ -22021,7 +22021,7 @@
         palette.searchWideAfterMs = 60;
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
         window.__SL_CANNED.library_search = [];
-        window.__SL_CANNED.library_describe = { path: "E:/Pisgah", name: "Pisgah", present: true };
+        window.__SL_CANNED.library_describe = { path: "E:/Ridge", name: "Ridge", present: true };
         // the model's text side is absent: asked once whether it is there, never asked to search, no row
         palette.words = { q: null, hits: [], avail: null };
         window.__SL_CANNED.library_words_available = false;
@@ -22046,14 +22046,14 @@
         palette.words = { q: null, hits: [], avail: null };
         window.__SL_CANNED.library_words_available = true;
         const h = (name, coll, score, more) => ({ kind: "photo", name, path: coll + "/" + name, collection: coll, collection_leaf: coll.split("/").pop(), member: null, fuzzy: false, sensitive: false, locked: false, score, ...(more || {}) });
-        window.__SL_CANNED.library_words_search = [h("_T1A0170.CR3", "E:/Pisgah", 9.1), h("_T1A0171.CR3", "E:/Pisgah", 8.7), h("hidden.CR3", "E:/Secret", 8.5, { sensitive: true }), h("shut.CR3", "E:/Shut", 8.4, { locked: true })];
+        window.__SL_CANNED.library_words_search = [h("_T1A0170.CR3", "E:/Ridge", 9.1), h("_T1A0171.CR3", "E:/Ridge", 8.7), h("hidden.CR3", "E:/Secret", 8.5, { sensitive: true }), h("shut.CR3", "E:/Shut", 8.4, { locked: true })];
         const n0 = asked().length;
         r2.open("search butterfly on a flower");
         await wait(250);
         ok("words: with the text side installed the typed words are searched once, scoped to the library, 12 at most", asked().length === n0 + 1 && JSON.stringify(asked()[n0].args) === JSON.stringify({ text: "butterfly on a flower", scope: null, limit: 12 }), JSON.stringify(asked().slice(n0)));
         const labels = r2.rows().map((n) => n.textContent);
         const at = r2.rows().findIndex((n) => /photos that look like/.test(n.textContent));
-        ok("...they show under their own divider, best first, each saying where it is", at >= 0 && /look like .butterfly on a flower./.test(labels[at]) && labels[at + 1] === "_T1A0170.CR3 \u00b7 Pisgah" && labels[at + 2] === "_T1A0171.CR3 \u00b7 Pisgah", labels.join(" / "));
+        ok("...they show under their own divider, best first, each saying where it is", at >= 0 && /look like .butterfly on a flower./.test(labels[at]) && labels[at + 1] === "_T1A0170.CR3 \u00b7 Ridge" && labels[at + 2] === "_T1A0171.CR3 \u00b7 Ridge", labels.join(" / "));
         ok("...a photo of a Sensitive or shut Locked collection is left out", !labels.some((t) => /hidden\.CR3|shut\.CR3/.test(t)), labels.join(" / "));
         r2.type("search butterfly on a flower!");
         ok("...typing again drops them until the next pause", r2.rows().filter((n) => /photos that look like/.test(n.textContent)).length === 0);
@@ -22064,7 +22064,7 @@
         paletteDraw();
         r2.key("Enter");
         await wait(60);
-        ok("...Enter on one opens its collection at that photo", entered.length > 0 && entered[entered.length - 1][0] === "E:/Pisgah" && entered[entered.length - 1][1] === "_T1A0171.CR3", JSON.stringify(entered));
+        ok("...Enter on one opens its collection at that photo", entered.length > 0 && entered[entered.length - 1][0] === "E:/Ridge" && entered[entered.length - 1][1] === "_T1A0171.CR3", JSON.stringify(entered));
         r2.open("search waterfall");
         await wait(250);
         ok("...the rows follow the words typed now", r2.rows().filter((n) => /photos that look like/.test(n.textContent)).every((n) => /waterfall/.test(n.textContent)), r2.rows().map((n) => n.textContent).join(" / "));
@@ -22291,20 +22291,20 @@
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
         const coll = (name, path, facts) => ({ kind: "collection", name, path, collection: path, member: null, fuzzy: false, facts });
         window.__SL_CANNED.library_search = [
-          coll("Witchy Vibe Test Shoot 1", "E:/p/witchy1", { cover: "E:/p/witchy1/a.cr3", first_at: Date.UTC(2026, 9, 5, 12) / 1000, photos: 1797, stacks: 156 }),
-          coll("Witchy Vibe with a title long enough that it has to be cut short by an ellipsis rather than wrap", "E:/p/witchy2", { cover: "E:/p/witchy2/a.cr3", first_at: Date.UTC(2026, 6, 4, 12) / 1000, photos: 1, stacks: 1 }),
-          coll("Witchy never opened", "E:/p/witchy3", { cover: null, first_at: null, photos: 0, stacks: 0 }),
-          { kind: "stack", name: "witchy hat", path: "E:/p/witchy1", collection: "E:/p/witchy1", member: "b.cr3", fuzzy: false },
+          coll("Forest Test Shoot 1", "E:/p/forest1", { cover: "E:/p/forest1/a.cr3", first_at: Date.UTC(2026, 9, 5, 12) / 1000, photos: 1797, stacks: 156 }),
+          coll("Forest Walk with a title long enough that it has to be cut short by an ellipsis rather than wrap", "E:/p/forest2", { cover: "E:/p/forest2/a.cr3", first_at: Date.UTC(2026, 6, 4, 12) / 1000, photos: 1, stacks: 1 }),
+          coll("Forest never opened", "E:/p/forest3", { cover: null, first_at: null, photos: 0, stacks: 0 }),
+          { kind: "stack", name: "forest hat", path: "E:/p/forest1", collection: "E:/p/forest1", member: "b.cr3", fuzzy: false },
         ];
-        window.__SL_CANNED.library_describe = { path: "E:/p/witchy1", name: "Witchy Vibe Test Shoot 1", present: true };
-        r.open("witchy");
+        window.__SL_CANNED.library_describe = { path: "E:/p/forest1", name: "Forest Test Shoot 1", present: true };
+        r.open("forest");
         await wait(250);
         const list = document.getElementById("palette-list");
         const tiles = () => [...list.querySelectorAll(".palette-row.tile")];
         const cmds = () => [...list.querySelectorAll(".palette-row.command")];
         const rect = (el) => el.getBoundingClientRect();
-        ok("witchy shows three collection tiles on the grid", tiles().length === 3 && list.classList.contains("grid") && list.classList.contains("tiled"), `${tiles().length} ${list.className}`);
-        // "witchy" matches no command, so none is drawn: a command's cell is measured as the palette would draw it
+        ok("forest shows three collection tiles on the grid", tiles().length === 3 && list.classList.contains("grid") && list.classList.contains("tiled"), `${tiles().length} ${list.className}`);
+        // "forest" matches no command, so none is drawn: a command's cell is measured as the palette would draw it
         const colW = parseFloat(getComputedStyle(list).gridTemplateColumns.split(" ")[0]);
         const cellH = paletteCellHeight(list);
         const rowGap = parseFloat(getComputedStyle(list).rowGap) || 0;
@@ -22314,7 +22314,7 @@
         const colGap = parseFloat(getComputedStyle(list).columnGap) || 0;
         ok("the tiles sit on the grid's columns", tiles().every((t) => { const k = (rect(t).left - rect(list).left - parseFloat(getComputedStyle(list).paddingLeft || 0)) / (colW + colGap); return Math.abs(k - Math.round(k)) < 0.05; }), tiles().map((t) => Math.round(rect(t).left)).join(","));
         const t1 = tiles()[0];
-        ok("a tile has an image, a title, a date and a counts line", !!t1.querySelector("img.pt-img") && /Witchy Vibe Test Shoot 1/.test(t1.querySelector(".pt-title").textContent) && t1.querySelector(".pt-date").textContent === "Oct 5, 2026" && t1.querySelector(".pt-counts").textContent === "1,797 photos \u00b7 156 stacks", t1.textContent);
+        ok("a tile has an image, a title, a date and a counts line", !!t1.querySelector("img.pt-img") && /Forest Test Shoot 1/.test(t1.querySelector(".pt-title").textContent) && t1.querySelector(".pt-date").textContent === "Oct 5, 2026" && t1.querySelector(".pt-counts").textContent === "1,797 photos \u00b7 156 stacks", t1.textContent);
         ok("...the image is 3:2 and fills the tile's height", Math.abs(rect(t1.querySelector(".pt-img")).width / rect(t1.querySelector(".pt-img")).height - 1.5) <= 0.05 && Math.abs(rect(t1.querySelector(".pt-img")).height - rect(t1).height) <= 1.5, `${Math.round(rect(t1.querySelector(".pt-img")).width)}x${Math.round(rect(t1.querySelector(".pt-img")).height)} in ${Math.round(rect(t1).height)}`);
         ok("...and it asks for the cached thumbnail, never a render", /thumb\.localhost/.test(t1.querySelector("img.pt-img").src) && !/rendered/.test(t1.querySelector("img.pt-img").src), t1.querySelector("img.pt-img").src);
         ok("a count of one reads singular", /1 photo \u00b7 1 stack$/.test(tiles()[1].querySelector(".pt-counts").textContent), tiles()[1].querySelector(".pt-counts").textContent);
@@ -22326,13 +22326,13 @@
           return ls.some((a, i) => ls.some((b, j) => j > i && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5)) || ls.some((a) => a.top < tr.top - 1 || a.bottom > tr.bottom + 1);
         };
         ok("no two text lines overlap, and every line is inside the tile", tiles().every((t) => !overlaps(t)), tiles().map(overlaps).join(","));
-        ok("a stack row of the same search still takes a whole line of the grid", (() => { const row = r.rows().find((n) => /witchy hat/.test(n.textContent)); return !!row && Math.abs(rect(row).width - rect(list).width) <= 20; })());
+        ok("a stack row of the same search still takes a whole line of the grid", (() => { const row = r.rows().find((n) => /forest hat/.test(n.textContent)); return !!row && Math.abs(rect(row).width - rect(list).width) <= 20; })());
         // too short for three lines: the date and the counts share one
         list.style.setProperty("--pal-cell-h", "18px");
         paletteCompactTiles(list);
         const dbg = tiles().map((t) => `${Math.round(rect(t).height)}:${t.querySelector(".pt-text").scrollHeight}/${t.querySelector(".pt-text").clientHeight}`).join(" ");
         ok("a tile too short for three lines puts the date and the counts on one, and still does not overlap", tiles().slice(0, 2).every((t) => t.classList.contains("compact")) && tiles().every((t) => !overlaps(t)), `${tiles().map((t) => t.classList.contains("compact")).join(",")} ${tiles().map(overlaps).join(",")} ${dbg}`);
-        r.type("witchy");
+        r.type("forest");
         await wait(250);
 
         // keys: arrows across and down, Enter opens the collection, unfiltered
@@ -22352,18 +22352,18 @@
         entered.length = 0;
         r.key("Enter");
         await wait(50);
-        ok("Enter on a tile opens the collection, unfiltered", entered.length === 1 && entered[0][0] === "E:/p/witchy1" && entered[0][1] === undefined, JSON.stringify(entered));
-        ok("a click on a tile does the same", (() => { r.open("witchy"); return true; })());
+        ok("Enter on a tile opens the collection, unfiltered", entered.length === 1 && entered[0][0] === "E:/p/forest1" && entered[0][1] === undefined, JSON.stringify(entered));
+        ok("a click on a tile does the same", (() => { r.open("forest"); return true; })());
         await wait(250);
         entered.length = 0;
         tiles()[1].click();
         await wait(50);
         const described = window.__SL_CALLS.filter((x) => x.cmd === "library_describe").map((x) => x.args.path);
-        ok("...the tile clicked (the canned describe answers with one collection, so the request names which)", entered.length === 1 && described[described.length - 1] === "E:/p/witchy2", JSON.stringify([entered, described.slice(-2)]));
+        ok("...the tile clicked (the canned describe answers with one collection, so the request names which)", entered.length === 1 && described[described.length - 1] === "E:/p/forest2", JSON.stringify([entered, described.slice(-2)]));
         // a stack row still opens its stack
-        r.open("witchy");
+        r.open("forest");
         await wait(250);
-        palette.sel = r.rows().findIndex((n) => /witchy hat/.test(n.textContent));
+        palette.sel = r.rows().findIndex((n) => /forest hat/.test(n.textContent));
         paletteDraw();
         entered.length = 0;
         r.key("Enter");
@@ -22387,7 +22387,7 @@
         palette.searchWideAfterMs = 40;
         const hit = (kind, name, collection, fuzzy) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: null, fuzzy });
         window.__SL_CANNED.library_search = [
-          hit("collection", "Sunrise with Lisbon", "E:/loose/lisbon", true),
+          hit("collection", "Sunrise in Lisbon", "E:/loose/lisbon", true),
           hit("collection", "Sunrse Beach", "E:/exact/beach", false),
           hit("photo", "_T1A0001.CR3", "E:/exact/beach", false),
         ];
@@ -22395,9 +22395,9 @@
         await wait(200);
         const rest = r.rows().map((n) => n.textContent);
         const at = (re) => rest.findIndex((t) => re.test(t));
-        ok("elsewhere: a loose hit says so, with a tilde", at(/^~ Sunrise with Lisbon/) >= 0, rest.join(" / "));
+        ok("elsewhere: a loose hit says so, with a tilde", at(/^~ Sunrise in Lisbon/) >= 0, rest.join(" / "));
         ok("...and an exact hit does not", at(/^Sunrse Beach/) >= 0 && at(/^~ Sunrse Beach/) < 0, rest.join(" / "));
-        ok("...and the loose one is below every exact one, whatever its kind", at(/^~ Sunrise with Lisbon/) > at(/^_T1A0001/) && at(/^_T1A0001/) > at(/^Sunrse Beach/), rest.join(" / "));
+        ok("...and the loose one is below every exact one, whatever its kind", at(/^~ Sunrise in Lisbon/) > at(/^_T1A0001/) && at(/^_T1A0001/) > at(/^Sunrse Beach/), rest.join(" / "));
       } finally {
         palette.searchWideAfterMs = realWait;
         window.__SL_CANNED.library_search = [];
@@ -22647,8 +22647,8 @@
       const coll = (name, path, count) => ({ name, path, count, total_bytes: 1, start: "", end: "", present: true, cover: `${path}/a.cr3`, locked: false, sensitive: false, archived: false });
       const opened = [];
       try {
-        CANNED.library_collections = [coll("Into The Orchard", "E:/garden", 883), coll("Witchy Photo Shoot with Jo", "E:/witchy", 1797)];
-        CANNED.library_describe = coll("Into The Orchard", "E:/garden", 883);
+        CANNED.library_collections = [coll("Garden Walk", "E:/garden", 883), coll("Forest Photo Shoot", "E:/forest", 1797)];
+        CANNED.library_describe = coll("Garden Walk", "E:/garden", 883);
         enterCollection = async (c, member) => { opened.push({ path: c.path, member }); };
         openCollection = null;
         groupings = [{ key: "stale", uuid: "u-stale", count: 1, seed: 1, frames: [{ filename: "_T1A0001.CR3", path: "E:/stale/_T1A0001.CR3" }] }]; // what the last collection left behind
@@ -22687,7 +22687,7 @@
         slash(); // the palette is open again for the checks that follow
         await wait(80);
         const tiles = rowList().filter((r) => r.classList.contains("tile"));
-        ok("an empty line on Welcome leads with the library's collections as tiles", tiles.length === 2 && /Into The Orchard/.test(tiles[0].textContent) && /Witchy Photo Shoot with Jo/.test(tiles[1].textContent), tiles.map((t) => t.textContent).join(" | "));
+        ok("an empty line on Welcome leads with the library's collections as tiles", tiles.length === 2 && /Garden Walk/.test(tiles[0].textContent) && /Forest Photo Shoot/.test(tiles[1].textContent), tiles.map((t) => t.textContent).join(" | "));
         ok("...then the commands that make sense there (Write a trace now is one)", rowList().some((r) => r.classList.contains("command") && /Write a trace now/.test(r.textContent)));
         const words = paletteEntries().map((e) => e.words[0]);
         ok("(#831) nothing that needs a collection is on offer on Welcome: no pick, name, winnow, search, show, crop, paste",
@@ -22701,13 +22701,13 @@
         await wait(30);
         ok("picking the first collection opens it (and closes the palette)", opened.length === 1 && opened[0].path === "E:/garden" && !isOpen(), JSON.stringify(opened));
         // a name typed on Welcome finds a collection by name, and picking it opens it
-        CANNED.library_search = [{ kind: "collection", name: "Into The Orchard", collection: "E:/garden", facts: { cover: "E:/garden/a.cr3", first_at: 1, photos: 883, stacks: 28 } }];
+        CANNED.library_search = [{ kind: "collection", name: "Garden Walk", collection: "E:/garden", facts: { cover: "E:/garden/a.cr3", first_at: 1, photos: 883, stacks: 28 } }];
         slash();
         await wait(80);
         type("gard");
         await wait(450);
         const found = rowList().filter((r) => r.classList.contains("tile"));
-        ok("(#831) part of a collection's name on Welcome lists it", found.length === 1 && /Into The Orchard/.test(found[0].textContent), rowList().map((r) => r.textContent).join(" | "));
+        ok("(#831) part of a collection's name on Welcome lists it", found.length === 1 && /Garden Walk/.test(found[0].textContent), rowList().map((r) => r.textContent).join(" | "));
         key("Enter");
         await wait(30);
         ok("...and picking it opens the collection", opened.length === 2 && opened[1].path === "E:/garden", JSON.stringify(opened));
@@ -25123,23 +25123,23 @@
         await wait(250);
         ok("search pending: a library search that finds nothing says so", labels().some((t) => /Nothing in your library matches "yyxx"/.test(t)), labels().join(" / "));
         // #1111: two or more words are one search when the first matches no command well; a command that does still takes the rest
-        window.__SL_CANNED.library_search = [hit("collection", "Red Lantern Tea Party prob dup", "E:/other/redlantern"), hit("collection", "Sunrise Safari", "E:/other/sunrise")];
+        window.__SL_CANNED.library_search = [hit("collection", "Mud Puddle Picnic prob dup", "E:/other/mudpuddle"), hit("collection", "Sunrise Safari", "E:/other/sunrise")];
         window.__SL_CALLS.length = 0;
         entered.length = 0;
-        window.__SL_CANNED.library_describe = { path: "E:/other/redlantern", name: "Red Lantern Tea Party prob dup", present: true };
-        r.open("red lantern");
+        window.__SL_CANNED.library_describe = { path: "E:/other/mudpuddle", name: "Mud Puddle Picnic prob dup", present: true };
+        r.open("mud puddle");
         await wait(250);
-        ok("two-word search: \"red lantern\" lists the collection first, not \"no command matches\" (#1111)", /^Red Lantern Tea Party prob dup \(collection\)/.test(labels()[0] || "") && !/no command matches/.test(labels().join(" / ")), labels().join(" / "));
-        ok("two-word search: the library is asked for the whole text", window.__SL_CALLS.some((c) => c.cmd === "library_search" && c.args && c.args.text === "red lantern"), JSON.stringify(window.__SL_CALLS.filter((c) => c.cmd === "library_search").map((c) => c.args)));
+        ok("two-word search: \"mud puddle\" lists the collection first, not \"no command matches\" (#1111)", /^Mud Puddle Picnic prob dup \(collection\)/.test(labels()[0] || "") && !/no command matches/.test(labels().join(" / ")), labels().join(" / "));
+        ok("two-word search: the library is asked for the whole text", window.__SL_CALLS.some((c) => c.cmd === "library_search" && c.args && c.args.text === "mud puddle"), JSON.stringify(window.__SL_CALLS.filter((c) => c.cmd === "library_search").map((c) => c.args)));
         r.key("Enter");
         await wait(50);
-        ok("two-word search: Enter opens that collection", entered.length === 1 && entered[0][0] === "E:/other/redlantern", JSON.stringify(entered));
+        ok("two-word search: Enter opens that collection", entered.length === 1 && entered[0][0] === "E:/other/mudpuddle", JSON.stringify(entered));
         r.open("mad  hatter ");
         await wait(250);
-        ok("two-word search: extra spaces make no difference", /^Red Lantern Tea Party prob dup \(collection\)/.test(labels()[0] || ""), labels().join(" / "));
+        ok("two-word search: extra spaces make no difference", /^Mud Puddle Picnic prob dup \(collection\)/.test(labels()[0] || ""), labels().join(" / "));
         r.open("pick something");
         await wait(100);
-        ok("two-word search: a command that matches well still takes the rest as its argument (/pick something)", !labels().some((t) => /\(collection\)/.test(t)) && !/Red Lantern/.test(labels().join(" / ")), labels().join(" / "));
+        ok("two-word search: a command that matches well still takes the rest as its argument (/pick something)", !labels().some((t) => /\(collection\)/.test(t)) && !/Mud Puddle/.test(labels().join(" / ")), labels().join(" / "));
         r.open("sun");
         await wait(200);
         ok("one-word search is unchanged by the two-word one", /Sunrise Safari \(collection\)/.test(labels().join(" / ")), labels().join(" / "));
@@ -25919,7 +25919,7 @@
         try {
           const cases = {
             "a draft stack": mkg("d", ["a", "b", "c", "d", "e", "f"]),
-            "a named stack": mkg("n", ["g", "h", "i"], { name: "Em at the <cauldron> & more" }),
+            "a named stack": mkg("n", ["g", "h", "i"], { name: "A witch at the <cauldron> & more" }),
             "a single, unflagged": mkg("s0", ["j"]),
             "a single, picked": mkg("s1", ["k"]),
             "a single, rejected": mkg("s2", ["l"]),

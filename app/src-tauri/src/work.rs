@@ -541,7 +541,7 @@ fn world_now() -> storylight_metrics::place::World {
 }
 
 /// What the gates know of each want of a job (#986 A3-2): the cost class of the work a want asks, per resource, from the cost harness (#980,
-/// E:\research\980\slice5-notes.md; red not yet measured: #1002). One line per want, so a number from #1002 moves a kind with one line.
+/// #980's slice 5 notes; red not yet measured: #1002). One line per want, so a number from #1002 moves a kind with one line.
 /// `None`: nobody has measured it, and a kind like that keeps today's gate (the processor at red alone). Stack scoring (`sharp`) is
 /// unclassified on purpose (§11.4: bimodal in the run); exif is not queue work. Trained denoise takes its permit per strip, not a queue slot.
 fn weights_of(which: &str) -> Option<storylight_metrics::place::Weights> {

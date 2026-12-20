@@ -173,7 +173,7 @@ function paletteCompute(text) {
     : entries.slice().sort((a, b) => Math.min(...a.words.map((w) => recent[w] ?? 1e9)) - Math.min(...b.words.map((w) => recent[w] ?? 1e9)) || a.label.localeCompare(b.label));
 
   // A word that matches no command well is a search (#695): the library's collections first, then stacks and photos,
-  // above the weak command matches. A command that matches well still wins, so "/pick ." picks. With a space after it (#1111, "/red lantern") the whole
+  // above the weak command matches. A command that matches well still wins, so "/pick ." picks. With a space after it (#1111, "/mud puddle") the whole
   // text is the search, as a phrase and as words; a command that matches well still takes the rest as its argument.
   const strong = cands.some((e) => [...e.words, e.command || ""].some((n) => paletteScore(p.cmdTok, n) >= 2));
   const wholeSearch = p.spaced && p.cmdTok.length >= 2 && !strong;

@@ -122,7 +122,7 @@ fn current_screen(screen: &uistate::Shared) -> String {
         Some(d) if !d.is_empty() => format!("{screen} ({d})"),
         _ => screen.to_string(),
     };
-    // which part of the screen, after the screen word and its detail ('stack (Elk Falls): preview'), so a reader of the first word is unaffected
+    // which part of the screen, after the screen word and its detail ('stack (Hike): preview'), so a reader of the first word is unaffected
     match v.get("mode").and_then(|m| m.as_str()) {
         Some(m) if !m.is_empty() => format!("{said}: {m}"),
         _ => said,
@@ -4890,7 +4890,7 @@ mod tests {
         assert!(msg.contains("absolute"), "{msg}");
         assert!(export_dir(Some(r".\images")).is_err());
         assert!(export_dir(Some(r"..\album")).is_err());
-        assert_eq!(export_dir(Some(r"C:\Users\jw\albums\june")).unwrap(), std::path::PathBuf::from(r"C:\Users\jw\albums\june"));
+        assert_eq!(export_dir(Some(r"C:\Users\user\albums\june")).unwrap(), std::path::PathBuf::from(r"C:\Users\user\albums\june"));
         let temp = export_dir(None).unwrap();
         assert!(temp.is_absolute(), "{temp:?}");
         assert!(export_dir(Some("  ")).unwrap().is_absolute(), "blank means the temporary folder");
@@ -4920,10 +4920,10 @@ mod tests {
             current_screen(&shared)
         };
         for mode in ["drawer", "preview", "full view", "winnow", "shortlist"] {
-            assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls", "mode": mode})), format!("stack (Elk Falls): {mode}"));
+            assert_eq!(said(json!({"screen": "stack", "detail": "Hike", "mode": mode})), format!("stack (Hike): {mode}"));
         }
-        assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls", "mode": null})), "stack (Elk Falls)", "an older report with no part");
-        assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls"})), "stack (Elk Falls)", "no mode key at all");
+        assert_eq!(said(json!({"screen": "stack", "detail": "Hike", "mode": null})), "stack (Hike)", "an older report with no part");
+        assert_eq!(said(json!({"screen": "stack", "detail": "Hike"})), "stack (Hike)", "no mode key at all");
         assert_eq!(said(json!({"screen": "develop", "detail": null, "mode": null})), "develop");
         assert_eq!(said(json!({"screen": "stack", "detail": null, "mode": "preview"})), "stack: preview");
     }
@@ -5468,9 +5468,9 @@ mod tests {
         }
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(t.contains("frame | flag | captured | tags\n"), "no caption column while nothing has a caption: {t}");
-        cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&a).unwrap(), Some("Em at the cauldron\nmisty morning"))).unwrap();
+        cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&a).unwrap(), Some("A witch at the cauldron\nmisty morning"))).unwrap();
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid}));
-        assert!(!e && t.contains("tags | caption\n") && t.contains("Em at the cauldron misty morning"), "{t}");
+        assert!(!e && t.contains("tags | caption\n") && t.contains("A witch at the cauldron misty morning"), "{t}");
         let (t, e) = call(&ctx, "photo_search", json!({"caption": "CAULDRON"}));
         assert!(!e && t.starts_with("1 photo(s) in the catalog whose caption contains 'CAULDRON'") && t.contains("a.png"), "{t}");
         let (t, _) = call(&ctx, "photo_search", json!({"collection_id": cid, "caption": "nothing like it"}));
@@ -6095,8 +6095,8 @@ mod tests {
         assert!(check_render_path(&edge, 4, false).is_ok());
         assert!(check_render_path(&edge, 40, false).is_err());
         // The default folder is short and carries the collection's name, safe for a path.
-        let d = default_render_dir("Witchy: Photo/Shoot?");
-        assert!(d.ends_with("Witchy- Photo-Shoot-"), "{}", d.display());
+        let d = default_render_dir("Forest: Photo/Shoot?");
+        assert!(d.ends_with("Forest- Photo-Shoot-"), "{}", d.display());
         assert!(d.to_string_lossy().chars().count() < 200);
     }
 

@@ -17,7 +17,7 @@
 //! done, and until A is done.
 
 //!
-//! Results, 2026-09-13 (PRHS Prom 2026 as A, Juniper Picnic 91, 2026 as B, 5 workers,
+//! Results, 2026-09-13 (a dance as A, a sunrise as B, 5 workers,
 //! seconds from B's start, median (min-max)). A = 300 frames, B = 60 opened at 3 s
 //! (2 runs): today B's first 12 frames 0.4 (0.4-0.4), B done 1.6, A done 2.6; queue
 //! 0.1, 1.4, 2.3: no contest, a cold fingerprint is ~9-14 ms a frame so A is nearly
@@ -27,7 +27,7 @@
 //! (0.1-0.1), 2.0 (1.9-2.0), 7.5 (7.2-7.6): B waits behind A's remaining jobs today,
 //! and A finishes no later on the queue.
 
-//! #692, 2026-10-04 (`--exif`; A = Asheville Oak Chorus March 2026, 694 frames, B = Craggy Sunset June 23, 2026, 81
+//! #692, 2026-10-04 (`--exif`; A = a concert, 694 frames, B = Craggy Sunset June 23, 2026, 81
 //! frames, B opened 0.3 s in, 5 workers, 3 runs): B's first 12 frames, seconds from B's start, median (min-max): A's
 //! EXIF pass left running 0.6 (0.6-1.6); stopped when B opens 0.6 (0.6-0.7). With a warm OS file cache a header read is
 //! fast, so the pass is not in B's way; the stop shows only in the worst run (1.6 s down to 0.7 s). JW's 16-42 s were

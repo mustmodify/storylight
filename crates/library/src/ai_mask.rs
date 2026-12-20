@@ -154,8 +154,8 @@ impl AiRaster {
     }
 }
 
-/// The ADE20K classes a studio backdrop is made of (#908), from the region model run over 30 photos of JW's seamless-paper shoot Camille 1
-/// (E:/research/908): the paper WALL reads as `wall`, and the paper FLOOR SWEEP reads as `floor`, `bed` or `table` (each in several photos), with `ceiling`
+/// The ADE20K classes a studio backdrop is made of (#908), from the region model run over 30 photos of JW's seamless-paper studio shoot
+/// (#908): the paper WALL reads as `wall`, and the paper FLOOR SWEEP reads as `floor`, `bed` or `table` (each in several photos), with `ceiling`
 /// along the top of a high paper wall. Neither `curtain`, `rug` nor `screen` appeared (curtain 1 % of one photo, as a real curtain at the edge), so they are
 /// not in. `bed` and `table` are real furniture too: in a room shot they are taken for backdrop, which a Smooth that keeps grain and edges forgives.
 /// (Of these only the wall is in a mask group, "building", with the houses; the rest are in none.)
@@ -356,7 +356,7 @@ pub fn picture_at(path: &str, long: u32) -> Result<RgbImage, String> {
 pub const PRECISE_WORK_LONG: u32 = 4096;
 
 /// The long side a PRECISE-edges raster is stored at (#861, Tech Lead 3949): twice the usual [`RASTER_LONG`]. Measured on the frames of
-/// E:\random: at 1024 the matte loses about half of a two-texel twig, at 2048 about a fifth of that, at 4096 nothing (research/861). The pipeline keeps
+/// test raws: at 1024 the matte loses about half of a two-texel twig, at 2048 about a fifth of that, at 4096 nothing (research/861). The pipeline keeps
 /// such a raster at its own size in its hi tier. Old precise rasters, stored at 1024, are read as they are.
 pub const PRECISE_RASTER_LONG: u32 = 2048;
 
@@ -865,7 +865,7 @@ mod tests {
     #[test]
     fn the_backdrop_classes_are_what_a_paper_backdrop_reads_as() {
         let names: Vec<&str> = BACKDROP_CLASSES.iter().map(|&c| storylight_vision::ade20k::CLASSES[c]).collect();
-        assert_eq!(names, ["wall", "floor", "ceiling", "bed", "table"], "calibrated on Camille 1 (#908)");
+        assert_eq!(names, ["wall", "floor", "ceiling", "bed", "table"], "calibrated on a studio shoot (#908)");
     }
 
     /// A blue-over-green picture whose label has its edge a few rows low (the model's map is coarse): the
