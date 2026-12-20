@@ -14,14 +14,14 @@ const BUNDLE: &str = include_str!("../tauri.bundle.conf.json");
 /// What a file list (the bundler's staging folder, or a listing of the setup exe) must and must not hold. Returns what is wrong, empty when it is right.
 pub(crate) fn check_listing(files: &[String]) -> Vec<String> {
     let mut bad = Vec::new();
-    let lower: Vec<String> = files.iter().map(|f| f.replace('\\', "/").to_ascii_lowercase()).collect();
+    let lower: Vec<String> = files.iter().map(|f| storylight_ingest::pathkey::slashes(f).to_ascii_lowercase()).collect();
     for need in ["storylight.exe", "directml.dll"] {
-        if !lower.iter().any(|f| f.rsplit('/').next() == Some(need)) {
+        if !lower.iter().any(|f| storylight_ingest::pathkey::file_name(f) == need) {
             bad.push(format!("missing {need}"));
         }
     }
     for f in &lower {
-        let name = f.rsplit('/').next().unwrap_or(f);
+        let name = storylight_ingest::pathkey::file_name(f);
         let ext = name.rsplit('.').next().unwrap_or("");
         let model = matches!(ext, "onnx" | "ort" | "pt" | "safetensors" | "gguf") || f.contains("/models/");
         let lensfun = f.contains("lensfun");

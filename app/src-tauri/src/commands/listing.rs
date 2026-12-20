@@ -26,7 +26,8 @@ pub struct Entry {
 
 /// The media files directly under `dir`, minus the ones the collection left out, in capture order. Reads the directory only.
 pub fn list_folder(dir: &str, excluded: &std::collections::HashSet<String>) -> Vec<Entry> {
-    let base = dir.trim_end_matches(['/', '\\']).replace('\\', "/");
+    let slashed = storylight_ingest::pathkey::slashes(dir);
+    let base = storylight_ingest::pathkey::trim_trailing(&slashed);
     let mut out: Vec<Entry> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())

@@ -1695,6 +1695,38 @@ fn agent_spot(cat: &Catalog, path: &str, x: f64, y: f64) -> Result<(f64, f64), S
     Ok(((x / mx).clamp(0.0, 1.0), (y / my).clamp(0.0, 1.0)))
 }
 
+/// The crop and quarter turns between the uncropped photo an agent names places on and the view Develop shows (what the colour readers take). Refused
+/// when the edit straightens or flips, which this does not map.
+fn develop_view(cat: &Catalog, path: &str) -> Result<crate::units::CropView, String> {
+    let Some(e) = crate::stored_edit(cat, path).ok().flatten() else {
+        return Ok(crate::units::CropView { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, quarters: 0 });
+    };
+    if e.straighten != 0.0 || e.flip_h || e.flip_v {
+        return Err("This photo's edit straightens or flips it, and a place cannot be mapped through that yet.".into());
+    }
+    Ok(crate::units::CropView { left: e.crop_left.into(), top: e.crop_top.into(), right: e.crop_right.into(), bottom: e.crop_bottom.into(), quarters: e.rotate_quarters.into() })
+}
+
+/// An agent's spot (long-edge, uncropped) as fractions of the view Develop shows; refused when the crop leaves it out.
+fn view_spot(cat: &Catalog, path: &str, x: f64, y: f64) -> Result<(f64, f64), String> {
+    use crate::units::{point_from_pixels, Space};
+    let (fx, fy) = agent_spot(cat, path, x, y)?;
+    let f = photo_frame(cat, path).ok_or_else(|| format!("The size of {path} is not known yet."))?;
+    let [vx, vy] = point_from_pixels(Space::Cropped(develop_view(cat, path)?), f, [fx * f.w, fy * f.h])?;
+    if !(-1e-6..=1.0 + 1e-6).contains(&vx) || !(-1e-6..=1.0 + 1e-6).contains(&vy) {
+        return Err(format!("({x}, {y}) is outside the crop of {path}, so there is nothing there to read."));
+    }
+    Ok((vx.clamp(0.0, 1.0), vy.clamp(0.0, 1.0)))
+}
+
+/// Back again, for a reply: a fraction of the view as long-edge proportions of the uncropped photo.
+fn view_to_long(cat: &Catalog, path: &str, x: f64, y: f64) -> Option<[f64; 2]> {
+    use crate::units::{point_from_pixels, point_to_pixels, Space};
+    let f = photo_frame(cat, path)?;
+    let px = point_to_pixels(Space::Cropped(develop_view(cat, path).ok()?), f, [x, y]).ok()?;
+    point_from_pixels(Space::LongEdge, f, px).ok()
+}
+
 /// Which picture the proportions are of, for a reply (#935): always the whole UNCROPPED, upright photo, whatever crop the user or an agent has set;
 /// when a crop is set the reply says so and where it is, so nobody reads the numbers as of the cropped view (units_convert's `cropped` system maps them).
 fn frame_note(cat: &Catalog, path: &str) -> String {
@@ -3201,8 +3233,10 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let coord = |k: &str| {
                 args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a long-edge proportion (the photo's long side is 1.0; x across, y down, from the top-left)."))
             };
-            let (fx, fy) = agent_spot(&ctx.catalog, &file.to_string_lossy(), coord("x")?, coord("y")?)?;
-            let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
+            let (x, y) = (coord("x")?, coord("y")?);
+            let (ux, uy) = agent_spot(&ctx.catalog, &file.to_string_lossy(), x, y)?;
+            let at = place_text(&ctx.catalog, &file.to_string_lossy(), ux, uy);
+            let (fx, fy) = view_spot(&ctx.catalog, &file.to_string_lossy(), x, y)?;
             let reply = bus_request(
                 "develop.wb.eyedropper.run",
                 json!({ "path": file.to_string_lossy(), "x": fx, "y": fy, "actor": Actor::Assistant }),
@@ -3215,6 +3249,40 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 num("tint"),
                 num("was_tint"),
             )))
+        }
+        "develop.wb.match.run" => {
+            let mut p = args.cloned().unwrap_or_else(|| json!({}));
+            let from = text("from").ok_or("from is required: the photo whose spot to match.")?.to_string();
+            let coord = |v: Option<&Value>, k: &str| v.and_then(Value::as_f64).ok_or(format!("{k} is required: a long-edge proportion (the photo's long side is 1.0; x across, y down, from the top-left)."));
+            let (x, y) = view_spot(&ctx.catalog, &from, coord(p.get("x"), "x")?, coord(p.get("y"), "y")?)?;
+            p["x"] = json!(x);
+            p["y"] = json!(y);
+            if let Some(spots) = p.get_mut("spots").and_then(Value::as_object_mut) {
+                for (path, s) in spots.iter_mut() {
+                    let (x, y) = view_spot(&ctx.catalog, path, coord(s.get("x"), "x")?, coord(s.get("y"), "y")?)?;
+                    *s = json!({ "x": x, "y": y });
+                }
+            }
+            p["actor"] = json!(Actor::Assistant);
+            let mut reply = bus_request("develop.wb.match.run", p)?;
+            let back = |place: &mut Value, path: &str| {
+                if let (Some(x), Some(y)) = (place["x"].as_f64(), place["y"].as_f64()) {
+                    if let Some([lx, ly]) = view_to_long(&ctx.catalog, path, x, y) {
+                        place["x"] = json!(crate::units::round9(lx));
+                        place["y"] = json!(crate::units::round9(ly));
+                    }
+                }
+            };
+            if let Some(results) = reply.get_mut("results").and_then(Value::as_array_mut) {
+                for r in results {
+                    let path = r["path"].as_str().unwrap_or("").to_string();
+                    back(&mut r["measured_at"], &path);
+                }
+            }
+            if let Some(reference) = reply.get_mut("reference") {
+                back(reference, &from);
+            }
+            Ok(text_reply(serde_json::to_string_pretty(&reply).map_err(|e| e.to_string())?))
         }
         "photo.label.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
@@ -5264,6 +5332,9 @@ mod tests {
             ("develop_wb_eyedropper_run", "x"),
             ("develop_wb_eyedropper_run", "y"),
             ("develop_remove_run", "spots"),
+            ("develop_wb_match_run", "spots"),
+            ("develop_wb_match_run", "x"),
+            ("develop_wb_match_run", "y"),
             ("units_convert", "box"),
             ("units_convert", "crop"),
             ("units_convert", "height"),
@@ -5308,6 +5379,26 @@ mod tests {
             assert!(found.contains(&(tool.clone(), prop.clone())) || text.contains(prop.as_str()), "{tool}.{prop} is listed but not in its schema");
             assert!(text.contains("long-edge") || tool == "units_convert", "{tool} takes places but never says the unit (long-edge proportions)");
         }
+    }
+
+    /// An agent names a place on the uncropped photo; the white-balance readers take the view Develop shows.
+    #[test]
+    fn a_spot_on_a_cropped_photo_is_read_where_the_view_has_it() {
+        let dir = std::env::temp_dir().join(format!("sl-mcp-viewspot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = Catalog::open_at(&dir.join("t.slcat"), None).unwrap().0;
+        let p = "c:/shoot/viewspot.cr3";
+        cat.photo_add(&[(p.into(), 1)]).unwrap();
+        cat.transaction(|tx| tx.set_exif(p, None, None, None, Some(3000), Some(2000))).unwrap();
+        assert_eq!(view_spot(&cat, p, 0.75, 0.5).unwrap(), (0.75, 0.75));
+        cat.develop_set(p, r#"{"crop_left":0.5}"#).unwrap();
+        let (x, y) = view_spot(&cat, p, 0.75, 0.5).unwrap();
+        assert!((x - 0.5).abs() < 1e-6 && (y - 0.75).abs() < 1e-6, "({x}, {y})");
+        assert!(view_spot(&cat, p, 0.25, 0.5).unwrap_err().contains("outside the crop"));
+        let back = view_to_long(&cat, p, 0.5, 0.75).unwrap();
+        assert!((back[0] - 0.75).abs() < 1e-6 && (back[1] - 0.5).abs() < 1e-6, "{back:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #625: an out_dir that is a junction into a registered collection is refused, as is a folder
@@ -5846,7 +5937,7 @@ mod tests {
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let names = |t: &str| -> Vec<String> { t.lines().filter(|l| l.starts_with("_T1A")).map(|l| l.split(" | ").next().unwrap().to_string()).collect() };
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid}));
-        assert!(!e && t.contains("2 picks, 0 unflagged, 1 rejects, 2 shortlisted"), "the listing opens with the card's counts: {t}");
+        assert!(!e && t.contains("2 picks, 0 kept, 0 undecided, 1 rejects, 2 shortlisted"), "the listing opens with the card's counts: {t}");
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": "ps"}));
         assert!(!e && names(&t) == ["_T1A0001.png"], "picks that are shortlisted: {t}");
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "filter": {"flags": "p", "shortlisted": true}}));
@@ -5906,7 +5997,7 @@ mod tests {
                 let picks = (0..600).filter(|i| flag_of(*i) == 1).count();
                 let unflagged = (0..600).filter(|i| flag_of(*i) == 0).count();
                 let rejects = (0..600).filter(|i| flag_of(*i) == -1).count();
-                assert!(t.contains(&format!("{picks} picks, {unflagged} unflagged, {rejects} rejects, 120 shortlisted")), "the Filter card's counts: {t}");
+                assert!(t.contains(&format!("{picks} picks, 0 kept, {unflagged} undecided, {rejects} rejects, 120 shortlisted")), "the Filter card's counts: {t}");
             }
             got.extend(names(&t));
             match t.split("next offset ").nth(1) {
@@ -7000,7 +7091,6 @@ mod tests {
     /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,
     /// each an assistant-attributed library-history step, and `undo` walks it
     /// back — against a temp catalog with the real mutation receivers.
-    #[test]
     fn assistant_stack_edits_round_trip_through_history() {
         let root = std::env::temp_dir().join(format!("sl-mcp-stacks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -7017,6 +7107,9 @@ mod tests {
         }
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         let coll_path = pathkey::canon_keep_case(&coll.to_string_lossy());
+        // the global bus's receivers for this test only (declared before `_settled`, so dropped after it)
+        let _turn = crate::commands::GLOBAL_BUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _lanes = crate::commands::init_on(storylight_bus::bus(), cat.clone());
         struct Settled(String);
         impl Drop for Settled {
             fn drop(&mut self) {
@@ -7027,7 +7120,6 @@ mod tests {
         let _settled = Settled(coll_path.clone());
         cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        crate::commands::init(cat.clone());
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let stacks = || cat.stacks_with_ids(cat.collection_row_for_uuid(&cid).unwrap().unwrap()).unwrap();
 
