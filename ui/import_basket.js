@@ -1,7 +1,8 @@
 // The import-action-view (#794): "Add to Import" on an event puts it in a basket shown in a panel on the right of the Import screen.
 // Everything in the basket is imported as ONE collection, named after the first event added (the name is editable here and on the
-// event's own title, one name through the same rename request). The panel is an accordion of steps; a step that is done stays one
-// click from reopening, and more than one may be open. The basket lives in the view-state store (view.import.basket), so it survives
+// event's own title, one name through the same rename request). The panel shows one step at a time (Images, Options, Confirm; the
+// Develop card's icon-and-button mechanism), any step one click away, with Previous / Next / Start Import at the bottom
+// (docs/design/import-flow.md section 8). The basket lives in the view-state store (view.import.basket), so it survives
 // leaving the Import screen and coming back (docs/design/view-state.md).
 //
 // Steps so far: what is in the import, the options (delete from the card once the import is confirmed, the target folder, and Rename
@@ -10,10 +11,21 @@
 
 /// The steps of the panel, in order: [id, title].
 const BASKET_STEPS = [
-  ["contents", "What's in the import"],
-  ["options", "Options"],
-  ["confirm", "Confirm"],
+  ["images", "Images", "stepPhoto"],
+  ["options", "Options", "stepOptions"],
+  ["confirm", "Confirm", "stepCheck"],
 ];
+
+/// The step the card shows. A basket stored before the steps were buttons has no `step`: it starts on Images.
+function basketStep() {
+  const s = basketState().step;
+  return BASKET_STEPS.some(([id]) => id === s) ? s : "images";
+}
+
+function basketSetStep(id) {
+  SL.dispatch({ type: "import.basket.step.set", id });
+  renderBasket();
+}
 
 /// Imports that are to delete the card's originals once they are verified (#794 S2), by import key: the shots to delete. An
 /// import in here is verified whatever the setting says, and the originals go only when every copy has been read back and
@@ -116,38 +128,45 @@ function basketStatsHtml(gs) {
 
 function basketStepBodyHtml(id, gs, title) {
   const b = basketState();
-  if (id === "contents") {
-    return `<ul class="basket-sets">${gs
+  if (id === "images") {
+    return `<h3 class="basket-sub">What's in this import</h3>
+      <ul class="basket-sets">${gs
       .map(
         (g) => `<li data-key="${esc(g.key)}"><span class="basket-set-name">${esc(g.name || prettyDate(g.start))}</span>
           <span class="basket-set-count">${importShots(g).length}</span>
           <button class="link" data-basket-remove="${esc(g.key)}" title="Take this event out of the import">remove</button></li>`
       )
-      .join("")}</ul>`;
+      .join("")}</ul>
+      <div class="event-meta basket-stats">${basketStatsHtml(gs)}</div>
+      <div class="thumbs basket-thumbs">${basketThumbsHtml(gs)}</div>`;
   }
   if (id === "options") {
-    return `<label class="basket-opt"><input type="checkbox" data-basket-delete ${b.deleteAfter ? "checked" : ""}> Delete from card after the import is confirmed</label>
+    return `<h3 class="basket-sub">Options</h3>
+      <label class="basket-opt"><input type="checkbox" data-basket-delete ${b.deleteAfter ? "checked" : ""}> Delete from card after the import is confirmed</label>
       <div class="basket-note">The originals go only once every copy has been read back and matches. Cards have no Recycle Bin.</div>
       <label class="basket-opt"><input type="checkbox" data-basket-rename ${b.renameOn ? "checked" : ""}> Rename images</label>
       ${
         b.renameOn
-          ? `<input id="basket-rename-text" class="event-title-input basket-rename-text" value="${esc(b.renameText)}" placeholder="a name, for colors-1.cr3, colors-2.cr3 …" aria-label="The name for the images" spellcheck="false">
-             <div id="basket-rename-preview" class="basket-note" role="status"></div>`
+          ? `<div class="sub-setting"><input id="basket-rename-text" class="event-title-input basket-rename-text" value="${esc(b.renameText)}" placeholder="a name, for colors-1.cr3, colors-2.cr3 …" aria-label="The name for the images" spellcheck="false">
+             <div id="basket-rename-preview" class="basket-note" role="status"></div></div>`
           : ""
       }
       <label class="basket-opt"><input type="checkbox" data-basket-auto-color ${b.autoColor ? "checked" : ""}> Auto color correction</label>
       <div class="basket-note">Lightroom-like Light and Colour sliders on the photos, after the copy, as one undoable step for the import; a photo you have already edited keeps its edit. The files are never changed.</div>
       <label class="basket-opt"><input type="checkbox" data-basket-auto-wb ${b.autoWb ? "checked" : ""}> Auto white balance</label>
       <div class="basket-note">On dark, high-ISO photos (the stage, indoors) the light is pulled a quarter of the way toward 3200 K; every other photo keeps its white balance. The same undoable step.</div>
-      <label class="basket-field" for="basket-target">Folder</label>
-      <div class="basket-target-row">
-        <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
-        <button class="link" data-basket-browse>Choose…</button>
+      <div class="sub-setting">
+        <label class="basket-field" for="basket-target">Folder</label>
+        <div class="basket-target-row">
+          <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
+          <button class="link" data-basket-browse>Choose…</button>
+        </div>
       </div>`;
   }
   const count = gs.reduce((n, g) => n + importShots(g).length, 0); // (#795: the duplicates are not in it)
   const into = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
-  return `<div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
+  return `<h3 class="basket-sub">Confirm</h3>
+    <div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
       into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.${
     b.renameOn && b.renameText.trim() ? ` The files are renamed ${esc(b.renameText.trim())}-1, ${esc(b.renameText.trim())}-2 … in the order they were shot.` : ""
   }${b.autoColor || b.autoWb ? ` ${[b.autoColor && "Auto color", b.autoWb && "Auto white balance"].filter(Boolean).join(" and ")} ${b.autoColor && b.autoWb ? "are" : "is"} put on the photos afterwards, as one undoable step.` : ""}${
@@ -159,24 +178,23 @@ function basketStepBodyHtml(id, gs, title) {
         : `<fieldset class="basket-after"><legend>Import and:</legend>
             <label class="basket-opt"><input type="radio" name="basket-after" data-basket-after="go" ${b.stay ? "" : "checked"}> go to the new collection</label>
             <label class="basket-opt"><input type="radio" name="basket-after" data-basket-after="stay" ${b.stay ? "checked" : ""}> stay on the import screen</label>
-          </fieldset>
-          <button class="btn primary" data-basket-import ${basketNamed(gs) ? "" : 'title="Name the import first: its name is its folder"'}>Import</button>`
+          </fieldset>`
     }`;
 }
 
 /// The folder the import would go to if the user does not choose one, shown in the folder field as its placeholder.
 function basketFillDefaultFolder(gs, title) {
   const el = $("basket-target");
-  if (!el) return;
-  if (!basketNamed(gs)) {
-    el.placeholder = "Name this import to choose its folder";
-    return;
-  }
+  const named = basketNamed(gs);
+  if (el && !named) el.placeholder = "Name this import to choose its folder";
+  if (!named) return;
   const start = gs.map((g) => g.start).sort()[0];
   invoke("ingest_destination", { name: title, start })
     .then((d) => {
       const now = $("basket-target");
       if (now) now.placeholder = d;
+      const sum = $("basket-dest");
+      if (sum && !basketState().target.trim()) sum.textContent = d;
     })
     .catch(() => {});
 }
@@ -221,19 +239,36 @@ function renderBasket() {
   // A field being typed in must not be redrawn from under the caret.
   const active = document.activeElement && aside.contains(document.activeElement) ? document.activeElement : null;
   const typing = active && ["basket-title", "basket-target", "basket-rename-text"].includes(active.id) ? { id: active.id, value: active.value } : null;
+  const step = basketStep();
+  const idx = BASKET_STEPS.findIndex(([id]) => id === step);
+  const shots = gs.flatMap((g) => importShots(g));
+  const bytes = shots.reduce((n, s) => n + (s.size || 0), 0);
+  const where = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "");
+  const busy = gs.some((g) => importing.has(g.key));
+  // The heading (X, title, summary) is on every step; the step buttons, the step's body and the footer follow.
   aside.innerHTML = `
     <div class="basket-head">
-      <input id="basket-title" class="event-title-input" value="${esc(title)}" placeholder="Name this import" aria-label="The import's name">
-      <button class="link" id="basket-clear">Clear import</button>
+      <button type="button" class="icon-btn basket-x" id="basket-clear" title="Clear this import" aria-label="Clear this import">${HEADER_ICONS.closeX}</button>
+      <input id="basket-title" class="basket-title-input" value="${esc(title)}" placeholder="Name this import" aria-label="The import's name" spellcheck="false">
+      <div class="basket-heading-summary" id="basket-heading-summary">Importing ${shots.length} ${shots.length === 1 ? "photo" : "photos"} · ${esc(fmtBytes(bytes))} · <span id="basket-dest">${esc(where)}</span></div>
     </div>
-    <div class="event-meta basket-stats">${basketStatsHtml(gs)}</div>
-    <div class="thumbs basket-thumbs">${basketThumbsHtml(gs)}</div>
-    ${BASKET_STEPS.map(
-      ([id, label], i) => `<section class="basket-step${b.open.includes(id) ? " open" : ""}" data-step="${id}">
-        <div class="basket-step-head" data-basket-step="${id}" role="button" tabindex="0" aria-expanded="${b.open.includes(id)}"><span>${i + 1}. ${esc(label)}</span><span class="chev">▾</span></div>
-        <div class="basket-step-body">${b.open.includes(id) ? basketStepBodyHtml(id, gs, title) : ""}</div>
-      </section>`
-    ).join("")}`;
+    <nav class="basket-tabs" role="tablist">${BASKET_STEPS.map(
+      ([id, label, icon]) =>
+        `<button type="button" class="nav-tab choice${id === step ? " on" : ""}" role="tab" data-basket-step="${id}" aria-selected="${id === step}">${HEADER_ICONS[icon]}<span>${esc(label)}</span></button>`
+    ).join("")}</nav>
+    <section class="basket-step open" data-step="${step}">
+      <div class="basket-step-body">${basketStepBodyHtml(step, gs, title)}</div>
+    </section>
+    <div class="basket-foot">
+      ${idx > 0 ? `<button type="button" class="btn" data-basket-prev>${HEADER_ICONS.arrowLeft}<span>Previous</span></button>` : "<span></span>"}
+      ${
+        idx < BASKET_STEPS.length - 1
+          ? `<button type="button" class="btn" data-basket-next><span>Next</span>${HEADER_ICONS.arrowRight}</button>`
+          : busy
+          ? "<span></span>"
+          : `<button type="button" class="btn primary" data-basket-import ${basketNamed(gs) ? "" : 'title="Name the import first: its name is its folder"'}>${HEADER_ICONS.importDown}<span>Start Import</span></button>`
+      }
+    </div>`;
   if (typing) {
     const el = $(typing.id);
     if (el) {
@@ -251,19 +286,12 @@ function renderBasket() {
   };
   input.onchange = () => basketRename(input.value);
   $("basket-clear").onclick = basketClear;
-  aside.querySelectorAll("[data-basket-step]").forEach((h) => {
-    const toggle = () => {
-      SL.dispatch({ type: "import.basket.step.toggle", id: h.dataset.basketStep });
-      renderBasket();
-    };
-    h.onclick = toggle;
-    h.onkeydown = (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        toggle();
-      }
-    };
-  });
+  aside.querySelectorAll("[data-basket-step]").forEach((h) => (h.onclick = () => basketSetStep(h.dataset.basketStep)));
+  const prev = aside.querySelector("[data-basket-prev]");
+  if (prev) prev.onclick = () => basketSetStep(BASKET_STEPS[idx - 1][0]);
+  const next = aside.querySelector("[data-basket-next]");
+  if (next) next.onclick = () => basketSetStep(BASKET_STEPS[idx + 1][0]);
+  basketFillDefaultFolder(gs, title);
   aside.querySelectorAll("[data-basket-remove]").forEach((x) => (x.onclick = () => basketRemove(x.dataset.basketRemove)));
   const del = aside.querySelector("[data-basket-delete]");
   if (del)
@@ -306,7 +334,6 @@ function renderBasket() {
       SL.dispatch({ type: "import.basket.target.set", target: target.value.trim() });
       renderBasket();
     };
-    basketFillDefaultFolder(gs, title);
   }
   const browse = aside.querySelector("[data-basket-browse]");
   if (browse)
