@@ -481,7 +481,7 @@ fn logs_dir() -> PathBuf {
 }
 
 fn home() -> Option<String> {
-    std::env::var("USERPROFILE").ok().filter(|h| !h.trim().is_empty())
+    storylight_ingest::localdata::profile_dir().map(|p| p.to_string_lossy().into_owned()).filter(|h| !h.trim().is_empty())
 }
 
 fn preview_json(r: &Report, suggested: &str) -> Value {

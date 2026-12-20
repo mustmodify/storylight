@@ -670,7 +670,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 22, "pick, reject, unflag, the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper, show before (#1092) and open Settings are the bound actions");
+        assert_eq!(seen, 23, "pick, reject, unflag, keep (#1073), the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper, show before (#1092) and open Settings are the bound actions");
     }
 
     /// #1048 step 2: no file but `change.rs` can record a history step. Every catalog change goes through `apply_change` (an Op list) or
