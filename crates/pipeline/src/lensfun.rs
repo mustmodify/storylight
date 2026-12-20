@@ -162,16 +162,21 @@ impl LensDb {
         self.find_lens(camera_model, lens_model).map(|l| if l.model.starts_with(&l.maker) || l.maker.is_empty() { l.model.clone() } else { format!("{} {}", l.maker, l.model) })
     }
 
-    /// [`LensDb::find_lens`] with the camera it was matched against (its crop factor).
-    pub fn find(&self, camera_model: &str, lens_model: &str) -> Option<(&Camera, &Lens)> {
+    /// The database's camera for an EXIF camera model, names compared as `find` compares them.
+    pub fn camera_for(&self, camera_model: &str) -> Option<&Camera> {
         let cam_key = name_key(camera_model);
         // lensfun's model often repeats the maker ("Canon EOS R5") that EXIF's model drops ("EOS R5"): compare without it.
         let bare_cam = |maker: &str, k: &str| k.strip_prefix(name_key(maker).as_str()).unwrap_or(k).to_string();
-        let camera = self.cameras.iter().find(|c| {
+        self.cameras.iter().find(|c| {
             name_key(&c.model) == cam_key
                 || name_key(&format!("{} {}", c.maker, c.model)) == cam_key
                 || bare_cam(&c.maker, &name_key(&c.model)) == bare_cam(&c.maker, &cam_key)
-        })?;
+        })
+    }
+
+    /// [`LensDb::find_lens`] with the camera it was matched against (its crop factor).
+    pub fn find(&self, camera_model: &str, lens_model: &str) -> Option<(&Camera, &Lens)> {
+        let camera = self.camera_for(camera_model)?;
         let lens_key = name_key(lens_model);
         if lens_key.is_empty() {
             return None;

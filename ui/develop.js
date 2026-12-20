@@ -492,6 +492,8 @@ function noteProfile(res) {
   changeTrained.on = developState.trained_denoise; // the backend drew this photo with that already
   refreshTrained();
   lensProfile = res?.lens_profile ?? null;
+  lensReason = res?.lens_profile_reason ?? null;
+  lensKind = res?.lens_profile_kind ?? null;
   lensOn = !!res?.lens_on;
   paintLensRow();
   // The Detail defaults are per photo: Lightroom's for a raw, 0 for a
@@ -562,9 +564,9 @@ function geometryExtrasHtml() {
       <button class="geo-btn" data-geo="reset" title="Undo all cropping and rotation">↺ all</button>
     </div>
     <div class="geo-row lens-row">
-      <label title="${esc(lensProfile ? "Correct the distortion, dark corners and colour fringes this lens is known for" : "There is no profile for this lens in the lensfun database")}">
-        <input type="checkbox" id="lens-correction"${lensOn ? " checked" : ""}${lensProfile ? "" : " disabled"}> Lens corrections</label>
-      <span class="geo-readout" id="lens-profile">${esc(lensProfile || "No profile for this lens")}</span>
+      <label title="${esc(lensProfile ? "Correct the distortion, dark corners and colour fringes this lens is known for" : lensLine())}">
+        <input type="checkbox" id="lens-correction"${lensOn ? " checked" : ""}${lensBlocked() ? " disabled" : ""}> Lens corrections</label>
+      <span class="geo-readout" id="lens-profile">${esc(lensLine())}</span>
     </div>`;
 }
 
@@ -907,10 +909,22 @@ function paintLensRow() {
   const box = document.getElementById("lens-correction");
   if (box) {
     box.checked = lensOn;
-    box.disabled = !lensProfile;
+    box.disabled = lensBlocked();
   }
   const name = document.getElementById("lens-profile");
-  if (name) name.textContent = lensProfile || "No profile for this lens";
+  if (name) name.textContent = lensLine();
+}
+
+/// The Lens corrections line (#1084): the database's name for the lens, else the reason there is none (the backend's words), else the old line (an older reply).
+function lensLine() {
+  return lensProfile || lensReason || "No profile for this lens";
+}
+
+/// The checkbox is off (disabled) when the database was read and has no answer for the camera or lens; while it is missing, unreadable or the camera
+/// facts are not read yet, it stays on: the profile will come.
+function lensBlocked() {
+  if (lensProfile) return false;
+  return lensKind == null || lensKind === "unknown_camera" || lensKind === "unknown_lens";
 }
 
 function syncLens() {

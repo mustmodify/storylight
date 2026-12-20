@@ -130,6 +130,8 @@
   shownOpt("currentProfile", "profile");
   shownOpt("lensProfile", "lensProfile");
   shownOpt("lensOn", "lensOn");
+  shownOpt("lensReason", "lensReason"); // why there is no profile (#1084): the line to show, and which case it is
+  shownOpt("lensKind", "lensKind");
   Object.defineProperty(window, "availableProfiles", {
     configurable: true,
     get: () => SL.getState().data.profiles[SL.getState().view.develop.model] || [],

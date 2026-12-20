@@ -561,6 +561,10 @@ struct OpenResult {
     /// (#604), and whether the correction is on for it now (#688). The Shape tab's checkbox shows both.
     lens_profile: Option<String>,
     lens_on: bool,
+    /// Why there is no profile, when there is none (#1084): the line the Develop panel shows, and which case it is (`no_database`, `unreadable`,
+    /// `no_facts`, `unknown_camera`, `unknown_lens`). Only the last two switch the checkbox off; for the others the profile will come.
+    lens_profile_reason: Option<String>,
+    lens_profile_kind: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -836,18 +840,20 @@ async fn open_image(
     // The lens correction, for a raw only: a JPEG or TIFF is often corrected in
     // camera already. Off the async thread, since the first one reads the
     // database from the user's lensfun folder.
-    let (lens, lens_profile, lens_on) = if is_raw {
+    let (lens, lens_profile, lens_on, lens_why) = if is_raw {
         let (cat, p) = (cat.clone(), path.clone());
         let own = edit.as_ref().and_then(|e| e.lens_correction);
         tokio::task::spawn_blocking(move || {
             let on = lens::wanted(&cat, own);
-            let matched = lens::matched(&cat, &p);
-            (matched.as_ref().filter(|_| on).map(|(profile, _)| *profile), matched.map(|(_, name)| name), on)
+            let matched = lens::explain(&cat, &p);
+            let why = matched.as_ref().err().cloned();
+            let matched = matched.ok();
+            (matched.as_ref().filter(|_| on).map(|(profile, _)| *profile), matched.map(|(_, name)| name), on, why)
         })
         .await
-        .unwrap_or((None, None, false))
+        .unwrap_or((None, None, false, None))
     } else {
-        (None, None, false)
+        (None, None, false, None)
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.state::<AppState>().render.send(render::Msg::Load {
@@ -925,6 +931,8 @@ async fn open_image(
         is_raw,
         notice: shrink_notice(is_raw, width, height, stats.full_width, stats.full_height),
         lens_profile,
+        lens_profile_reason: lens_why.as_ref().map(lens::Why::text),
+        lens_profile_kind: lens_why.as_ref().map(lens::Why::kind),
         lens_on,
     })
 }

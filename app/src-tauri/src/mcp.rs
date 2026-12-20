@@ -1937,7 +1937,9 @@ fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Resu
             }
             if storylight_ingest::is_raw_path(&p) {
                 photo["lens_correction_is"] = json!(if own.is_some() { "the photo's own choice" } else { "the default (Settings: Apply lens corrections to new photos)" });
-                photo["lens_profile"] = json!(crate::lens::matched(cat, &path).map(|(_, n)| n));
+                let lens = crate::lens::explain(cat, &path);
+                photo["lens_profile"] = json!(lens.as_ref().ok().map(|(_, n)| n));
+                photo["lens_profile_reason"] = json!(lens.as_ref().err().map(crate::lens::Why::text));
             }
             photo
         })
