@@ -77,11 +77,13 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<usize> {
 
 /// The start's step: copy if needed and say what happened in the log.
 pub(crate) fn carry_at_start() {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
-        crate::applog::warn("startup", "page settings not copied: LOCALAPPDATA is not set");
+    // %LOCALAPPDATA% itself: WebView2's folders are siblings of Storylight's.
+    let storylight = storylight_ingest::localdata::local_data_dir();
+    let Some(local) = storylight.parent() else {
+        crate::applog::warn("startup", &format!("page settings not copied: no folder above {}", storylight.display()));
         return;
     };
-    match carry_once(Path::new(&local)) {
+    match carry_once(local) {
         Carried::Copied(n) => crate::applog::sys(&format!("page settings: copied {n} files from {OLD_IDENTIFIER} to {IDENTIFIER}")),
         Carried::AlreadyThere | Carried::Nothing => crate::applog::sys("page settings: nothing to copy"),
         Carried::Failed(why) => crate::applog::warn("startup", &format!("page settings not copied from {OLD_IDENTIFIER}: {why}")),
