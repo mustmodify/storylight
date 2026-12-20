@@ -65,7 +65,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
     let (x, y) = (fraction(p.get("x"), "x")?, fraction(p.get("y"), "y")?);
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
-    if !c.cat.photo_exists(&from).map_err(|e| e.to_string())? {
+    if !crate::commands::photo_known(c.cat, &from).map_err(|e| e.to_string())? {
         return Err(format!("Not applied: {from} (the photo to match) is not in the catalog."));
     }
     let from_key = storylight_catalog::pathkey::canon(&from);
@@ -79,7 +79,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         return Err(format!("At most {MAX_PHOTOS} photos in one call, got {}.", targets.len()));
     }
     for q in &targets {
-        if !c.cat.photo_exists(q).map_err(|e| e.to_string())? {
+        if !crate::commands::photo_known(c.cat, q).map_err(|e| e.to_string())? {
             return Err(format!("Not applied: {q} is not in the catalog."));
         }
     }

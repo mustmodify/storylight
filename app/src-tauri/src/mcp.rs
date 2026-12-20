@@ -5980,7 +5980,7 @@ mod tests {
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(t.contains("A.png | pick") && t.contains("b.png | reject"), "both flags show without a filter: {t}");
         // #1073: a Keep lists as a keep, filters as 'keep', and is not a pick.
-        cat.set_flag(&pathkey::canon(&coll.join("c.png").to_string_lossy()), 2, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&pathkey::canon(&coll.join("c.png").to_string_lossy())).unwrap(), 2, Actor::User, SeqId::next()).unwrap();
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "keep"}));
         assert!(!e && t.contains("c.png | keep") && !t.contains("A.png") && !t.contains("b.png"), "{t}");
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "pick"}));
