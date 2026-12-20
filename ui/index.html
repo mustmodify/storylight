@@ -342,7 +342,12 @@
     .basket-target-row { display: flex; gap: 8px; align-items: center; }
     .basket-target-row #basket-target { flex: 1; min-width: 0; }
     .import-wrap { padding: 22px 26px 60px; max-width: 1100px; width: 100%; margin: 0 auto; }
-    .import-actions { justify-content: flex-end; margin-top: 0; margin-bottom: 10px; }
+    .import-title { margin: 0 0 8px; font-size: 22px; font-weight: 500; }
+    .import-help { color: var(--dim); max-width: 78ch; margin: 0 0 8px; }
+    .import-source-row { display: flex; align-items: center; gap: 12px; margin: 14px 0 22px; }
+    .import-source-row .devices { flex: 1; min-width: 0; margin: 0; }
+    .import-actions { justify-content: flex-end; margin: 0; flex: none; }
+    .import-from { color: var(--dim); }
     .devices { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 22px; }
     .device-chip {
       background: var(--raised); border: 1px solid var(--line); border-radius: 6px;
@@ -2483,8 +2488,13 @@
   <section id="view-import" class="view">
     <div class="import-wrap">
       <!-- the actions row (STYLE.md, Screen layout): Import has no name or metadata to put above it -->
-      <div class="actions import-actions" id="import-actions"></div>
-      <div class="devices" id="devices"></div>
+      <h2 class="import-title" id="import-title">Import Photos</h2>
+      <p class="import-help" id="import-help">Move files from an external source to your Library. Click "Import" next to a set you want to import and you will be given some options. At that time you can click on the same button to add other sets to the same import / library folder if desired. (We break images into sets based on time between images. You can change this time in settings.)</p>
+      <p class="import-help">Note that if you want to add folders to your library manually, just put the folder in the right spot, go to your library, and click "+ Add a folder".</p>
+      <div class="import-source-row">
+        <div class="devices" id="devices"></div>
+        <div class="actions import-actions" id="import-actions"></div>
+      </div>
       <div id="groups"></div>
     </div>
     <!-- the import-action-view (ui/import_basket.js, #794): what "Add to Import" collected, beside the events -->
