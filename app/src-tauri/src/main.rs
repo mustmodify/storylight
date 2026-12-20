@@ -1927,6 +1927,12 @@ fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Optio
     Some(serde_json::json!({ "w": w, "h": h, "alpha": base64::engine::general_purpose::STANDARD.encode(alpha) }))
 }
 
+/// Every action's default keys, the rows' bindings and the keys of the actions that are no row (#1092): the one table the page's keymap starts from.
+#[tauri::command]
+async fn keymap_defaults() -> serde_json::Value {
+    commands::keys::defaults_json()
+}
+
 /// Every command the app can run: id, label, key bindings, request schema (the
 /// UI seeds its keymap from this; see commands/list.rs).
 #[tauri::command]
@@ -3168,6 +3174,7 @@ fn main() {
             claude_code_setup,
             command_list,
             keymap_get,
+            keymap_defaults,
             dev_settings_get,
             dev_overview,
             ui_location_get,

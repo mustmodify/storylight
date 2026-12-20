@@ -1176,7 +1176,8 @@ function paletteClose() {
 // ------------------------------------------------------------------ keys
 
 window.addEventListener("keydown", (e) => {
-  if (e.key !== "/" || e.ctrlKey || e.altKey || e.metaKey || palette.open) return;
+  // the palette opens on its keymap key (openPalette, "/" by default; Settings > Keyboard rebinds it, #1092)
+  if (e.altKey || e.metaKey || palette.open || keyAction(e) !== "openPalette") return;
   const t = e.target;
   if (t && t.nodeType === 1 && (t.matches("input, textarea, select") || t.isContentEditable)) return;
   if (document.querySelector("dialog[open]")) return;

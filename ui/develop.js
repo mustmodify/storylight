@@ -522,6 +522,8 @@ function noteProfile(res) {
   // A new photo starts with everything in the picture. Carrying a bypass
   // across would silently hide a group of the NEXT photo's stored edit.
   bypassTab = null;
+  beforeAll = false; // nor does the next photo open in Before (#1092)
+  paintBeforeNote();
   renderGroupActions();
   const cb = $("crop-tool");
   if (cb) cb.classList.remove("on");
@@ -1668,6 +1670,9 @@ window.addEventListener("keydown", (e) => {
   } else if (act === "eyedropper") {
     e.preventDefault();
     developEyedropperToggle();
+  } else if (act === "developBefore") {
+    e.preventDefault();
+    developBeforeToggle();
   } else if (act === "back" && wbEyedropperOn) {
     e.preventDefault();
     setWbEyedropper(false);
@@ -1679,6 +1684,7 @@ window.addEventListener("keydown", (e) => {
 if (window.Bus) {
   window.Bus.on("develop.crop.requested", () => developCropToggle());
   window.Bus.on("develop.eyedropper.requested", () => developEyedropperToggle());
+  window.Bus.on("develop.before.requested", () => developBeforeToggle());
 }
 
 // ---- info card ----------------------------------------------------------
@@ -2046,6 +2052,7 @@ function tabDirty(tabId) {
 /// diagram still read the real values, so they keep telling the truth about the
 /// crop while you are looking at the picture without it.
 function effectiveEdit() {
+  if (beforeAll) return {}; // the whole-photo Before (#1092): an EMPTY edit, what an agent's `original: true` renders; the sliders and the saved edit are untouched
   if (!bypassTab) return developState;
   const e = { ...developState };
   DEVELOP_SECTIONS.filter((s) => s.tab === bypassTab).forEach((s) =>
@@ -3014,7 +3021,30 @@ let devRendering = false;
 let devPending = false;
 // The frame spans (#920): when and which control first moved since the last frame was sent, and the last frame's own times, which go with the next set_params.
 const devSpan = { at: 0, key: "", prev: null };
-async function pushDevelop() {
+const BEFORE_WORDS = { note: "Before: the photo without any edit. Move a slider to see your edit again." };
+/// Show or end the whole-photo Before (#1092). View state, not an edit: nothing is saved and no history step is made.
+function setBeforeAll(on) {
+  if (on === beforeAll) return;
+  beforeAll = on;
+  paintBeforeNote();
+  pushDevelop({ keep: true });
+}
+function paintBeforeNote() {
+  const n = $("before-note");
+  if (!n) return;
+  n.hidden = !beforeAll;
+  n.textContent = beforeAll ? BEFORE_WORDS.note : "";
+}
+/// The key (and the palette's "Show before / Show after") flips it. The crop tool shows its own whole frame and owns the picture while it is open.
+function developBeforeToggle() {
+  if (onScreen("develop") && developEditLoaded && !cropToolOn) setBeforeAll(!beforeAll);
+}
+async function pushDevelop(opts) {
+  // an edit made while Before shows turns it off first, so the picture it makes is never made blind (#1092); a re-send of a frame already decided (keep) leaves it
+  if (beforeAll && !(opts && opts.keep)) {
+    beforeAll = false;
+    paintBeforeNote();
+  }
   const enteredAt = performance.now();
   // Every way a value can move — a drag, an aspect preset, a quarter-turn, a
   // reset, an undo — ends up here, so the crop readout, the crop diagram and
@@ -3054,7 +3084,7 @@ async function pushDevelop() {
     devRendering = false;
     if (devPending) {
       devPending = false;
-      pushDevelop();
+      pushDevelop({ keep: true });
     }
   }
   scheduleHistogram();

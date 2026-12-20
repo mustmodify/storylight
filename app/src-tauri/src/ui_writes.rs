@@ -126,7 +126,10 @@ pub fn develop_edit_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
 
 /// `keymap.set`: store the user's key bindings. A command row, no history step.
 pub fn keymap_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
-    cat.meta_set("keymap", text(m, "json")?).map_err(|e| e.to_string())?;
+    let json = text(m, "json")?;
+    // a key another action holds is refused here, in the one place every keymap goes through (#1092): the keymap stays as it was
+    crate::commands::keys::check(cat.meta_get("keymap").ok().flatten().as_deref(), json)?;
+    cat.meta_set("keymap", json).map_err(|e| e.to_string())?;
     Ok(Value::Null)
 }
 
@@ -391,8 +394,8 @@ mod tests {
     fn a_keymap_save_through_its_row_writes_and_records_no_step() {
         let (_bus, cat, _lane) = lane("row-keymap");
         let spec = crate::commands::find(KEYMAP_SET).expect("a row");
-        crate::commands::execute(spec, &cat, _bus, &Message::backend(KEYMAP_SET, json!({ "json": "bindings" }))).unwrap();
-        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("bindings"));
+        crate::commands::execute(spec, &cat, _bus, &Message::backend(KEYMAP_SET, json!({ "json": "{\"pick\":[\"F3\"]}" }))).unwrap();
+        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("{\"pick\":[\"F3\"]}"));
         assert!(cat.history_list("library", 10).unwrap().is_empty(), "no history step");
     }
 
@@ -412,10 +415,10 @@ mod tests {
         bus.request(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": slow }))).unwrap();
         // the check is blocked now; the lane serves another row at once
         let t = std::time::Instant::now();
-        bus.call(Message::backend(KEYMAP_SET, json!({ "json": "while the check waits" })), WAIT).unwrap();
+        bus.call(Message::backend(KEYMAP_SET, json!({ "json": "{\"x\":[\"F7\"]}" })), WAIT).unwrap();
         let waited = t.elapsed();
         assert!(waited < Duration::from_millis(500), "the lane waited for the folder check: {waited:?}");
-        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("while the check waits"));
+        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("{\"x\":[\"F7\"]}"));
         assert_ne!(cat.settings().folder_template, "SLOW-CHECK", "not written while the check runs");
         drop(held);
         // the check ends and the write follows
@@ -439,9 +442,9 @@ mod tests {
             bus.request(Message::backend(KEYMAP_SET, json!({ "json": format!("{{\"k\":{i}}}") }))).unwrap();
         }
         bus.call(Message::backend(LOCATION_SET, json!({ "json": "last" })), WAIT).unwrap();
-        bus.call(Message::backend(KEYMAP_SET, json!({ "json": "last too" })), WAIT).unwrap();
+        bus.call(Message::backend(KEYMAP_SET, json!({ "json": "{\"last\":[\"F9\"]}" })), WAIT).unwrap();
         assert_eq!(cat.meta_get("ui_location").unwrap().as_deref(), Some("last"));
-        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("last too"));
+        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("{\"last\":[\"F9\"]}"));
     }
 
     /// A request missing its field fails with a reason and the lane keeps serving.
@@ -450,8 +453,8 @@ mod tests {
         let (bus, cat, _lane) = lane("bad");
         let e = bus.call(Message::backend(KEYMAP_SET, json!({})), WAIT).err().expect("fails");
         assert!(e.contains("json"), "{e}");
-        bus.call(Message::backend(KEYMAP_SET, json!({ "json": "ok" })), WAIT).unwrap();
-        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("ok"));
+        bus.call(Message::backend(KEYMAP_SET, json!({ "json": "{\"ok\":[\"F8\"]}" })), WAIT).unwrap();
+        assert_eq!(cat.meta_get("keymap").unwrap().as_deref(), Some("{\"ok\":[\"F8\"]}"));
     }
 
     /// The recent lists take what the UI sends.

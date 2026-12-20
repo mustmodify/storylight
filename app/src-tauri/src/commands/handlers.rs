@@ -51,6 +51,7 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("claude_code_status", Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("claude_code_setup", Effects { reads: &[], writes: &[Store::Outside], kept: Kept::Recomputable, undo: Undo::Not }),
     ("command_list", Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
+    ("keymap_defaults", Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("keymap_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("dev_settings_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("dev_overview", Effects { reads: &[Store::Logs], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
