@@ -17476,6 +17476,26 @@
         ok("...and what was deleted is said", told.some((m) => /Deleted 2 files from the card/.test(m)), JSON.stringify(told));
         importing.delete(a.key);
 
+        // a photo taken out of the import (R15): greyed in the card, still normal on the left, not counted, not sent; the + puts it back
+        groups = [a, b];
+        window.render();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        { const aside = document.getElementById("import-basket"), ex0 = a.shots[0].path;
+          const tile = () => aside.querySelector(`.basket-tile[data-path="${CSS.escape(ex0)}"]`);
+          ok("#R14: the card shows every photo of the import as a tile, with its list of events above them", aside.querySelectorAll(".basket-tile").length === a.shots.length && !!aside.querySelector(".basket-sets") && aside.querySelector(".basket-sub").compareDocumentPosition(aside.querySelector(".basket-thumbs")) & Node.DOCUMENT_POSITION_FOLLOWING);
+          aside.querySelector(`[data-basket-exclude="${CSS.escape(ex0)}"]`).click();
+          ok("#R15: the X takes the photo out: greyed tile with a +, one fewer counted, the left list still has it", tile().classList.contains("excluded") && /^\+$/.test(tile().querySelector(".tile-btn").textContent.trim()) && basketShots(a).length === a.shots.length - 1 && importShots(a).length === a.shots.length && /Importing 1 photo ·/.test(aside.querySelector("#basket-heading-summary").textContent) && !row(a.key).querySelector(".thumb.excluded"));
+          tile().querySelector(".tile-btn").click();
+          ok("...and the + puts it back", !tile().classList.contains("excluded") && basketShots(a).length === a.shots.length && /Importing 2 photos ·/.test(aside.querySelector("#basket-heading-summary").textContent));
+          aside.querySelector(`[data-basket-exclude="${CSS.escape(ex0)}"]`).click();
+          n0 = window.__SL_CALLS.length;
+          basketQ("[data-basket-import]").click();
+          await wait(80);
+          const sentEx = calls("ingest_import", n0)[0];
+          ok("...an excluded photo is not in the shots the import sends", !!sentEx && sentEx.args.shots.length === a.shots.length - 1 && !sentEx.args.shots.some((x) => x.path === ex0), JSON.stringify(sentEx && sentEx.args.shots && sentEx.args.shots.map((x) => x.path))); }
+        importing.delete(a.key);
+        basketClear();
+
         // a bad copy: nothing is deleted
         told.length = 0;
         groups = [a, b];

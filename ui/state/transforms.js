@@ -62,7 +62,7 @@
       analysis: { photo: null, chips: [], subsOpen: [] }, // the Analysis view: the photo it shows (a path), the box sets switched on (remembered in browser storage), the subsections opened
       // the Import screen: the card showing (its volume id), the events opened, the events ticked to merge, and the import-action-view's
       // basket (#794): the events added, in order (their keys), the import's name when the user typed one (`edited`), the steps open
-      import: { device: null, expanded: [], selected: [], anyway: [], basket: { keys: [], name: "", edited: false, step: "images", deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false } },
+      import: { device: null, expanded: [], selected: [], anyway: [], basket: { keys: [], name: "", edited: false, step: "images", excluded: [], deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false } },
       settings: { section: "import" },
       // Per-viewer options that are not a screen's own state: which notices the user dismissed (the red notice's reason, the count of unwritable
       // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Vibes
@@ -479,7 +479,7 @@
   def("import.device.set", (v, d, { volumeId }) => same(with_(v, { import: with_(v.import, { device: volumeId || null }) }), d));
   def("import.expanded.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { expanded: sameList(v.import.expanded, keys) ? v.import.expanded : keys.slice() }) }), d));
   // The import-action-view's basket (#794).
-  const emptyBasket = { keys: [], name: "", edited: false, step: "images", deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false };
+  const emptyBasket = { keys: [], name: "", edited: false, step: "images", excluded: [], deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false };
   const bsk = (v, patch) => with_(v, { import: with_(v.import, { basket: with_(v.import.basket, patch) }) });
   def("import.basket.add", (v, d, { key }) => same(v.import.basket.keys.includes(key) ? v : bsk(v, { keys: v.import.basket.keys.concat([key]) }), d));
   def("import.basket.remove", (v, d, { key }) => {
@@ -501,6 +501,12 @@
   def("import.basket.autoColor.set", (v, d, { on }) => same(v.import.basket.autoColor === !!on ? v : bsk(v, { autoColor: !!on }), d));
   def("import.basket.stay.set", (v, d, { on }) => same(v.import.basket.stay === !!on ? v : bsk(v, { stay: !!on }), d));
   def("import.basket.target.set", (v, d, { target }) => same(v.import.basket.target === (target || "") ? v : bsk(v, { target: target || "" }), d));
+  // A photo taken out of the import (R15): its path joins `excluded` (on: true) or leaves it. The event's own list never reads this.
+  def("import.basket.exclude.set", (v, d, { path, on }) => {
+    const cur = v.import.basket.excluded || [];
+    if (cur.includes(path) === !!on) return same(v, d);
+    return same(bsk(v, { excluded: on ? cur.concat([path]) : cur.filter((p) => p !== path) }), d);
+  });
   // The card shows one step at a time (R7): "images" | "options" | "confirm". A basket stored before this had `open` and no `step`: it reads as "images".
   def("import.basket.step.set", (v, d, { id }) => {
     if (!["images", "options", "confirm"].includes(id)) return same(v, d);

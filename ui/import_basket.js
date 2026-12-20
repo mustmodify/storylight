@@ -64,6 +64,9 @@ function basketAdd(key) {
 }
 
 function basketRemove(key) {
+  // its excluded photos go with it (they are no longer in the import to be left out of)
+  const g = groups.find((x) => x.key === key);
+  if (g) for (const s of g.shots || []) SL.dispatch({ type: "import.basket.exclude.set", path: s.path, on: false });
   SL.dispatch({ type: "import.basket.remove", key });
   render();
 }
@@ -85,6 +88,7 @@ function basketRestore(snap) {
   SL.dispatch({ type: "import.basket.autoWb.set", on: snap.autoWb });
   SL.dispatch({ type: "import.basket.autoColor.set", on: snap.autoColor });
   SL.dispatch({ type: "import.basket.stay.set", on: snap.stay });
+  for (const path of snap.excluded || []) SL.dispatch({ type: "import.basket.exclude.set", path, on: true });
 }
 
 /// An import that the panel stayed to show has ended: the panel closes (the basket is emptied, so the next import starts at the
@@ -102,17 +106,29 @@ function basketNameFromEvent(key, name) {
   if (b.keys[0] === key && b.edited) SL.dispatch({ type: "import.basket.name.set", name: (name || "").trim() });
 }
 
-function basketThumbsHtml(gs) {
-  const shots = gs.flatMap((g) => importShots(g));
-  return sampleAcross(shots, 12)
-    .map(
-      (s) => `<img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(s.path))}" data-path="${esc(s.path)}" title="${esc(s.filename)}" alt="">`
-    )
+/// What an event of the import imports: the files `importShots` says, less the photos taken out of this import (R15). Only the card
+/// does this; the event's own row on the Import screen keeps showing every photo it has.
+function basketShots(g) {
+  const out = new Set(basketState().excluded || []);
+  return importShots(g).filter((s) => !out.has(s.path));
+}
+
+/// Every photo of the import, one tile each (R14: the whole import, not a sample; the pictures load lazily). A tile shows an X on hover
+/// that takes the photo out; a photo taken out stays here, greyed, with a + on hover that puts it back.
+function basketGridHtml(gs) {
+  const out = new Set(basketState().excluded || []);
+  return gs
+    .flatMap((g) => importShots(g))
+    .map((s) => {
+      const off = out.has(s.path);
+      return `<div class="basket-tile${off ? " excluded" : ""}" data-path="${esc(s.path)}"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(s.path))}" data-path="${esc(s.path)}" title="${esc(s.filename)}" alt="">
+        <button type="button" class="icon-btn tile-btn" data-basket-exclude="${esc(s.path)}" data-on="${off ? "0" : "1"}" title="${off ? "Put this photo back in the import" : "Leave this photo out of the import"}" aria-label="${off ? "Put back" : "Leave out"}">${off ? "+" : "×"}</button></div>`;
+    })
     .join("");
 }
 
 function basketStatsHtml(gs) {
-  const shots = gs.flatMap((g) => importShots(g)); // without the duplicates the import leaves out (#795)
+  const shots = gs.flatMap((g) => basketShots(g)); // without the duplicates the import leaves out (#795) and the photos taken out here
   const count = shots.length;
   const bytes = shots.reduce((n, s) => n + (s.size || 0), 0);
   const raws = shots.filter((s) => s.is_raw).length;
@@ -133,12 +149,12 @@ function basketStepBodyHtml(id, gs, title) {
       <ul class="basket-sets">${gs
       .map(
         (g) => `<li data-key="${esc(g.key)}"><span class="basket-set-name">${esc(g.name || prettyDate(g.start))}</span>
-          <span class="basket-set-count">${importShots(g).length}</span>
+          <span class="basket-set-count">${basketShots(g).length}</span>
           <button class="link" data-basket-remove="${esc(g.key)}" title="Take this event out of the import">remove</button></li>`
       )
       .join("")}</ul>
       <div class="event-meta basket-stats">${basketStatsHtml(gs)}</div>
-      <div class="thumbs basket-thumbs">${basketThumbsHtml(gs)}</div>`;
+      <div class="basket-thumbs">${basketGridHtml(gs)}</div>`;
   }
   if (id === "options") {
     return `<h3 class="basket-sub">Options</h3>
@@ -163,7 +179,7 @@ function basketStepBodyHtml(id, gs, title) {
         </div>
       </div>`;
   }
-  const count = gs.reduce((n, g) => n + importShots(g).length, 0); // (#795: the duplicates are not in it)
+  const count = gs.reduce((n, g) => n + basketShots(g).length, 0); // (#795: the duplicates are not in it; nor the photos taken out here)
   const into = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
   return `<h3 class="basket-sub">Confirm</h3>
     <div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
@@ -212,7 +228,7 @@ function basketRenamePreview(gs, text) {
   // The latest question wins: a slow answer to an earlier text is dropped (the token rides on the element).
   const ask = String((Number(el.dataset.ask) || 0) + 1);
   el.dataset.ask = ask;
-  invoke("ingest_rename_preview", { base: text, shots: gs.flatMap((g) => importShots(g)) })
+  invoke("ingest_rename_preview", { base: text, shots: gs.flatMap((g) => basketShots(g)) })
     .then((p) => {
       const now = $("basket-rename-preview");
       if (!now || now.dataset.ask !== ask) return;
@@ -241,7 +257,7 @@ function renderBasket() {
   const typing = active && ["basket-title", "basket-target", "basket-rename-text"].includes(active.id) ? { id: active.id, value: active.value } : null;
   const step = basketStep();
   const idx = BASKET_STEPS.findIndex(([id]) => id === step);
-  const shots = gs.flatMap((g) => importShots(g));
+  const shots = gs.flatMap((g) => basketShots(g));
   const bytes = shots.reduce((n, s) => n + (s.size || 0), 0);
   const where = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "");
   const busy = gs.some((g) => importing.has(g.key));
@@ -292,6 +308,13 @@ function renderBasket() {
   const next = aside.querySelector("[data-basket-next]");
   if (next) next.onclick = () => basketSetStep(BASKET_STEPS[idx + 1][0]);
   basketFillDefaultFolder(gs, title);
+  aside.querySelectorAll("[data-basket-exclude]").forEach(
+    (x) =>
+      (x.onclick = () => {
+        SL.dispatch({ type: "import.basket.exclude.set", path: x.dataset.basketExclude, on: x.dataset.on === "1" });
+        renderBasket();
+      })
+  );
   aside.querySelectorAll("[data-basket-remove]").forEach((x) => (x.onclick = () => basketRemove(x.dataset.basketRemove)));
   const del = aside.querySelector("[data-basket-delete]");
   if (del)
@@ -379,11 +402,15 @@ async function importBasket() {
     if (t) t.focus();
     return;
   }
+  if (!gs.some((g) => basketShots(g).length)) {
+    await alert("Every photo is left out of this import. Put some back with the + on a greyed photo, or clear the import.");
+    return;
+  }
   const snap = JSON.parse(JSON.stringify(basketState()));
   const rename = snap.renameOn ? snap.renameText.trim() : "";
   if (snap.renameOn) {
     // The same check the import makes, before anything is merged: a name Windows refuses is refused with its reason, here.
-    const p = rename ? await invoke("ingest_rename_preview", { base: rename, shots: gs.flatMap((g) => importShots(g)) }).catch(() => null) : null;
+    const p = rename ? await invoke("ingest_rename_preview", { base: rename, shots: gs.flatMap((g) => basketShots(g)) }).catch(() => null) : null;
     if (!rename || (p && p.error)) {
       await alert(!rename ? "Type a name for the images, or untick Rename images." : p.error);
       const t = $("basket-rename-text");
@@ -423,7 +450,7 @@ async function importBasket() {
     return;
   }
   // the duplicates are decided per ORIGINAL event, before they merge: what each asked for (#795)
-  const imported = new Set(gs.flatMap((g) => importShots(g).map((s) => s.path)));
+  const imported = new Set(gs.flatMap((g) => basketShots(g).map((s) => s.path)));
   const shots = target.shots.filter((s) => imported.has(s.path));
   const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter, rename: rename || null, autoColor: snap.autoColor, autoWb: snap.autoWb, stay: snap.stay, shots };
   if (snap.deleteAfter) deleteAfter.set(target.key, shots);
