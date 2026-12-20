@@ -2,6 +2,8 @@
 
 Elevating your images and experience, centered on your vision.
 
+**To download and use Storylight** (what it needs, installing, your photos, reporting a problem), see [USING.md](./USING.md).
+
 You look fine in jeans. Then you try a tailored suit from Savile Row, and clothes
 feel different. That's Storylight. Hand us your photo and we tailor it — fitted to
 *this* image, the craft invisible, at its best. We ask only about your vision: if

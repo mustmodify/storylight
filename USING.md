@@ -1,4 +1,4 @@
-# Storylight
+# Using Storylight
 
 Storylight is a photo app for Windows for people who shoot raw. You point it at the folders your photos are already in,
 or import them from a camera card. It groups the frames of a shoot into stacks, lets you cull, rate and flag, and helps
@@ -70,5 +70,5 @@ Please don't attach your photos.
 
 ## For contributors
 
-The principles, the architecture and the process are in [PRINCIPLES.md](./PRINCIPLES.md),
+The principles, the architecture and the process are in [README.md](./README.md),
 [ARCHITECTURE.md](./ARCHITECTURE.md), [CONTRIBUTING.md](./CONTRIBUTING.md) and [CODING.md](./CODING.md).
