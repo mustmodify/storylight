@@ -2988,16 +2988,16 @@
               </label>
             </div>
             <div class="field">
-              <label for="lensfun-folder">Lensfun folder &mdash; where you put the lensfun lens database</label>
+              <label for="lensfun-folder">Lensfun folder &mdash; only if you keep your own copy of the lensfun lens database</label>
               <div class="row">
-                <input type="text" id="lensfun-folder" placeholder="Not set: photos open without lens correction" />
+                <input type="text" id="lensfun-folder" placeholder="Not set: Storylight fetches the database when it needs it" />
                 <button class="btn" id="browse-lensfun">Browse&hellip;</button>
               </div>
-              <p class="hint" id="lensfun-hint">Get the database (its <code>data/db</code> folder) from
+              <p class="hint" id="lensfun-hint">Left empty, Storylight downloads the database (about 5 MB) the first time a photo
+                needs it. To use your own copy, get its <code>data/db</code> folder from
                 <code id="lensfun-url">https://github.com/lensfun/lensfun/tree/master/data/db</code>
-                <button class="link" id="copy-lensfun-url" type="button">Copy link</button>.
-                Storylight reads it from your folder and never bundles it. With it set, a photo whose lens is in the
-                database opens with its distortion, vignetting and colour fringing corrected.</p>
+                <button class="link" id="copy-lensfun-url" type="button">Copy link</button> and choose it here; then nothing is
+                downloaded. A photo whose lens is in the database opens with its distortion, vignetting and colour fringing corrected.</p>
               <p class="field-error" data-error="lensfun_folder" hidden></p>
             </div>
             <div class="checkline sub-setting" data-under="lensfun-folder">

@@ -1,6 +1,7 @@
 //! Lens corrections in the app (#604): the lensfun database read from the folder
-//! the user chose (`lensfun_folder`; none of it is bundled), and the profile a
-//! photo's lens gets from the camera facts the catalog already stores.
+//! the user chose (`lensfun_folder`), else from the copy fetched on first use (#1109,
+//! `lens_fetch`; none of it is bundled), and the profile a photo's lens gets from
+//! the camera facts the catalog already stores.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,6 +12,7 @@ use storylight_ingest::capture::ExifFacts;
 use storylight_pipeline::lensfun::{LensDb, LensProfile};
 
 use crate::applog;
+use crate::lens_fetch::{self, Fetch};
 
 /// The database read from one folder, kept until the setting names another one.
 /// An unreadable or empty folder is not kept, so adding the files later takes
@@ -59,21 +61,20 @@ fn database_why(folder: &str) -> Result<Arc<LensDb>, Why> {
 /// length and aperture: None when no folder is set, the facts are not stored yet
 /// (the background EXIF pass has not reached it), or the database has no such lens.
 pub fn profile_for(cat: &Catalog, path: &str) -> Option<LensProfile> {
-    let db = database(&cat.settings().lensfun_folder)?;
+    let db = database(&folder(cat))?;
     let facts: ExifFacts = serde_json::from_str(cat.photo_record(&storylight_ingest::location::File::parse(path).ok()?).ok()??.exif_json.as_deref()?).ok()?;
     profile_from(&db, &facts)
-}
-
-/// The matched profile and the database's name for the lens, whatever the photo's choice is.
-pub fn matched(cat: &Catalog, path: &str) -> Option<(LensProfile, String)> {
-    explain(cat, path).ok()
 }
 
 /// Why a photo has no lens profile (#1084): the Develop line says which, instead of one answer for all of them.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Why {
-    /// No lensfun folder is set in Settings.
+    /// No lensfun folder is set in Settings and no copy has been fetched.
     NoDatabase,
+    /// The database is being fetched (#1109).
+    Fetching,
+    /// The fetch did not arrive; it is tried again at the next start.
+    FetchFailed,
     /// The folder the setting names (as the setting spells it) could not be read, or holds no lens profiles.
     Unreadable(String),
     /// The photo's camera facts are not stored yet (the background pass has not reached it).
@@ -88,7 +89,9 @@ impl Why {
     /// The line Develop shows.
     pub fn text(&self) -> String {
         match self {
-            Why::NoDatabase => "Lens corrections need the lens database: set the Lensfun folder in Settings > Integrations".to_string(),
+            Why::NoDatabase => "Lens corrections need the lens database: it is fetched when they are on".to_string(),
+            Why::Fetching => "Fetching the lens database…".to_string(),
+            Why::FetchFailed => "The lens database could not be fetched: it is tried again when Storylight next starts".to_string(),
             Why::Unreadable(folder) => format!("The lens database in {folder} could not be read"),
             Why::NoFacts => "Reading this photo's camera details…".to_string(),
             Why::UnknownCamera(camera) => format!("No lens data for the {camera}"),
@@ -101,6 +104,8 @@ impl Why {
     pub fn kind(&self) -> &'static str {
         match self {
             Why::NoDatabase => "no_database",
+            Why::Fetching => "fetching",
+            Why::FetchFailed => "fetch_failed",
             Why::Unreadable(_) => "unreadable",
             Why::NoFacts => "no_facts",
             Why::UnknownCamera(_) => "unknown_camera",
@@ -114,10 +119,34 @@ impl Why {
     }
 }
 
-/// [`matched`], or why not.
+/// The matched profile and the database's name for the lens, whatever the photo's choice is, or why there is none.
 pub fn explain(cat: &Catalog, path: &str) -> Result<(LensProfile, String), Why> {
     let exif = storylight_ingest::location::File::parse(path).ok().and_then(|f| cat.photo_record(&f).ok().flatten()).and_then(|r| r.exif_json);
-    explain_from(&cat.settings().lensfun_folder, exif.as_deref())
+    explain_from(&folder(cat), exif.as_deref()).map_err(|why| while_missing(why, lens_fetch::now()))
+}
+
+/// With no database, the reason says where its fetch stands.
+fn while_missing(why: Why, fetch: Fetch) -> Why {
+    match (why, fetch) {
+        (Why::NoDatabase, Fetch::Fetching) => Why::Fetching,
+        (Why::NoDatabase, Fetch::Failed) => Why::FetchFailed,
+        (why, _) => why,
+    }
+}
+
+/// The folder the database is read from: the Settings one, else the fetched copy.
+fn folder(cat: &Catalog) -> String {
+    lens_fetch::folder(&cat.settings().lensfun_folder)
+}
+
+/// Is there a database to correct with? The rendered-picture cache keys on it, so pictures drawn before it arrived are drawn again.
+pub fn has_database(cat: &Catalog) -> bool {
+    !folder(cat).is_empty()
+}
+
+/// A photo is about to want lens correction: fetch the database if there is none (#1109). Returns at once.
+pub fn fetch_if_needed(cat: &Catalog) {
+    lens_fetch::fetch_if_needed(&cat.settings().lensfun_folder);
 }
 
 /// [`explain`] from what it reads: the Lensfun folder setting and the photo's stored camera facts.
@@ -142,7 +171,11 @@ pub fn wanted(cat: &Catalog, own: Option<bool>) -> bool {
 
 /// [`profile_for`] when the correction is on for the photo, else none.
 pub fn profile_for_choice(cat: &Catalog, path: &str, own: Option<bool>) -> Option<LensProfile> {
-    if wanted(cat, own) { profile_for(cat, path) } else { None }
+    if !wanted(cat, own) {
+        return None;
+    }
+    fetch_if_needed(cat);
+    profile_for(cat, path)
 }
 
 fn profile_from(db: &LensDb, f: &ExifFacts) -> Option<LensProfile> {
@@ -151,7 +184,7 @@ fn profile_from(db: &LensDb, f: &ExifFacts) -> Option<LensProfile> {
 
 /// Read the database now, off the interactive path, so the first open finds it ready.
 pub fn warm(cat: &Catalog) {
-    let _ = database(&cat.settings().lensfun_folder);
+    let _ = database(&folder(cat));
 }
 
 #[cfg(test)]
@@ -229,7 +262,13 @@ mod tests {
         // only the last two switch the checkbox off
         assert!(cam.disables() && lens.disables());
         assert!(![Why::NoDatabase, Why::Unreadable("x".into()), Why::NoFacts].iter().any(|w| w.disables()));
-        assert_eq!(Why::NoDatabase.text(), "Lens corrections need the lens database: set the Lensfun folder in Settings > Integrations");
+        assert_eq!(Why::NoDatabase.text(), "Lens corrections need the lens database: it is fetched when they are on");
+        // #1109: while there is no database the reason says where the fetch stands; other reasons stand as they are
+        assert_eq!(while_missing(Why::NoDatabase, Fetch::Idle), Why::NoDatabase);
+        assert_eq!(while_missing(Why::NoDatabase, Fetch::Fetching).text(), "Fetching the lens database…");
+        assert_eq!(while_missing(Why::NoDatabase, Fetch::Failed).kind(), "fetch_failed");
+        assert_eq!(while_missing(Why::NoFacts, Fetch::Failed), Why::NoFacts);
+        assert!(!Why::Fetching.disables() && !Why::FetchFailed.disables());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&empty);
     }

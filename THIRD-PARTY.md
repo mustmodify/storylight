@@ -9,7 +9,7 @@ Storylight is licensed GPL-3.0-or-later (see LICENSE). It includes, links, or do
 - Application icon (app/src-tauri/icons): who made the icon, and under what licence, is not recorded anywhere in the repository; the owner must say it is theirs or name the source
 - EfficientViT-Seg B1 (ADE20K), two ONNX files: the weights are Apache-2.0, but they were trained on ADE20K, whose images are offered for non-commercial research; whether that limits shipping the weights in a GPL program was not decided (crates/vision/MODELS.md)
 - LaMa big-lama, Carve ONNX export (Remove): the weights are Apache-2.0 on the model card, but LaMa was trained on a Places subset, a dataset offered for non-commercial research; not reviewed
-- 218 crates in Cargo.lock were not unpacked on the machine that wrote this file (other platforms' crates), so their licences were not read: write this file again on a machine that has fetched every platform before a release
+- 212 crates in Cargo.lock were not unpacked on the machine that wrote this file (other platforms' crates), so their licences were not read: write this file again on a machine that has fetched every platform before a release
 
 ## Models, fonts, icons, vendored code and data
 
@@ -29,7 +29,7 @@ Storylight is licensed GPL-3.0-or-later (see LICENSE). It includes, links, or do
 | LaMa big-lama, Carve ONNX export (Remove) | model |  | Apache-2.0 | downloaded by the app (Models list), sha256 checked; a rewritten copy is made on the user's machine | yes | https://huggingface.co/Carve/LaMa-ONNX |
 | SCUNet colour, real-noise (Trained denoise) | model |  | Apache-2.0 | downloaded by the app (Models list) from the project's models repository, sha256 checked | yes | https://github.com/cszn/SCUNet |
 | YOLO11n (trial only) | model | 8.3.0 | AGPL-3.0-only | trial set only: not shipped and not downloaded by the app | n/a | https://github.com/ultralytics/assets/releases/tag/v8.3.0 |
-| lensfun database | data |  | CC-BY-SA-3.0 | not shipped: the user supplies their own copy and the app reads it | n/a | https://lensfun.github.io/ |
+| lensfun database | data |  | CC-BY-SA-3.0 | not shipped: the app downloads it from the lensfun project the first time lens corrections need it, or reads the user's own copy | n/a | https://lensfun.github.io/ |
 
 Notes:
 
@@ -38,7 +38,7 @@ Notes:
 - Tabler Icons (outline): a few icons are copied as paths and a few are drawn in the same style; the MIT text (copyright Pawel Kuna) is ui/vendor/tabler-icons/LICENSE
 - EfficientViT-Seg B1 (ADE20K), two ONNX files: converted to ONNX by crates/vision/export-seg-models.py; the Apache-2.0 text is in crates/vision/licenses/
 - SCUNet colour, real-noise (Trained denoise): the Apache-2.0 text is crates/vision/licenses/scunet-APACHE-2.0.txt; the ONNX file is our own conversion
-- lensfun database: the database is CC BY-SA 3.0, so none of it is bundled or copied (crates/pipeline/src/lensfun.rs)
+- lensfun database: the database is CC BY-SA 3.0, so none of it is bundled; the fetched copy keeps its licence text beside it (app/src-tauri/src/lens_fetch.rs)
 
 ## Rust crates (from Cargo.lock)
 
@@ -83,7 +83,7 @@ Notes:
 | `async-trait` | 0.1.92 | not read (not built on this machine) |  |
 | `atk` | 0.18.2 | not read (not built on this machine) |  |
 | `atk-sys` | 0.18.2 | not read (not built on this machine) |  |
-| `atomic-waker` | 1.1.2 | not read (not built on this machine) |  |
+| `atomic-waker` | 1.1.2 | Apache-2.0 OR MIT | https://github.com/smol-rs/atomic-waker |
 | `autocfg` | 1.5.1 | Apache-2.0 OR MIT | https://github.com/cuviper/autocfg |
 | `av-scenechange` | 0.14.1 | MIT | https://github.com/rust-av/av-scenechange |
 | `av1-grain` | 0.2.5 | BSD-2-Clause | https://github.com/rust-av/av1-grain |
@@ -479,7 +479,7 @@ Notes:
 | `rand` | 0.8.7 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
 | `rand` | 0.9.5 | not read (not built on this machine) |  |
 | `rand_chacha` | 0.3.1 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
-| `rand_chacha` | 0.9.0 | not read (not built on this machine) |  |
+| `rand_chacha` | 0.9.0 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
 | `rand_core` | 0.6.4 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
 | `rand_core` | 0.9.5 | not read (not built on this machine) |  |
 | `rand_distr` | 0.4.3 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
@@ -566,7 +566,7 @@ Notes:
 | `syn` | 1.0.109 | not read (not built on this machine) |  |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | `syn` | 3.0.3 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
-| `sync_wrapper` | 1.0.2 | not read (not built on this machine) |  |
+| `sync_wrapper` | 1.0.2 | Apache-2.0 | https://github.com/Actyx/sync_wrapper |
 | `synstructure` | 0.13.2 | MIT | https://github.com/mystor/synstructure |
 | `sysinfo` | 0.33.1 | MIT | https://github.com/GuillaumeGomez/sysinfo |
 | `system-deps` | 6.2.2 | not read (not built on this machine) |  |
@@ -613,10 +613,10 @@ Notes:
 | `toml_edit` | 0.25.13+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `toml_parser` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `toml_writer` | 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
-| `tower` | 0.5.3 | not read (not built on this machine) |  |
+| `tower` | 0.5.3 | MIT | https://github.com/tower-rs/tower |
 | `tower-http` | 0.6.11 | not read (not built on this machine) |  |
-| `tower-layer` | 0.3.3 | not read (not built on this machine) |  |
-| `tower-service` | 0.3.3 | not read (not built on this machine) |  |
+| `tower-layer` | 0.3.3 | MIT | https://github.com/tower-rs/tower |
+| `tower-service` | 0.3.3 | MIT | https://github.com/tower-rs/tower |
 | `tracing` | 0.1.44 | MIT | https://github.com/tokio-rs/tracing |
 | `tracing-attributes` | 0.1.31 | MIT | https://github.com/tokio-rs/tracing |
 | `tracing-core` | 0.1.36 | MIT | https://github.com/tokio-rs/tracing |

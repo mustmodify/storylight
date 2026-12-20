@@ -176,7 +176,8 @@ fn stored_text(cat: &Catalog, path: &str, long_edge: u32) -> String {
     let json = cat.develop_get(path).ok().flatten().map(|(json, _)| json).unwrap_or_default();
     let raw = storylight_ingest::is_raw_path(std::path::Path::new(path));
     let edit = serde_json::from_str::<crate::DevelopEdit>(&json).ok();
-    let lens = raw.then(|| crate::lens::wanted(cat, edit.as_ref().and_then(|e| e.lens_correction)));
+    // Without a database a picture is drawn uncorrected: keyed so, it is drawn again once the database is there (#1109).
+    let lens = raw.then(|| crate::lens::wanted(cat, edit.as_ref().and_then(|e| e.lens_correction)) && crate::lens::has_database(cat));
     let deep = (raw && edit.as_ref().is_some_and(|e| e.trained_denoise)).then(|| deep_ready_in(crate::deep_worker::cache(), path));
     let cropped = edit.as_ref().is_some_and(crate::export::fit_reaches_the_demosaic);
     let rcd = rcd_in_key(long_edge, raw, cropped).then(|| cat.settings().rcd_export);

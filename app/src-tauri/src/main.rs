@@ -51,6 +51,7 @@ mod event_read;
 mod page_events;
 mod rollup;
 mod lens;
+mod lens_fetch;
 mod home_mix;
 mod library_cmds;
 mod render;
@@ -878,6 +879,9 @@ async fn open_image(
         let own = edit.as_ref().and_then(|e| e.lens_correction);
         tokio::task::spawn_blocking(move || {
             let on = lens::wanted(&cat, own);
+            if on {
+                lens::fetch_if_needed(&cat);
+            }
             let matched = lens::explain(&cat, &p);
             let why = matched.as_ref().err().cloned();
             let matched = matched.ok();
@@ -1691,12 +1695,29 @@ async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<Str
 
 /// Turn the open photo's lens correction on or off (#688): the viewport corrects with the photo's lens profile or
 /// not. Only the picture changes here; the choice is saved with the edit (`lens_correction`) by the Develop screen.
+/// The answer is the photo's profile as `load_image` gives it, so the line under the checkbox can follow the database
+/// arriving (#1109).
 #[tauri::command]
-async fn set_lens_correction(app: tauri::AppHandle, path: String, on: bool) -> Result<(), String> {
+async fn set_lens_correction(app: tauri::AppHandle, path: String, on: bool) -> Result<LensAnswer, String> {
     let cat = app.state::<CatalogState>().0.clone();
-    let lens = tokio::task::spawn_blocking(move || lens::matched(&cat, &path).map(|(profile, _)| profile)).await.map_err(|e| e.to_string())?;
-    app.state::<AppState>().render.send(render::Msg::Lens { lens: lens.filter(|_| on) });
-    Ok(())
+    let matched = tokio::task::spawn_blocking(move || {
+        if on {
+            lens::fetch_if_needed(&cat);
+        }
+        lens::explain(&cat, &path)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    app.state::<AppState>().render.send(render::Msg::Lens { lens: matched.as_ref().ok().filter(|_| on).map(|(profile, _)| *profile) });
+    let why = matched.as_ref().err();
+    Ok(LensAnswer { lens_profile_reason: why.map(lens::Why::text), lens_profile_kind: why.map(lens::Why::kind), lens_profile: matched.ok().map(|(_, name)| name) })
+}
+
+#[derive(serde::Serialize)]
+struct LensAnswer {
+    lens_profile: Option<String>,
+    lens_profile_reason: Option<String>,
+    lens_profile_kind: Option<&'static str>,
 }
 
 /// What Develop's Trained denoise checkbox needs to know about a photo (#933 S7a): whether it can be ticked (a raw, and the model file there)

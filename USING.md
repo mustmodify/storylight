@@ -49,8 +49,9 @@ Each model's licence and source is listed in [THIRD-PARTY.md](./THIRD-PARTY.md).
 ## Lens corrections
 
 Storylight uses the lensfun lens database (licensed CC BY-SA 3.0) for distortion, vignetting and colour-fringe
-corrections. If your version fetches it for you, there is nothing to do. If Develop says there is no lens database,
-download one from https://lensfun.github.io/ and choose its folder in Settings.
+corrections. It downloads the database (about 5 MB) by itself the first time a photo needs it; until it arrives the
+photo is shown uncorrected. If the download fails, it tries again the next time you start Storylight. To use your own
+copy instead, choose its folder in Settings: then nothing is downloaded.
 
 ## Raw files it can't develop yet
 

@@ -16,3 +16,5 @@ Notices that ask to be kept:
 - SCUNet, Apache License 2.0, Copyright 2022 Kai Zhang: the Trained denoise model is an ONNX conversion of its pretrained weights; the licence text
   and the notice of the conversion are in crates/vision/licenses/ (scunet-APACHE-2.0.txt, scunet-NOTICE.txt).
 - EfficientViT-Seg, Apache License 2.0: the two segmentation models are ONNX conversions of its weights (crates/vision/licenses/).
+- lensfun lens database, CC BY-SA 3.0, by the lensfun project (https://lensfun.github.io/): not shipped; the app downloads it unchanged when
+  lens corrections first need it, with its licence text (COPYING.CC_BY-SA_3.0) beside it.
