@@ -66,7 +66,7 @@ function basketAdd(key) {
 function basketRemove(key) {
   // its excluded photos go with it (they are no longer in the import to be left out of)
   const g = groups.find((x) => x.key === key);
-  if (g) for (const s of g.shots || []) SL.dispatch({ type: "import.basket.exclude.set", path: s.path, on: false });
+  if (g) SL.dispatch({ type: "import.basket.exclude.drop", paths: (g.shots || []).map((s) => s.path) });
   SL.dispatch({ type: "import.basket.remove", key });
   render();
 }
