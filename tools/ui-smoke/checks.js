@@ -25460,6 +25460,17 @@
     // #1048 4a: the page asks for what it reads through the bus (rows off the lane); its old direct commands are gone from the backend, so none is called
     {
       const gone = ["photo_export_run", "ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes", "ingest_delete_from_card"];
+      // #1070 A3 final: no screen writes one path with both separators (the page keeps no rule that mixes the platform's form with the stored one)
+      {
+        const mixed = (t) => (String(t).match(/[A-Za-z]:[^\s"'<>|]*/g) || []).filter((p) => p.includes("/") && p.includes("\\"));
+        const seen = [];
+        for (const v of ["settings", "library", "home"]) {
+          try { showView(v); } catch (e) { continue; }
+          await new Promise((r) => setTimeout(r, 60));
+          seen.push(...mixed(document.body.innerText).map((p) => v + ": " + p));
+        }
+        ok("#1070: no screen shows a path with both separators (Settings, Library, Home)", seen.length === 0, seen.slice(0, 5).join(" | "));
+      }
       const direct = window.__SL_CALLS.filter((c) => gone.includes(c.cmd) && c.via !== "bus").map((c) => c.cmd);
       ok("the page called none of the retired read and event commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
       // an undone event edit makes the Import screen read the card again (#1048 4d)
