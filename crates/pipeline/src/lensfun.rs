@@ -559,6 +559,23 @@ mod tests {
         assert!(db.find_lens("Canon EOS R5", "RF15-35mm F28 L IS USM").is_none(), "2.8 is not 28");
     }
 
+    /// #1117: the names as they are for JW's R5: EXIF's camera and lens as `read_exif` gives them (and the lens as the
+    /// raw's bytes spell it), against the camera and lens names lensfun uses. Names only; the numbers are invented.
+    #[test]
+    fn an_r5_with_the_rf_15_35_finds_lensfuns_entry_by_the_real_names() {
+        let db = LensDb::parse(
+            r#"<lensdatabase version="2">
+  <camera><maker>Canon</maker><model>Canon EOS R5</model><model lang="en">EOS R5</model><mount>Canon RF</mount><cropfactor>1</cropfactor></camera>
+  <lens><maker>Canon</maker><model>Canon RF 15-35mm F2.8L IS USM</model><mount>Canon RF</mount><cropfactor>1.0</cropfactor>
+    <calibration><distortion model="ptlens" focal="35" a="0.01" b="-0.02" c="0.03"/></calibration></lens>
+</lensdatabase>"#,
+        )
+        .unwrap();
+        for exif in ["RF 15-35mm F2.8L IS USM", "RF15-35mm F2.8 L IS USM"] {
+            assert!(db.profile_for("EOS R5", exif, 35.0, 4.0).is_some(), "{exif}");
+        }
+    }
+
     #[test]
     fn a_camera_model_without_its_maker_finds_the_lens() {
         // Canon's EXIF model is "EOS R5"; lensfun's is "Canon EOS R5".
