@@ -2053,7 +2053,13 @@ pub struct HistogramData {
     pub g: [u32; 256],
     pub b: [u32; 256],
     pub luma: [u32; 256],
+    /// The Color Mixer's eight band sums (256 = a whole pixel's weight) and then the pixels counted, scaled like the buckets; all 0 unless the read
+    /// asked for them (#1081).
+    pub bands: [u32; 9],
 }
+
+/// The histogram's counters: 4 x 256 for the channels, then the 8 band sums and the pixel count of the Color Mixer's pies (#1081), padded to 1040.
+const HIST_BUCKETS: usize = 1040;
 
 struct HistogramPass {
     /// Filled by the thread `new` starts: FXC takes seconds to compile the whole grading chain
@@ -2186,7 +2192,7 @@ impl HistogramPass {
                 .expect("spawn the histogram pipeline thread");
         }
 
-        let bytes = (1024 * std::mem::size_of::<u32>()) as u64;
+        let bytes = (HIST_BUCKETS * std::mem::size_of::<u32>()) as u64;
         let buckets_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("histogram-buckets"),
             size: bytes,
@@ -2348,6 +2354,8 @@ pub struct ExportTimes {
     pub readback_ms: f64,
     /// The slowest tile, draw plus readback.
     pub slowest_tile_ms: f64,
+    /// Shrinking the whole picture to the size asked for, after the tiles (set by the caller that does it; 0 when none was done).
+    pub shrink_ms: f64,
 }
 
 /// Pixels of context an export tile draws beyond its own edges. None are needed: the
@@ -2829,6 +2837,8 @@ pub struct Viewport {
     /// How the overlay is drawn (#855): [`masks::OVERLAY_HEAT`] and [`masks::OVERLAY_DESATURATE`] bits. 0 = the plain red the overlay
     /// has always been. View state, like `mask_overlay`.
     pub mask_overlay_style: u32,
+    /// The Color Mixer band (1-based, 0 = none) whose colour the photo shows by dimming the rest (#1081): view state, like `mask_overlay`.
+    pub band_overlay: u32,
     /// The masks, packed ([`masks::pack`]); a uniform of its own, binding 6 of the display and
     /// histogram groups.
     masks_buf: wgpu::Buffer,
@@ -3250,6 +3260,7 @@ impl Viewport {
             masks: Vec::new(),
             mask_overlay: 0,
             mask_overlay_style: 0,
+            band_overlay: 0,
             masks_buf,
             spot_guides: Vec::new(),
             rasters_tex,
@@ -3622,7 +3633,7 @@ impl Viewport {
         let readback_ms = t_read.elapsed().as_secs_f64() * 1e3;
         self.panes.clear();
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
+        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms, ..Default::default() };
         Ok(ExportImage { w, h, rgb, times })
     }
 
@@ -3698,7 +3709,7 @@ impl Viewport {
         let pixels = self.read_offscreen()?;
         let readback_ms = t_read.elapsed().as_secs_f64() * 1e3;
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
+        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms, ..Default::default() };
         Ok(ExportImage { w, h, rgb, times })
     }
 
@@ -3723,6 +3734,11 @@ impl Viewport {
         if !self.spot_guides.is_empty() {
             self.queue.write_buffer(&self.masks_buf, (masks::SPOT_GUIDES_AT * 4) as u64, bytemuck::cast_slice(&[0.0f32; 4]));
         }
+    }
+
+    /// Show where Color Mixer band `band` (1 to 8, 0 = none) is in the photo (#1081).
+    pub fn show_band(&mut self, band: u32) {
+        self.band_overlay = band.min(8);
     }
 
     /// Show mask `which` (counting from 1, 0 = none). A different mask starts with no fade until its own coverage is measured, so one
@@ -5847,7 +5863,8 @@ impl Viewport {
         for f in masks::pack(&self.masks) {
             f.to_bits().hash(&mut h);
         }
-        (self.params.exposure_ev.to_bits(), self.params.rotate_quarters, img.width, img.height, img.orientation).hash(&mut h);
+        // Temp and Tint too: smooth.wgsl reads the picture after white balance (#1079)
+        (self.params.exposure_ev.to_bits(), self.params.temp.to_bits(), self.params.tint.to_bits(), self.params.rotate_quarters, img.width, img.height, img.orientation).hash(&mut h);
         self.raster_tags.hash(&mut h);
         let key = h.finish();
         if self.smooth_key == Some(key) {
@@ -5925,7 +5942,7 @@ impl Viewport {
             // curve_vig
             p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
             // vig_misc: y is the histogram's sample stride (histogram.wgsl; `histogram_submit` writes it on every read, 0 here: no
-            // draw reads it), z is unused padding, kept so every later float stays at its position
+            // draw reads it), z is whether a histogram read also sums the Color Mixer's bands (#1081; written like y, 0 here), kept so every later float stays at its position
             p.vignette_roundness, 0.0, 0.0, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
@@ -5968,7 +5985,7 @@ impl Viewport {
             }
             None => (1.0, 1.5),
         };
-        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * (self.mask_overlay_style | if self.mask_overlay != 0 && self.mask_fade_for == self.mask_overlay { masks::OVERLAY_FADE } else { 0 })) as f32 }, exif, exif_aspect]);
+        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * (self.mask_overlay_style | if self.mask_overlay != 0 && self.mask_fade_for == self.mask_overlay { masks::OVERLAY_FADE } else { 0 })) as f32 + 65536.0 * self.band_overlay as f32 }, exif, exif_aspect]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
         self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack_tiered(&self.masks, &self.raster_hi)));
     }
@@ -5981,7 +5998,7 @@ impl Viewport {
     /// render-hot-path frame during a drag). Fails while the histogram shader is
     /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
-        if let Submitted::Answer(empty) = self.histogram_submit(1)? {
+        if let Submitted::Answer(empty) = self.histogram_submit(1, false)? {
             return Ok(empty);
         }
         let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
@@ -5996,8 +6013,8 @@ impl Viewport {
     /// `sampled` (#1024 cut 2) counts one texel in every [`HISTOGRAM_SAMPLE_STRIDE`] x [`HISTOGRAM_SAMPLE_STRIDE`] block, a point sample of the
     /// full-size image, about 1/16 of the GPU work; the counts are scaled by the block's area, so a sampled and an exact histogram have the
     /// same total and scale. It is for the frames of a drag; a histogram at rest, the MCP tools and Auto read the exact one.
-    pub fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(Result<HistogramData>) + Send>) -> Result<()> {
-        let scale = match self.histogram_submit(if sampled { HISTOGRAM_SAMPLE_STRIDE } else { 1 })? {
+    pub fn histogram_start(&mut self, sampled: bool, bands: bool, done: Box<dyn FnOnce(Result<HistogramData>) + Send>) -> Result<()> {
+        let scale = match self.histogram_submit(if sampled { HISTOGRAM_SAMPLE_STRIDE } else { 1 }, bands)? {
             Submitted::Answer(empty) => {
                 done(Ok(empty));
                 return Ok(());
@@ -6013,7 +6030,7 @@ impl Viewport {
     /// when there is nothing to read (no pass or no photo: zeros); `Read` means a read is on its way to the staging buffer, its counts to be
     /// multiplied by `scale`. The stride is written on EVERY read (1 for an exact one), never left to a later write. An image under 16 blocks
     /// wide or high is read exactly whatever was asked: it costs nothing, and a sample of it could land on no texel.
-    fn histogram_submit(&mut self, stride: u32) -> Result<Submitted> {
+    fn histogram_submit(&mut self, stride: u32, bands: bool) -> Result<Submitted> {
         let stride = match &self.image {
             Some(img) if img.width.min(img.height) >= 16 * stride => stride,
             _ => 1,
@@ -6029,13 +6046,15 @@ impl Viewport {
             self.write_params(orient, 1.0, 1.0, false, aspect, &PaneUniform::WHOLE);
             // the sample stride, in vig_misc.y (byte 84): the next frame's write_params puts the 0 back, queue-ordered after this pass
             self.queue.write_buffer(&self.params_buf, 84, bytemuck::bytes_of(&(stride as f32)));
+            // and in vig_misc.z (byte 88) whether the read also adds the Color Mixer's band sums (#1081); the next frame's write_params puts the 0 back
+            self.queue.write_buffer(&self.params_buf, 88, bytemuck::bytes_of(&(bands as u32 as f32)));
             self.update_smooth();
         }
         let Some(hp) = &self.histogram else {
-            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256], bands: [0; 9] }));
         };
         let Some(img) = &self.image else {
-            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256], bands: [0; 9] }));
         };
         let Some(pipeline) = hp.pipeline.get() else {
             return Err(anyhow!("the histogram shader is still compiling"));
@@ -6050,10 +6069,10 @@ impl Viewport {
         let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
         let rotated = matches!(orient, 5 | 6 | 7 | 8);
         let (dw, dh) = if rotated { (h as f32, w as f32) } else { (w as f32, h as f32) };
-        self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
+        self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; HIST_BUCKETS * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
-            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256], bands: [0; 9] }));
         };
         let mut encoder = self
             .device
@@ -6072,7 +6091,7 @@ impl Viewport {
             0,
             &hp.staging_buf,
             0,
-            (1024 * std::mem::size_of::<u32>()) as u64,
+            (HIST_BUCKETS * std::mem::size_of::<u32>()) as u64,
         );
         self.queue.submit([encoder.finish()]);
         Ok(Submitted::Read { scale: stride * stride })
@@ -6121,11 +6140,12 @@ fn read_histogram(device: &wgpu::Device, staging: &wgpu::Buffer, scale: u32) -> 
     device.poll(wgpu::PollType::Wait).map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
     let buckets: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&slice.get_mapped_range()).iter().map(|n| n * scale).collect();
     staging.unmap();
-    let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
+    let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256], bands: [0; 9] };
     out.r.copy_from_slice(&buckets[0..256]);
     out.g.copy_from_slice(&buckets[256..512]);
     out.b.copy_from_slice(&buckets[512..768]);
     out.luma.copy_from_slice(&buckets[768..1024]);
+    out.bands.copy_from_slice(&buckets[1024..1033]);
     Ok(out)
 }
 
@@ -6517,6 +6537,7 @@ mod tests {
     use super::*;
 
     mod lens_correction;
+    mod color_mixer_shares;
     mod float_raw;
     mod look_fingerprint;
     mod non_raw_open;
@@ -10599,6 +10620,39 @@ mod tests {
         let t2 = fastest(&mut vp);
         eprintln!("BENCH Amount 50, window mixed: allocated {:8.1} MB, reserved {:8.1} MB, display pass {:?} (Amount 100 -> 50 settled in {:?})", mb(a2), mb(r2), t2, remix);
         eprintln!("BENCH Amount 50 minus open:    {:+8.1} MB allocated, {:+8.1} MB reserved", mb(a2) - mb(a0), mb(r2) - mb(r0));
+    }
+
+    /// #1066: a small export of the lamp, drawn the way an export now is (full-size tiles with RCD, then shrunk) has under 1 % green or cyan rim
+    /// round the lamp; the one-pass fit draw from the half-size working image (what a small export took before) has more.
+    #[test]
+    fn a_small_export_of_the_lamp_has_under_one_percent_rim_drawn_at_full_size_and_more_from_the_fit_draw() {
+        let Ok(mut vp) = Viewport::new_offscreen(128, 128, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let radius = 9.0;
+        vp.load_decoded(&lamp_raw(128, radius)).expect("load");
+        vp.params = PipelineParams::default();
+        vp.demosaic_method = DemosaicMethod::Rcd;
+        let fit = vp.export_fit_rgb8(64).expect("fit draw");
+        let full = vp.export_rgb8(64, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("full-size draw");
+        // the shrink to the size asked for: 2 x 2 means (the app uses Lanczos; the rim does not depend on which)
+        let (w, h) = (full.w / 2, full.h / 2);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..3 {
+                    let at = |dx: u32, dy: u32| full.rgb[(((2 * y + dy) * full.w + 2 * x + dx) * 3) as usize + c] as u32;
+                    rgb[((y * w + x) * 3) as usize + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                }
+            }
+        }
+        let shrunk = ExportImage { w, h, rgb, times: full.times };
+        let (fit_share, full_share) = (green_cyan_rim_share(&fit, radius / 2.0), green_cyan_rim_share(&shrunk, radius / 2.0));
+        eprintln!("rim share at {}x{}: fit draw {:.4}, full-size draw shrunk {:.4}", fit.w, fit.h, fit_share, full_share);
+        assert_eq!((fit.w, fit.h), (shrunk.w, shrunk.h));
+        assert!(full_share < 0.01, "drawn at full size and shrunk, {:.2}% of the rim is green or cyan", full_share * 100.0);
+        assert!(fit_share > full_share, "and the fit draw has more ({:.2}%), so the test sees the rim at all", fit_share * 100.0);
     }
 
     /// The mean display luma (levels of 255) of the columns `from..to` (fractions of the width) of an export.

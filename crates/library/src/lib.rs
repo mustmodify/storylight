@@ -684,6 +684,35 @@ fn index_pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// The app's counter for running index work (#983 S3): called with `true` as an index task starts and `false` as it ends, so the one processor budget
+/// sees what this pool runs. A hook, because this crate does not depend on the metrics crate; unset (tests, examples) it does nothing.
+static INDEX_COUNTER: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// Set the counter for running index tasks (once; a second call is ignored).
+pub fn set_index_counter(f: fn(bool)) {
+    let _ = INDEX_COUNTER.set(f);
+}
+
+/// One index task counted while it lives, however it ends (a panic included).
+struct IndexTask;
+
+impl IndexTask {
+    fn start() -> IndexTask {
+        if let Some(f) = INDEX_COUNTER.get() {
+            f(true);
+        }
+        IndexTask
+    }
+}
+
+impl Drop for IndexTask {
+    fn drop(&mut self) {
+        if let Some(f) = INDEX_COUNTER.get() {
+            f(false);
+        }
+    }
+}
+
 /// The pool for the analysis chores (sharpness, stats, the post-import pass),
 /// apart from [`index_pool`] so they can't hold up a grouping scan: rayon
 /// workers finish their own queue before taking a new job, so a long chore on
@@ -1028,6 +1057,7 @@ pub fn scan_collection_into(
     // any nested decode work) to that pool instead of the global one.
     index_pool().install(|| {
         paths.par_iter().for_each(|p| {
+            let _counted = IndexTask::start();
             let Some(item) = fingerprint_one(p) else { return };
             progress.fetch_add(1, Relaxed);
             buf.push(item);
@@ -1093,6 +1123,7 @@ fn read_exif_paths(
     let rows = index_pool().install(|| {
         todo.par_iter()
             .filter_map(|p| {
+                let _counted = IndexTask::start();
                 if stop() {
                     return None;
                 }
@@ -1113,6 +1144,7 @@ pub fn signatures_of(paths: &[String]) -> std::collections::HashMap<String, Sign
         paths
             .par_iter()
             .filter_map(|p| {
+                let _counted = IndexTask::start();
                 let (f, s) = fingerprint_one(&PathBuf::from(p))?;
                 Some((f.path, s))
             })
@@ -3570,6 +3602,39 @@ mod exif_stop_tests {
 
     /// A stopped pass reads no further file, hands back what it read, and a second pass over the files that are left
     /// reads each of them once: no file is read twice, none is lost (#692).
+    /// #983 S3: the index pool's running tasks are reported to the app's counter as they start and end (so the one processor budget sees them), and
+    /// every one that started has ended.
+    #[test]
+    fn index_tasks_are_counted_while_they_run_and_all_given_back() {
+        use std::sync::atomic::AtomicUsize;
+        // The hook is one per process (a OnceLock, set here) and other tests run index tasks in parallel: a task of theirs that started before the hook
+        // was set and ends after it gives a "down" with no "up". So the starts and the ends are counted apart, never as one running total that a stray end
+        // could push below zero (it hid every start of this test: the flake).
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        static ENDS: AtomicUsize = AtomicUsize::new(0);
+        set_index_counter(|up| {
+            if up {
+                STARTS.fetch_add(1, Ordering::SeqCst);
+            } else {
+                ENDS.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let files: Vec<PathBuf> = (0..20).map(|i| PathBuf::from(format!("E:/count/{i:02}.cr3"))).collect();
+        let slow = |_: &Path| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            Some(storylight_ingest::capture::ExifFacts::default())
+        };
+        let (rows, complete) = read_exif_paths(&files, &slow, &|| false, &|_| {});
+        assert!(complete && rows.len() == 20);
+        assert!(STARTS.load(Ordering::SeqCst) >= 1, "tasks were reported as they started");
+        // every start has its end (a task of another test that is still running when this one looks ends within moments)
+        let t = std::time::Instant::now();
+        while ENDS.load(Ordering::SeqCst) < STARTS.load(Ordering::SeqCst) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "every start came back: {} started, {} ended", STARTS.load(Ordering::SeqCst), ENDS.load(Ordering::SeqCst));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn a_stopped_exif_pass_keeps_what_it_read_and_the_next_one_reads_only_the_rest() {
         let files: Vec<PathBuf> = (0..60).map(|i| PathBuf::from(format!("E:/stop/{i:02}.cr3"))).collect();

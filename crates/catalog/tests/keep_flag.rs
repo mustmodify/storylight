@@ -145,10 +145,10 @@ fn a_keep_is_stored_and_listed_as_2_and_a_value_that_is_no_flag_is_held_to_the_n
     let (cat, _) = Catalog::open_at(&tmp("keep-store"), None).unwrap();
     let by = || (Actor::User, SeqId::next());
     let (a, s) = by();
-    cat.set_flag("e:/shoot/k.cr3", 2, a, s).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse("e:/shoot/k.cr3").unwrap(), 2, a, s).unwrap();
     assert_eq!(cat.flags_under("e:/shoot").unwrap().get("e:/shoot/k.cr3"), Some(&2), "a Keep is not clamped to a pick");
     let (a, s) = by();
-    cat.set_flag("e:/shoot/k.cr3", 5, a, s).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse("e:/shoot/k.cr3").unwrap(), 5, a, s).unwrap();
     assert_eq!(cat.flags_under("e:/shoot").unwrap().get("e:/shoot/k.cr3"), Some(&2), "a value that is no flag is held to the nearest one, never stored");
 }
 

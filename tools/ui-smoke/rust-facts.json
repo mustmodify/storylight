@@ -135,6 +135,13 @@
       "label": "Crop tool"
     },
     {
+      "action": "developBefore",
+      "keys": [
+        "\\"
+      ],
+      "label": "Show before / Show after"
+    },
+    {
       "action": "eyedropper",
       "keys": [
         "i"

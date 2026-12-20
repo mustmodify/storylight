@@ -155,6 +155,8 @@ pub trait Target {
     fn crop_tool(&mut self, active: bool, guide: Option<u32>);
     /// Draw mask `which` (counting from 1; 0 = none) red over the photo: view state (#147).
     fn mask_overlay(&mut self, which: u32);
+    /// Show where Color Mixer band `band` (1 to 8; 0 = none) is in the photo (#1081). View state like the mask overlay.
+    fn band_overlay(&mut self, band: u32);
     /// Draw the Remove tool's spots' outlines over the photo (`selected` the chosen one); empty = none. View state, live draws only (#913).
     fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>);
     /// How the overlay is drawn: the heat-map and desaturate bits (`storylight_pipeline::masks::OVERLAY_*`), 0 = plain red (#855).
@@ -170,7 +172,7 @@ pub trait Target {
     /// Start a read of the histogram of the picture as it is now (#1024) and return without waiting for the GPU: `done` is called,
     /// from any thread, with the numbers (or the reason there are none). The thread keeps one read out at a time. `sampled` reads a
     /// point sample of the picture (about 1/16 of the work, for the frames of a drag); otherwise every texel (#1024 cut 2).
-    fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(anyhow::Result<Self::Hist>) + Send>) -> anyhow::Result<()>;
+    fn histogram_start(&mut self, sampled: bool, bands: bool, done: Box<dyn FnOnce(anyhow::Result<Self::Hist>) + Send>) -> anyhow::Result<()>;
     /// How long a started read may take before the thread gives up on it and answers its waiters with an error.
     fn histogram_give_up(&self) -> Duration {
         HIST_GIVE_UP
@@ -243,6 +245,9 @@ impl Target for Viewport {
     fn mask_overlay(&mut self, which: u32) {
         self.show_mask(which);
     }
+    fn band_overlay(&mut self, band: u32) {
+        self.show_band(band);
+    }
     fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>) {
         self.set_spot_guides(&guides, selected);
     }
@@ -265,8 +270,8 @@ impl Target for Viewport {
     fn panes(&mut self, panes: Vec<Pane>) {
         self.panes = panes;
     }
-    fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(anyhow::Result<HistogramData>) + Send>) -> anyhow::Result<()> {
-        Viewport::histogram_start(self, sampled, done)
+    fn histogram_start(&mut self, sampled: bool, bands: bool, done: Box<dyn FnOnce(anyhow::Result<HistogramData>) + Send>) -> anyhow::Result<()> {
+        Viewport::histogram_start(self, sampled, bands, done)
     }
     fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels> {
         let img = self.export_fit_rgb8(long_edge)?;
@@ -357,6 +362,8 @@ pub enum Msg<T: Target> {
     Lens { lens: Option<LensProfile> },
     /// The mask to draw red over the photo, counting from 1 (0 = none).
     MaskOverlay(u32),
+    /// The Color Mixer band whose colour the photo shows (#1081); 0 = none. View state, never sent to an export.
+    BandOverlay(u32),
     /// The Remove tool's outlines (#913): the spots and the chosen one; empty list = none. View state like MaskOverlay, never sent to an export.
     SpotGuides(Vec<storylight_pipeline::spot_guides::Guide>, Option<usize>),
     /// How the overlay is drawn (#855): heat-map and desaturate bits; 0 = plain red.
@@ -368,7 +375,8 @@ pub enum Msg<T: Target> {
     Panes(Vec<Pane>),
     /// A histogram of the picture on screen; `sampled` is what the asker will take (a drag's frames), not what it gets: the read is
     /// sampled only when every ask waiting for it took a sampled one.
-    Histogram { reply: Reply<T::Hist>, sampled: bool },
+    /// `bands`: the read also sums the Color Mixer's eight bands for its pies (#1081).
+    Histogram { reply: Reply<T::Hist>, sampled: bool, bands: bool },
     /// A tile-size picture of the photo on screen as it is after every edit sent before this (#699).
     Tile { long_edge: u32, reply: Reply<TilePixels> },
     /// Remove (#913): the finished fills of the photo's spots, written into the working image where this message falls in the batch;
@@ -700,8 +708,8 @@ struct HistRead<T: Target> {
 
 /// The thread's histogram reads: asks waiting for the next one, and at most ONE read out (the staging buffer is shared).
 struct HistState<T: Target> {
-    /// The asks waiting for the next read, each with whether a sampled answer will do.
-    waiting: Vec<(Reply<T::Hist>, bool)>,
+    /// The asks waiting for the next read, each with whether a sampled answer will do and whether it wants the Color Mixer's band sums.
+    waiting: Vec<(Reply<T::Hist>, bool, bool)>,
     inflight: Option<HistRead<T>>,
     seq: u64,
     done_tx: Sender<(u64, Result<T::Hist, String>)>,
@@ -871,13 +879,15 @@ where
             let seq = s.hist.seq;
             let asks = std::mem::take(&mut s.hist.waiting);
             // exact when anyone waiting needs it: a drag's sampled asks never keep the exact one at rest waiting for a later read
-            let sampled = asks.iter().all(|(_, sampled)| *sampled);
-            let waiters: Vec<Reply<T::Hist>> = asks.into_iter().map(|(reply, _)| reply).collect();
+            let sampled = asks.iter().all(|(_, sampled, _)| *sampled);
+            // the band sums when anyone waiting wants them (the page's histogram never does: it costs a hue and an OKLab per texel)
+            let bands = asks.iter().any(|(_, _, bands)| *bands);
+            let waiters: Vec<Reply<T::Hist>> = asks.into_iter().map(|(reply, _, _)| reply).collect();
             let done_tx = s.hist.done_tx.clone();
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match k.target.as_mut() {
                 Some(t) => {
                     let give_up = t.histogram_give_up();
-                    t.histogram_start(sampled, Box::new(move |r| {
+                    t.histogram_start(sampled, bands, Box::new(move |r| {
                         let _ = done_tx.send((seq, r.map_err(|e| e.to_string())));
                     }))
                     .map(|_| give_up)
@@ -917,6 +927,7 @@ fn msg_kind<T: Target>(m: &Msg<T>) -> usize {
         Msg::CropTool { .. } => "crop_tool",
         Msg::Lens { .. } => "lens",
         Msg::MaskOverlay(_) => "mask_overlay",
+        Msg::BandOverlay(_) => "mask_overlay",
         Msg::SpotGuides(..) => "spot_guides",
         Msg::MaskOverlayStyle(_) => "mask_overlay_style",
         Msg::MaskCoverage(_) => "mask_coverage",
@@ -1116,6 +1127,12 @@ fn apply_batch<T, P>(
                     p.dirty = true;
                 }
             }
+            Msg::BandOverlay(band) => {
+                if let Some(t) = target.as_mut() {
+                    t.band_overlay(band);
+                    p.dirty = true;
+                }
+            }
             Msg::SpotGuides(guides, selected) => {
                 if let Some(t) = target.as_mut() {
                     t.spot_guides(guides, selected);
@@ -1138,7 +1155,7 @@ fn apply_batch<T, P>(
                 }
             }
             Msg::MaskThumbs { which, reply } => mask_thumbs.push((which, reply)),
-            Msg::Histogram { reply, sampled } => s.hist.waiting.push((reply, sampled)),
+            Msg::Histogram { reply, sampled, bands } => s.hist.waiting.push((reply, sampled, bands)),
             Msg::Tile { long_edge, reply } => tiles.push((long_edge, reply)),
         }
     }
@@ -1264,14 +1281,24 @@ mod tests {
     }
 
     /// #1028: what the OS says the render thread's priority is, read inside the fake target's calls: (what was called, above normal).
-    static SEEN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+    /// Each entry carries the [`Log`] of the Fake that made it, so a test takes only its own render thread's: another test's render thread, running
+    /// at the same time, never lands in it.
+    static SEEN: Mutex<Vec<(usize, String, bool)>> = Mutex::new(Vec::new());
 
-    fn seen_take() -> Vec<(String, bool)> {
-        std::mem::take(&mut *SEEN.lock().unwrap())
+    fn log_id(log: &Log) -> usize {
+        Arc::as_ptr(&log.0) as usize
     }
 
-    fn seen_push(what: &str) {
-        SEEN.lock().unwrap().push((what.to_string(), storylight_threads::current_thread_is_above_normal()));
+    fn seen_take(log: &Log) -> Vec<(String, bool)> {
+        let id = log_id(log);
+        let mut all = SEEN.lock().unwrap();
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(|(who, _, _)| *who == id);
+        *all = rest;
+        mine.into_iter().map(|(_, what, up)| (what, up)).collect()
+    }
+
+    fn seen_push(log: &Log, what: &str) {
+        SEEN.lock().unwrap().push((log_id(log), what.to_string(), storylight_threads::current_thread_is_above_normal()));
     }
 
     struct Fake {
@@ -1332,7 +1359,7 @@ mod tests {
         }
         fn set_lens(&mut self, _: Option<LensProfile>) {}
         fn load(&mut self, _: &(), path: &str) -> anyhow::Result<u32> {
-            seen_push(&format!("load {path}"));
+            seen_push(&self.log, &format!("load {path}"));
             if path == "panic" {
                 panic!("load panicked");
             }
@@ -1344,7 +1371,7 @@ mod tests {
             Ok(7)
         }
         fn apply(&mut self, edit: &DevelopEdit) {
-            seen_push("apply");
+            seen_push(&self.log, "apply");
             self.log.push(format!("apply {}", edit.exposure));
         }
         fn crop_tool(&mut self, active: bool, _: Option<u32>) {
@@ -1352,6 +1379,9 @@ mod tests {
         }
         fn mask_overlay(&mut self, which: u32) {
             self.log.push(format!("mask_overlay {which}"));
+        }
+        fn band_overlay(&mut self, band: u32) {
+            self.log.push(format!("band_overlay {band}"));
         }
         fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>) {
             self.log.push(format!("spot_guides {} {selected:?}", guides.len()));
@@ -1392,7 +1422,7 @@ mod tests {
             self.log.push(format!("tile {long_edge}"));
             Ok(TilePixels { rgb: vec![0; 3], w: 1, h: 1 })
         }
-        fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(anyhow::Result<u32>) + Send>) -> anyhow::Result<()> {
+        fn histogram_start(&mut self, sampled: bool, _bands: bool, done: Box<dyn FnOnce(anyhow::Result<u32>) + Send>) -> anyhow::Result<()> {
             self.log.push(if sampled { "histogram sampled" } else { "histogram" });
             let h = self.hold.clone();
             h.starts.fetch_add(1, SeqCst);
@@ -1500,10 +1530,10 @@ mod tests {
     fn the_thread_is_raised_for_edits_lowered_for_a_load_and_raised_again_even_after_a_panic() {
         let _g = gen_lock();
         note_settings(&storylight_ingest::Settings::default());
-        let (r, _log) = start(0);
+        let (r, log) = start(0);
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.load(SeqCst);
-        seen_take();
+        seen_take(&log);
         assert!(wait(params(&r, 1.0)).is_ok());
         let (tx, load) = oneshot::channel();
         r.send(Msg::Load { gen, path: "a".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
@@ -1514,7 +1544,7 @@ mod tests {
         let _ = load.blocking_recv();
         after_backoff();
         assert!(wait(params(&r, 3.0)).is_ok());
-        let seen = seen_take();
+        let seen = seen_take(&log);
         let got: Vec<(&str, bool)> = seen.iter().map(|(w, b)| (w.as_str(), *b)).collect();
         // The first edit is drawn above normal. A batch that holds a load runs at normal, the load's own edit with it; the edit sent after it
         // is above normal again. The batch whose load panicked ran at normal too, and everything after it (the replaced viewport's edits and
@@ -1529,14 +1559,14 @@ mod tests {
     #[test]
     fn the_setting_takes_the_raise_away_at_once_and_gives_it_back() {
         let _g = gen_lock();
-        let (r, _log) = start(0);
+        let (r, log) = start(0);
         rect(&r, 10.0, 10.0);
-        seen_take();
+        seen_take(&log);
         note_settings(&storylight_ingest::Settings { render_above_normal: false, ..Default::default() });
         assert!(wait(params(&r, 1.0)).is_ok());
         note_settings(&storylight_ingest::Settings::default());
         assert!(wait(params(&r, 2.0)).is_ok());
-        let got: Vec<bool> = seen_take().into_iter().map(|(_, b)| b).collect();
+        let got: Vec<bool> = seen_take(&log).into_iter().map(|(_, b)| b).collect();
         assert_eq!(got, vec![false, true], "off: drawn at normal; on again: above normal");
     }
 
@@ -1560,13 +1590,13 @@ mod tests {
 
     fn histogram(r: &Render<Fake>) -> oneshot::Receiver<Result<u32, String>> {
         let (tx, rx) = oneshot::channel();
-        r.send(Msg::Histogram { reply: tx, sampled: false });
+        r.send(Msg::Histogram { reply: tx, sampled: false, bands: false });
         rx
     }
 
     fn histogram_sampled(r: &Render<Fake>) -> oneshot::Receiver<Result<u32, String>> {
         let (tx, rx) = oneshot::channel();
-        r.send(Msg::Histogram { reply: tx, sampled: true });
+        r.send(Msg::Histogram { reply: tx, sampled: true, bands: false });
         rx
     }
 

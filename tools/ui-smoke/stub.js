@@ -204,6 +204,46 @@ const CANNED = {
   library_verify_failures: {},
   tasks_list: [],
   keymap_get: null,
+  // keymap_defaults (#1092): every row's bindings and the keys of the actions with no row, the one table the page seeds its keymap from (Rust: commands/keys.rs)
+  keymap_defaults: [
+    { action: "pick", label: "Pick (registry)", keys: ["p"], command: "photo.flag.set" },
+    { action: "keep", label: "Keep", keys: [], command: "photo.flag.set" },
+    { action: "reject", label: "Reject", keys: ["x"], command: "photo.flag.set" },
+    { action: "unflag", label: "Clear flag", keys: ["u"], command: "photo.flag.set" },
+    { action: "openSettings", label: "Open Settings", keys: ["ctrl+,"], command: null },
+    { action: "red", label: "Red label", keys: ["6"], command: null },
+    { action: "yellow", label: "Yellow label", keys: ["7"], command: null },
+    { action: "green", label: "Green label", keys: ["8"], command: null },
+    { action: "blue", label: "Blue label", keys: ["9"], command: null },
+    { action: "purple", label: "Purple label", keys: [], command: null },
+    { action: "unlabel", label: "Clear color label", keys: [], command: null },
+    { action: "score0", label: "Score 0", keys: ["0"], command: null },
+    { action: "score1", label: "Score 1", keys: ["1"], command: null },
+    { action: "score2", label: "Score 2", keys: ["2"], command: null },
+    { action: "score3", label: "Score 3", keys: ["3"], command: null },
+    { action: "score4", label: "Score 4", keys: ["4"], command: null },
+    { action: "keepNext", label: "Keep and next", keys: ["k"], command: null },
+    { action: "pickNext", label: "Pick and next", keys: ["y"], command: null },
+    { action: "rejectNext", label: "Reject and next", keys: ["n"], command: null },
+    { action: "next", label: "Next frame", keys: ["ArrowRight", "ArrowDown"], command: null },
+    { action: "prev", label: "Previous frame", keys: ["ArrowLeft", "ArrowUp"], command: null },
+    { action: "edit", label: "Open in Develop", keys: ["Enter", "e"], command: null },
+    { action: "back", label: "Back", keys: ["Escape"], command: null },
+    { action: "cover", label: "Set as collection cover", keys: ["c"], command: null },
+    { action: "stack", label: "Open or close the stack", keys: [], command: null },
+    { action: "shortlist", label: "Shortlist", keys: ["s"], command: "photo.shortlist.set" },
+    { action: "winnow", label: "Winnow the stack", keys: ["w"], command: null },
+    { action: "copySettings", label: "Copy settings", keys: ["ctrl+shift+c"], command: null },
+    { action: "pasteSettings", label: "Paste settings", keys: ["ctrl+shift+v"], command: null },
+    { action: "crop", label: "Crop tool", keys: ["r"], command: null },
+    { action: "eyedropper", label: "White balance eyedropper", keys: ["i"], command: null },
+    { action: "nextStack", label: "Next stack", keys: ["ctrl+ArrowRight"], command: null },
+    { action: "prevStack", label: "Previous stack", keys: ["ctrl+ArrowLeft"], command: null },
+    { action: "photoCopy", label: "Copy photo to clipboard", keys: ["ctrl+c"], command: null },
+    { action: "developBefore", label: "Show before / Show after", keys: ["\\"], command: "develop.before.toggle" },
+    { action: "openPalette", label: "Open the command palette", keys: ["/"], command: null },
+  ],
+
   // The command registry's reply (commands::list): bindings only, same keys as
   // the compiled-in table, a different label so the overlay is visible.
   command_list: [
@@ -221,6 +261,8 @@ const CANNED = {
     { id: "trace.run", bindings: [] }, // /trace: Write a trace now (#763)
     { id: "collection.remove", bindings: [] }, // /remove collection (#1049)
     { id: "develop.look.run", bindings: [] }, // /match (#1049)
+    { id: "develop.wb.match.run", bindings: [] }, // /matchwb (#1095)
+    { id: "develop.before.toggle", bindings: [] }, // Show before / Show after (#1092)
     { id: "develop.remove.run", bindings: [] }, // /clear spots (#1049)
   ],
   ui_location_get: null,
@@ -336,6 +378,7 @@ window.__SL_CANNED = CANNED;
 const READS = {
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
   photo_export_run: 7, // #954: the export task's id
+  photo_export_estimate_get: { high_quality_applies: false, help: null, estimate: "about 5 seconds", seconds: 5, seconds_off: 5, seconds_on: 5, remembered: false }, // #1066: a check sets __SL_READS.photo_export_estimate_get
   ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null }, // the card delete is a row now (#1048 step 6)
   export_name_clashes: 0, // #954: how many of the export's names are already in the folder
   frames_tags: {}, // the palette's tag search
@@ -371,7 +414,8 @@ const BUS_READS = {
   "develop.edit.get": ["develop_peek", (p) => ({ path: p.path }), (v) => ({ edit: v })],
   "photo.shot.get": ["photo_shot_info", (p) => ({ path: p.path }), (v) => ({ rows: v })],
   "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
-  "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge }), (v) => ({ task: v })],
+  "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge, highQuality: p.high_quality }), (v) => ({ task: v })],
+  "photo.export.estimate.get": ["photo_export_estimate_get", (p) => ({ paths: p.paths, longEdge: p.long_edge, highQuality: p.high_quality }), (v) => v],
   "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
   "ingest.import.run": ["ingest_import", (p) => ({ key: p.key, name: p.name, start: p.start, contentHash: p.content_hash, shots: p.shots, overrideDest: p.dest, extraCopy: p.extra_copy, forceVerify: p.force_verify, rename: p.rename, autoColor: p.auto_color, autoWb: p.auto_wb }), (v) => v],
   "ingest.card.delete.run": ["ingest_delete_from_card", (p) => ({ key: p.key, shots: p.shots, partial: p.partial }), (v) => v],
@@ -530,6 +574,11 @@ window.__TAURI__ = {
     open: (opts) => {
       (window.__SL_OPENS || (window.__SL_OPENS = [])).push(opts);
       return Promise.resolve(window.__SL_OPEN_ANSWER === undefined ? null : window.__SL_OPEN_ANSWER);
+    },
+    // The save dialog: a check sets __SL_SAVE_ANSWER (a file path, or null for cancel) and reads __SL_SAVES for what was asked.
+    save: (opts) => {
+      (window.__SL_SAVES || (window.__SL_SAVES = [])).push(opts);
+      return Promise.resolve(window.__SL_SAVE_ANSWER === undefined ? null : window.__SL_SAVE_ANSWER);
     },
     message: (message, opts) => {
       (window.__SL_MESSAGES || (window.__SL_MESSAGES = [])).push({ message, opts });

@@ -378,6 +378,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #1079: raising `RENDER_VERSION` makes every key new, but a photo's grid tile keeps the picture of the render it had (the per-photo pointer names the
+    /// newest one drawn, whatever its version) until the first view draws the new one: an edited photo does not fall back to the camera's picture.
+    #[test]
+    fn a_render_drawn_under_an_older_version_still_serves_as_the_tile() {
+        let (root, cat, coll) = fixture("older-version");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        // a render kept under a key this build would not make (what an older RENDER_VERSION left), noted as the photo's newest
+        let drawn = encode_jpeg(&vec![90u8; 256 * 128 * 3], 256, 128, QUALITY, &ExportMeta::default()).unwrap();
+        let old_key = "an-older-render-version-key";
+        assert_ne!(Some(old_key.to_string()), key_for(&cat, &a, LONG_EDGE));
+        rendered_put(old_key, &drawn);
+        rendered_last_set(&a, old_key);
+        assert!(!has_current(&cat, &a), "this build has not drawn the photo yet");
+        let t = image::load_from_memory(&thumb(&cat, &a, 64).expect("the tile is the older render, not the camera's picture")).unwrap();
+        assert_eq!((t.width(), t.height()), (64, 32));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_window_address_is_four_fractions_that_ask_for_something() {
         assert_eq!(parse_window("0.1,0.2,0.5,0.25"), Some([0.1, 0.2, 0.5, 0.25]));

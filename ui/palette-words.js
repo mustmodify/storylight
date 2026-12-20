@@ -54,6 +54,8 @@ const PALETTE_WORDS = [
   { words: ["removespots", "spots"], view: "removeSpotsTool", label: "Remove spots…", takes: "none", needs: "develop" },
   { words: ["clearspots", "clearspot"], command: "develop.remove.run", params: {}, label: "Clear spots", takes: "none", generic: true, needs: "develop" },
   { words: ["match", "matchlook"], command: "develop.look.run", params: {}, label: "Match look…", takes: "photo", value: "text", generic: true, needs: "develop" },
+  // #1095: the spot picked with the eyedropper on the open photo is the reference; the named photo or the selection takes its colour at the same place
+  { words: ["matchwb", "matchwhitebalance"], command: "develop.wb.match.run", params: {}, label: "Match white balance…", takes: "photos", generic: true, needs: "develop" },
   { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" , needs: "collection" },
   { words: ["winnow", "survey"], view: "winnow", label: "Winnow the open stack", takes: "none" , needs: "collection" },
   { words: ["preview", "prev"], view: "previewView", label: "Preview-view of the focused photo", takes: "none" , needs: "collection" },
@@ -65,6 +67,8 @@ const PALETTE_WORDS = [
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" , needs: "collection" },
   { words: ["maskview"], view: "maskView", label: "How a shown mask is drawn: heat, solid or off", takes: "none", value: "text", needs: "develop" },
   { words: ["border"], view: "border", label: "Photo border widths and the selection wash", takes: "none", value: "text" },
+  // Save a problem report (#1089): opens the card that shows what the report holds before it is saved (ui/problem-report.js). The row is `problem.report.run`.
+  { words: ["problemreport", "report", "bug"], view: "problemReport", label: "Save a problem report…", takes: "none" },
   { words: ["gantt"], view: "gantt", label: "Live timeline of what Storylight is doing: on / off", takes: "none" },
   { words: ["trace", "traces"], command: "trace.run", params: {}, label: "Write a trace now", takes: "none", generic: true },
 ];

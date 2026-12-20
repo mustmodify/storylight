@@ -705,6 +705,9 @@
       overflow: hidden; text-overflow: ellipsis; }
     .control.soon { opacity: .5; }
     .control.soon input { accent-color: var(--faint); }
+    .control.needs-first { opacity: .5; }
+    .control .needs-hint { display: none; font-size: 11px; color: var(--faint); }
+    .control.needs-first .needs-hint { display: block; }
 
     /* home — a packed, gap-filling grid (packery-style, native CSS grid
        dense-flow, no library). Whole-unit cells that stretch to fill the width
@@ -2021,7 +2024,7 @@
     /* Develop > Color: the colour mixer's chips and the grading's wheel tabs (#79) */
     .pick-chips { display: flex; gap: 6px; margin: 2px 0 12px; }
     .pick-chip { flex: 1; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); cursor: pointer; display: flex; align-items: center; justify-content: center; position: relative; padding: 0; }
-    .pick-chip .swatch { width: 14px; height: 14px; border-radius: 50%; }
+    .pick-chip .swatch { width: 18px; height: 18px; border-radius: 50%; }
     .pick-chip.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
     .pick-chip.set::after, .pick-tab.set::after { content: ""; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
     .pick-tabs { display: flex; gap: 4px; margin: 2px 0 12px; }
@@ -2565,6 +2568,7 @@
     <img id="viewport-still" alt="" hidden>
     <aside>
       <canvas id="histogram" width="600" height="120"></canvas>
+      <div class="dev-note before-note" id="before-note" hidden></div>
       <!-- Info card: which photo this is, and the path back to it. Shown on the
            Info tab; see renderInfoCard. -->
       <!-- Develop nav: Info · Color · Shape · Light · Detail ·
@@ -3021,6 +3025,14 @@
             <h2>Advanced</h2>
             <div class="field">
               <div class="checkline">
+                <input type="checkbox" id="check-for-updates" />
+                <label for="check-for-updates" style="margin:0">Check for new versions
+                  <small>At most once a day, Storylight asks the project's public release list whether a newer version is out, and says so. Nothing else is sent, and nothing is installed for you.</small>
+                </label>
+              </div>
+            </div>
+            <div class="field">
+              <div class="checkline">
                 <input type="checkbox" id="processing-cover" />
                 <label for="processing-cover" id="processing-cover-label" style="margin:0"></label>
               </div>
@@ -3103,6 +3115,8 @@
   <script src="./home.js"></script>
   <script src="./navhistory.js"></script>
   <script src="./privacy.js"></script>
+  <script src="./problem-report.js"></script>
+  <script src="./update-notice.js"></script>
   <script src="./import_basket.js"></script>
   <script src="./import_dups.js"></script>
   <script src="./cards.js"></script>

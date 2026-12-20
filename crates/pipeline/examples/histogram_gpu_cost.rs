@@ -85,7 +85,7 @@ fn heavy(v: &mut Viewport, on: bool) {
 
 fn started(v: &mut Viewport, sampled: bool) -> anyhow::Result<std::sync::mpsc::Receiver<anyhow::Result<storylight_pipeline::HistogramData>>> {
     let (tx, rx) = std::sync::mpsc::channel();
-    v.histogram_start(sampled, Box::new(move |r| {
+    v.histogram_start(sampled, false, Box::new(move |r| {
         let _ = tx.send(r);
     }))?;
     Ok(rx)

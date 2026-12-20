@@ -37,6 +37,7 @@ pub mod denoise;
 pub mod restore;
 pub mod facemesh;
 pub mod geom;
+pub mod http;
 pub mod matting;
 pub mod models;
 pub mod onnx_rewrite;

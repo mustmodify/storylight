@@ -22,7 +22,8 @@ use crate::{pathkey, write_atomic};
 /// when a synthetic frame's picture differs from [`LOOK_TABLE`], so a look change cannot land without the bump (#1038).
 /// 2: raised on 12-13 (it had stood at 1 since 09-20 through 44 shader commits and #1000 step 2's R5 highlights).
 /// 3: raised on 12-15 for #999 (the demosaic keeps the raw's signed values below black, so a full-size draw differs near black).
-pub const RENDER_VERSION: u32 = 3;
+/// 4: raised on 12-17 for #1079 (the Light tables are made monotonic: Highlights, Whites, Contrast, Blacks and Shadows draw a little differently).
+pub const RENDER_VERSION: u32 = 4;
 
 /// The look fingerprint (#1038): for each synthetic frame and edit of the tests named at [`RENDER_VERSION`], a hash of the picture it draws (8-bit,
 /// as [`look_hash`] makes it). A picture that changes with no change to this table is a look change that did not raise [`RENDER_VERSION`]. Update the
@@ -32,7 +33,7 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/chart/defaults/fit", "0cc9b652f960b2cb"),
     ("raw/chart/exposure+1/fit", "ca67fb63f732dd2b"),
     ("raw/chart/hsl/fit", "eff0dc65c1f0dcec"),
-    ("raw/chart/tone/fit", "92ee23379f02388d"),
+    ("raw/chart/tone/fit", "f5e042157cb077cd"),
     ("raw/chart/crop25-mhc/fit", "63072985ef108c2e"),
     ("raw/chart/crop25-rcd/fit", "67b0886fb01a14eb"),
     ("raw/chart/defaults/full-mhc", "fc098d05cfc53abb"),
@@ -40,7 +41,7 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/ramp/defaults/fit", "c6e8ffc33028121f"),
     ("raw/ramp/exposure+1/fit", "051a893ba0e9cc69"),
     ("raw/ramp/hsl/fit", "935c739bc257257d"),
-    ("raw/ramp/tone/fit", "39b91a48282caf3e"),
+    ("raw/ramp/tone/fit", "288b50db81b00f9c"),
     ("raw/ramp/crop25-mhc/fit", "9ccd384f4bcda1ec"),
     ("raw/ramp/crop25-rcd/fit", "c6031e890e72e88f"),
     ("raw/ramp/defaults/full-mhc", "93716111501194e7"),
@@ -48,7 +49,7 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/r5-14888-highlights/defaults/fit", "f875b8a71f4261aa"),
     ("raw/r5-14888-highlights/exposure+1/fit", "9bfda82c5d93ecd6"),
     ("raw/r5-14888-highlights/hsl/fit", "7c11726b8b7a4ef5"),
-    ("raw/r5-14888-highlights/tone/fit", "b0e0fece56cdc546"),
+    ("raw/r5-14888-highlights/tone/fit", "6d12dc78b835474c"),
     ("raw/r5-14888-highlights/crop25-mhc/fit", "5049e96621557ea4"),
     ("raw/r5-14888-highlights/crop25-rcd/fit", "a7e4f32dd445107e"),
     ("raw/r5-14888-highlights/defaults/full-mhc", "5a8ca5823cbcc327"),
@@ -56,7 +57,7 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/r5-14008-highlights/defaults/fit", "71f25348c9b5eb1f"),
     ("raw/r5-14008-highlights/exposure+1/fit", "9b994c4696220678"),
     ("raw/r5-14008-highlights/hsl/fit", "4ee1d9839940b138"),
-    ("raw/r5-14008-highlights/tone/fit", "156f4cea8bc3d1c4"),
+    ("raw/r5-14008-highlights/tone/fit", "1c07e453d4b4507d"),
     ("raw/r5-14008-highlights/crop25-mhc/fit", "8db2574fb89dbe9d"),
     ("raw/r5-14008-highlights/crop25-rcd/fit", "4403b75d798aa29f"),
     ("raw/r5-14008-highlights/defaults/full-mhc", "39fa1ab21ad8a438"),
@@ -64,7 +65,7 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/other-14888-highlights/defaults/fit", "b9148a0b71444c40"),
     ("raw/other-14888-highlights/exposure+1/fit", "15068047f46a18aa"),
     ("raw/other-14888-highlights/hsl/fit", "1251369e920bd373"),
-    ("raw/other-14888-highlights/tone/fit", "fe0d5aa28f215583"),
+    ("raw/other-14888-highlights/tone/fit", "76af705435cf2e05"),
     ("raw/other-14888-highlights/crop25-mhc/fit", "5049e96621557ea4"),
     ("raw/other-14888-highlights/crop25-rcd/fit", "a7e4f32dd445107e"),
     ("raw/other-14888-highlights/defaults/full-mhc", "cda937c60031556a"),

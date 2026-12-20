@@ -571,13 +571,54 @@ pub fn solve_opts(
     face: Option<(f32, f32, f32, f32)>,
     white_balance: bool,
 ) -> Result<Solved> {
+    solve_groups(render, start, targets, face, Groups { white_balance, light: true, strength: true })
+}
+
+/// Which sliders a solve moves (#1095). The others stay exactly as `start` has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Groups {
+    /// Temp and Tint.
+    pub white_balance: bool,
+    /// Exposure, Contrast, Highlights, Shadows, Whites, Blacks.
+    pub light: bool,
+    /// Vibrance and Saturation.
+    pub strength: bool,
+}
+
+impl Groups {
+    /// Everything a look decides (what [`solve`] does).
+    pub const ALL: Groups = Groups { white_balance: true, light: true, strength: true };
+    /// "light": brightness and tone only.
+    pub const LIGHT: Groups = Groups { white_balance: false, light: true, strength: false };
+    /// "colour": white balance, Vibrance and Saturation; the tone sliders stay.
+    pub const COLOUR: Groups = Groups { white_balance: true, light: false, strength: true };
+}
+
+/// [`solve`] limited to the sliders of `groups`.
+pub fn solve_groups(
+    render: &mut dyn FnMut(&PipelineParams) -> Result<Picture>,
+    start: &PipelineParams,
+    targets: &LookTargets,
+    face: Option<(f32, f32, f32, f32)>,
+    groups: Groups,
+) -> Result<Solved> {
+    let white_balance = groups.white_balance;
     let mut s = Search { render, face, renders: 0 };
     let mut p = *start;
-    let (keep_temp, keep_tint) = (p.temp, p.tint);
     reset_matched(&mut p);
-    if !white_balance {
-        p.temp = keep_temp;
-        p.tint = keep_tint;
+    if !groups.white_balance {
+        p.temp = start.temp;
+        p.tint = start.tint;
+    }
+    if !groups.light {
+        for f in [exposure as Field, contrast, highlights, shadows, whites, blacks] {
+            let mut was = *start;
+            *f(&mut p) = *f(&mut was);
+        }
+    }
+    if !groups.strength {
+        p.saturation = start.saturation;
+        p.vibrance = start.vibrance;
     }
     let by_face = face.is_some() && targets.light.face_lstar.is_some();
     let t = *targets;
@@ -613,7 +654,7 @@ pub fn solve_opts(
     }
 
     // 2. Exposure: secant on the brightness target (the median, or the face).
-    if round == 0 {
+    if round == 0 && groups.light {
     let bright = |m: &LookTargets| {
         if by_face { m.light.face_lstar.unwrap_or(m.light.lstar_p[4]) - t.light.face_lstar.unwrap_or(0.0) } else { m.light.lstar_p[4] - t.light.lstar_p[4] }
     };
@@ -639,7 +680,7 @@ pub fn solve_opts(
 
     // 3. The Light sliders, coordinate descent on the percentile error; Exposure goes round again with them.
     let light = |m: &LookTargets| light_energy(m, &t, by_face);
-    for _ in 0..2 {
+    for _ in 0..(if groups.light { 2 } else { 0 }) {
         for (field, range) in [(exposure as Field, EV_RANGE), (whites, 1.0), (blacks, 1.0), (highlights, 1.0), (shadows, 1.0), (contrast, 1.0)] {
             s.descend(&mut p, field, 0.25, range, &light)?;
         }
@@ -647,7 +688,7 @@ pub fn solve_opts(
 
     // 4. Colour strength: Saturation moves the mean, Vibrance the low end, so the p90 tells which is which.
     let colour = |m: &LookTargets| colour_energy(m, &t);
-    for _ in 0..2 {
+    for _ in 0..(if groups.strength { 2 } else { 0 }) {
         for field in [saturation as Field, vibrance] {
             s.descend(&mut p, field, 0.25, 1.0, &colour)?;
         }
@@ -927,6 +968,40 @@ mod tests {
         let solved = solve(&mut render, &busy, &t, None).expect("solve");
         assert_eq!((solved.params.sharpen_amount, solved.params.vignette_amount), (0.6, -0.3));
         assert!(solved.residual < 3.0, "residual {}", solved.residual);
+    }
+
+    /// #1095: "light" moves only the six tone sliders (Temp, Tint, Vibrance, Saturation stay as the photo has them),
+    /// "colour" the reverse, and both together are what `solve` always did.
+    #[test]
+    fn a_solve_limited_to_light_or_colour_leaves_the_other_group_alone() {
+        let Some(mut render) = renderer() else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let mut made = PipelineParams::default();
+        made.exposure_ev = 0.5;
+        made.temp = 0.25;
+        made.saturation = 0.3;
+        let t = targets_of(&mut render, &made);
+        let mut start = PipelineParams::default();
+        start.temp = -0.1;
+        start.tint = 0.05;
+        start.vibrance = 0.2;
+        start.saturation = -0.1;
+        start.exposure_ev = -0.3;
+        start.contrast = 0.1;
+        let light = solve_groups(&mut render, &start, &t, None, Groups::LIGHT).expect("light");
+        let l = light.params;
+        assert_eq!((l.temp, l.tint, l.vibrance, l.saturation), (start.temp, start.tint, start.vibrance, start.saturation), "colour sliders stay");
+        assert!((l.exposure_ev - 0.5).abs() < 0.3, "the brightness is found: {}", l.exposure_ev);
+        let colour = solve_groups(&mut render, &start, &t, None, Groups::COLOUR).expect("colour");
+        let c = colour.params;
+        assert_eq!((c.exposure_ev, c.contrast, c.highlights, c.shadows, c.whites, c.blacks), (start.exposure_ev, start.contrast, start.highlights, start.shadows, start.whites, start.blacks), "tone sliders stay");
+        assert!(c.temp > start.temp, "the warmth moves toward the target: {}", c.temp);
+        // no limit: exactly what solve gives
+        let all = solve_groups(&mut render, &start, &t, None, Groups::ALL).expect("all");
+        let plain = solve(&mut render, &start, &t, None).expect("solve");
+        assert_eq!(format!("{:?}", all.params), format!("{:?}", plain.params));
     }
 
     // ---- the colour mixer and the grading (#79) --------------------------------------------------------------------

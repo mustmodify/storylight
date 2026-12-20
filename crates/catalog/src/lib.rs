@@ -22,6 +22,7 @@ pub mod backup;
 mod search;
 pub mod privacy;
 pub mod statuses;
+pub mod receipts;
 use statuses::NEW_IMPORT_STATUS;
 pub use statuses::{CollectionStatus, StatusEdit, STATUS_COLORS, STATUS_NAME_MAX};
 mod sync;

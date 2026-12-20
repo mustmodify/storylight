@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 37;
+pub const CURRENT_VERSION: i64 = 38;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -152,6 +152,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         35 => v35_auto_runs(tx),
         36 => v36_collection_statuses(tx),
         37 => v37_keep_flag(tx),
+        38 => v38_export_receipts(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1273,6 +1274,34 @@ fn v36_collection_statuses(tx: &Transaction) -> Result<()> {
          );
          INSERT INTO collection_statuses(position, name, color) VALUES (0, 'Unprocessed', 'orange'), (1, 'To post', 'blue'), (2, 'Done and posted', 'green');
          ALTER TABLE collections ADD COLUMN status_id INTEGER;",
+    )?;
+    Ok(())
+}
+
+/// v38 — export receipts (#1071): `export_receipts`, one row per file an export made: the photo, where it went, how big, its fingerprint, when, and the
+/// export task (what an undo of that export takes away together). A new empty table and its index: no existing table or row is touched, nothing is
+/// copied or rewritten, so it cannot lose picture data and takes the same few milliseconds on any catalog. `UNIQUE(task, location)` makes a redo's
+/// second insert a no-op. It also keeps what the export ran with and how long it took (#1066): the long edge, the source's size, the quality steps
+/// that ran and the stage times, the input of the time estimate.
+fn v38_export_receipts(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE export_receipts (
+             id          INTEGER PRIMARY KEY,
+             photo       TEXT NOT NULL,
+             destination TEXT NOT NULL,
+             location    TEXT NOT NULL,
+             bytes       INTEGER NOT NULL,
+             fingerprint TEXT NOT NULL,
+             at_ms       INTEGER NOT NULL,
+             task        INTEGER NOT NULL,
+             long_edge   INTEGER,
+             mp_milli    INTEGER NOT NULL DEFAULT 0,
+             steps       TEXT NOT NULL DEFAULT '',
+             render_ms   INTEGER NOT NULL DEFAULT 0,
+             write_ms    INTEGER NOT NULL DEFAULT 0,
+             UNIQUE (task, location)
+         );
+         CREATE INDEX export_receipts_photo ON export_receipts(photo);",
     )?;
     Ok(())
 }

@@ -284,6 +284,32 @@
       ok("its slider shows the value, in Lightroom's units", document.querySelector('[data-out="hsl_sat_green"]').textContent === "-29" && Math.abs(posToValue(DEVELOP_SECTIONS.flatMap((x) => x.rows).find((r) => r.k === "hsl_sat_green"), parseFloat(sl.value)) + 29) < 1);
       document.querySelector('[data-reset="' + DEVELOP_SECTIONS.findIndex((x) => x.extras === "mixer") + '"]').click();
       ok("the mixer's Reset clears every colour at once", DEVELOP_SECTIONS.find((x) => x.extras === "mixer").rows.every((r) => developState[r.k] === 0) && !document.querySelector("[data-mixer-band].set"));
+      { // #1081: each colour's dot is a pie of how much of that colour the photo has; hovering a chip shows where it is
+        const wasShares = bandShares;
+        bandShares = [0.02, 0.12, 0.0, 0.004, 0.0, 0.24, 0.06, 0.0]; // Blue is the most present; Orange half of it
+        buildDevelopPanel();
+        const chip = (b) => document.querySelector(`[data-mixer-band="${b}"]`);
+        const bg = (b) => chip(b).querySelector(".swatch").style.background;
+        ok("#1081: a dot is a conic-gradient pie", /conic-gradient/.test(bg("blue")) && /conic-gradient/.test(bg("orange")), bg("blue"));
+        ok("#1081: the most present colour (Blue) fills its dot", /\b100(\.0)?%/.test(bg("blue")), bg("blue"));
+        ok("#1081: Orange, half of Blue, is filled to 50%", /\b50(\.0)?%/.test(bg("orange")), bg("orange"));
+        ok("#1081: a colour the photo does not have is an empty dot", /\b0(\.0)?%/.test(bg("yellow")) && !/\b(100|50)(\.0)?%/.test(bg("yellow").split("color-mix")[0]), bg("yellow"));
+        ok("#1081: the chip's title says the true share", /Orange: 12% of the photo/.test(chip("orange").title) && /Red: 2% of the photo/.test(chip("red").title) && /Green: under 1% of the photo/.test(chip("green").title), `${chip("orange").title} | ${chip("red").title} | ${chip("green").title}`);
+        bandShares = [0.001, 0.002, 0, 0, 0.004, 0.001, 0, 0.003]; // a grey photo: every share under 0.5%
+        paintMixerPies();
+        ok("#1081: a grey photo shows every dot empty", HSL_BANDS.every(([b]) => !/\b(100|50)(\.0)?%/.test(bg(b).split("color-mix")[0]) && /\b0(\.0)?%/.test(bg(b))), bg("aqua"));
+        const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "set_band_overlay").map((c) => c.args.band);
+        const n0 = calls().length;
+        chip("orange").dispatchEvent(new Event("mouseenter"));
+        ok("#1081: hovering Orange asks the render thread to show where Orange is (band 2)", calls().slice(n0).join() === "2", calls().slice(n0).join());
+        chip("orange").dispatchEvent(new Event("mouseleave"));
+        ok("#1081: leaving it clears the overlay", calls().slice(n0).join() === "2,0", calls().slice(n0).join());
+        chip("blue").dispatchEvent(new Event("focus"));
+        chip("blue").dispatchEvent(new Event("blur"));
+        ok("#1081: keyboard focus does the same (Blue is band 6)", calls().slice(n0).join() === "2,0,6,0", calls().slice(n0).join());
+        bandShares = wasShares;
+        buildDevelopPanel();
+      }
       // grading
       const tabs = [...document.querySelectorAll("#develop-controls [data-grade-wheel]")];
       ok("#79: the grading has four wheels, Shadows chosen, and its Blending (50) and Balance (0)", tabs.map((t) => t.dataset.gradeWheel).join() === "shadows,midtones,highlights,global" && tabs[0].classList.contains("on") && sliders().includes("grading_blending") && sliders().includes("grading_balance") && document.querySelector('[data-out="grading_blending"]').textContent === "50" && document.querySelector('[data-out="grading_balance"]').textContent === "0");
@@ -3267,6 +3293,23 @@
       ok("pressing it holds the group back, reads After and shows the struck-through eye", bypassTab === "light" && /After/.test(document.getElementById("group-bypass").textContent) && eye() !== before, String(bypassTab));
       document.getElementById("group-bypass").click();
       ok("pressing again brings it back", bypassTab === null && eye() === before);
+      // #1092: the whole-photo Before, an empty edit; view state only
+      ok("#1092: the keymap has the Before key (a backslash) and the palette key (a slash), read from the one table", KEYMAP.developBefore && KEYMAP.developBefore[0] === "\\" && KEYMAP.openPalette && KEYMAP.openPalette[0] === "/" && KEYMAP_LABELS.developBefore === "Show before / Show after");
+      const callsBefore = window.__SL_CALLS.length;
+      ok("Before is off to begin with and the picture is the edit", !beforeAll && effectiveEdit() === developState && $("before-note").hidden);
+      setBeforeAll(true);
+      ok("Before on: the picture is rendered from an EMPTY edit and the note shows", beforeAll && Object.keys(effectiveEdit()).length === 0 && !$("before-note").hidden);
+      ok("...the sliders and the edit still hold what they were", developState !== effectiveEdit() && Object.keys(developState).length > 0);
+      pushDevelop();
+      ok("an edit pushed while Before shows turns it off first, so no edit is made blind", !beforeAll && effectiveEdit() === developState && $("before-note").hidden);
+      setBeforeAll(true);
+      setBeforeAll(false);
+      ok("pressing again ends it", !beforeAll && effectiveEdit() === developState);
+      ok("...and Before makes no saved edit and no history step", !window.__SL_CALLS.slice(callsBefore).some((c) => /develop\.edit\.set|develop\.set|history/.test(JSON.stringify(c))));
+      setBeforeAll(true);
+      setScreen("library");
+      ok("leaving Develop ends it", !beforeAll);
+      setScreen("develop");
       setDevelopTab("info");
       ok("on Info Reset is off and Before / After is gone", document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
     } finally {
@@ -7127,6 +7170,28 @@
       r.open("match _T1A5812 60");
       r.key("Enter");
       ok("...with how much, when given", sent("develop.look.run").slice(-1)[0].args.payload.strength === 60);
+      r.open("match _T1A5812 light");
+      r.key("Enter");
+      ok("#1095: /match <photo> light sends only: light and no strength", sent("develop.look.run").slice(-1)[0].args.payload.only === "light" && !("strength" in sent("develop.look.run").slice(-1)[0].args.payload));
+      r.open("match _T1A5812 colour 40");
+      r.key("Enter");
+      ok("...colour with a strength, in either order", sent("develop.look.run").slice(-1)[0].args.payload.only === "colour" && sent("develop.look.run").slice(-1)[0].args.payload.strength === 40);
+      // #1095: Match white balance names no reference but the spot picked on the open photo with the eyedropper
+      ok("#1095: Match white balance is in the table and offered in Develop", PALETTE_WORDS.some((w) => w.command === "develop.wb.match.run" && w.label === "Match white balance…") && paletteEntries().some((e) => e.command === "develop.wb.match.run"));
+      const w0 = sent("develop.wb.match.run").length;
+      wbPick = null;
+      r.open("matchwb _T1A5812");
+      r.key("Enter");
+      ok("...with no pick it sends nothing and says to pick the spot first", sent("develop.wb.match.run").length === w0 && /eyedropper first/.test(r.status()), r.status());
+      wbPick = { path: "E:/x/_T1A5811.CR3", x: 0.2, y: 0.3 };
+      r.open("matchwb _T1A5812");
+      r.key("Enter");
+      const wm = sent("develop.wb.match.run").slice(w0);
+      ok("...with a pick on the open photo it sends the reference spot and the named photo", wm.length === 1 && wm[0].args.payload.from === "E:/x/_T1A5811.CR3" && wm[0].args.payload.x === 0.2 && wm[0].args.payload.y === 0.3 && JSON.stringify(wm[0].args.payload.paths) === '["E:/x/_T1A5812.CR3"]' && wm[0].args.payload.actor === "user", JSON.stringify(wm));
+      r.open("matchwb _T1A5811");
+      r.key("Enter");
+      ok("...and the open photo itself is refused", sent("develop.wb.match.run").length === w0 + 1 && /open photo/.test(r.status()), r.status());
+      wbPick = null;
       const l1 = sent("develop.look.run").length;
       r.open("match");
       r.key("Enter");
@@ -9167,6 +9232,46 @@
       window.__SL_OPEN_ANSWER = undefined;
     } catch (e) {
       results.push({ name: "Export (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the High quality choice on the Export screen (#1066) ---
+    try {
+      const screenWas = SL.getState().view.screen;
+      const stateWas = { lists: exportScreen.lists, source: exportScreen.source, size: exportScreen.size, dir: exportScreen.dir, run: exportScreen.run, status: exportScreen.status, quality: exportScreen.quality };
+      Object.assign(exportScreen, { lists: { selected: [], shortlist: ["E:/x/A.cr2", "E:/x/B.cr2"], picks: [], unrejected: [] }, source: "shortlist", size: "small", dir: "E:/out/c", run: null, status: null, quality: null });
+      showView("export");
+      renderExport();
+      { // #1066: the High quality checkbox is there ONLY when it applies; the estimated time is always there
+        const tick = () => new Promise((r) => setTimeout(r, 30));
+        const was = window.__SL_READS.photo_export_estimate_get, wasHq = exportScreen.hq;
+        window.__SL_READS.photo_export_estimate_get = { high_quality_applies: false, help: null, estimate: "about 5 seconds", seconds: 5, seconds_off: 5, seconds_on: 5, remembered: false };
+        exportCheckEstimate();
+        await tick();
+        ok("#1066: no High quality box when no step applies (a JPEG, or the original size)", !!$("export-hq") && $("export-hq").hidden && !$("export-hq-box"));
+        ok("#1066: the estimated time shows even then", /Estimated time: about 5 seconds/.test($("export-time").textContent) && !$("export-time").hidden);
+        window.__SL_READS.photo_export_estimate_get = { high_quality_applies: true, help: "High quality: removes colour fringes along edges; adds about 2 minutes", estimate: "about 3 minutes", seconds: 180, seconds_off: 60, seconds_on: 180, remembered: false };
+        exportScreen.hq = false;
+        exportCheckEstimate();
+        await tick();
+        ok("#1066: the box shows when a step applies, unchecked the first time, with the help line", !!$("export-hq-box") && !$("export-hq-box").checked && /removes colour fringes along edges; adds about 2 minutes/.test($("export-hq").textContent));
+        const asked = () => window.__SL_CALLS.filter((c) => c.cmd === "photo_export_estimate_get").slice(-1)[0];
+        $("export-hq-box").checked = true;
+        $("export-hq-box").dispatchEvent(new Event("change"));
+        await tick();
+        ok("#1066: ticking the box keeps the choice and asks for the time again with it", exportScreen.hq === true && !!asked() && asked().args.highQuality === true);
+        const run0 = window.__SL_CALLS.filter((c) => c.cmd === "photo_export_run").length;
+        await exportStart();
+        const r = window.__SL_CALLS.filter((c) => c.cmd === "photo_export_run").slice(run0)[0];
+        ok("#1066: the run carries high_quality while the box applies", !!r && r.args.highQuality === true, JSON.stringify(r && r.args));
+        clearInterval(exportScreen.poll);
+        exportScreen.run = null; exportScreen.status = null; exportScreen.hq = wasHq;
+        window.__SL_READS.photo_export_estimate_get = was;
+        renderExport();
+      }
+      Object.assign(exportScreen, stateWas);
+      showView(screenWas);
+    } catch (e) {
+      results.push({ name: "Export High quality (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- XMP-18: a key combination is not the bare key's binding ---------------------
@@ -13809,6 +13914,48 @@
       }
     } catch (e) {
       results.push({ name: "welcome is drawn once (threw)", pass: false, detail: String((e && e.stack) || e) });
+      }
+
+    // --- sliders that wait on another say so (#1079) ---------------------------------------------------------
+    try {
+      const keep = { ...developState };
+      const rows = DEVELOP_SECTIONS.flatMap((s) => s.rows || []);
+      const row = (k) => rows.find((r) => r.k === k);
+      try {
+        for (const k of ["vignette_amount", "sharpen_amount", "grading_global_sat", "grading_shadows_sat", "grading_midtones_sat", "grading_highlights_sat"]) developState[k] = 0;
+        ok("(#1079) with Shading at 0 the vignette's Midpoint, Softness and Roundness ask for it first", ["vignette_midpoint", "vignette_feather", "vignette_roundness"].every((k) => needsFirst(k) === "Set Shading first"), ["vignette_midpoint", "vignette_feather", "vignette_roundness"].map(needsFirst).join("|"));
+        ok("...and their rows are drawn dimmed, with the hint", /needs-first/.test(rowHtml(row("vignette_midpoint"))) && />Set Shading first</.test(rowHtml(row("vignette_midpoint"))), rowHtml(row("vignette_midpoint")));
+        ok("with Sharpen Amount at 0 Radius and Masking ask for it", needsFirst("sharpen_radius") === "Set Amount first" && needsFirst("sharpen_masking") === "Set Amount first");
+        ok("with no wheel saturated each wheel's Hue, and Blending and Balance, ask for a Saturation", needsFirst("grading_global_hue") === "Set Saturation first" && needsFirst("grading_shadows_hue") === "Set Saturation first" && /Saturation first/.test(needsFirst("grading_blending") || "") && /Saturation first/.test(needsFirst("grading_balance") || ""));
+        developState.vignette_amount = -30;
+        developState.sharpen_amount = 40;
+        developState.grading_global_sat = 20;
+        ok("set the parent and the dependents stop asking", needsFirst("vignette_midpoint") === null && needsFirst("sharpen_radius") === null && needsFirst("grading_global_hue") === null && needsFirst("grading_blending") === null && needsFirst("grading_shadows_hue") === "Set Saturation first", [needsFirst("vignette_midpoint"), needsFirst("sharpen_radius"), needsFirst("grading_global_hue"), needsFirst("grading_blending"), needsFirst("grading_shadows_hue")].join("|"));
+        // while the camera's preview is up, a moved slider says it waits for the photo to open
+        const was = { r: developPictureReady, t: touchedBeforePicture };
+        try {
+          developPictureReady = false;
+          touchedBeforePicture = true;
+          developState.exposure = 1;
+          const host = document.createElement("div");
+          host.innerHTML = rowHtml(row("exposure"));
+          paintNeedsFirst(host);
+          const c = host.querySelector(".control");
+          ok("(#1079) a slider moved while the camera preview is on screen is dimmed and says it applies when the photo opens", c.classList.contains("needs-first") && /Applies once the photo finishes loading/.test(c.querySelector(".needs-hint").textContent), c.outerHTML);
+          developPictureReady = true;
+          paintNeedsFirst(host);
+          ok("...and says nothing once the photo has opened", !c.classList.contains("needs-first") && c.querySelector(".needs-hint").textContent === "");
+        } finally {
+          developPictureReady = was.r;
+          touchedBeforePicture = was.t;
+        }
+        ok("a slider with no parent never asks", needsFirst("exposure") === null && needsFirst("vignette_amount") === null && needsFirst("sharpen_amount") === null && needsFirst("grading_global_sat") === null);
+      } finally {
+        Object.keys(developState).forEach((k) => delete developState[k]);
+        Object.assign(developState, keep);
+      }
+    } catch (e) {
+      results.push({ name: "sliders that wait on another (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Home says an import did not finish (#551) ---------------------------------------------------------
@@ -22445,6 +22592,31 @@
         field.remove();
         slash();
         ok("(#831) slash on Welcome opens the palette", isOpen() && document.activeElement === line);
+        // #1092: the palette opens on its keymap key, the one the person can rebind
+        paletteClose();
+        const palWas = KEYMAP.openPalette;
+        KEYMAP.openPalette = ["F2"];
+        slash();
+        ok("#1092: with the palette key moved, a slash opens nothing", !isOpen());
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true }));
+        ok("...and the key it moved to opens it", isOpen());
+        paletteClose();
+        KEYMAP.openPalette = palWas;
+        slash();
+        ok("...and back on its own key it opens again", isOpen());
+        // #1092: the keymap arrives from Rust a moment after the page starts; a key pressed before then does nothing (no action fires, nothing throws)
+        paletteClose();
+        const keep = JSON.parse(JSON.stringify(KEYMAP));
+        for (const k of Object.keys(KEYMAP)) delete KEYMAP[k];
+        const callsAt = window.__SL_CALLS.length;
+        let threw = null;
+        const onErr = (ev) => { threw = ev.message; };
+        window.addEventListener("error", onErr);
+        for (const k of ["/", "p", "x", "ArrowRight", "Enter", "\\", "i", "r"]) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+        window.removeEventListener("error", onErr);
+        ok("#1092: before the defaults arrive a key is a no-op: nothing opens, nothing is sent, nothing throws", !isOpen() && window.__SL_CALLS.length === callsAt && threw === null, String(threw));
+        Object.assign(KEYMAP, keep);
+        slash(); // the palette is open again for the checks that follow
         await wait(80);
         const tiles = rowList().filter((r) => r.classList.contains("tile"));
         ok("an empty line on Welcome leads with the library's collections as tiles", tiles.length === 2 && /Into The Orchard/.test(tiles[0].textContent) && /Witchy Photo Shoot with Jo/.test(tiles[1].textContent), tiles.map((t) => t.textContent).join(" | "));
@@ -24569,7 +24741,7 @@
     });
 
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 145; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 2; // #1070: the Settings example's ask counter and typing timer (Code Reviewer's yes); // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "sl.collStatusFilter", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
@@ -25899,6 +26071,93 @@
       const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset", "photo.export.run", "ingest.card.delete.run"];
       const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
       ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
+    }
+    // #1089 Save a problem report: the palette word opens a card that SHOWS what the report holds (the row answers a preview, nothing written), saving asks
+    // the OS where, and the new-issue button appears only when the app has an address for it.
+    {
+      const prev = {
+        files: [{ name: "info.txt", bytes: 900 }, { name: "README.txt", bytes: 300 }, { name: "logs/storylight-2026-12-17.log", bytes: 52000 }],
+        names: [{ kind: "folder", name: "Beach <b>Trip</b>", count: 3 }, { kind: "photo", name: "_T1A0001.CR3", count: 1 }],
+        names_total: 2, private_replaced: 4, suggested_name: "storylight-problem-report-2026-12-17-1000.zip", sent: false, issue_url: null,
+      };
+      const askedFor = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "problem.report.run").map((c) => c.args.payload || {});
+      const wasReply = window.__SL_BUS_REPLY;
+      const n0 = window.__SL_CALLS.length;
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "problem.report.run": prev };
+      try {
+        ok("'problem report' typed with its space is the one word problemreport", paletteParse("problem report").cmdTok === "problemreport" && paletteEntries().some((e) => e.words.includes("problemreport")));
+        const word = paletteEntries().find((e) => e.words.includes("problemreport"));
+        const plan = paletteStageB(word, "", "problemreport").plan;
+        ok("the word plans opening the card, and takes nothing after it", !!plan && typeof plan.run === "function" && !!paletteStageB(word, "x", "problemreport").plan.error);
+        plan.run();
+        await wait(150);
+        const card = document.getElementById("problem-report");
+        ok("the card opens and the first ask is a preview: no path, so nothing is written", !!card && card.open && askedFor(n0).length === 1 && askedFor(n0)[0].path === undefined, JSON.stringify(askedFor(n0)));
+        const text = card ? card.textContent : "";
+        ok("it lists the files, the names found and says nothing is sent", /info\.txt/.test(text) && /logs\/storylight-2026-12-17\.log/.test(text) && /_T1A0001\.CR3/.test(text) && /Nothing is sent/.test(text) && /4 mention/.test(text), text.slice(0, 200));
+        ok("a name from the logs is text, never markup", !!card && !card.querySelector("b") && /Beach <b>Trip<\/b> × 3/.test(text));
+        ok("no attach button yet: the repository has no address, and nothing is saved", !document.getElementById("pr-attach") && !!document.getElementById("pr-save"));
+        window.__SL_SAVE_ANSWER = null;
+        document.getElementById("pr-save").click();
+        await wait(100);
+        ok("cancelling the save dialog sends nothing more", askedFor(n0).length === 1 && (window.__SL_SAVES || []).length === 1 && window.__SL_SAVES[0].defaultPath === prev.suggested_name);
+        window.__SL_SAVE_ANSWER = "C:/out/report.zip";
+        window.__SL_BUS_REPLY["problem.report.run"] = { ...prev, saved: { path: "C:/out/report.zip", bytes: 1200 } };
+        document.getElementById("pr-save").click();
+        await wait(150);
+        ok("choosing a place asks the same row again with that path", askedFor(n0).length === 2 && askedFor(n0)[1].path === "C:/out/report.zip", JSON.stringify(askedFor(n0)));
+        ok("the card says where it was saved and the save button is gone", /Saved: C:\/out\/report\.zip/.test(card.textContent) && !document.getElementById("pr-save"));
+        ok("still no attach button without an address", !document.getElementById("pr-attach"));
+        problemReport.render({ ...prev, issue_url: "https://example.test/new" }, { saved: { path: "C:/out/report.zip" } });
+        ok("with an address the 'Attach this file to a new issue' button shows", !!document.getElementById("pr-attach"));
+        window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "problem.report.run": "A file named report.zip already exists there." };
+        problemReport.render(prev, {});
+        document.getElementById("pr-save").click();
+        await wait(150);
+        ok("a refusal is shown with its reason and the card stays open", /already exists there/.test(card.textContent) && card.open && !!document.getElementById("pr-save"));
+      } finally {
+        if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["problem.report.run"];
+        window.__SL_BUS_REPLY = wasReply;
+        delete window.__SL_SAVE_ANSWER;
+        const c = document.getElementById("problem-report");
+        if (c && c.open) c.close();
+      }
+    }
+    // #1090 the update notice: a found version puts a notice-bar entry with two buttons; "See what's new" opens the page the check found, "Not now" asks the close
+    // row and takes the entry away; the Settings checkbox is on by default and is saved with the settings.
+    {
+      const callsFrom = (n0, topic) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload || {});
+      const n0 = window.__SL_CALLS.length;
+      window.__SL_FACT("update.available", { version: "0.3.1", url: "https://github.com/o/n/releases/tag/v0.3.1" });
+      await wait(100);
+      const entry = StatusModel.get("notice:update");
+      ok("a found version puts one notice in the bar, with its words", !!entry && entry.kind === "warning" && entry.text === "Storylight 0.3.1 is out" && entry.actions.map((a) => a.label).join("|") === "See what's new|Not now", JSON.stringify(entry && entry.text));
+      window.__SL_FACT("update.available", { version: "0.3.1", url: "https://github.com/o/n/releases/tag/v0.3.1" });
+      await wait(50);
+      ok("the same fact again is still one notice", StatusModel.list("notice").filter((e) => e.id === "notice:update").length === 1);
+      entry.actions[0].onclick();
+      await wait(50);
+      ok("See what's new opens the address the check found, through app.link.open", JSON.stringify(callsFrom(n0, "app.link.open")) === JSON.stringify([{ url: "https://github.com/o/n/releases/tag/v0.3.1" }]), JSON.stringify(callsFrom(n0, "app.link.open")));
+      ok("...and the notice stays until the person decides", !!StatusModel.get("notice:update"));
+      StatusModel.get("notice:update").actions[1].onclick();
+      await wait(50);
+      ok("Not now takes the notice away and asks the close row for that version", !StatusModel.get("notice:update") && JSON.stringify(callsFrom(n0, "update.notice.close")) === JSON.stringify([{ version: "0.3.1" }]), JSON.stringify(callsFrom(n0, "update.notice.close")));
+      // a fresh page asks the backend for the notice it already holds (#1090): the fact may have come before the page was there
+      const wasReply = window.__SL_BUS_REPLY;
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "update.notice.get": { version: "0.3.2", url: "https://github.com/o/n/releases/tag/v0.3.2" } };
+      const n1 = window.__SL_CALLS.length;
+      await updateNoticeStart();
+      await wait(50);
+      ok("a fresh page asks update.notice.get and shows the notice the backend already holds", callsFrom(n1, "update.notice.get").length === 1 && !!StatusModel.get("notice:update") && StatusModel.get("notice:update").text === "Storylight 0.3.2 is out", JSON.stringify(StatusModel.get("notice:update") && StatusModel.get("notice:update").text));
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "update.notice.get": null };
+      await updateNoticeStart();
+      await wait(50);
+      ok("...and when it holds none the page shows none", !StatusModel.get("notice:update"));
+      window.__SL_BUS_REPLY = wasReply;
+      window.__SL_FACT("update.available", { version: "", url: "" });
+      await wait(30);
+      ok("a fact without a version or a page shows nothing", !StatusModel.get("notice:update"));
+      ok("Check for new versions is a checkbox in Settings, on by default, saved with the settings", $("check-for-updates").checked === true && settingsFromForm().check_for_updates === true && (() => { $("check-for-updates").checked = false; const off = settingsFromForm().check_for_updates === false; $("check-for-updates").checked = true; return off; })());
     }
     // #1070 A3: the name to show for a photo is the row the page holds; a key nobody described shows as the key and is recorded, never guessed from slashes
     {
