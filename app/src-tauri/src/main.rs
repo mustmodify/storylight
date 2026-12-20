@@ -20,6 +20,7 @@ mod cutout;
 mod decodes;
 mod devtools;
 mod export;
+mod export_quality;
 mod export_room;
 mod health;
 mod mcp;

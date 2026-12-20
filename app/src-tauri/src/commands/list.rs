@@ -27,7 +27,7 @@ fn always(_: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
-const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":["string","null"],"enum":["pick","reject",null],"description":"pick, reject, or null to clear."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
+const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":["string","null"],"enum":["pick","keep","reject",null],"description":"pick, keep, reject, or null to clear (undecided)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
 const STACK_SET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"uuid":{"type":["string","null"],"description":"The stack; null makes a new one."},"images":{"type":["array","null"],"items":{"type":"string"},"description":"Its frames (filenames); null dissolves the stack."},"actor":{"type":"string"}},"required":["path"]}"#;
 const STACK_NAME_PARAMS: &str = r#"{"type":"object","properties":{"key":{"type":"string","description":"The stack key, <collection dir>|<anchor filename>."},"name":{"type":["string","null"],"description":"Empty or null clears the name."},"actor":{"type":"string"}},"required":["key"]}"#;
 const STACK_ORDER_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"order":{"type":"array","items":{"type":"object"},"description":"Top-level elements in their new order: {\"stack\": uuid} or {\"photo\": filename}."},"actor":{"type":"string"}},"required":["path","order"]}"#;
@@ -126,8 +126,8 @@ const VIBE_LIST_AGENT: Agent = Agent {
 };
 
 const FLAG_AGENT: Agent = Agent {
-    about: "Set, or clear, the pick/reject flag on frames of one collection - the P/X/U cull, from an assistant. Pass `flag`: 'pick', 'reject', or null (also 'clear') to remove the flag. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+    about: "Set, or clear, the pick/keep/reject flag on frames of one collection - the P/K/X/U cull, from an assistant. Pass `flag`: 'pick', 'keep', 'reject', or null (also 'clear') to make the frame undecided again. Lightroom has no Keep: it sees a kept frame as unflagged. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'keep', 'reject', or null (also 'clear'/'undecided') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 
 const STACK_AGENT: Agent = Agent {
@@ -192,7 +192,12 @@ const PHOTO_COLLECTION_AGENT: Agent = Agent {
 
 const PHOTO_EXPORT_AGENT: Agent = Agent {
     about: "Export photos as full-size JPEGs, each developed with its own edit, as a task (replies with its id at once; the files appear as it works). Writes new files only: a name already taken gets the next free one, so nothing is overwritten, and a folder inside the photo library is refused. One undoable step in the library history (history_undo sends the files to the Recycle Bin, if they are still as written). Writes files on the user's disk - use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"out_dir":{"type":"string","description":"Absolute folder to write into (made if missing), outside the photo library. Default: the user's Export folder setting."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"out_dir":{"type":"string","description":"Absolute folder to write into (made if missing), outside the photo library. Default: the user's Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"Take the slower, better draw where it applies to a photo (photo_export_estimate says whether, and what it costs). Default false."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
+const PHOTO_EXPORT_ESTIMATE_AGENT: Agent = Agent {
+    about: "Before exporting: does the High quality choice apply to this export (a camera raw at a size under full size), what does it do, and how long will the export take with it off and on. Changes nothing.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"The choice to estimate for; default the user's last choice."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 
 const COLLECTION_RENAME_AGENT: Agent = Agent {
@@ -237,8 +242,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Set flag",
         bindings: &[
             Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":"pick"}"# },
+            Binding { action: "keep", label: "Keep", keys: &[], params: r#"{"flag":"keep"}"# }, // JW (store 370): K is "Keep and next" (the UI action keepNext); Keep alone has no key
             Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":"reject"}"# },
-            Binding { action: "unflag", label: "Unflag", keys: &["u"], params: r#"{"flag":null}"# },
+            Binding { action: "unflag", label: "Clear flag", keys: &["u"], params: r#"{"flag":null}"# },
         ],
         params: FLAG_PARAMS,
         enabled: always,
@@ -329,11 +335,21 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "photo.export.run",
         label: "Export photos",
         bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"out_dir":{"type":"string","description":"Absolute folder; default the Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"out_dir":{"type":"string","description":"Absolute folder; default the Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"Take the slower, better draw where it applies (default false)."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
         run: |c| photo_export::run(c),
         mcp: Some(PHOTO_EXPORT_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::Catalog, Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Decision, undo: Undo::Undoable }, // records one library history step (photo_export::record), #1047
+    },
+    CommandSpec {
+        id: "photo.export.estimate.get",
+        label: "Estimate an export",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean"}},"required":["paths"]}"#,
+        enabled: always,
+        run: |c| photo_export::estimate(c).map(Run::Done),
+        mcp: Some(PHOTO_EXPORT_ESTIMATE_AGENT),
+        effects: Effects::CATALOG_QUERY,
     },
     CommandSpec {
         id: "photo.remove.run",

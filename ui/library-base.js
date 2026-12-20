@@ -382,6 +382,8 @@ function loadBrackets(dir, still) {
 // Values are matched case-insensitively against KeyboardEvent.key.
 const KEYMAP = {
   pick: ["p"],
+  // JW (#1073): Y, K and N each set their flag and always move on: Pick and next, Keep and next, Reject and next. Keep alone has no key.
+  keep: [],
   reject: ["x"],
   unflag: ["u"],
   openSettings: ["ctrl+,"],
@@ -400,7 +402,8 @@ const KEYMAP = {
   score2: ["2"],
   score3: ["3"],
   score4: ["4"],
-  pickNext: ["k"],
+  keepNext: ["k"],
+  pickNext: ["y"],
   rejectNext: ["n"],
   next: ["ArrowRight", "ArrowDown"],
   prev: ["ArrowLeft", "ArrowUp"],
@@ -421,10 +424,10 @@ const KEYMAP = {
   // The photo on the screen, with its edits, to the clipboard (#682). Text still copies as text: see photoCopyKey.
   photoCopy: ["ctrl+c"],
 };
-/// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
+/// How a flag value (1, 2, -1, 0) is named in a `photo.flag.set` request: "pick",
 /// "reject", or null for none.
 function flagForRequest(n) {
-  return n === 1 ? "pick" : n === -1 ? "reject" : null;
+  return n === 1 ? "pick" : n === 2 ? "keep" : n === -1 ? "reject" : null;
 }
 
 /// Flag these photos: the change is applied to the store at once (the screen shows it on the next frame, from the renderer below),
@@ -517,8 +520,9 @@ async function setKeyBinding(action, keys) {
 // A full multi-binding editor is SPEC C-9.2 and wants its own screen.
 const KEYMAP_LABELS = {
   pick: "Pick",
+  keep: "Keep",
   reject: "Reject",
-  unflag: "Unflag",
+  unflag: "Clear flag",
   red: "Red label",
   yellow: "Yellow label",
   green: "Green label",
@@ -530,6 +534,7 @@ const KEYMAP_LABELS = {
   score2: "Score 2",
   score3: "Score 3",
   score4: "Score 4",
+  keepNext: "Keep and next",
   pickNext: "Pick and next",
   rejectNext: "Reject and next",
   next: "Next frame",
@@ -593,7 +598,7 @@ const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b
 let keymapCapture = null; // what is listening for a keypress: "act" (the first key of act), "act#2" (its third), "act#+" (a new one)
 
 /// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
-const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4", "shortlist"];
+const CULLING_ACTIONS = ["pick", "keep", "reject", "unflag", "keepNext", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4", "shortlist"];
 
 /// Paint every keymap editor on the screen (Culling's and Keyboard's): one keymap, both live.
 function renderKeymapEditor() {

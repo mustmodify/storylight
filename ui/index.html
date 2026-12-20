@@ -16,6 +16,7 @@
       --faint: #5f5d5a;
       --accent: #d9a441;
       --good: #6fae7a;
+      --keep: #6aa7d8; /* Keep (#1073): JW's middle flag, between the green pick and the red reject */
       --bad: #cd5a55;
       --line: #333338;
       /* A choice button's states (docs/design/ui-conventions.md, #1083): .choice inactive, .choice.on active, .choice.changed the bar */
@@ -1029,12 +1030,14 @@
        grey, as wide as their share of the stack. */
     .flag-bar { display: flex; height: 6px; margin-top: 10px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.06); }
     .flag-bar i.pk { background: var(--good); }
+    .flag-bar i.kp { background: var(--keep); }
     .flag-bar i.rj { background: var(--bad); }
     .flag-bar i.uf { background: #6b6b6b; }
     .stack .count.unflagged { background: #6b6b6b; color: #f2f2f2; }
     .stack .count.done { background: var(--good); color: #0c1a0c; }
     .stack .count.rejected { background: color-mix(in srgb, var(--bad) 78%, #000); color: #fff; } /* white on red, 5.9:1 (JW: "hard to see") */
     .grouping-cap small .pk { color: var(--good); }
+    .grouping-cap small .kp { color: var(--keep); }
     .grouping-cap small .rj { color: var(--bad); }
     .grouping-cap small .uf { color: var(--dim); }
 
@@ -1240,6 +1243,7 @@
     .fullview .fv-bar > span:empty { display: none; }
     .fullview .fv-name { color: var(--text); }
     .fullview .fv-flag[data-flag="pick"] { color: var(--good); }
+    .fullview .fv-flag[data-flag="keep"] { color: var(--keep); }
     .fullview .fv-flag[data-flag="reject"] { color: var(--bad); }
     .fullview .fv-edit { position: absolute; right: 22px; bottom: 22px; padding: 10px 22px; border-radius: 999px; border: 0; background: var(--accent); color: #111; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
     .fullview .fv-edit:hover { filter: brightness(1.1); }
@@ -1306,6 +1310,7 @@
     .preview-view .pv-flagctl { position: relative; flex: none; }
     .preview-view .pv-flagbtn { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; font: inherit; color: var(--dim); background: transparent; border: 1px solid var(--line, #3a3a40); border-radius: 6px; cursor: pointer; }
     .preview-view[data-flag="pick"] .pv-flagbtn { color: var(--good); }
+    .preview-view[data-flag="keep"] .pv-flagbtn { color: var(--keep); }
     .preview-view[data-flag="reject"] .pv-flagbtn { color: var(--bad); }
     .preview-view .pv-flagbtn:hover { background: rgba(255,255,255,.06); }
     .preview-view .pv-flagmenu { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; z-index: 5; min-width: 150px; padding: 4px; background: var(--panel, #222); border: 1px solid var(--line, #3a3a40); border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
@@ -2203,6 +2208,7 @@
     /* The pick or reject icon and the trophy are the right end of the line under a photo (#719), not overlays. */
     .flag-badge { font-size: 14px; line-height: 14px; width: 14px; text-align: center; pointer-events: none; }
     .frame-grid figure.pick .flag-badge { color: var(--good); }
+    .frame-grid figure.keep .flag-badge { color: var(--keep); }
     .frame-grid figure.reject .flag-badge { color: var(--bad); }
     .trophy-badge { font-size: 14px; line-height: 14px; width: 14px; text-align: center; pointer-events: none; }
 
@@ -2268,6 +2274,7 @@
     .stack-loupe .frame-grid figure.focus { --bw: var(--photo-border-w-active); }
     .stack-loupe .frame-grid figure.selected.focus { --bw: max(var(--photo-border-w-selected), var(--photo-border-w-active)); }
     .stack-loupe .frame-grid figure.pick { --photo-border: var(--good); }
+    .stack-loupe .frame-grid figure.keep { --photo-border: var(--keep); }
     .stack-loupe .frame-grid figure.reject { --photo-border: var(--bad); }
     .stack-loupe .frame-grid figure.selected::before, .stack-loupe .frame-grid figure.focus::before,
     .stack-loupe .frame-grid figure.pick::before, .stack-loupe .frame-grid figure.reject::before {

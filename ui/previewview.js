@@ -406,9 +406,9 @@ function pvFlagMenuShow() {
   const menu = document.querySelector("#preview-view .pv-flagmenu");
   const key = (act) => keyLabel((KEYMAP[act] || [""])[0] || "");
   const now = previewView ? flagWord(previewView.path) : "none";
-  menu.innerHTML = [["pick", 1, "Pick"], ["reject", -1, "Reject"], ["unflag", 0, "Unflag"]]
+  menu.innerHTML = [["pick", 1, "Pick"], ["keep", 2, "Keep"], ["reject", -1, "Reject"], ["unflag", 0, "Clear flag"]]
     .map(([act, v, word]) => {
-      const cur = (act === "pick" && now === "pick") || (act === "reject" && now === "reject") || (act === "unflag" && now !== "pick" && now !== "reject");
+      const cur = (act === "pick" && now === "pick") || (act === "keep" && now === "keep") || (act === "reject" && now === "reject") || (act === "unflag" && now !== "pick" && now !== "keep" && now !== "reject");
       return `<button type="button" role="menuitem" class="menu-item${cur ? " current" : ""}" data-flag="${v}"${cur ? ' aria-current="true"' : ""}><span>${word}</span><kbd>${esc(key(act))}</kbd></button>`;
     })
     .join("");
@@ -693,7 +693,7 @@ function previewViewPaintFlag() {
   // full-view's).
   const word = flagWord(previewView.path);
   root.dataset.flag = word;
-  root.querySelector(".pv-flagword").textContent = word === "pick" ? "Picked" : word === "reject" ? "Rejected" : "Unflagged";
+  root.querySelector(".pv-flagword").textContent = word === "pick" ? "Picked" : word === "keep" ? "Kept" : word === "reject" ? "Rejected" : "Undecided";
   root.querySelector(".pv-shortlisted").hidden = !(shortlistedOf(previewView.path) && shortlistMarkShown("stacks"));
   const g = typeof openLoupeG !== "undefined" ? openLoupeG : null;
   const name = frameNameOf(previewView.path);

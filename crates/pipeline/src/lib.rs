@@ -2335,6 +2335,8 @@ pub struct ExportTimes {
     pub readback_ms: f64,
     /// The slowest tile, draw plus readback.
     pub slowest_tile_ms: f64,
+    /// Shrinking the whole picture to the size asked for, after the tiles (set by the caller that does it; 0 when none was done).
+    pub shrink_ms: f64,
 }
 
 /// Pixels of context an export tile draws beyond its own edges. None are needed: the
@@ -3606,7 +3608,7 @@ impl Viewport {
         let readback_ms = t_read.elapsed().as_secs_f64() * 1e3;
         self.panes.clear();
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
+        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms, ..Default::default() };
         Ok(ExportImage { w, h, rgb, times })
     }
 
@@ -3682,7 +3684,7 @@ impl Viewport {
         let pixels = self.read_offscreen()?;
         let readback_ms = t_read.elapsed().as_secs_f64() * 1e3;
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
+        let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms, ..Default::default() };
         Ok(ExportImage { w, h, rgb, times })
     }
 
@@ -10543,6 +10545,39 @@ mod tests {
         let t2 = fastest(&mut vp);
         eprintln!("BENCH Amount 50, window mixed: allocated {:8.1} MB, reserved {:8.1} MB, display pass {:?} (Amount 100 -> 50 settled in {:?})", mb(a2), mb(r2), t2, remix);
         eprintln!("BENCH Amount 50 minus open:    {:+8.1} MB allocated, {:+8.1} MB reserved", mb(a2) - mb(a0), mb(r2) - mb(r0));
+    }
+
+    /// #1066: a small export of the lamp, drawn the way an export now is (full-size tiles with RCD, then shrunk) has under 1 % green or cyan rim
+    /// round the lamp; the one-pass fit draw from the half-size working image (what a small export took before) has more.
+    #[test]
+    fn a_small_export_of_the_lamp_has_under_one_percent_rim_drawn_at_full_size_and_more_from_the_fit_draw() {
+        let Ok(mut vp) = Viewport::new_offscreen(128, 128, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let radius = 9.0;
+        vp.load_decoded(&lamp_raw(128, radius)).expect("load");
+        vp.params = PipelineParams::default();
+        vp.demosaic_method = DemosaicMethod::Rcd;
+        let fit = vp.export_fit_rgb8(64).expect("fit draw");
+        let full = vp.export_rgb8(64, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("full-size draw");
+        // the shrink to the size asked for: 2 x 2 means (the app uses Lanczos; the rim does not depend on which)
+        let (w, h) = (full.w / 2, full.h / 2);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..3 {
+                    let at = |dx: u32, dy: u32| full.rgb[(((2 * y + dy) * full.w + 2 * x + dx) * 3) as usize + c] as u32;
+                    rgb[((y * w + x) * 3) as usize + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                }
+            }
+        }
+        let shrunk = ExportImage { w, h, rgb, times: full.times };
+        let (fit_share, full_share) = (green_cyan_rim_share(&fit, radius / 2.0), green_cyan_rim_share(&shrunk, radius / 2.0));
+        eprintln!("rim share at {}x{}: fit draw {:.4}, full-size draw shrunk {:.4}", fit.w, fit.h, fit_share, full_share);
+        assert_eq!((fit.w, fit.h), (shrunk.w, shrunk.h));
+        assert!(full_share < 0.01, "drawn at full size and shrunk, {:.2}% of the rim is green or cyan", full_share * 100.0);
+        assert!(fit_share > full_share, "and the fit draw has more ({:.2}%), so the test sees the rim at all", fit_share * 100.0);
     }
 
     /// The mean display luma (levels of 255) of the columns `from..to` (fractions of the width) of an export.

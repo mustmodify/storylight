@@ -5207,6 +5207,7 @@ dependencies = [
  "storylight-bus",
  "storylight-catalog",
  "storylight-devtools",
+ "storylight-export",
  "storylight-flight",
  "storylight-ingest",
  "storylight-library",
@@ -5298,6 +5299,13 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "storylight-export"
+version = "0.1.0"
+dependencies = [
+ "storylight-ingest",
 ]
 
 [[package]]

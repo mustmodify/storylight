@@ -195,13 +195,14 @@ function winnowPaintHeader() {
   if (!winnowState.on) return;
   const figs = winnowFigures();
   const picks = figs.filter((f) => flagOf(f.dataset.path) === 1).length;
+  const keeps = figs.filter((f) => flagOf(f.dataset.path) === 2).length;
   const rejects = figs.filter((f) => flagOf(f.dataset.path) === -1).length;
   const pass2 = winnowState.pass === 2;
   if (counts) {
     const where = [openCollection && openCollection.name, winnowState.title].filter(Boolean).map(esc).join(" › ");
     counts.innerHTML = pass2
       ? `${where ? where + " · " : ""}the picks: <b class="pick">${picks}</b> · ${esc(WINNOW_WORDS.page(page, pages))}`
-      : `${where ? where + " · " : ""}${figs.length} photo${figs.length === 1 ? "" : "s"} · <b class="pick">${picks} picked</b> · <b class="rej">${rejects} rejected</b> · ${figs.length - picks - rejects} unflagged · ${esc(WINNOW_WORDS.page(page, pages))}`;
+      : `${where ? where + " · " : ""}${figs.length} photo${figs.length === 1 ? "" : "s"} · <b class="pick">${picks} picked</b>${keeps ? ` · ${keeps} kept` : ""} · <b class="rej">${rejects} rejected</b> · ${figs.length - picks - keeps - rejects ? `${figs.length - picks - keeps - rejects} undecided` : "All decided"} · ${esc(WINNOW_WORDS.page(page, pages))}`;
   }
   if (top) {
     top.innerHTML = `

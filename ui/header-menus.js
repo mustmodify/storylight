@@ -73,7 +73,7 @@ function headerMenuHtml(id, label, icon, cardHtml, cls = "") {
 }
 
 /// The Filter card: a checkbox per flag, any number at once, none disabled, and under them Shortlisted (#839), which narrows the flags
-/// chosen (Shortlisted + Picked = the shortlisted photos that are picked). `letters` is the filter ("pur" = everything, "" =
+/// chosen (Shortlisted + Picked = the shortlisted photos that are picked). `letters` is the filter ("pkur" = everything, "" =
 /// nothing: with no box checked no photo is shown; an "s" among them is the Shortlisted box). Each row shows how many photos of the
 /// whole collection have that flag (`counts` = { p, u, r, s }; kept current by `paintFilterCounts`), and the key at the right toggles
 /// the row while the card is open.
@@ -81,12 +81,12 @@ function filterCardHtml(letters, counts = {}) {
   const on = (c) => String(letters).includes(c);
   const row = ([c, name, key]) =>
     `<label class="hrow"><input type="checkbox" data-flag="${c}"${on(c) ? " checked" : ""}> ${name} <span class="hcount" data-count="${c}">${counts[c] ?? ""}</span><kbd>${key}</kbd></label>`;
-  return [["p", "Picked", "P"], ["u", "Unflagged", "U"], ["r", "Rejected", "X"]].map(row).join("") + `<div class="hsep"></div>` + row(["s", "Shortlisted", "S"]);
+  return [["p", "Picked", "P"], ["k", "Kept", "K"], ["u", "Undecided", "U"], ["r", "Rejected", "X"]].map(row).join("") + `<div class="hsep"></div>` + row(["s", "Shortlisted", "S"]);
 }
 
 /// Keep the Filter card's counts current: the number of photos of the whole collection with each flag, not what the filter shows.
 function paintFilterCounts(counts) {
-  for (const c of ["p", "u", "r", "s"]) {
+  for (const c of ["p", "k", "u", "r", "s"]) {
     // the collection header's card, and the Grid view's own copy in its drawer header (#839)
     for (const el of document.querySelectorAll(`#card-filter .hcount[data-count="${c}"], #card-filter-grid .hcount[data-count="${c}"]`)) el.textContent = String(counts[c] ?? "");
   }
@@ -302,7 +302,7 @@ window.addEventListener("keydown", (e) => {
   }
   // With the Filter card open, P, U and X are its rows' keys: they toggle the row, as a click does (down to none), and flag nothing.
   if (SL.getState().view.library.menu === "filter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    const flag = { p: "p", u: "u", x: "r", s: "s" }[String(e.key).toLowerCase()];
+    const flag = { p: "p", k: "k", u: "u", x: "r", s: "s" }[String(e.key).toLowerCase()];
     const box = flag && document.querySelector(`#card-filter input[data-flag="${flag}"]`);
     if (box) {
       box.click();
