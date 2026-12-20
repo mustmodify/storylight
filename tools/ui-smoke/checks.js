@@ -17458,6 +17458,11 @@
 
         row(a.key).querySelector('[data-act="basket-add"]').click();
         ok("the card has an Options step between the images and the confirm", [...panel().querySelectorAll("[data-basket-step]")].map((t) => t.dataset.basketStep).join() === "images,options,confirm");
+        { const was = basketState().step; // R16: the folder question leads the Options step, then the kept choices
+          basketQ("[data-basket-delete]");
+          const q = document.querySelector("#import-basket .basket-sub");
+          ok("#R16: the Options step opens with 'Where do you want to store these images?' and the Folder row, then Delete, Rename and the Auto choices", q && q.textContent === "Where do you want to store these images?" && !!q.nextElementSibling.querySelector("#basket-target") && ["[data-basket-delete]", "[data-basket-rename]", "[data-basket-auto-color]", "[data-basket-auto-wb]"].every((x) => !!document.querySelector("#import-basket " + x)));
+          SL.dispatch({ type: "import.basket.step.set", id: was }); renderBasket(); }
         ok("Delete from card after the import is confirmed is off, and the folder is the default", basketQ("[data-basket-delete]").checked === false && basketQ("#basket-target").value === "");
         // delete after, the folder left as it is
         const del = basketQ("[data-basket-delete]");

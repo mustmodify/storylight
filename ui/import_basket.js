@@ -157,7 +157,16 @@ function basketStepBodyHtml(id, gs, title) {
       <div class="basket-thumbs">${basketGridHtml(gs)}</div>`;
   }
   if (id === "options") {
-    return `<h3 class="basket-sub">Options</h3>
+    // R16: the folder question first (slice 6 replaces the Folder row under it), then today's choices
+    return `<h3 class="basket-sub" id="basket-where">Where do you want to store these images?</h3>
+      <div class="sub-setting basket-where-body">
+        <label class="basket-field" for="basket-target">Folder</label>
+        <div class="basket-target-row">
+          <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
+          <button class="link" data-basket-browse>Choose…</button>
+        </div>
+      </div>
+      <h3 class="basket-sub">Options</h3>
       <label class="basket-opt"><input type="checkbox" data-basket-delete ${b.deleteAfter ? "checked" : ""}> Delete from card after the import is confirmed</label>
       <div class="basket-note">The originals go only once every copy has been read back and matches. Cards have no Recycle Bin.</div>
       <label class="basket-opt"><input type="checkbox" data-basket-rename ${b.renameOn ? "checked" : ""}> Rename images</label>
@@ -171,13 +180,7 @@ function basketStepBodyHtml(id, gs, title) {
       <div class="basket-note">Lightroom-like Light and Colour sliders on the photos, after the copy, as one undoable step for the import; a photo you have already edited keeps its edit. The files are never changed.</div>
       <label class="basket-opt"><input type="checkbox" data-basket-auto-wb ${b.autoWb ? "checked" : ""}> Auto white balance</label>
       <div class="basket-note">On dark, high-ISO photos (the stage, indoors) the light is pulled a quarter of the way toward 3200 K; every other photo keeps its white balance. The same undoable step.</div>
-      <div class="sub-setting">
-        <label class="basket-field" for="basket-target">Folder</label>
-        <div class="basket-target-row">
-          <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
-          <button class="link" data-basket-browse>Choose…</button>
-        </div>
-      </div>`;
+      `;
   }
   const count = gs.reduce((n, g) => n + basketShots(g).length, 0); // (#795: the duplicates are not in it; nor the photos taken out here)
   const into = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
