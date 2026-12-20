@@ -28,7 +28,7 @@ const LIST_TOTAL_MAX: usize = 600;
 /// (`<>:"|?*`, control characters, a trailing dot or space) and more than eight levels are refused.
 pub fn subfolder_parts(sub: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    for part in sub.split(['/', '\\']).map(str::trim).filter(|p| !p.is_empty()) {
+    for part in crate::location::parts(sub).map(str::trim).filter(|p| !p.is_empty()) {
         if part == "." || part == ".." {
             return Err("A folder name can't be . or ..".into());
         }
