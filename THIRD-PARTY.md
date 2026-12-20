@@ -6,7 +6,7 @@ Storylight is licensed GPL-3.0-or-later (see LICENSE). It includes, links, or do
 
 ## Findings (for the people who decide)
 
-- Webb "Cosmic Cliffs" in the Carina Nebula (a crop inside the logo's letters): licence "CC-BY-4.0" is not on the list of licences that may ship
+- Webb "Cosmic Cliffs" in the Carina Nebula (a crop inside the logo's letters): CC BY 4.0 asks for the credit (NASA, ESA, CSA, and STScI), a link to the licence and a note that the image was changed; the README shows all three under the logo (cropped and set inside the letters)
 - Application icon (app/src-tauri/icons): who made the icon, and under what licence, is not recorded anywhere in the repository; the owner must say it is theirs or name the source
 - EfficientViT-Seg B1 (ADE20K), two ONNX files: the weights are Apache-2.0, but they were trained on ADE20K, whose images are offered for non-commercial research; whether that limits shipping the weights in a GPL program was not decided (crates/vision/MODELS.md)
 - LaMa big-lama, Carve ONNX export (Remove): the weights are Apache-2.0 on the model card, but LaMa was trained on a Places subset, a dataset offered for non-commercial research; not reviewed
@@ -19,7 +19,7 @@ Storylight is licensed GPL-3.0-or-later (see LICENSE). It includes, links, or do
 | lit-html | JavaScript library | 3.3.3 | BSD-3-Clause | in the app (ui/vendor/lit-html, unmodified) | yes | https://registry.npmjs.org/lit-html/-/lit-html-3.3.3.tgz |
 | DM Sans | font |  | OFL-1.1 | in the app (ui/fonts) | yes | https://fonts.google.com/specimen/DM+Sans |
 | Megrim | font |  | OFL-1.1 | in the app (ui/fonts) | yes | https://fonts.google.com/specimen/Megrim |
-| Webb "Cosmic Cliffs" in the Carina Nebula (a crop inside the logo's letters) | image |  | CC-BY-4.0 | in the README logo only (docs/brand/storylight-wordmark*.svg); not in the app | yes, with the credit shown | https://esawebb.org/images/weic2205a/ |
+| Webb "Cosmic Cliffs" in the Carina Nebula (a crop inside the logo's letters) | image |  | CC-BY-4.0 | in the README logo only (docs/brand/storylight-wordmark*.svg); not in the app | yes, with the credit shown | downloaded from https://science.nasa.gov/asset/webb/cosmic-cliffs-in-the-carina-nebula-nircam-image/ (2000 x 1158 PNG); licence from ESA/Webb, https://esawebb.org/images/weic2205a/ |
 | Tabler Icons (outline) | icons |  | MIT | in the app, as inline SVG paths (ui/header-menus.js, ui/masks.js) | yes | https://github.com/tabler/tabler-icons |
 | Application icon (app/src-tauri/icons) | icon |  | unknown | in the app | unknown |  |
 | EfficientViT-Seg B1 (ADE20K), two ONNX files | model |  | Apache-2.0 | bundled in the app's models folder | yes | https://huggingface.co/han-cai/efficientvit-seg |
@@ -37,7 +37,6 @@ Notes:
 
 - DM Sans: the licence text is ui/fonts/DMSans-OFL.txt
 - Megrim: the licence text is ui/fonts/Megrim-OFL.txt
-- Webb "Cosmic Cliffs" in the Carina Nebula (a crop inside the logo's letters): credit: NASA, ESA, CSA, and STScI; the README shows it under the logo
 - Tabler Icons (outline): a few icons are copied as paths and a few are drawn in the same style; the MIT text (copyright Pawel Kuna) is ui/vendor/tabler-icons/LICENSE
 - EfficientViT-Seg B1 (ADE20K), two ONNX files: converted to ONNX by crates/vision/export-seg-models.py; the Apache-2.0 text is in crates/vision/licenses/
 - SCUNet colour, real-noise (Trained denoise): the Apache-2.0 text is crates/vision/licenses/scunet-APACHE-2.0.txt; the ONNX file is our own conversion
