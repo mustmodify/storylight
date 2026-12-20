@@ -3605,12 +3605,18 @@ mod exif_stop_tests {
     /// every one that started has ended.
     #[test]
     fn index_tasks_are_counted_while_they_run_and_all_given_back() {
-        use std::sync::atomic::AtomicIsize;
-        static RUNNING: AtomicIsize = AtomicIsize::new(0);
-        static MOST: AtomicIsize = AtomicIsize::new(0);
+        use std::sync::atomic::AtomicUsize;
+        // The hook is one per process (a OnceLock, set here) and other tests run index tasks in parallel: a task of theirs that started before the hook
+        // was set and ends after it gives a "down" with no "up". So the starts and the ends are counted apart, never as one running total that a stray end
+        // could push below zero (it hid every start of this test: the flake).
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        static ENDS: AtomicUsize = AtomicUsize::new(0);
         set_index_counter(|up| {
-            let now = if up { RUNNING.fetch_add(1, Ordering::SeqCst) + 1 } else { RUNNING.fetch_sub(1, Ordering::SeqCst) - 1 };
-            MOST.fetch_max(now, Ordering::SeqCst);
+            if up {
+                STARTS.fetch_add(1, Ordering::SeqCst);
+            } else {
+                ENDS.fetch_add(1, Ordering::SeqCst);
+            }
         });
         let files: Vec<PathBuf> = (0..20).map(|i| PathBuf::from(format!("E:/count/{i:02}.cr3"))).collect();
         let slow = |_: &Path| {
@@ -3619,10 +3625,11 @@ mod exif_stop_tests {
         };
         let (rows, complete) = read_exif_paths(&files, &slow, &|| false, &|_| {});
         assert!(complete && rows.len() == 20);
-        assert!(MOST.load(Ordering::SeqCst) >= 1, "tasks were reported while they ran");
+        assert!(STARTS.load(Ordering::SeqCst) >= 1, "tasks were reported as they started");
+        // every start has its end (a task of another test that is still running when this one looks ends within moments)
         let t = std::time::Instant::now();
-        while RUNNING.load(Ordering::SeqCst) != 0 {
-            assert!(t.elapsed() < std::time::Duration::from_secs(5), "the count came back to zero: {}", RUNNING.load(Ordering::SeqCst));
+        while ENDS.load(Ordering::SeqCst) < STARTS.load(Ordering::SeqCst) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "every start came back: {} started, {} ended", STARTS.load(Ordering::SeqCst), ENDS.load(Ordering::SeqCst));
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
