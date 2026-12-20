@@ -520,7 +520,7 @@ function stopBuildUp() {
 
 /// The single-photo tile a listed photo is drawn as, the shape of a stored singleton, until the scan places it.
 function provisionalSingle(dir, f) {
-  const key = `${String(dir).replace(/\\/g, "/").toLowerCase()}|${f.name}`;
+  const key = `${pathKey(dir)}|${f.name}`; // the backend's singleton key: pathkey::canon(dir)|anchor
   const taken = f.taken || 0;
   const frame = { path: f.path, filename: f.name, captured: "", epoch: taken, mtime: taken, size: 0, phash: "", raw: !/\.(jpe?g|png|tiff?|heic|webp|avif)$/i.test(f.name) };
   return { key, anchor_file: f.name, start: "", end: "", count: 1, name: null, seed: 0, is_stack: false, uuid: null, frames: [frame], provisional: true };

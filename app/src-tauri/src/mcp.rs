@@ -5845,11 +5845,11 @@ mod tests {
     fn frame_list_takes_the_filter_cards_value_and_pages() {
         let (root, cat, cid, dir) = flagged_shoot("list-filter");
         let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
-        cat.set_flag(&path("_T1A9999.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
-        cat.set_flag(&path("_T1A0001.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
-        cat.set_flag(&path("_T1A0002.png"), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
-        cat.transaction(|tx| tx.set_shortlisted(&path("_T1A0001.png"), true)).unwrap();
-        cat.transaction(|tx| tx.set_shortlisted(&path("_T1A0002.png"), true)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A9999.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0001.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0002.png")).unwrap(), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.transaction(|tx| tx.set_shortlisted(&storylight_ingest::location::File::parse(&path("_T1A0001.png")).unwrap(), true)).unwrap();
+        cat.transaction(|tx| tx.set_shortlisted(&storylight_ingest::location::File::parse(&path("_T1A0002.png")).unwrap(), true)).unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let names = |t: &str| -> Vec<String> { t.lines().filter(|l| l.starts_with("_T1A")).map(|l| l.split(" | ").next().unwrap().to_string()).collect() };
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid}));
@@ -5897,10 +5897,10 @@ mod tests {
         let flag_of = |i: usize| if i % 3 == 0 { 1i8 } else if i % 7 == 0 { -1 } else { 0 };
         for i in 0..600 {
             if flag_of(i) != 0 {
-                cat.set_flag(&path(i), flag_of(i), Actor::Assistant, SeqId::or_new(None)).unwrap();
+                cat.set_flag(&storylight_ingest::location::File::parse(&path(i)).unwrap(), flag_of(i), Actor::Assistant, SeqId::or_new(None)).unwrap();
             }
         }
-        cat.transaction(|tx| (0..600).filter(|i| i % 5 == 0).try_for_each(|i| tx.set_shortlisted(&path(i), true))).unwrap();
+        cat.transaction(|tx| (0..600).filter(|i| i % 5 == 0).try_for_each(|i| tx.set_shortlisted(&storylight_ingest::location::File::parse(&path(i)).unwrap(), true))).unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let names = |t: &str| -> Vec<String> { t.lines().filter(|l| l.starts_with('F') && l.contains(" | ")).map(|l| l.split(" | ").next().unwrap().to_string()).collect() };
         let want: Vec<String> = (0..600).filter(|i| matches!(flag_of(*i), 1 | 0) && i % 5 == 0).map(name).collect(); // "pus": pick or unflagged, shortlisted
@@ -5931,9 +5931,9 @@ mod tests {
     fn a_filter_names_the_same_frames_for_every_tool() {
         let (root, cat, _cid, dir) = flagged_shoot("filter-names");
         let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
-        cat.set_flag(&path("_T1A9999.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
-        cat.set_flag(&path("_T1A0001.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
-        cat.transaction(|tx| tx.set_shortlisted(&path("_T1A9999.png"), true)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A9999.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0001.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.transaction(|tx| tx.set_shortlisted(&storylight_ingest::location::File::parse(&path("_T1A9999.png")).unwrap(), true)).unwrap();
         let f = |s: &str| storylight_library::filter::Filter::parse(s).unwrap();
         assert_eq!(filtered_names(&cat, &dir, &f("ps")).unwrap(), ["_T1A9999.png"]);
         assert_eq!(filtered_names(&cat, &dir, &f("picks")).unwrap(), ["_T1A0001.png", "_T1A9999.png"]);
@@ -6368,7 +6368,7 @@ mod tests {
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(t.contains("A.png | pick") && t.contains("b.png | reject"), "both flags show without a filter: {t}");
         // #1073: a Keep lists as a keep, filters as 'keep', and is not a pick.
-        cat.set_flag(&pathkey::canon(&coll.join("c.png").to_string_lossy()), 2, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&pathkey::canon(&coll.join("c.png").to_string_lossy())).unwrap(), 2, Actor::User, SeqId::next()).unwrap();
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "keep"}));
         assert!(!e && t.contains("c.png | keep") && !t.contains("A.png") && !t.contains("b.png"), "{t}");
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "pick"}));
