@@ -180,6 +180,12 @@ pub fn slashes(s: &str) -> String {
     s.replace('\\', "/")
 }
 
+/// `s` with its forward slashes made backslashes and nothing else: a path in the form the Windows shell wants (Explorer, file operations), made from the
+/// catalog's forward-slash text. The one place that does it.
+pub fn native(s: &str) -> String {
+    s.replace('/', "\\")
+}
+
 /// The file name portion of a canonical path.
 pub fn file_name(path: &str) -> &str {
     let p = path.trim_end_matches('/');
@@ -287,6 +293,7 @@ mod tests {
         walk(&here.join("src"), &mut files);
         walk(&here.join("../cli/src"), &mut files);
         walk(&here.join("../catalog/src"), &mut files);
+        walk(&here.join("../../app/src-tauri/src"), &mut files);
         let mut found = Vec::new();
         for f in files {
             let name = f.file_name().unwrap().to_string_lossy().into_owned();
@@ -316,6 +323,8 @@ mod tests {
         assert_eq!(trim_trailing("e:/"), "e:");
         assert_eq!(trim_trailing("e:/a"), "e:/a");
         assert_eq!(slashes(r"image:E:\x\Y"), "image:E:/x/Y");
+        assert_eq!(native("d:/Shoots/A/x.cr3"), r"d:\Shoots\A\x.cr3");
+        assert_eq!(native(r"d:\a/b"), r"d:\a\b");
     }
 
     #[test]

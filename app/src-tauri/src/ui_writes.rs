@@ -56,7 +56,7 @@ pub fn init_on(bus: &Bus, cat: Arc<Catalog>) -> Vec<Receiver> {
 
 /// The library root as a comparable key: canonical, without a trailing slash; empty when none is set.
 fn root_key(root: &str) -> String {
-    storylight_catalog::pathkey::canon(root.trim()).trim_end_matches('/').to_string()
+    storylight_catalog::pathkey::trim_trailing(&storylight_catalog::pathkey::canon(root.trim())).to_string()
 }
 
 fn text<'a>(m: &'a Message, field: &str) -> Result<&'a str, String> {
@@ -85,7 +85,7 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
     if let Some(c) = t.chars().find(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control()) {
         return Err(format!("folder_template: {c:?} cannot be in a folder name"));
     }
-    if t.split(['/', '\\']).any(|part| part == "..") {
+    if storylight_ingest::location::parts(t).any(|part| part == "..") {
         return Err("folder_template: \"..\" would leave the library folder".into());
     }
     if !(30..=172_800).contains(&s.gap_secs) {

@@ -687,6 +687,63 @@ fn windows_place(text: &str) -> Option<Folder> {
 
 #[cfg(test)]
 mod tests {
+    /// Every form of the same place (`&str`, `String`, `Cow`, `Path`, `PathBuf`, and `File` or `Folder` where the text parses as one) gives the key and the
+    /// case-kept key the `&str` form gives, over the awkward shapes and over the corpus the env var `SL_PATH_CORPUS` names (one path per line, CSV first column).
+    /// `Path` goes through `from_path` (the platform's own text), so this pins that it agrees before a caller hands one over.
+    #[test]
+    fn every_form_of_a_place_gives_the_same_key_and_the_same_case_kept_key() {
+        use std::path::{Path, PathBuf};
+        let mut places: Vec<String> = [
+            r"D:\Shoots\A\IMG_0001.CR3",
+            "d:/shoots/a/img_0001.cr3",
+            r"D:\Shoots\A\",
+            r"D:\",
+            "D:/",
+            r"D:\Shoots\Ünï\Café\x.CR3",
+            r"\\server\share\Shoots\x.cr3",
+            "D:/Shoots/A/x.cr3/",
+        ]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+        if let Ok(p) = std::env::var("SL_PATH_CORPUS") {
+            for l in std::fs::read_to_string(p).unwrap_or_default().lines().skip(1) {
+                if let Some(path) = l.split(',').next().map(|x| x.trim_matches('"')).filter(|x| !x.is_empty()) {
+                    places.push(path.to_string());
+                }
+            }
+        }
+        // Where the typed forms are BETTER than the old text rules they differ on purpose, and it is pinned here so nobody takes the forms for identical: a long
+        // path (\\?\) and a file:// URL are read, and a Unix path keeps its case (the text rule folds every ASCII letter).
+        let pinned = |s: &str| (File::parse(s).unwrap().arg_key(), File::parse(s).unwrap().arg_keep_case(), s.arg_key());
+        let t = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(pinned(r"\\?\D:\Shoots\A\x.cr3"), t("d:/shoots/a/x.cr3", "D:/Shoots/A/x.cr3", "//?/d:/shoots/a/x.cr3"));
+        assert_eq!(pinned("file:///d:/shoots/a/x.cr3"), t("d:/shoots/a/x.cr3", "d:/shoots/a/x.cr3", "file:///d:/shoots/a/x.cr3"));
+        assert_eq!(pinned("/home/n/Shoots/X.cr3"), t("/home/n/Shoots/X.cr3", "/home/n/Shoots/X.cr3", "/home/n/shoots/x.cr3"));
+        let mut bad = Vec::new();
+        for s in &places {
+            let (key, kept) = (s.as_str().arg_key(), s.as_str().arg_keep_case());
+            let mut check = |form: &str, k: String, c: String| {
+                if k != key || c != kept {
+                    bad.push(format!("{s} as {form}: key {k:?} vs {key:?}, kept {c:?} vs {kept:?}"));
+                }
+            };
+            check("String", s.clone().arg_key(), s.clone().arg_keep_case());
+            let cow = std::borrow::Cow::Borrowed(s.as_str());
+            check("Cow", cow.arg_key(), cow.arg_keep_case());
+            check("Path", Path::new(s).arg_key(), Path::new(s).arg_keep_case());
+            let pb = PathBuf::from(s);
+            check("PathBuf", pb.arg_key(), pb.arg_keep_case());
+            if let Ok(file) = File::parse(s) {
+                check("File", file.arg_key(), file.arg_keep_case());
+            }
+            if let Ok(folder) = Folder::parse(s) {
+                check("Folder", folder.arg_key(), folder.arg_keep_case());
+            }
+        }
+        assert!(bad.is_empty(), "{} of {} disagree:\n{}", bad.len(), places.len(), bad.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
+    }
+
     #[test]
     fn every_form_a_caller_holds_gives_the_key_canon_gives() {
         use std::path::{Path, PathBuf};

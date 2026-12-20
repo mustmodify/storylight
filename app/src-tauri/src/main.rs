@@ -2077,7 +2077,7 @@ fn skill_text(body: &str) -> String {
     let relay = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.join("storylight-mcp.exe")))
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .map(|p| storylight_catalog::pathkey::slashes(&p.to_string_lossy()))
         .unwrap_or_else(|| "storylight-mcp.exe".into());
     body.replace("{{STORYLIGHT_MCP}}", &relay)
 }
