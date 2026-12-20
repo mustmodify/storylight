@@ -243,10 +243,30 @@ fn import_places_of(settings: &ing::Settings) -> ImportPlaces {
     ImportPlaces { places, last_root }
 }
 
-/// The places an import may land (R17), each with its last subfolder (R18). Reads the settings only: nothing on disk.
+/// The folders of Sensitive, Locked or Archived collections, as the Welcome page hides them: their names never show in the card's choices.
+fn hidden_collections(cat: &storylight_catalog::Catalog) -> std::collections::HashSet<String> {
+    cat.collection_privacy_all().map(|all| crate::privacy::hidden_from_home(&all)).unwrap_or_default()
+}
+
+/// `subs` (paths below `root`, `/` between levels) without the ones that are, or are inside, a hidden collection.
+fn without_hidden(root: &str, subs: Vec<String>, hidden: &std::collections::HashSet<String>) -> Vec<String> {
+    if hidden.is_empty() {
+        return subs;
+    }
+    subs.into_iter().filter(|s| s.is_empty() || !crate::privacy::is_hidden(&format!("{}/{s}", root.trim_end_matches(['/', '\\'])), hidden)).collect()
+}
+
+/// The places an import may land (R17), each with its last subfolder (R18; one that is inside a hidden collection is not offered).
 #[tauri::command(async)]
 pub fn import_places(cat: tauri::State<'_, CatalogState>) -> ImportPlaces {
-    import_places_of(&cat.0.settings())
+    let mut places = import_places_of(&cat.0.settings());
+    let hidden = hidden_collections(&cat.0);
+    for p in &mut places.places {
+        if without_hidden(&p.path, vec![p.subfolder.clone()], &hidden).is_empty() {
+            p.subfolder.clear();
+        }
+    }
+    places
 }
 
 /// The folders already in a place, one and two levels down, with the one the last import used (R19's suggestions). Bounded, and run off
@@ -259,7 +279,7 @@ pub fn import_subfolders(cat: tauri::State<'_, CatalogState>, root: String) -> V
             out.insert(0, l.subfolder.clone());
         }
     }
-    out
+    without_hidden(&root, out, &hidden_collections(&cat.0))
 }
 
 /// Where an import of `name` goes in `root` below `sub` (when `sub_on`), and what of that exists already (R19): the full path under the box.
@@ -2045,6 +2065,16 @@ mod import_places_tests {
 
     /// #1096 R17/R18: a tile per folder an import may land in (never a Read-only one), each with what the last import into it used, and the
     /// collection the last import went into.
+    /// The card's suggestions never show the name of a folder that is (or is inside) a hidden collection: Sensitive, Locked or Archived.
+    #[test]
+    fn a_hidden_collections_folder_is_not_suggested() {
+        let hidden: std::collections::HashSet<String> = [ing::pathkey::canon("D:/Zorbland/Wisp")].into_iter().collect();
+        let subs = vec!["2026".to_string(), "Wisp".to_string(), "Wisp/Inner".to_string(), "2026/Tarn".to_string(), "Wispy".to_string()];
+        assert_eq!(super::without_hidden("D:/Zorbland", subs.clone(), &hidden), vec!["2026", "2026/Tarn", "Wispy"], "the folder and what is inside it go; a name that only starts the same stays");
+        assert_eq!(super::without_hidden("D:\\Zorbland\\", subs.clone(), &hidden).len(), 3, "however the collection's folder is spelled");
+        assert_eq!(super::without_hidden("D:/Zorbland", subs.clone(), &Default::default()), subs, "nothing hidden: nothing dropped");
+    }
+
     #[test]
     fn the_places_are_the_writable_folders_each_with_its_own_last_subfolder() {
         let s = ing::Settings {
