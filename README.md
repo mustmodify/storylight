@@ -39,7 +39,7 @@ themselves "feels like progress".
 not forty. Brackets are found and kept together.
 *Why:* "a bracket that doesn't line up isn't a bracket", so only frames that really match are merged.
 
-**Culling.** Pick, Keep or Nope with a single key (Y, K or N), and on to the next photo. **Winnow** puts a stack's
+**Culling.** Pick, Keep or Nope with a single key (Y, K or N), and on to the next photo. Then winnow: a stack's
 frames side by side, large, a page at a time; press and hold to compare details. A shortlist holds the photos you mean
 to publish.
 *Why:* choosing between near-identical frames is about detail, which wing or eye is sharp, so the frames are shown
