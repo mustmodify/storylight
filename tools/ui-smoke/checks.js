@@ -20359,7 +20359,7 @@
     try {
       setScreen("develop");
       currentDevelopPath = "E:/x/a.cr3";
-      setAutoParts({ exposure: true, tone: true, colour: true, wb: false, texture: false });
+      setAutoParts({ exposure: true, tone: true, colour: true, texture: false });
       setAutoFixStrength(100);
       setDevelopTab("light");
       const bar = () => document.getElementById("dev-autobar");
@@ -20380,7 +20380,7 @@
       ok("ticking a box keeps the card open (it is not rebuilt) and saves the choice", !card().hidden && autoParts.tone === false && autoParts.exposure === true);
       document.getElementById("dev-auto-go").click();
       let calls = sent();
-      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
+      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
       ok("...and the arrow's card closed with it", card().hidden);
       // the drawer's Auto fix and the Utilities rows read the SAME options
       const settle = () => autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]); // each request's reply has not come (a sync check): count it as ended, or the next press is held (#1009)
@@ -20388,7 +20388,7 @@
       const n0 = sent().length;
       autoRun(["E:/x/b.cr3", "E:/x/c.cr3"], true, "drawer");
       const d = sent().slice(n0)[0];
-      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
+      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
       document.getElementById("menu-develop-auto").click();
       box("tone").checked = true;
       box("tone").dispatchEvent(new Event("change", { bubbles: true }));
@@ -20398,19 +20398,15 @@
       const n1 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "utilities");
       const t = sent().slice(n1)[0];
-      ok("with all three slider parts on and Texture ticked, the request says so: parts all on (White balance off, as it was left) and texture: true", !!t && JSON.stringify(t.parts) === '{"exposure":true,"tone":true,"colour":true,"wb":false}' && t.texture === true, JSON.stringify(t));
-      box("wb").checked = true;
-      box("wb").dispatchEvent(new Event("change", { bubbles: true }));
-      settle();
-      const n3 = sent().length;
-      autoRun(["E:/x/a.cr3"], false, "button");
-      ok("the card has White balance (#739): its box, with what it does, and ticking it sends wb: true", !!box("wb") && /White balance/.test(card().textContent) && /3200 K/.test(card().textContent) && sent().slice(n3)[0].parts.wb === true, JSON.stringify(sent().slice(n3)));
+      ok("with all three slider parts on and Texture ticked, the request says so: parts all on (no White balance part: it is Settings') and texture: true", !!t && JSON.stringify(t.parts) === '{"exposure":true,"tone":true,"colour":true}' && t.texture === true, JSON.stringify(t));
+      ok("the card has no White balance box any more (#1069): it is Settings > Develop's 'Auto corrects white balance', and no request names wb", !box("wb") && !/White balance/.test(card().textContent) && !/"wb"/.test(JSON.stringify(sent().slice(n1))), card().textContent);
+      ok("Settings has 'Auto corrects white balance', ticked by default (#1069)", !!document.getElementById("auto-wb") && /Auto corrects white balance/.test(document.querySelector('.settings-pane[data-section="develop"]').textContent) && settings.auto_wb === true);
       const sl = document.getElementById("dev-auto-card-strength");
       sl.value = "60";
       sl.dispatchEvent(new Event("input", { bubbles: true }));
       ok("the card's Strength is the strength of the next run, shown as a percent", autoFixStrength === 60 && /60%/.test(document.getElementById("dev-auto-card-out").textContent));
       // nothing chosen
-      for (const k of ["exposure", "tone", "colour", "wb", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
+      for (const k of ["exposure", "tone", "colour", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
       const go = document.getElementById("dev-auto-go");
       ok("with every box off the Auto button is off, with the reason as its tip", go.disabled && go.title === "Nothing chosen in Auto", go.title);
       settle();
@@ -20777,7 +20773,7 @@
       await wait(80); // the earlier checks' requests are answered with the reply that stood then, before this one sets its own
       setScreen("develop");
       currentDevelopPath = "E:/x/busy.cr3";
-      setAutoParts({ exposure: true, tone: true, colour: true, wb: false, texture: false });
+      setAutoParts({ exposure: true, tone: true, colour: true, texture: false });
       setDevelopTab("light");
       window.__SL_BUS_FAIL = {};
       const go = () => document.getElementById("dev-auto-go");

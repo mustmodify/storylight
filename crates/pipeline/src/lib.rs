@@ -32,6 +32,7 @@ pub mod rcd;
 pub mod smooth;
 mod cancel;
 pub mod rawread;
+pub(crate) mod wb;
 
 pub use cancel::{CancelFlag, Cancelled};
 /// The texture format an offscreen viewport draws into (`Viewport::new_offscreen`).
@@ -762,6 +763,8 @@ pub struct DecodedRaw {
     camera_model: String,
     /// The as-shot light in Kelvin ([`auto::shot_kelvin`] of [`color::daylight_weight`]), for Auto WB (#739).
     shot_k: f32,
+    /// The as-shot and the grey-world light, read once with the decode (#1069); `None` for a camera or frame that cannot tell.
+    wb_lights: Option<(f32, f32)>,
     decode_ms: f32,
     profile_ms: f32,
     /// What counting the clipped photosites needs ([`DecodedRaw::clip_inputs`]):
@@ -2875,6 +2878,8 @@ pub struct Viewport {
     show_preview: bool,
     /// The open raw's as-shot light in Kelvin (None for a picture that is not a raw): what Auto WB pulls from (#739).
     shot_kelvin: Option<f32>,
+    /// The open raw's as-shot and grey-world light in Kelvin, when both can be told (#1069): what Auto's white balance blends.
+    wb_lights: Option<(f32, f32)>,
     pub params: PipelineParams,
     /// The lens profile's correction for the open photo (#604); a property of
     /// the photo, not an edit, so it is not in `params`. The caller sets it after
@@ -3266,6 +3271,7 @@ impl Viewport {
             preview_dims: None,
             show_preview: false,
             shot_kelvin: None,
+            wb_lights: None,
             params: PipelineParams::default(),
             lens: None,
             panes: Vec::new(),
@@ -4319,6 +4325,7 @@ impl Viewport {
         // shot's light, as the DNG spec does.
         let daylight = color::daylight_weight(&raw);
         let shot_k = auto::shot_kelvin(daylight);
+        let wb_lights = wb::lights_of(&raw);
         let chosen = name.and_then(|n| {
             let d = dcp::read(&path_for(n)?).ok()?;
             color::ColorProfile::from_dcp_for_light(&d, daylight)
@@ -4373,6 +4380,7 @@ impl Viewport {
             base_look,
             camera_model: model,
             shot_k,
+            wb_lights,
             decode_ms,
             profile_ms,
             white,
@@ -4487,10 +4495,17 @@ impl Viewport {
         self.shot_kelvin
     }
 
+    /// The open raw's as-shot and grey-world light in Kelvin (#1069), or None for a picture that is not a raw or a camera that cannot tell: what Auto's
+    /// white balance blends (`auto::wb_target`).
+    pub fn wb_lights(&self) -> Option<(f32, f32)> {
+        self.wb_lights
+    }
+
     pub fn load_decoded(&mut self, d: &DecodedRaw) -> Result<LoadStats> {
         let (full_w, full_h, w, h, orientation) = (d.full_w, d.full_h, d.w, d.h, d.orientation);
         self.check_fits(full_w, full_h)?;
         self.shot_kelvin = Some(d.shot_k);
+        self.wb_lights = d.wb_lights;
         let decode_ms = d.decode_ms;
         let profile_ms = d.profile_ms;
 
@@ -4693,6 +4708,7 @@ impl Viewport {
         let (w, h, orientation) = (d.w, d.h, d.orientation);
         self.check_fits(w, h)?;
         self.shot_kelvin = None;
+        self.wb_lights = None;
         let decode_ms = d.decode_ms;
         let t = Instant::now();
         let mip_levels = mip_count_for(w, h);
@@ -10621,6 +10637,7 @@ mod tests {
             base_look: false,
             camera_model: String::new(),
             shot_k: 6504.0,
+            wb_lights: None,
             decode_ms: 0.0,
             profile_ms: 0.0,
             white: [4000; 3],

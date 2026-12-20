@@ -2851,6 +2851,12 @@
           <section class="settings-pane" data-section="develop" hidden>
             <h2>Develop</h2>
             <div class="checkline">
+              <input type="checkbox" id="auto-wb" />
+              <label for="auto-wb" style="margin:0">Auto corrects white balance
+                <small>When Auto runs, it moves Temp too, from the camera&rsquo;s own white balance toward the light that makes the scene average out grey, by no more than a modest step. Off: Auto leaves Temp and Tint alone.</small>
+              </label>
+            </div>
+            <div class="checkline">
               <input type="checkbox" id="hdr-confirm-undo" />
               <label for="hdr-confirm-undo" style="margin:0">Ask before undoing an HDR merge
                 <small>Undoing a merge sends the merged file to the Recycle Bin, so Storylight asks
