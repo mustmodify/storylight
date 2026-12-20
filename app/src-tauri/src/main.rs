@@ -56,6 +56,7 @@ mod home_mix;
 mod library_cmds;
 mod render;
 mod splash;
+mod page_storage;
 mod spawn;
 mod tag_index;
 mod flight_trace;
@@ -2910,6 +2911,8 @@ fn main() {
     applog::init();
     // Third-party decoder panics we already catch must not flood the log.
     storylight_ingest::install_panic_filter();
+    // #1119: before the builder makes the window (and with it WebView2's folder), and after the process lock, so no Storylight is using either.
+    page_storage::carry_at_start();
     // Build the DCP profile index now, in the background, so the first photo
     // open finds it ready. Scanning + parsing every .dcp on the machine (~4,000+
     // with Lightroom) was the bulk of a ~70 s first-open freeze when it ran on
