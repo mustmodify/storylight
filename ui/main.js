@@ -2471,14 +2471,16 @@ function devSettingsFromForm() {
 
 /// The example folder under the pattern: the backend works it out with the import's own rule (import.template.example.get), so the page keeps no copy of it. The answer
 /// is dropped if the boxes changed while it was coming.
+// loose-state: #1070 (Code Reviewer's yes): which ask of the example the page waits for, so a stale answer is dropped
+let tmplAsk = 0;
 async function updateTmplPreview() {
-  const ask = (updateTmplPreview.ask = (updateTmplPreview.ask || 0) + 1); // which ask the page waits for
+  const ask = ++tmplAsk;
   const template = $("tmpl").value, root = $("lib-root").value;
   try {
     const r = await Bus.request("import.template.example.get", { template, root });
-    if (ask === updateTmplPreview.ask) $("tmpl-preview").textContent = `Example: ${r.example}`;
+    if (ask === tmplAsk) $("tmpl-preview").textContent = `Example: ${r.example}`;
   } catch (e) {
-    if (ask === updateTmplPreview.ask) $("tmpl-preview").textContent = "";
+    if (ask === tmplAsk) $("tmpl-preview").textContent = "";
   }
 }
 /// The gap is stored in seconds (#gap, a hidden field); a person sees a preset, or "Custom…" with a box in minutes under it (#1061).
@@ -2518,7 +2520,9 @@ $("import-tokens").onclick = (e) => {
   t.dispatchEvent(new Event("input"));
   t.dispatchEvent(new Event("change"));
 };
-const tmplPreviewSoon = () => { clearTimeout(tmplPreviewSoon.timer); tmplPreviewSoon.timer = setTimeout(updateTmplPreview, 150); }; // typing asks once it pauses
+// loose-state: #1070 (Code Reviewer's yes): the pause timer of typing in the pattern box
+let tmplTimer = null;
+const tmplPreviewSoon = () => { clearTimeout(tmplTimer); tmplTimer = setTimeout(updateTmplPreview, 150); }; // typing asks once it pauses
 $("tmpl").oninput = tmplPreviewSoon;
 $("lib-root").oninput = tmplPreviewSoon;
 $("browse-root").onclick = async () => {
