@@ -677,7 +677,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[],
         params: r#"{"type":"object","properties":{"version":{"type":"string","description":"The version the notice names."}},"required":["version"]}"#,
         enabled: always,
-        run: super::update_check::close,
+        run: super::update_check::not_now,
         mcp: Some(UPDATE_CLOSE_AGENT),
         effects: Effects { reads: &[], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
     },

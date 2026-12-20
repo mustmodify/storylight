@@ -172,7 +172,7 @@ pub fn get(_c: &Ctx) -> Result<Run, String> {
 }
 
 /// `update.notice.close { version }`: "Not now". That version, and any not newer, stay hidden; a newer one shows again.
-pub fn close(c: &Ctx) -> Result<Run, String> {
+pub fn not_now(c: &Ctx) -> Result<Run, String> {
     let v = c.msg.payload.get("version").and_then(Value::as_str).filter(|v| parse_version(v).is_some()).ok_or("version is required: the version the notice names")?;
     let was = c.cat.meta_get(META_DISMISSED).map_err(|e| e.to_string())?.unwrap_or_default();
     if was.is_empty() || is_newer(v, &was) {

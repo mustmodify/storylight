@@ -55,14 +55,13 @@ impl Replacer {
 
     /// A Sensitive folder: its path in both slash forms and its last name (when long enough).
     pub fn add_private_path(&mut self, path: &str) {
-        let fwd = path.trim().replace('\\', "/");
-        let fwd = fwd.trim_end_matches('/');
+        let fwd = storylight_ingest::pathkey::slashes(storylight_ingest::pathkey::trim_trailing(&storylight_ingest::pathkey::slashes(path.trim())));
         if fwd.is_empty() {
             return;
         }
-        self.add(fwd, PRIVATE);
-        self.add(&fwd.replace('/', "\\"), PRIVATE);
-        self.add_private_name(fwd.rsplit('/').next().unwrap_or(""));
+        self.add(&fwd, PRIVATE);
+        self.add(&storylight_ingest::pathkey::display(&fwd), PRIVATE);
+        self.add_private_name(storylight_ingest::pathkey::file_name(&fwd));
     }
 
     /// A name a person sees (a collection's title, or the last name of its folder).
@@ -141,7 +140,7 @@ pub fn replacer_for(cat: &Catalog, settings: &Settings, home: Option<&str>) -> R
     }
     if let Some(h) = home {
         r.add(h, "%USERPROFILE%");
-        r.add(&h.replace('\\', "/"), "%USERPROFILE%");
+        r.add(&storylight_ingest::pathkey::slashes(&h), "%USERPROFILE%");
     }
     Ok(r)
 }
