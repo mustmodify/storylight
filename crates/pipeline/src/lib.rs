@@ -5823,7 +5823,8 @@ impl Viewport {
         for f in masks::pack(&self.masks) {
             f.to_bits().hash(&mut h);
         }
-        (self.params.exposure_ev.to_bits(), self.params.rotate_quarters, img.width, img.height, img.orientation).hash(&mut h);
+        // Temp and Tint too: smooth.wgsl reads the picture after white balance (#1079)
+        (self.params.exposure_ev.to_bits(), self.params.temp.to_bits(), self.params.tint.to_bits(), self.params.rotate_quarters, img.width, img.height, img.orientation).hash(&mut h);
         self.raster_tags.hash(&mut h);
         let key = h.finish();
         if self.smooth_key == Some(key) {

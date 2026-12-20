@@ -13666,6 +13666,48 @@
       results.push({ name: "vignette midpoint row (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- sliders that wait on another say so (#1079) ---------------------------------------------------------
+    try {
+      const keep = { ...developState };
+      const rows = DEVELOP_SECTIONS.flatMap((s) => s.rows || []);
+      const row = (k) => rows.find((r) => r.k === k);
+      try {
+        for (const k of ["vignette_amount", "sharpen_amount", "grading_global_sat", "grading_shadows_sat", "grading_midtones_sat", "grading_highlights_sat"]) developState[k] = 0;
+        ok("(#1079) with Shading at 0 the vignette's Midpoint, Softness and Roundness ask for it first", ["vignette_midpoint", "vignette_feather", "vignette_roundness"].every((k) => needsFirst(k) === "Set Shading first"), ["vignette_midpoint", "vignette_feather", "vignette_roundness"].map(needsFirst).join("|"));
+        ok("...and their rows are drawn dimmed, with the hint", /needs-first/.test(rowHtml(row("vignette_midpoint"))) && />Set Shading first</.test(rowHtml(row("vignette_midpoint"))), rowHtml(row("vignette_midpoint")));
+        ok("with Sharpen Amount at 0 Radius and Masking ask for it", needsFirst("sharpen_radius") === "Set Amount first" && needsFirst("sharpen_masking") === "Set Amount first");
+        ok("with no wheel saturated each wheel's Hue, and Blending and Balance, ask for a Saturation", needsFirst("grading_global_hue") === "Set Saturation first" && needsFirst("grading_shadows_hue") === "Set Saturation first" && /Saturation first/.test(needsFirst("grading_blending") || "") && /Saturation first/.test(needsFirst("grading_balance") || ""));
+        developState.vignette_amount = -30;
+        developState.sharpen_amount = 40;
+        developState.grading_global_sat = 20;
+        ok("set the parent and the dependents stop asking", needsFirst("vignette_midpoint") === null && needsFirst("sharpen_radius") === null && needsFirst("grading_global_hue") === null && needsFirst("grading_blending") === null && needsFirst("grading_shadows_hue") === "Set Saturation first", [needsFirst("vignette_midpoint"), needsFirst("sharpen_radius"), needsFirst("grading_global_hue"), needsFirst("grading_blending"), needsFirst("grading_shadows_hue")].join("|"));
+        // while the camera's preview is up, a moved slider says it waits for the photo to open
+        const was = { r: developPictureReady, t: touchedBeforePicture };
+        try {
+          developPictureReady = false;
+          touchedBeforePicture = true;
+          developState.exposure = 1;
+          const host = document.createElement("div");
+          host.innerHTML = rowHtml(row("exposure"));
+          paintNeedsFirst(host);
+          const c = host.querySelector(".control");
+          ok("(#1079) a slider moved while the camera preview is on screen is dimmed and says it applies when the photo opens", c.classList.contains("needs-first") && /Applies once the photo finishes loading/.test(c.querySelector(".needs-hint").textContent), c.outerHTML);
+          developPictureReady = true;
+          paintNeedsFirst(host);
+          ok("...and says nothing once the photo has opened", !c.classList.contains("needs-first") && c.querySelector(".needs-hint").textContent === "");
+        } finally {
+          developPictureReady = was.r;
+          touchedBeforePicture = was.t;
+        }
+        ok("a slider with no parent never asks", needsFirst("exposure") === null && needsFirst("vignette_amount") === null && needsFirst("sharpen_amount") === null && needsFirst("grading_global_sat") === null);
+      } finally {
+        Object.keys(developState).forEach((k) => delete developState[k]);
+        Object.assign(developState, keep);
+      }
+    } catch (e) {
+      results.push({ name: "sliders that wait on another (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Home says an import did not finish (#551) ---------------------------------------------------------
     try {
       const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
