@@ -172,12 +172,15 @@ function paletteCompute(text) {
     ? paletteRankCommands(p.cmdTok, entries, recent)
     : entries.slice().sort((a, b) => Math.min(...a.words.map((w) => recent[w] ?? 1e9)) - Math.min(...b.words.map((w) => recent[w] ?? 1e9)) || a.label.localeCompare(b.label));
 
-  if (!p.spaced) {
+  // A word that matches no command well is a search (#695): the library's collections first, then stacks and photos,
+  // above the weak command matches. A command that matches well still wins, so "/pick ." picks. With a space after it (#1111, "/red lantern") the whole
+  // text is the search, as a phrase and as words; a command that matches well still takes the rest as its argument.
+  const strong = cands.some((e) => [...e.words, e.command || ""].some((n) => paletteScore(p.cmdTok, n) >= 2));
+  const wholeSearch = p.spaced && p.cmdTok.length >= 2 && !strong;
+  if (!p.spaced || wholeSearch) {
     palette.lock = null;
-    // A word that matches no command well is a search (#695): the library's collections first, then stacks and photos,
-    // above the weak command matches. A command that matches well still wins, so "/pick ." picks.
-    const strong = cands.some((e) => [...e.words, e.command || ""].some((n) => paletteScore(p.cmdTok, n) >= 2));
-    const q = p.cmdTok && p.cmdTok.length >= 2 && !strong ? p.cmdTok : "";
+    const q = p.cmdTok && p.cmdTok.length >= 2 && !strong ? (p.spaced ? `${p.cmdTok} ${p.rest}`.trim().replace(/\s+/g, " ") : p.cmdTok) : "";
+    if (wholeSearch) (p.spaced = false), (p.rest = ""); // the text is one search now: nothing after it is an argument
     const cmdRows = cands.slice(0, palette.expanded.has("commands") ? cands.length : PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.view === "border" ? borderSettingsSummary() : entry.label, hint: paletteUsage(entry) }));
     if (cands.length > PALETTE_ROWS && !palette.expanded.has("commands")) cmdRows.push({ kind: "more", id: "commands", label: `+${cands.length - PALETTE_ROWS} more` });
     if (q) {
