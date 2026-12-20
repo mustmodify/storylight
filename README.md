@@ -1,8 +1,6 @@
-# Storylight
+<h1 align="center"><img src="docs/brand/storylight-wordmark.svg" alt="Storylight" width="420"></h1>
 
-Elevating your images and experience, centered on your vision.
-
-**To download and use Storylight** (what it needs, installing, your photos, reporting a problem), see [USING.md](./USING.md).
+<p align="center"><em>Elevating your images and experience, centered on your vision.</em></p>
 
 You look fine in jeans. Then you try a tailored suit from Savile Row, and clothes
 feel different. That's Storylight. Hand us your photo and we tailor it — fitted to
@@ -12,9 +10,68 @@ without a word. And you stay in control — tweak any slider, let out the waist,
 whenever you like.
 
 There is one north star, and everything else serves it: **elevating the
-photographer's images and experience, centered on their vision.** The principles,
-conventions and priorities in this repo are not a second goal competing with that
-one; they are how we stay technically excellent enough to deliver it.
+photographer's images and experience, centered on their vision.**
+
+## What we hold to
+
+- **Tailored, not a filter.** Storylight reads *this* photo and fits the treatment to it. Restraint is part of
+  "best": knowing when to hold back matters as much as knowing when to go big.
+- **You stay in control.** Auto proposes; every slider stays yours, and every change can be undone.
+- **Your photos are never changed.** Storylight reads your files where they are. Your edits live in its catalog and
+  in small Lightroom-compatible sidecar files beside your raws.
+- **Responsive, always.** The window answers at once, and a place where a picture belongs is never left blank.
+- **A good neighbour.** Background work steps aside when your machine is busy with something else.
+- **Measured, not guessed.** Colour, sharpness and speed are checked against measurements and against Lightroom's
+  own results, not taste alone.
+- **What you can do, Claude can do.** Every action goes through the same command, whether you click it or an AI
+  assistant asks for it, so you can hand Claude a shoot to cull or a batch to export.
+
+## What it does
+
+<!-- Screenshots go under each heading below once they're made from photos that are free to publish (#1120). -->
+
+**Import, safely.** Copies a card while checking every byte, keeps capture times, never writes to the card, and
+shows photos as each file lands. Or add a folder you already have.
+
+**Stacks.** A shoot groups itself into stacks of similar frames as it's scanned, so you cull a burst as one thing,
+not forty. Brackets are found and kept together.
+
+**Culling.** Pick, Keep or Nope with a single key (Y, K or N), and on to the next photo. **Winnow** puts a stack's frames side by side, large,
+a page at a time; press and hold to compare details. A shortlist holds the photos you mean to publish.
+
+**Develop, on the graphics card.** The full basic panel, Texture, Clarity and Dehaze, a Color Mixer, crop and
+straighten, lens corrections from the lensfun database, and masks, including ones drawn for you around the subject,
+people or sky. Slider changes show in a few milliseconds.
+
+**Auto that fits the photo.** One button proposes an edit for this photo, with one Strength slider to turn it up or
+down.
+
+**AI tools, on your machine.** Noise reduction with a trained model, finding people and faces, describing photos in
+words so you can search for them. Each model is an optional download, checked before use; your photos never leave
+your computer.
+
+**HDR merge.** Combines a bracket into one photo with the extra range, and shows where the merge had nothing to work
+with.
+
+**Find anything.** Press `/` and type: a command, a collection, or words describing a photo.
+
+**Lightroom-friendly.** Flags, labels and basic edits are written to XMP sidecars that Lightroom Classic reads.
+
+**Works with Claude.** Storylight includes an MCP server, so Claude can look at your collections, cull, rank and
+render, through the same commands the app uses.
+
+## Download
+
+Storylight runs on Windows 10 and 11 with a DirectX 12 graphics card. How to install it, what it does with your
+photos, and how to report a problem: [USING.md](./USING.md).
+
+---
+
+# For contributors
+
+The rest of this file is for people working on Storylight: the principles every change follows, whose decision is
+whose, and how the code is laid out. The principles, conventions and priorities below are not a second goal
+competing with the north star; they are how we stay technically excellent enough to deliver it.
 
 ## The principles: the priority order (read this first)
 
