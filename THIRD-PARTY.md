@@ -35,7 +35,7 @@ Notes:
 
 - DM Sans: the licence text is ui/fonts/DMSans-OFL.txt
 - Megrim: the licence text is ui/fonts/Megrim-OFL.txt
-- Tabler Icons (outline): a few icons are copied as paths and a few are drawn in the same style; the MIT notice (copyright Pawel Kuna) belongs with a copy
+- Tabler Icons (outline): a few icons are copied as paths and a few are drawn in the same style; the MIT text (copyright Pawel Kuna) is ui/vendor/tabler-icons/LICENSE
 - EfficientViT-Seg B1 (ADE20K), two ONNX files: converted to ONNX by crates/vision/export-seg-models.py; the Apache-2.0 text is in crates/vision/licenses/
 - SCUNet colour, real-noise (Trained denoise): the Apache-2.0 text is crates/vision/licenses/scunet-APACHE-2.0.txt; the ONNX file is our own conversion
 - lensfun database: the database is CC BY-SA 3.0, so none of it is bundled or copied (crates/pipeline/src/lensfun.rs)

@@ -35,3 +35,8 @@ The UI is classic `<script>` tags, and lit-html ships only as ES modules. `lit-s
 `nothing` and `repeat`, sets `window.lit = { html, render, nothing, noChange, repeat, Directive, directive, PartType }`, and fires a `lit-ready` event on `window`. Module scripts run after
 the classic ones, so a renderer that uses `lit` checks `window.lit` and waits for `lit-ready` once. No other file uses `import`.
 `.gitattributes` marks this folder `-text` so a checkout is byte-for-byte what is listed above.
+
+## Tabler Icons (licence text only)
+
+A few icons in `ui/header-menus.js` and `ui/masks.js` are Tabler Icons (outline) copied as SVG paths, and a few more are drawn in the same style. The code is not
+loaded from here: this folder holds only the MIT licence text that has to travel with a copy (`tabler-icons/LICENSE`, Copyright (c) 2020-2026 Paweł Kuna).
