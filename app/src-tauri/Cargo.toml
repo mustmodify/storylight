@@ -33,6 +33,8 @@ storylight-metrics = { path = "../../crates/metrics" }
 storylight-devtools = { path = "../../crates/devtools" }
 storylight-flight = { path = "../../crates/flight" }
 storylight-threads = { path = "../../crates/threads" }
+# #1115: the WebView2 setting that turns its browser keys off (main.rs set_browser_keys); the version tauri and wry already use.
+webview2-com = "0.38"
 chrono = "0.4"
 flate2 = "1"
 # For the MCP surface only: image content in a JSON-RPC reply must be
