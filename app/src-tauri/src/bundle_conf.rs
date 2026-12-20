@@ -1,8 +1,11 @@
 //! The installer's contract (#1086), checked statically: nothing here builds, downloads or launches anything.
 //!
 //! The per-user installer is Tauri's NSIS bundle, switched on by a SEPARATE config (`tauri.bundle.conf.json`, merged over `tauri.conf.json` only by the build
-//! script's `bundle` target), so an ordinary build never asks for the bundle's resources. These tests hold what the two files and the bundle's contents must be:
-//! per-user (no admin), one version, exactly the exe and `DirectML.dll` and the icon, no model, no lensfun data, no photo, no catalog.
+//! script's `bundle` target), so an ordinary build never asks for the bundle's resources.
+//! `bundle` builds the app only: build the relay first (the build script, `build --release -p storylight-mcp`), or the bundler stops on the missing file.
+//! These tests hold what the two files and the bundle's contents must be:
+//! per-user (no admin), one version, exactly the exe, `DirectML.dll`, the MCP relay, the three licence notices and the icon; no model, no lensfun
+//! data, no photo, no catalog.
 
 #![cfg(test)]
 
@@ -11,11 +14,15 @@ use serde_json::Value;
 const BASE: &str = include_str!("../tauri.conf.json");
 const BUNDLE: &str = include_str!("../tauri.bundle.conf.json");
 
+/// What the installer puts beside the exe: the runtime library it loads, the relay "Set up Storylight for Claude Code" registers there, and the notices
+/// that travel with the binaries.
+const BESIDE_EXE: [&str; 5] = ["DirectML.dll", "storylight-mcp.exe", "LICENSE", "NOTICE", "THIRD-PARTY.md"];
+
 /// What a file list (the bundler's staging folder, or a listing of the setup exe) must and must not hold. Returns what is wrong, empty when it is right.
 pub(crate) fn check_listing(files: &[String]) -> Vec<String> {
     let mut bad = Vec::new();
     let lower: Vec<String> = files.iter().map(|f| storylight_ingest::pathkey::slashes(f).to_ascii_lowercase()).collect();
-    for need in ["storylight.exe", "directml.dll"] {
+    for need in std::iter::once("storylight.exe").chain(BESIDE_EXE).map(str::to_ascii_lowercase) {
         if !lower.iter().any(|f| storylight_ingest::pathkey::file_name(f) == need) {
             bad.push(format!("missing {need}"));
         }
@@ -51,13 +58,13 @@ fn json(s: &str) -> Value {
 mod tests {
     use super::*;
 
-    /// #1086: an installer's file list holds the exe and DirectML.dll and no model, lensfun data, photo or user data.
+    /// #1086: an installer's file list holds the exe and what goes beside it and no model, lensfun data, photo or user data.
     #[test]
-    fn the_listing_check_wants_the_exe_and_directml_and_refuses_models_photos_and_user_data() {
-        let ok: Vec<String> = ["Storylight.exe", "DirectML.dll", "icon.ico", "uninstall.exe"].iter().map(|s| s.to_string()).collect();
+    fn the_listing_check_wants_every_shipped_file_and_refuses_models_photos_and_user_data() {
+        let ok: Vec<String> = ["Storylight.exe", "icon.ico", "uninstall.exe"].iter().chain(BESIDE_EXE.iter()).map(|s| s.to_string()).collect();
         assert!(check_listing(&ok).is_empty(), "{:?}", check_listing(&ok));
         let without = vec!["storylight.exe".to_string()];
-        assert_eq!(check_listing(&without), ["missing directml.dll"]);
+        assert_eq!(check_listing(&without), ["missing directml.dll", "missing storylight-mcp.exe", "missing license", "missing notice", "missing third-party.md"]);
         for bad in ["models/clip.onnx", "lensfun/db/canon.xml", "x/IMG_0001.CR3", "catalog.slcat", "a/catalog-backups/c.slcat", "w.safetensors"] {
             let mut list = ok.clone();
             list.push(bad.to_string());
@@ -65,19 +72,22 @@ mod tests {
         }
     }
 
-    /// #1086: the installer is per-user (no admin), NSIS only, and carries exactly DirectML.dll beside the exe.
+    /// #1086: the installer is per-user (no admin), NSIS only, and carries exactly the files of `BESIDE_EXE` beside the exe.
     #[test]
-    fn the_bundle_config_is_a_per_user_nsis_installer_with_only_directml_beside_the_exe() {
+    fn the_bundle_config_is_a_per_user_nsis_installer_with_exactly_the_named_files_beside_the_exe() {
         let b = json(BUNDLE);
         let bundle = &b["bundle"];
         assert_eq!(bundle["active"], true);
         assert_eq!(bundle["targets"], serde_json::json!(["nsis"]), "NSIS only: MSI installs per machine");
         assert_eq!(bundle["windows"]["nsis"]["installMode"], "currentUser", "per user: no admin, %LOCALAPPDATA%\\Programs");
         let res = bundle["resources"].as_object().expect("resources is a map from source to destination");
-        let dests: Vec<&str> = res.values().filter_map(Value::as_str).collect();
-        assert_eq!(dests, ["DirectML.dll"], "the one runtime file the exe loads beside it (#175): no model, no lensfun, nothing else");
-        for src in res.keys() {
-            assert!(src.ends_with("DirectML.dll") && !src.to_ascii_lowercase().contains("model") && !src.to_ascii_lowercase().contains("lensfun"), "{src}");
+        let mut dests: Vec<&str> = res.values().filter_map(Value::as_str).collect();
+        dests.sort_unstable();
+        let mut want = BESIDE_EXE.to_vec();
+        want.sort_unstable();
+        assert_eq!(dests, want, "no model, no lensfun, nothing else");
+        for (src, dest) in res {
+            assert_eq!(Some(storylight_ingest::pathkey::file_name(src)), dest.as_str(), "each file keeps its name");
         }
         let icons: Vec<&str> = bundle["icon"].as_array().expect("icons").iter().filter_map(Value::as_str).collect();
         assert!(!icons.is_empty() && icons.iter().all(|i| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(i).exists()), "{icons:?}");
@@ -94,31 +104,22 @@ mod tests {
         assert!(b.get("version").is_none() && b.get("productName").is_none() && b.get("identifier").is_none(), "the merge config adds the bundle only; the identity stays in one file");
     }
 
-    /// #1086 (run after the bundle target has built one: `-- --ignored`): the real staging folder and the generated installer script.
+    /// #1086 (run after the bundle target has built one: `-- --ignored`): what the generated installer script really installs.
     #[test]
     #[ignore = "needs a built bundle (build.ps1 bundle); checks what it made"]
-    fn a_built_bundle_holds_the_exe_and_directml_and_nothing_it_must_not_and_installs_per_user() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release/bundle/nsis");
+    fn a_built_bundle_installs_every_shipped_file_and_nothing_it_must_not_and_is_per_user() {
+        let nsi = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release/nsis/x64/installer.nsi");
+        let script = std::fs::read_to_string(&nsi).unwrap_or_else(|e| panic!("run the bundle target first: {}: {e}", nsi.display()));
+        // `File "${MAINBINARYSRCPATH}"` is the exe; every other payload line is `File /a "/oname=<name>" "<source>"`.
         let mut files = Vec::new();
-        let mut script = String::new();
-        fn walk(dir: &std::path::Path, out: &mut Vec<String>, nsi: &mut String) {
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(&p, out, nsi);
-                } else {
-                    if p.extension().is_some_and(|x| x == "nsi") {
-                        nsi.push_str(&std::fs::read_to_string(&p).unwrap_or_default());
-                    } else if !p.extension().is_some_and(|x| x == "exe") || p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("storylight.exe")) {
-                        out.push(p.to_string_lossy().into_owned());
-                    }
-                }
+        for line in script.lines().map(str::trim).filter(|l| l.starts_with("File ")) {
+            if line.contains("${MAINBINARYSRCPATH}") {
+                files.push("storylight.exe".to_string());
+            } else if let Some(name) = line.split("/oname=").nth(1).and_then(|r| r.split('"').next()) {
+                files.push(name.to_string());
             }
         }
-        walk(&root, &mut files, &mut script);
-        assert!(!files.is_empty() && !script.is_empty(), "no bundle under {}: run the bundle target first", root.display());
-        assert!(check_listing(&files).is_empty(), "{:?}", check_listing(&files));
-        assert!(script.contains("RequestExecutionLevel user"), "the installer must not ask for admin");
-        assert!(!script.contains("HKLM") || script.contains("!define INSTALLMODE_CURRENTUSER") || !script.contains("WriteRegStr HKLM"), "no machine-wide registry writes");
+        assert!(check_listing(&files).is_empty(), "{files:?}: {:?}", check_listing(&files));
+        assert!(script.contains("!define INSTALLMODE \"currentUser\""), "the installer must not ask for admin");
     }
 }
