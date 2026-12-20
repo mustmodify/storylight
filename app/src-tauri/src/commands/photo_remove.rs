@@ -129,7 +129,7 @@ mod tests {
         let cat = cat("one-step");
         cat.collection_add("C:/photo-remove-test", "Shoot", "registered").unwrap();
         for p in ["c:/photo-remove-test/a.cr3", "c:/photo-remove-test/b.cr3", "c:/photo-remove-test/c.cr3"] {
-            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         }
         let r = send(&cat, RUN, json!({ "collection": "C:/photo-remove-test", "files": ["a.cr3", "b.cr3"] })).unwrap();
         assert_eq!(r["count"], 2);

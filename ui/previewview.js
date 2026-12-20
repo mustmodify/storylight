@@ -85,7 +85,7 @@ function previewViewEl() {
   pic.addEventListener("error", () => {
     pic.classList.remove("shown");
     pic.dataset.failed = pic.getAttribute("src");
-    slog(`preview-view: the rendered picture did not load (${(pvShown || "").split(/[\\/]/).pop()}); the camera's stays`, "warn");
+    slog(`preview-view: the rendered picture did not load (${(pvShown || "")}); the camera's stays`, "warn");
     renderPillSyncViews();
   });
   // A photo whose dimensions the catalog has not given yet: the thumbnail's own shape sizes the box (once).
@@ -650,7 +650,7 @@ function frameOf(path) {
 /// so the name is read from the frame, and only falls back to the path's last part (#699).
 function frameNameOf(path) {
   const f = frameOf(path);
-  return f && f.filename ? f.filename : String(path).split(/[\\/]/).pop();
+  return f && f.filename ? f.filename : Places.leaf(String(path));
 }
 
 /// Show `path` in the open preview-view: the thumbnail at once, the rendered picture over it.

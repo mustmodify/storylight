@@ -239,8 +239,10 @@ function hdrFitImages(root) {
 }
 
 /// The merged picture's own card at the top of the column, once there is one.
+/// The merged file's name is the merge's own (`file_leaf` of hdr.merge.get); any other file is a photo the page holds a row for.
 function hdrFileName(path) {
-  return String(path).split(/[\\/]/).pop();
+  const m = hdrState.merge;
+  return m && m.leaf && m.result === path ? m.leaf : Places.leaf(path);
 }
 
 function hdrResultHtml(path) {
@@ -1139,17 +1141,19 @@ Bus.on("task/done", (p) => {
   hdrRenderSources();
   hdrRenderMain();
   hdrRenderSide();
-  hdrFetchResult(m);
+  hdrFetchResult(m); // the picture is drawn at once; the merge's own answer names its file (file_leaf) and the names fill in when it arrives
 });
 
 /// What the screen shows beside the picture after a merge: the Problems picture and its shares
-/// (`hdr.merge.get`, kept with the merge's recipe).
+/// (`hdr.merge.get`, kept with the merge's recipe), and the name of the file it made.
 async function hdrFetchResult(m) {
   if (!m.by) return;
   try {
     const r = await Bus.request("hdr.merge.get", { by: m.by });
     if (hdrState.merge !== m) return; // another merge was started meanwhile
     m.problems = r && r.problems ? r.problems : null;
+    m.leaf = r && r.file_leaf ? r.file_leaf : null;
+    hdrRenderSources();
     hdrRenderSide();
     hdrRenderMain();
   } catch (e) {

@@ -117,7 +117,7 @@ mod tests {
         let (d, cat) = cat("undo");
         let paths = ["c:/shoot/a.cr3", "c:/shoot/b.cr3", "c:/shoot/c.cr3"];
         for p in paths {
-            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         }
         let before = steps(&cat);
         let r = send(&cat, TOPIC, json!({ "paths": paths, "on": true })).unwrap();
@@ -144,8 +144,8 @@ mod tests {
     #[test]
     fn a_shortlist_is_per_folder_and_changes_no_flag() {
         let (d, cat) = cat("scope");
-        cat.set_flag("c:/one/a.cr3", 1, Actor::User, SeqId::next()).unwrap();
-        cat.set_flag("c:/two/b.cr3", -1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse("c:/one/a.cr3").unwrap(), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse("c:/two/b.cr3").unwrap(), -1, Actor::User, SeqId::next()).unwrap();
         send(&cat, TOPIC, json!({ "paths": ["c:/one/a.cr3", "c:/two/b.cr3"], "on": true })).unwrap();
         assert_eq!(cat.shortlist_under("c:/one").unwrap().into_iter().collect::<Vec<_>>(), ["c:/one/a.cr3"]);
         assert_eq!(cat.shortlist_under("c:/two").unwrap().into_iter().collect::<Vec<_>>(), ["c:/two/b.cr3"]);

@@ -76,15 +76,15 @@ fn syntax_characters_are_text_not_query_syntax() {
 fn a_caption_a_rename_and_a_delete_are_searchable_at_once_without_a_rebuild() {
     let cat = with_lisbon("live");
     let photo = format!("{LISBON}/_t1a5811.cr3");
-    cat.transaction(|tx| tx.set_caption(&photo, Some("Tower Bridge at the blue hour"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&photo).unwrap(), Some("Tower Bridge at the blue hour"))).unwrap();
     assert!(names(&cat, "bridge blue").iter().any(|(k, _)| *k == SearchKind::Photo), "the caption");
-    cat.transaction(|tx| tx.set_caption(&photo, Some("Big Ben"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&photo).unwrap(), Some("Big Ben"))).unwrap();
     assert!(names(&cat, "bridge").is_empty(), "the old caption is gone from the index");
     assert!(!names(&cat, "big ben").is_empty());
     cat.collection_rename(LISBON, "Paris in the spring").unwrap();
     assert!(names(&cat, "paris").iter().any(|(k, _)| *k == SearchKind::Collection), "the new name");
     assert!(!finds_lisbon(&cat, "lisbon"), "not the old one");
-    cat.photo_forget(&photo).unwrap();
+    cat.photo_forget(&storylight_ingest::location::File::parse(&photo).unwrap()).unwrap();
     assert!(names(&cat, "5811").is_empty(), "a photo that was forgotten is not found");
 }
 
@@ -144,6 +144,6 @@ fn a_loose_match_is_not_made_for_a_short_word_or_a_word_that_is_already_there() 
 fn a_captions_words_are_in_the_vocabulary_and_a_new_caption_is_picked_up() {
     let cat = with_lisbon("vocab");
     let photo = format!("{LISBON}/_t1a5811.cr3");
-    cat.transaction(|tx| tx.set_caption(&photo, Some("Misty cauldron morning"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&photo).unwrap(), Some("Misty cauldron morning"))).unwrap();
     assert!(fuzzy_names(&cat, "cauldrn").iter().any(|(_, f)| *f), "a caption word is searched loosely too");
 }

@@ -289,7 +289,7 @@ function renderPillSync(root, pic, path, visible, deep, host) {
       if (!want()) return;
       st.gaveUp = true;
       paint(false);
-      slog(`"Rendering..." hidden after ${renderPillGiveUpMs() / 1000} s: ${String(path).split(/[\\/]/).pop()} still waits for its picture (asked ${pic.dataset.asked ? "yes" : "no"}, stale ${renderStale.has(renderTickKey(path))})`, "warn");
+      slog(`"Rendering..." hidden after ${renderPillGiveUpMs() / 1000} s: ${String(path)} still waits for its picture (asked ${pic.dataset.asked ? "yes" : "no"}, stale ${renderStale.has(renderTickKey(path))})`, "warn");
     }, renderPillGiveUpMs());
   }
 }

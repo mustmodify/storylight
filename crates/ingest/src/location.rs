@@ -551,87 +551,141 @@ fn split_ext(name: &str) -> Option<(&str, &str)> {
     if i == 0 || i + 1 == name.len() { None } else { Some((&name[..i], &name[i + 1..])) }
 }
 
-/// **Temporary: removed in #1070 A4.** A place a catalog function is given, in any of the forms callers hold today (`&str`, `String`, `&Path`,
-/// `&PathBuf`, a `Cow`) or the typed ones ([`File`], [`Folder`]): the bridge that lets the catalog take a [`File`] before every caller has one. A4
-/// makes each of those functions take a concrete `&File` or `&Folder` and deletes this trait; a count test in the catalog pins how many functions
-/// still take it, and the number may only go down.
-pub trait LocationArg {
-    /// The catalog key (what [`crate::pathkey::canon`] gives for the same place).
-    fn arg_key(&self) -> String;
-    /// The same, case kept ([`crate::pathkey::canon_keep_case`]).
-    fn arg_keep_case(&self) -> String;
+// ---- Text forms: what `pathkey` was (#1070 A4b). The functions below take and give text for the places that still hold a path as text (the catalog's columns, a
+// ---- scope key); each says what it does. `pathkey` is a deprecated re-export of them until A4z deletes it. Prefer a `File` / `Folder` where one is held.
+
+/// The catalog key of a place held as text: forward slashes, ASCII-lowercased, no trailing separator (so `x/y` and `x/y/` are one key). A bare drive root keeps its one.
+/// ASCII only, not Unicode folding, because SQLite's `lower()` and NOCASE are ASCII-only and these keys are compared in SQL as often as in Rust.
+pub fn key_of_text(path: &str) -> String {
+    // a drive or share path is read by the location module (#1070 A1); everything else keeps the text rules below
+    if let Some(key) = canon_if_windows_place(path) {
+        return key;
+    }
+    let swapped = path.replace('\\', "/");
+    let trimmed = swapped.trim_end_matches('/');
+    // A bare drive root ("e:") must keep its separator to remain a valid path.
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        return format!("{}/", trimmed.to_ascii_lowercase());
+    }
+    trimmed.to_ascii_lowercase()
 }
 
-impl LocationArg for str {
-    fn arg_key(&self) -> String {
-        crate::pathkey::canon(self)
-    }
-    fn arg_keep_case(&self) -> String {
-        crate::pathkey::canon_keep_case(self)
-    }
-}
-
-impl LocationArg for String {
-    fn arg_key(&self) -> String {
-        crate::pathkey::canon(self)
-    }
-    fn arg_keep_case(&self) -> String {
-        crate::pathkey::canon_keep_case(self)
-    }
-}
-
-impl LocationArg for std::borrow::Cow<'_, str> {
-    fn arg_key(&self) -> String {
-        crate::pathkey::canon(self)
-    }
-    fn arg_keep_case(&self) -> String {
-        crate::pathkey::canon_keep_case(self)
+/// A grouping's key, "<collection dir>|<anchor file>", with the dir as a key and the file name as it is. Windows paths cannot contain `|`, so the last one splits
+/// the key. Anything without a `|` is returned unchanged.
+pub fn grouping_key_of(key: &str) -> String {
+    match key.rsplit_once('|') {
+        Some((dir, file)) => format!("{}|{}", key_of_text(dir), file),
+        None => key.to_string(),
     }
 }
 
-impl LocationArg for std::path::Path {
-    fn arg_key(&self) -> String {
-        crate::pathkey::key_from_path(self)
+/// Like [`key_of_text`] but keeping case: for a place that is shown to the user (a collection's folder, an import destination), not matched against keys.
+pub fn keep_case_of_text(path: &str) -> String {
+    if let Some(key) = keep_case_if_windows_place(path) {
+        return key;
     }
-    fn arg_keep_case(&self) -> String {
-        crate::pathkey::from_path(self)
+    let swapped = path.replace('\\', "/");
+    let trimmed = swapped.trim_end_matches('/');
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        return format!("{trimmed}/");
+    }
+    trimmed.to_string()
+}
+
+/// A folder text and a file name joined with one forward slash. Deliberately not `Path::join`, which would put a native separator back into a key.
+pub fn join_name(dir: &str, name: &str) -> String {
+    format!("{}/{}", keep_case_of_text(dir).trim_end_matches('/'), name.trim_start_matches('/'))
+}
+
+/// A `Path` as case-kept text with forward slashes: the one conversion from the filesystem's type to the text everything else uses (never `to_string_lossy`).
+pub fn keep_case_of_path(p: &std::path::Path) -> String {
+    keep_case_of_text(&p.to_string_lossy())
+}
+
+/// A `Path` as a catalog key.
+pub fn key_of_path(p: &std::path::Path) -> String {
+    key_of_text(&p.to_string_lossy())
+}
+
+/// A folder as a match prefix: its key plus exactly one trailing separator, which is what stops `…/Concert` matching `…/Concert2`. Every "everything under this
+/// folder" query builds its prefix here.
+pub fn dir_prefix(dir: &str) -> DirPrefix {
+    let c = key_of_text(dir);
+    DirPrefix(if c.ends_with('/') { c } else { format!("{c}/") })
+}
+
+/// A folder as a match prefix, made only by [`dir_prefix`]. Its own type, not a `String`, so it can't be passed to [`key_of_text`], which would strip the trailing
+/// separator. Use [`DirPrefix::as_str`] where the text itself is needed (a SQL parameter, `starts_with`).
+///
+/// ```compile_fail
+/// use storylight_ingest::location::{key_of_text, dir_prefix};
+/// key_of_text(&dir_prefix("e:/photos/concert")); // a prefix can't be re-keyed
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirPrefix(String);
+
+impl DirPrefix {
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
-impl LocationArg for std::path::PathBuf {
-    fn arg_key(&self) -> String {
-        crate::pathkey::key_from_path(self)
-    }
-    fn arg_keep_case(&self) -> String {
-        crate::pathkey::from_path(self)
+impl fmt::Display for DirPrefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
-impl LocationArg for File {
-    fn arg_key(&self) -> String {
-        self.key()
-    }
-    fn arg_keep_case(&self) -> String {
-        self.key_keep_case()
+/// Whether `path` sits under `dir`, on a separator boundary.
+pub fn is_under(path: &str, dir: &str) -> bool {
+    key_of_text(path).starts_with(dir_prefix(dir).as_str())
+}
+
+/// Native separators, for a person or another program (Explorer): the one place the platform's own spelling is put back on a text.
+pub fn native_text(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
     }
 }
 
-impl LocationArg for Folder {
-    fn arg_key(&self) -> String {
-        self.key()
-    }
-    fn arg_keep_case(&self) -> String {
-        self.key_keep_case()
+/// The name to show for a folder: its last part, or the whole text when there is none (a drive root).
+pub fn leaf_of_text(path: &str) -> String {
+    let kept = keep_case_of_text(path);
+    let f = file_name_of(&kept);
+    if f.is_empty() {
+        path.to_string()
+    } else {
+        f.to_string()
     }
 }
 
-impl<T: LocationArg + ?Sized> LocationArg for &T {
-    fn arg_key(&self) -> String {
-        (**self).arg_key()
+/// A key or kept text without its trailing separators (a bare drive root `e:/` becomes `e:`): what a "starts with this folder, then a separator" test wants.
+pub fn trim_trailing(path: &str) -> &str {
+    path.trim_end_matches('/')
+}
+
+/// `s` with its backslashes made forward slashes and nothing else: for a string that only has a path inside it (a scope key such as `image:E:\\x`), which
+/// [`key_of_text`] would fold when it must not.
+pub fn forward_slashes(s: &str) -> String {
+    s.replace('\\', "/")
+}
+
+/// The last part of a key or kept text.
+pub fn file_name_of(path: &str) -> &str {
+    let p = path.trim_end_matches('/');
+    match p.rfind('/') {
+        Some(i) => &p[i + 1..],
+        None => p,
     }
-    fn arg_keep_case(&self) -> String {
-        (**self).arg_keep_case()
-    }
+}
+
+/// The parent of a key or kept text, or `None` at a root.
+pub fn parent_of(path: &str) -> Option<&str> {
+    let p = path.trim_end_matches('/');
+    let i = p.rfind('/')?;
+    Some(&p[..i])
 }
 
 /// MIME types for the files Storylight handles (an extension table, case-blind). Anything else is `None`: say so with
@@ -687,23 +741,7 @@ fn windows_place(text: &str) -> Option<Folder> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn every_form_a_caller_holds_gives_the_key_canon_gives() {
-        use std::path::{Path, PathBuf};
-        let s = r"D:\Shoots\A\IMG_0001.CR3";
-        let want = crate::pathkey::canon(s);
-        assert_eq!(s.arg_key(), want);
-        assert_eq!(String::from(s).arg_key(), want);
-        assert_eq!(std::borrow::Cow::Borrowed(s).arg_key(), want);
-        assert_eq!(Path::new(s).arg_key(), want);
-        assert_eq!(PathBuf::from(s).arg_key(), want);
-        assert_eq!(File::parse(s).unwrap().arg_key(), want);
-        assert_eq!((&&s).arg_key(), want);
-        assert_eq!(Folder::parse(r"D:\Shoots\A\").unwrap().arg_key(), crate::pathkey::canon(r"D:\Shoots\A"));
-        assert_eq!(s.arg_keep_case(), crate::pathkey::canon_keep_case(s));
-    }
-
-    #[test]
+    /// Every form of the same place (`&str`, `String`, `Cow`, `Path`, `PathBuf`, and `File` or `Folder` where the text parses as one) gives the key and the
     fn template_parts_split_on_either_separator() {
         assert_eq!(parts(r"{yyyy}\{name}/x").collect::<Vec<_>>(), ["{yyyy}", "{name}", "x"]);
         assert_eq!(parts("//a///b/").collect::<Vec<_>>(), ["a", "b"]);

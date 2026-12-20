@@ -145,6 +145,9 @@ pub struct Grouping {
 #[derive(Serialize, Clone, Debug)]
 pub struct Collection {
     pub path: String,
+    /// The platform's form of `path` and its last part (#1070 A3): what a screen shows of the folder. `name` stays the collection's own (renamable) name.
+    pub shown: String,
+    pub leaf: String,
     pub name: String,
     pub count: usize,
     pub total_bytes: u64,
@@ -282,10 +285,13 @@ pub fn describe_collection_from(dir: &str, name: &str, cover_override: Option<&s
             })
             .unwrap_or_default()
     };
+    let place = storylight_ingest::place::Place::folder_text(dir);
     Collection {
         present: p.is_dir(),
         offline: false,
         path: dir.to_string(),
+        shown: place.as_ref().map(|p| p.shown.clone()).unwrap_or_else(|| dir.to_string()),
+        leaf: place.map(|p| p.leaf).unwrap_or_else(|| dir.to_string()),
         name: name.to_string(),
         count,
         total_bytes: bytes,

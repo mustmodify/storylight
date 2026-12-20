@@ -14,6 +14,7 @@ pub mod evictlog;
 pub mod export_file;
 pub mod localdata;
 pub mod location;
+pub mod place;
 pub mod multiexp;
 pub mod password;
 pub mod pathkey;
@@ -1295,6 +1296,33 @@ mod blur_tests {
     }
 
     /// #707: the blurred copy is a picture of the same size whose edges are gone (the stripes' contrast collapses toward grey).
+    /// #1070 A3: the import destination is stored without a trailing separator (the basket sentence uses it as is); a drive root keeps its one.
+    #[test]
+    fn the_import_destination_is_stored_without_a_trailing_separator() {
+        // as it was typed, with its own separators: only the trailing ones go
+        assert_eq!(trim_trailing_separator("D:/Shoots/Imports/"), "D:/Shoots/Imports");
+        assert_eq!(trim_trailing_separator("D:\\Shoots\\Imports\\"), "D:\\Shoots\\Imports");
+        assert_eq!(trim_trailing_separator("D:/"), "D:/");
+        assert_eq!(trim_trailing_separator("D:\\"), "D:\\");
+        assert_eq!(trim_trailing_separator(""), "");
+        let s = Settings { library_root: "D:/Shoots".into(), import_destination: "D:/Shoots/Imports/".into(), ..Settings::default() }.normalized();
+        assert_eq!(s.import_destination, "D:/Shoots/Imports");
+    }
+
+    /// #1070 A4b: a destination stored before (with backslashes) still imports into the same folder, by key, and Settings and the basket show it the platform's way
+    /// (what was stored is shown as it was: backslashes on Windows).
+    #[test]
+    fn a_stored_backslash_destination_imports_into_the_same_folder_and_is_shown_as_stored() {
+        let old = "D:\\Shoots\\Imports";
+        let s = Settings { library_root: "D:\\Shoots".into(), import_destination: old.into(), folder_template: "{yyyy}".into(), ..Settings::default() }.normalized();
+        let into = destination_for(&s, "Oak Chorus Prom", "2026-08-29 12:00:00");
+        assert_eq!(pathkey::canon(&into.to_string_lossy()), "d:/shoots/imports/2026", "the same folder, by key");
+        assert_eq!(pathkey::canon(&s.import_destination), pathkey::canon(old), "the stored destination is the same place by key");
+        if cfg!(windows) {
+            assert_eq!(s.import_destination, old, "shown as it was stored: backslashes on Windows");
+        }
+    }
+
     #[test]
     fn a_blurred_copy_keeps_the_size_and_loses_the_edges() {
         let plain = stripes();
@@ -3141,7 +3169,7 @@ impl Settings {
         self.library_sensitive = se;
         self.library_more = more;
         self.overflow = ro;
-        self.import_destination = dest;
+        self.import_destination = trim_trailing_separator(&dest);
         self.folders = if list.is_empty() { None } else { Some(list) };
         self
     }
@@ -3185,6 +3213,19 @@ impl Settings {
         self.import_destination = dest;
         self.folders = Some(list);
         self.normalized()
+    }
+}
+
+/// A folder text as the settings keep it: exactly as the person typed or picked it (its own separators, its own case) but for the trailing separators, which
+/// the location module's rule says are not part of the place (a drive root keeps its one). A text that is no place stays as it was.
+pub fn trim_trailing_separator(p: &str) -> String {
+    let t = p.trim();
+    // the module's text has as many characters as `t` less the trailing separators it drops, so the same count taken from `t` is `t` without them
+    let kept = location::keep_case_of_text(t).chars().count();
+    if kept < t.chars().count() {
+        t.chars().take(kept).collect()
+    } else {
+        t.to_string()
     }
 }
 
@@ -3996,6 +4037,33 @@ mod same_name_tests {
         assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), sample::file("cr3", b"november photo, other size"));
         fs::remove_dir_all(&src).ok();
         fs::remove_dir_all(&dest).ok();
+    }
+
+    /// Hard rule 1 (AGENTS): an import only reads the card. Whatever the import does (a copy, a same-named file already at the destination, a re-run that
+    /// skips, verified or not), each card file is still where it was, byte for byte, and its modified time is unchanged.
+    #[test]
+    fn an_import_leaves_every_card_file_where_it_was_byte_for_byte() {
+        for verify in [true, false] {
+            let src = scratch("cardsafe-src");
+            let dest = scratch("cardsafe-dest");
+            fs::write(dest.join("IMG_0001.CR3"), b"already here, other photo").unwrap();
+            let shots = vec![shot(&src, "100CANON/IMG_0001.CR3", b"card one"), shot(&src, "101CANON/IMG_0002.CR3", b"card two!")];
+            let before: Vec<(String, Vec<u8>, std::time::SystemTime)> =
+                shots.iter().map(|s| (s.path.clone(), fs::read(&s.path).unwrap(), fs::metadata(&s.path).unwrap().modified().unwrap())).collect();
+            let first = import_group("k", &shots, &dest, verify, |_| {}, || {}).unwrap();
+            let again = import_group("k", &shots, &dest, verify, |_| {}, || {}).unwrap();
+            assert_eq!(first.copied, 2, "verify={verify}");
+            assert_eq!(again.copied, 0, "the re-run copies nothing new");
+            assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"already here, other photo", "the same-named file at the destination is never overwritten");
+            for (path, bytes, mtime) in &before {
+                assert!(Path::new(path).is_file(), "{path} is still on the card");
+                assert_eq!(&fs::read(path).unwrap(), bytes, "{path} unchanged");
+                assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), *mtime, "{path} not touched");
+            }
+            assert_eq!(fs::read_dir(&src).unwrap().count(), 2, "nothing was added to the card");
+            fs::remove_dir_all(&src).ok();
+            fs::remove_dir_all(&dest).ok();
+        }
     }
 
     /// Two files of one name in one import (100CANON and 101CANON) both land.

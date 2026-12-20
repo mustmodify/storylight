@@ -28,13 +28,13 @@ fn accessors_round_trip() {
     // A concert collection with one stack, "Finale", of two photos.
     cat.collection_add(r"E:\Photography\2026\Concert", "Concert", "import").unwrap();
     cat.stack_create(r"E:\Photography\2026\Concert", &["IMG_0042.CR3".into(), "IMG_0043.CR3".into()], Some("Finale")).unwrap();
-    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0042.CR3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photography\2026\Concert\IMG_0042.CR3").unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
 
     // set_flag UPSERT + clear.
-    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photography\2026\Concert\IMG_0060.CR3").unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     let flags = cat.flags_under(r"e:/photography/2026/concert").unwrap();
     assert_eq!(flags[r"e:/photography/2026/concert/img_0060.cr3"], 1);
-    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(r"E:\Photography\2026\Concert\IMG_0060.CR3").unwrap(), 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     assert!(!cat
         .flags_under(r"e:/photography/2026/concert")
         .unwrap()
@@ -198,7 +198,7 @@ fn seeds_from_sidecars_unless_db_is_fresher() {
 
     // The DB row is now fresher than the sidecar file: re-seeding must not
     // clobber a newer in-app change.
-    cat.set_flag(&media.to_string_lossy(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&media.to_string_lossy()).unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     let (flags2, edits2) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags2, edits2), (0, 0));
     let flags = cat.flags_under(&shoot.to_string_lossy()).unwrap();
@@ -277,7 +277,7 @@ fn a_removed_photos_sidecar_does_not_bring_it_back() {
     cat.photo_add(&[(media.to_string_lossy().into_owned(), 1_700_000_000)]).unwrap();
     assert!(cat.excluded_files(&shoot_s).unwrap().is_empty(), "an explicit import clears the exclusion");
     // (the row is fresher than the sidecar, as after any import: the pick is not re-read, but the photo is a photo again)
-    cat.set_flag(&media.to_string_lossy(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&media.to_string_lossy()).unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     assert_eq!(cat.flags_under(&shoot_s).unwrap().len(), 1, "it takes a flag again: it is back");
 }
 

@@ -48,7 +48,7 @@ fn a_change_made_through_a_transaction_is_stored_as_given_so_its_undo_is_exact()
     let (cat, _) = Catalog::open_at(&tmp("lens-tx"), None).unwrap();
     cat.transaction(|tx| {
         assert!(tx.lens_correction_default());
-        tx.develop_write("e:/p/a.cr3", r#"{"exposure":0.5}"#)
+        tx.develop_write(&storylight_ingest::location::File::parse("e:/p/a.cr3").unwrap(), r#"{"exposure":0.5}"#)
     })
     .unwrap();
     assert!(stored(&cat, "e:/p/a.cr3").get("lens_correction").is_none(), "the change itself names the choice, when it means to");

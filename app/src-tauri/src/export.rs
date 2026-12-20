@@ -1047,7 +1047,7 @@ fn develop_with_deep(
     })?;
     let meta = ExportMeta {
         facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
-        flag: cat.transaction(|tx| tx.flag_of(src)).unwrap_or(0),
+        flag: storylight_ingest::location::File::parse(src).ok().and_then(|f| cat.transaction(|tx| tx.flag_of(&f)).ok()).unwrap_or(0),
     };
     Ok(Developed { image, meta })
 }
@@ -2283,7 +2283,7 @@ mod tests {
         }
         let f = fixture("whole");
         f.cat.develop_set(&f.src, r#"{"crop_left":0.25,"crop_right":0.25}"#).unwrap();
-        f.cat.set_flag(&f.src, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        f.cat.set_flag(&storylight_ingest::location::File::parse(&f.src).unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         let cancel = CancelFlag::default();
         let a = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &cancel, &mut no_progress()).expect("exported");
         assert_eq!(a.path.file_name().unwrap(), "IMG_0001.jpg");

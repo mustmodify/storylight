@@ -217,7 +217,7 @@ pub fn make_catalog(dir: &Path) -> anyhow::Result<Arc<storylight_catalog::Catalo
     // the rows the writes land on, as a collection that was loaded has
     cat.transaction(|tx| {
         for i in 0..CAT_ROWS {
-            tx.set_flag(&cat_path(i), 0, Actor::Import, SeqId::next())?;
+            tx.set_flag(&storylight_ingest::location::File::parse(&cat_path(i)).unwrap(), 0, Actor::Import, SeqId::next())?;
         }
         Ok(())
     })?;
@@ -235,10 +235,10 @@ pub fn build_catalog(name: &str, cat: &Arc<storylight_catalog::Catalog>) -> Opti
     use storylight_catalog::{Actor, SeqId};
     type Op = fn(&storylight_catalog::CatalogTx, usize) -> anyhow::Result<()>;
     let (name, op): (&'static str, Op) = match name {
-        "flag-write" => ("flag-write", |tx, i| tx.set_flag(&cat_path(i), if i % 2 == 0 { 1 } else { -1 }, Actor::User, SeqId::next())),
-        "score-write" => ("score-write", |tx, i| tx.set_score(&cat_path(i), Some((i % 100) as u16))),
-        "label-write" => ("label-write", |tx, i| tx.set_label(&cat_path(i), Some((i % 4) as u8 + 1))),
-        "caption-write" => ("caption-write", |tx, i| tx.set_caption(&cat_path(i), Some("a caption of the usual length, a sentence or two about the photo"))),
+        "flag-write" => ("flag-write", |tx, i| tx.set_flag(&storylight_ingest::location::File::parse(&cat_path(i)).unwrap(), if i % 2 == 0 { 1 } else { -1 }, Actor::User, SeqId::next())),
+        "score-write" => ("score-write", |tx, i| tx.set_score(&storylight_ingest::location::File::parse(&cat_path(i))?, Some((i % 100) as u16))),
+        "label-write" => ("label-write", |tx, i| tx.set_label(&storylight_ingest::location::File::parse(&cat_path(i))?, Some((i % 4) as u8 + 1))),
+        "caption-write" => ("caption-write", |tx, i| tx.set_caption(&storylight_ingest::location::File::parse(&cat_path(i)).unwrap(), Some("a caption of the usual length, a sentence or two about the photo"))),
         _ => return None,
     };
     Some(Box::new(CatalogKind { name, cat: cat.clone(), op }))

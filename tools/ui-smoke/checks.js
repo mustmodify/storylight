@@ -455,7 +455,7 @@
         const n0 = window.__SL_CALLS.length;
         developState.trained_denoise = false;
         syncTrained();
-        return changeTrained.on === false && window.__SL_CALLS.slice(n0).some((c) => c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && c.args.payload.edit.trained_denoise === false);
+        return changeTrained.on === false && window.__SL_CALLS.slice(n0).some((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false && c.args.payload.after.trained_denoise === false);
       })());
     } finally {
       window.__SL_CALLS.splice(mark);
@@ -907,11 +907,15 @@
   // --- the shortlist (#839): S, the mark, the Filter card's Shortlisted box, the header count -----------------------------
 
   // a stand-in for the clipboard (#916): what was written, in order
-  const clipRig = () => {
+  // The platform form of a path is the backend's to say (photo.path.shown.get, asked on the click: async), and a synchronous check cannot wait for it, so by
+  // default the copy is recorded as it is asked for (the paths, one per line); `real` keeps the page's own copy, whose clipboard text the awaited checks read.
+  const clipRig = ({ real = false } = {}) => {
     const was = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     const written = [];
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { written.push(t); } } });
-    return { written, done() { if (was) Object.defineProperty(navigator, "clipboard", was); else delete navigator.clipboard; } };
+    const copyWas = copyPathsToClipboard;
+    if (!real) copyPathsToClipboard = async (paths) => { written.push(paths.join("\n")); };
+    return { written, done() { copyPathsToClipboard = copyWas; if (was) Object.defineProperty(navigator, "clipboard", was); else delete navigator.clipboard; } };
   };
 
   section("the shortlist", () => {
@@ -1034,19 +1038,19 @@
           showFrameMenu(10, 10, g);
           ok("#916: the frame menu has 'Copy file path' for one photo", !!item() && item().textContent === "Copy file path", item() && item().textContent);
           item().click();
-          ok("...it copies that photo's path as Windows writes it, no trailing line", clip.written.length === 1 && clip.written[0] === "E:\\x\\b.cr3", JSON.stringify(clip.written));
+          ok("...it copies that photo's path, no trailing line", clip.written.length === 1 && clip.written[0] === "E:/x/b.cr3", JSON.stringify(clip.written));
           frameSelection = new Set(["a.cr3", "b.cr3", "c.cr3"]);
           showFrameMenu(10, 10, g);
           ok("...with three selected it says 'Copy 3 file paths'", item().textContent === "Copy 3 file paths", item().textContent);
           item().click();
-          ok("...and copies three lines, one path each, in the drawer's order", clip.written.length === 2 && clip.written[1] === "E:\\x\\a.cr3\nE:\\x\\b.cr3\nE:\\x\\c.cr3", JSON.stringify(clip.written[1]));
+          ok("...and copies three lines, one path each, in the drawer's order", clip.written.length === 2 && clip.written[1] === "E:/x/a.cr3\nE:/x/b.cr3\nE:/x/c.cr3", JSON.stringify(clip.written[1]));
           const was = openCollection;
           openCollection = { ...(openCollection || {}), offline: true };
           frameSelection = new Set(["a.cr3"]);
           showFrameMenu(10, 10, g);
           ok("...in an offline collection the item says so, and still copies", item().textContent === "Copy file path (offline)", item().textContent);
           item().click();
-          ok("...the path is copied all the same", clip.written.length === 3 && clip.written[2] === "E:\\x\\a.cr3", JSON.stringify(clip.written[2]));
+          ok("...the path is copied all the same", clip.written.length === 3 && clip.written[2] === "E:/x/a.cr3", JSON.stringify(clip.written[2]));
           openCollection = was;
         } finally {
           clip.done();
@@ -1070,7 +1074,7 @@
           const it = document.querySelector('#frame-menu [data-mact="copypath"]');
           ok("#916: the preview-view's photo has 'Copy file path' on a right-click", !!it && it.textContent === "Copy file path", it && it.textContent);
           if (it) it.click();
-          ok("...copying the photo shown", clip.written.length === 1 && clip.written[0] === "E:\\x\\b.cr3", JSON.stringify(clip.written));
+          ok("...copying the photo shown", clip.written.length === 1 && clip.written[0] === "E:/x/b.cr3", JSON.stringify(clip.written));
         } finally {
           clip.done();
           hideFrameMenu();
@@ -3835,6 +3839,7 @@
       const wide = loupe().getBoundingClientRect().width;
       previewViewClose();
       ok("closing it gives the drawer back its width and hides the picture", !previewViewIsOpen() && loupe().getBoundingClientRect().width > wide && document.getElementById("preview-view").hidden);
+      loupeFrames = frames; // the rows the page holds for these photos (Places reads their filename)
       previewViewOpen("E:/x/a.cr3", g);
 
       press("Escape");
@@ -5793,17 +5798,17 @@
   // "requests settle on their reply message".
   const sent = (topic) =>
     window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
-  // The Develop edit saves (`develop.edit.set`), shaped like the `develop_save`
+  // The Develop edit saves (`develop.set` with `step: false`), shaped like the `develop_save`
   // call they replaced: { args: { path, edit } }.
-  const devSaves = () => sent("develop.edit.set").map((c) => ({ args: c.args.payload, id: c.args.id }));
+  const devSaves = () => window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => ({ args: { ...c.args.payload, edit: c.args.payload.after }, id: c.args.id }));
   // Hold the saves' replies, as a writer that is still busy, and later let them land.
   const holdSaves = () => {
-    window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.edit.set": true };
+    window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.set#save": true };
   };
   const landSaves = () => {
-    delete window.__SL_BUS_SILENT["develop.edit.set"];
+    delete window.__SL_BUS_SILENT["develop.set#save"];
     devSaves().forEach((c) =>
-      window.__SL_EMIT("bus://message", { topic: "develop.edit.set/done", reply_to: c.id, payload: null, origin: "backend" })
+      window.__SL_EMIT("bus://message", { topic: "develop.set/done", reply_to: c.id, payload: null, origin: "backend" })
     );
   };
 
@@ -6991,15 +6996,15 @@
       menuOn("k3");
       ok("a stack card's menu has 'Copy file path' for a single photo", !!item() && item().textContent === "Copy file path", item() && item().textContent);
       item().click();
-      ok("...which copies its path", clip.written.length === 1 && clip.written[0] === "E:\\x\\_T1A9001.CR3", JSON.stringify(clip.written));
+      ok("...which copies its path", clip.written.length === 1 && clip.written[0] === "E:/x/_T1A9001.CR3", JSON.stringify(clip.written));
       selectedGroupings.clear();
       selectedGroupings.add("k1");
       menuOn("k1");
       ok("a stack of three says 'Copy 3 file paths'", item().textContent === "Copy 3 file paths", item().textContent);
       item().click();
       const lines = clip.written[1].split("\n");
-      ok("...three lines, every photo of the stack once", lines.length === 3 && new Set(lines).size === 3 && lines.every((l) => /^E:\\x\\_T1A581[123]\.CR3$/.test(l)), JSON.stringify(clip.written[1]));
-      ok("...and the first line is the stack's cover (the card's face)", "E:/x/" + lines[0].split("\\").pop() === stackCardSheets(groupings[0]).slice(-1)[0], lines[0]);
+      ok("...three lines, every photo of the stack once", lines.length === 3 && new Set(lines).size === 3 && lines.every((l) => /^E:\/x\/_T1A581[123]\.CR3$/.test(l)), JSON.stringify(clip.written[1]));
+      ok("...and the first line is the stack's cover (the card's face)", "E:/x/" + lines[0].split("/").pop() === stackCardSheets(groupings[0]).slice(-1)[0], lines[0]);
       selectedGroupings.add("k2");
       menuOn("k1");
       ok("two stacks selected: five paths", item().textContent === "Copy 5 file paths", item().textContent);
@@ -7184,13 +7189,13 @@
     const savedElse = palette.else, savedExpanded = new Set(palette.expanded);
     try {
       r.open("5098");
-      const hit = (kind, name, collection, extra) => ({ kind, name, path: kind === "photo" ? `${collection}/${name}` : collection, collection, member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
+      const hit = (kind, name, collection, extra) => ({ kind, name, path: kind === "photo" ? `${collection}/${name}` : collection, collection, collection_leaf: String(collection).split("/").pop(), member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
       palette.expanded = new Set();
       palette.else = {
         q: "5098",
         hits: [
           hit("photo", "BH1A5098.CR3", "E:/Safari"),
-          hit("stack", "Lions", "E:/Safari", { member: "BH1A5100.CR3" }),
+          hit("stack", "Lions", "E:/Safari", { member: "BH1A5100.CR3", member_path: "E:/Safari/BH1A5100.CR3" }),
           hit("photo", "secret5098.CR3", "E:/Private", { sensitive: true }),
         ],
         timer: 0,
@@ -7207,7 +7212,7 @@
       ok("a hit in a Sensitive collection stays text: no picture, and no name in the list", !r.rows().some((x) => /secret5098/.test(x.textContent)) && !r.rows().some((x) => x.querySelector("img") && /Private/.test(decodeURIComponent(x.querySelector("img").src))));
       ok("a Go-to-collection row (the Sensitive banner's) has no picture either", paletteHitThumb({ kind: "collection", name: "Private", path: "E:/Private", collection: "E:/Private", member: null, facts: null, sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", locked: true }) === "");
       ok("a stack hit with no first frame, or a collection hit, draws nothing (the tile has its cover)", paletteHitThumb({ kind: "stack", name: "s", path: "E:/c", collection: "E:/c", member: null }) === "" && paletteHitThumb({ kind: "collection", name: "c", path: "E:/c", collection: "E:/c", member: null }) === "");
-      ok("a collection path with a trailing slash joins its member once", /E:\/c\/a\.cr3/i.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3" }))) && !/c\/\/a/.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3" }))));
+      ok("a stack hit draws the first frame the reply names (member_path); the page joins nothing", /E:\/c\/a\.cr3/i.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3", member_path: "E:/c/a.cr3" }))) && paletteHitThumb({ kind: "stack", name: "s", path: "E:/c", collection: "E:/c", member: "a.cr3" }) === "");
     } finally {
       palette.else = savedElse;
       palette.expanded = savedExpanded;
@@ -7395,7 +7400,7 @@
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     try {
       setScreen("home");
-      host.innerHTML = ["a", "b", "c"].map((n) => `<div class="home-tile home-photo" data-t="filler" data-path="E:/h/${n}.cr3"></div>`).join("") + `<div class="home-tile home-stack" data-t="stack"></div>`;
+      host.innerHTML = ["a", "b", "c"].map((n) => `<div class="home-tile home-photo" data-t="filler" data-path="E:/h/${n}.cr3" data-name="${n}.cr3"></div>`).join("") + `<div class="home-tile home-stack" data-t="stack"></div>`;
       ok("a tile's photo opens full-view", openHomePhotoInFullView("E:/h/b.cr3") === true && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/h/b.cr3" && calls.length === 0);
       ok("...over Welcome's photo tiles in their on-screen order, and only those", fullView.frames.map((f) => f.path).join() === "E:/h/a.cr3,E:/h/b.cr3,E:/h/c.cr3", fullView.frames.map((f) => f.path).join());
       ok("...and Welcome stays the screen", onScreen("home"));
@@ -7412,6 +7417,23 @@
       host.innerHTML = savedHtml;
       setScreen(was);
     }
+  });
+
+  // #1070 A3: a Welcome stack tile opens its collection on the sample frame, named by the reply's sample_leaves (the page splits no path).
+  section("a Welcome stack tile opens its collection on the sample frame the reply names", () => {
+    const opened = [];
+    const real = homeOpenColl;
+    homeOpenColl = (path, focus) => { opened.push([path, focus]); };
+    const el = document.createElement("div");
+    el.dataset.t = "stack";
+    el.dataset.i = "0";
+    const sample = ["E:/P/a/s1.jpg"];
+    try {
+      sample.forEach((p) => thumbStatus.set(p, "ok"));
+      homeWireTile(el, { recent_collections: [], recent_photos: [], random_stacks: [{ collection: "E:/P/a", collection_name: "a", name: "a", count: 3, sample, sample_leaves: ["s1.jpg"], tier: "recent" }] }, true);
+      el.onclick();
+      ok("the click opens the collection with the reply's name for the first sample frame", opened.length === 1 && opened[0][0] === "E:/P/a" && opened[0][1] === "s1.jpg", JSON.stringify(opened));
+    } finally { homeOpenColl = real; sample.forEach((p) => thumbStatus.delete(p)); }
   });
 
   section("/show sets the flag filter (#592)", () => {
@@ -7505,16 +7527,18 @@
     } finally { r.done(); }
   });
 
-  section("in Develop the open photo is named by the file name of a Windows path", () => {
+  section("in Develop the open photo is named by the page's own row for it", () => {
     const r = paletteRig();
     const saved = currentDevelopPath;
+    const savedLoupe = loupeFrames;
     try {
       setScreen("");
       setScreen("develop");
-      currentDevelopPath = "E:\\shoot\\_T1A5811.CR3";
+      loupeFrames = [{ path: "E:/shoot/_T1A5811.CR3", filename: "_T1A5811.CR3" }];
+      currentDevelopPath = "E:/shoot/_T1A5811.CR3";
       const t = paletteTargets();
-      ok("the file name is what follows the last backslash", t.length === 1 && t[0].filename === "_T1A5811.CR3", JSON.stringify(t));
-    } finally { currentDevelopPath = saved; r.done(); }
+      ok("the file name is the page's own row for the open photo", t.length === 1 && t[0].filename === "_T1A5811.CR3", JSON.stringify(t));
+    } finally { currentDevelopPath = saved; loupeFrames = savedLoupe; r.done(); }
   });
 
   section("/back is Back: what Esc and the side button do (#613)", () => {
@@ -9372,7 +9396,7 @@
     try {
       // Copy folder path (#916): a right-click on a collection card, and the toast
       const saved = { collections, openCollection, was: CANNED.library_collections };
-      const clip = clipRig();
+      const clip = clipRig({ real: true });
       try {
         CANNED.library_collections = [
           { name: "Here", path: "E:/Photos/2026/Here", count: 1, total_bytes: 2000, start: "", end: "", present: true, cover: "E:/Photos/2026/Here/a.cr3" },
@@ -9390,11 +9414,14 @@
         cards916[1].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
         ok("...an offline collection's item says (offline) and still copies", item().textContent === "Copy folder path (offline)", item().textContent);
         item().click();
+        await new Promise((r) => setTimeout(r, 30));
         ok("...its folder is copied all the same", clip.written.length === 2 && clip.written[1] === "N:\\Away", JSON.stringify(clip.written));
         // a single path's toast
-        await copyPathsToClipboard(["E:/x/a.cr3"]);
+        copyPathsToClipboard(["E:/x/a.cr3"]);
+        await new Promise((r) => setTimeout(r, 30)); // the backend says how the platform writes them, then the toast
         ok("a photo's path says 'Copied path', three say 'Copied 3 paths'", /^Copied path$/.test(document.querySelector(".key-hint").textContent));
-        await copyPathsToClipboard(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]);
+        copyPathsToClipboard(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]);
+        await new Promise((r) => setTimeout(r, 30));
         ok("...three: 'Copied 3 paths'", /^Copied 3 paths$/.test(document.querySelector(".key-hint").textContent), document.querySelector(".key-hint").textContent);
       } finally {
         clip.done();
@@ -9666,7 +9693,7 @@
         const MEDIA = { path: "M:\\media", name: "media", exclude: ["M:\\media\\2026"], sensitive: ["M:\\media\\Private"] };
         const OLD = { path: "N:\\old", name: "old", exclude: [], sensitive: [] };
         /// the folder list as the settings in force (what the backend derives is derived here the same way)
-        const withFolders = (list, dest) => SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders({ ...savedState.settings, folders: list, import_destination: dest === undefined ? (list[0] ? list[0].path : "") : dest }) });
+        const withFolders = (list, dest) => SL.dispatch({ type: "fact/settings.loaded", settings: storedSettings({ settings: { ...savedState.settings, folders: list, import_destination: dest === undefined ? (list[0] ? list[0].path : "") : dest } }) });
         const row = (o) => ({ name: "x", path: "E:/x", count: 3, total_bytes: 1, start: "", end: "", present: true, cover: "E:/x/a.cr3", place: "E:/Photography", ...o });
         try {
           for (const [k] of keys) localStorage.removeItem(k);
@@ -9816,12 +9843,14 @@
           await sleep(100);
           const sentRm = requests("ingest.settings.set").slice(beforeRm);
           ok("Remove asks, then saves the other folders", sentRm.length === 1 && sentRm[0].settings.folders.map((f) => f.path).join() === "E:/Photography,M:\\media,N:\\old" && places().length === 3, JSON.stringify(sentRm.map((s) => s.settings.folders.map((f) => f.path))));
-          // the folder imports go into cannot be removed while it is the import folder's
+          // the folder imports go into cannot be removed while it is the import folder's: the backend refuses, and the rows come back as they were
+          window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "ingest.settings.set": "import_destination: the import folder E:/Photography is not inside one of the listed folders" };
           const beforeHold = requests("ingest.settings.set").length;
           places()[0].querySelector(".ov-remove").click();
-          await sleep(60);
-          const errHold = document.querySelector('.field-error[data-error="folders"]');
-          ok("the folder that holds the import folder is not removed: it says so, and nothing is sent", !errHold.hidden && /Imports go into this folder/.test(errHold.textContent) && requests("ingest.settings.set").length === beforeHold && places().length === 3);
+          await sleep(100);
+          const errHold = document.querySelector('.field-error[data-error="import_destination"]');
+          ok("the folder that holds the import folder: the backend refuses, it is said, and the row is back", requests("ingest.settings.set").length === beforeHold + 1 && !!errHold && !errHold.hidden && /import folder/.test(errHold.textContent) && places().length === 3 && settings.folders.length === 3, `${requests("ingest.settings.set").length - beforeHold} ${errHold && errHold.textContent} ${places().length}`);
+          window.__SL_BUS_FAIL = savedState.fail;
 
           // Read now for each folder: the import folder's is Synchronize, another's is the read with its path; progress, Cancel and the one-line report
           window.__SL_BUS_REPLY = { ...(savedState.reply || {}), "library.overflow.run": { task: 61, by: "req-61" }, "library.sync.run": { task: 63, by: "req-63" }, "task.cancel": { cancelled: true } };
@@ -9874,7 +9903,7 @@
           $("lib-root").value = "E:/Photography";
           ok("with no folder listed, the import folder typed is listed with it", JSON.stringify(settingsFromForm().folders.map((f) => f.path)) === '["E:/Photography"]');
         } catch (e) {
-          ok("Folders page checks did not throw", false, String((e && e.stack) || e));
+          ok("Folders page checks did not throw " + String((e && e.stack) || e).slice(0, 300), false);
         } finally {
           for (const [k, v] of keys) v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v);
           libraryGridStop();
@@ -10864,7 +10893,7 @@
         const n2 = window.__SL_CALLS.length;
         await deleteUndecodable("E:/Photography/OpenSeed/sub dir/bad.cr3");
         const del = window.__SL_CALLS.slice(n2).find((c) => c.cmd === "bus_request" && c.args.topic === "photo.delete.run");
-        ok("deleting an undecodable file sends photo.delete.run with its folder and its name", !!del && del.args.payload.collection === "E:/Photography/OpenSeed/sub dir" && del.args.payload.files.join() === "bad.cr3", JSON.stringify(del && del.args.payload));
+        ok("deleting an undecodable file sends photo.delete.run with the photo's own path (the backend reads its folder and name)", !!del && del.args.payload.paths.join() === "E:/Photography/OpenSeed/sub dir/bad.cr3" && del.args.payload.collection === undefined, JSON.stringify(del && del.args.payload));
         ok("...and the old command library_recycle_file is not called", !window.__SL_CALLS.slice(n2).some((c) => c.cmd === "library_recycle_file"));
       } finally {
         document.getElementById("library-body").innerHTML = saved.html;
@@ -10967,6 +10996,7 @@
         window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 42, by: "req-42" };
         window.__SL_BUS_REPLY["hdr.merge.get"] = {
           file: "C:/p/m1-SL-HDR.dng",
+          file_leaf: "m1-SL-HDR.dng",
           problems: { image: "C:/lib/hdr-recipes/req-42.problems.jpg", layer: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR4nGP4r6HxnwEEABFTAk/1acaNAAAAAElFTkSuQmCC", clipped: 0.00009, crushed: 0, moved: 0.0039, other: 0 },
         };
         $("hdr-merge").click();
@@ -11679,12 +11709,12 @@
       const savedReply = window.__SL_BUS_REPLY, savedSettings = settings, savedScreen = SL.getState().view.screen;
       try {
         showView("settings");
-        const stored = { ...settings, folders: [{ path: "E:/Photography", name: "Photography", read_only: false }, { path: "R:/old", name: "old", read_only: true }], import_destination: "E:/Photography/Imports", export_recent: ["E:/out"], gap_secs: 3600 };
+        const stored = { ...settings, folders: [{ path: "E:/Photography", name: "Photography", read_only: false }, { path: "R:/old", name: "old", read_only: true }], library_root: "E:/Photography", library_more: [], overflow: [{ path: "R:/old", name: "old", read_only: true }], import_destination: "E:/Photography/Imports", export_recent: ["E:/out"], gap_secs: 3600 }; // as the backend answers: normalized
         window.__SL_BUS_REPLY = { ...(savedReply || {}), "ingest.settings.set": stored };
         $("unlock-minutes").value = "12";
         await saveSettings();
         ok("#1062: after a save the page's settings are the backend's reply: its recent export folders are there", Array.isArray(settings.export_recent) && settings.export_recent[0] === "E:/out", JSON.stringify(settings.export_recent));
-        ok("...and the library folder and the read-only places still show (derived as before)", settings.library_root === "E:/Photography" && settings.overflow.length === 1 && settings.overflow[0].path === "R:/old" && settings.folders.length === 2, JSON.stringify([settings.library_root, settings.overflow, settings.folders && settings.folders.length]));
+        ok("...and the library folder and the read-only places show as the reply derived them", settings.library_root === "E:/Photography" && settings.overflow.length === 1 && settings.overflow[0].path === "R:/old" && settings.folders.length === 2, JSON.stringify([settings.library_root, settings.overflow, settings.folders && settings.folders.length]));
       } finally {
         window.__SL_BUS_REPLY = savedReply;
         SL.dispatch({ type: "fact/settings.loaded", settings: savedSettings });
@@ -11741,6 +11771,7 @@
           const t = $("tmpl"), before = t.value; t.value = "{yyyy}/"; t.focus(); t.setSelectionRange(7, 7);
           const b = document.querySelector('#import-tokens [data-token="{mm}"]');
           if (b) b.click();
+          await new Promise((r) => setTimeout(r, 400)); // the pause after typing, then the backend's answer
           ok("...clicking {mm} puts it at the cursor and the preview follows", t.value === "{yyyy}/{mm}" && /2026\\08$/.test($("tmpl-preview").textContent), t.value + " | " + $("tmpl-preview").textContent);
           t.value = before; updateTmplPreview();
         }
@@ -12615,6 +12646,7 @@
         window.__SL_BUS_REPLY = { ...(window.__SL_BUS_REPLY || {}), "develop.set": { photos: 4, changed: 4, settings: [], mode: "set", from: null } };
         Object.assign(developState, { exposure: 0.5, contrast: 10, temp: 20, sharpen_amount: 50, vignette_amount: -10, crop_left: 0.1, straighten: 2 });
         currentDevelopPath = "E:/x/a.jpg";
+        loupeFrames = [{ path: "E:/x/a.jpg", filename: "a.jpg" }];
         settingsClipboard = null;
         ok("with nothing copied no paste bar shows", (updatePasteBar(), !document.getElementById("paste-bar")));
 
@@ -14509,7 +14541,7 @@
     const G = (key, file, start) => ({ key, uuid: null, count: 1, start, end: start, frames: [{ filename: file, path: `E:/g/${file}` }] });
     const P = "E:/g";
     try {
-      openCollection = { path: P, name: "g" };
+      openCollection = { path: P, name: "g", leaf: "g", shown: P }; // a collection row says its leaf
       groupings = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
       scanActive = true;
       heldOrders.clear();
@@ -15116,7 +15148,7 @@
       saveDevelop();
       sendGesture();
       await wait(450);
-      ok("no develop.edit.set for a photo whose edit has not loaded", devSaves().filter((c) => c.args.path === pathB).length === nSave, JSON.stringify(devSaves().filter((c) => c.args.path === pathB).slice(nSave)));
+      ok("no develop.set save for a photo whose edit has not loaded", devSaves().filter((c) => c.args.path === pathB).length === nSave, JSON.stringify(devSaves().filter((c) => c.args.path === pathB).slice(nSave)));
       ok("no develop.set for a photo whose edit has not loaded",
         window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === pathB).length === nSet);
       reply({ ...real, edit: { exposure: 0.7, crop_left: 0.2 } });
@@ -15219,7 +15251,7 @@
         // by every save, which is how the spots were wiped. A new field fails here until the page carries it.
         const sentKeys = savedZ ? Object.keys(savedZ.args.edit) : [];
         const missingKeys = window.__SL_DEVELOP_EDIT_KEYS.filter((k) => !sentKeys.includes(k));
-        ok("the page's develop.edit.set carries every field of the Rust DevelopEdit [" + missingKeys.join(",") + "]", window.__SL_DEVELOP_EDIT_KEYS.length > 50 && window.__SL_DEVELOP_EDIT_KEYS.includes("removals") && missingKeys.length === 0, "missing: " + missingKeys.join(", "));
+        ok("the page's develop.set save carries every field of the Rust DevelopEdit [" + missingKeys.join(",") + "]", window.__SL_DEVELOP_EDIT_KEYS.length > 50 && window.__SL_DEVELOP_EDIT_KEYS.includes("removals") && missingKeys.length === 0, "missing: " + missingKeys.join(", "));
         const renderedZ = calls("set_params").slice(nSet).pop();
         ok("...and the render carries them (the fills job is not told there are none)", !!renderedZ && renderedZ.args.edit.removals.length === 3, JSON.stringify(renderedZ && renderedZ.args.edit.removals));
         // Reset of the sliders (the Shape group's, the only one that clears non-slider keys) leaves the spots, as it leaves the masks.
@@ -15357,7 +15389,7 @@
       results.push({ name: "step A-B-A during a save (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
-      delete window.__SL_BUS_SILENT["develop.edit.set"];
+      delete window.__SL_BUS_SILENT["develop.set#save"];
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
@@ -15408,7 +15440,7 @@
       results.push({ name: "old edit in the open reply (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
-      delete window.__SL_BUS_SILENT["develop.edit.set"];
+      delete window.__SL_BUS_SILENT["develop.set#save"];
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
@@ -15433,8 +15465,8 @@
       ok("the Info card names the filler, not the stack's frame", ($("info-card").textContent || "").includes("filler-900.cr3") && !($("info-card").textContent || "").includes("pa-1.cr3"),
         ($("info-card").textContent || "").slice(0, 120));
       ok("Analysis measures the filler", analysisFrame() && analysisFrame().path === filler);
-      await openInDevelop("E:\\Photography\\filler-backslash.cr3"); // a backslash spelling
-      ok("the filename is the last part of a backslash path too", developContext.frames[0].filename === "filler-backslash.cr3", developContext.frames[0].filename);
+      await openInDevelop("E:\\Photography\\filler-backslash.cr3", null, { name: "filler-backslash.cr3" }); // a Welcome tile tells the name
+      ok("the filename is the name the tile was told, whatever the path's spelling", developContext.frames[0].filename === "filler-backslash.cr3", developContext.frames[0].filename);
       await openInDevelop(filler);
       const opens = calls("open_image").length;
       await stepDevelop(1);
@@ -16708,12 +16740,12 @@
         currentDevelopPath = "E:/x/closing.cr3";
         developEditLoaded = true;
         developState.exposure = 0.7;
-        const n0 = sentTo("develop.edit.set").length;
+        const n0 = window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).length;
         const c0 = window.__SL_CALLS.filter((c) => c.cmd === "close_ready").length;
         saveDevelop(); // a slider released: the save waits out its 400 ms
-        ok("the edit is waiting out its debounce", sentTo("develop.edit.set").length === n0);
+        ok("the edit is waiting out its debounce", window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).length === n0);
         window.__SL_EMIT("app://closing", {});
-        ok("the shell asking to close sends the pending save at once", sentTo("develop.edit.set").length === n0 + 1 && sentTo("develop.edit.set").slice(-1)[0].args.payload.edit.exposure === 0.7);
+        ok("the shell asking to close sends the pending save at once", window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).length === n0 + 1 && window.__SL_CALLS.filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).slice(-1)[0].args.payload.after.exposure === 0.7);
         await wait(60);
         ok("...and then says it is ready for the close", window.__SL_CALLS.filter((c) => c.cmd === "close_ready").length === c0 + 1);
         // with nothing pending it answers just the same, at once
@@ -17011,6 +17043,8 @@
       await openInDevelop(elsewhere);
       await wait(40);
       ok("a photo outside the open collection shows the flag the catalog holds", shown() === "reject", shown());
+      const asked = window.__SL_CALLS.filter((c) => /^library_(flags|labels|scores|shortlist)$/.test(c.cmd) && c.args && c.args.photo === elsewhere);
+      ok("...asking the backend with the photo itself, not a folder the page cut from its path", asked.map((c) => c.cmd).sort().join() === "library_flags,library_labels,library_scores,library_shortlist" && asked.every((c) => c.args.dir === undefined), JSON.stringify(asked.map((c) => c.cmd)));
       if (hadFlags === undefined) delete window.__SL_CANNED.library_flags; else window.__SL_CANNED.library_flags = hadFlags;
       delete flagMap[elsewhere.toLowerCase()];
       openCollection = savedColl;
@@ -18232,8 +18266,8 @@
           try {
             $("lib-root").value = "E:/Lib";
             $("tmpl").value = "{yyyy}/{yyyy}-{mm} {name}//{dd}";
-            updateTmplPreview();
-            ok("the template preview replaces every placeholder and has no empty segment (IMP-41)", $("tmpl-preview").textContent === "Example: E:/Lib\\2026\\2026-08 Oak Chorus Prom\\29", $("tmpl-preview").textContent);
+            await updateTmplPreview();
+            ok("the template preview replaces every placeholder and has no empty segment (IMP-41)", $("tmpl-preview").textContent === "Example: E:\\Lib\\2026\\2026-08 Oak Chorus Prom\\29", $("tmpl-preview").textContent);
           } finally {
             $("tmpl").value = was.tmpl;
             $("lib-root").value = was.root;
@@ -18352,7 +18386,7 @@
       const landed = (names, t0 = 1000) =>
         window.__SL_EMIT("bus://message", {
           topic: "photo.added",
-          payload: { collection: A.path, paths: names.map((n) => `${A.path}/${n}`), mtimes: names.map((_, i) => t0 + i) },
+          payload: { collection: A.path, paths: names.map((n) => `${A.path}/${n}`), leaves: names, mtimes: names.map((_, i) => t0 + i) },
           origin: "backend",
         });
       const tiles = () => [...document.querySelectorAll("#library-body .groupings > .grouping")];
@@ -18376,6 +18410,7 @@
         landed(names(1, 2));
         await wait(30);
         ok("a photo.added fact appends a tile for each new photo", tiles().length === 2, String(tiles().length));
+        ok("...each landed frame is named by the fact's leaf, with no split of its path", groupings.slice(-2).every((g) => g.frames[0].filename === g.frames[0].path.slice(A.path.length + 1)), JSON.stringify(groupings.slice(-2).map((g) => g.frames[0].filename)));
         const first = tiles()[0];
         const at = first.getBoundingClientRect();
         landed(names(3, 4));
@@ -18614,7 +18649,7 @@
       const K2 = "smoke|vf|2";
       const g2 = await freshImport(K2, { outcome: outcome({}), record: rec({}) });
       scanGives(g2, rec({ verified: false }));
-      emitVerified(K2, { ok: false, bad: [`${dest}/_T1A0102.CR3`, `${dest}/_T1A0103.CR3`] });
+      emitVerified(K2, { ok: false, bad: [`${dest}/_T1A0102.CR3`, `${dest}/_T1A0103.CR3`], bad_leaves: ["_T1A0102.CR3", "_T1A0103.CR3"] });
       await wait(30);
       ok("bad copies make it Imported with problems", text(K2, ".done-card b") === "Imported with problems", text(K2, ".done-card"));
       ok("...name them and how many", /2 copies failed verification: _T1A0102\.CR3, _T1A0103\.CR3/.test(text(K2, ".done-card")), text(K2, ".done-card"));
@@ -18687,6 +18722,47 @@
       window.__SL_EMIT("ingest://verified", { key: K9, destination: "F:/Backup/Shoot", ok: true, checked: 3, bad: [], moved: [] });
       await wait(30);
       ok("an extra copy's card follows its own verify but never offers Delete from card", text(K9, ".done-card b") === "Imported and verified" && !part(K9, '[data-done="delete"]'), text(K9, ".done-card"));
+
+      // The extra copy ends on ingest://done like every import (#1074): its payload says extra_copy, and its card is the extra copy's.
+      const K9b = "smoke|vf|9b";
+      const g9b = mk(K9b, rec({ verified: true }));
+      groups = [g9b];
+      window.render();
+      window.__SL_EMIT("ingest://done", { key: K9b, destination: "F:/Backup/Shoot2", extra_copy: true, outcome: outcome({ destination: "F:/Backup/Shoot2" }), record: rec({ verified: true }) });
+      await wait(30);
+      ok("an extra copy that ends on ingest://done shows its own card and never offers Delete from card", doneCards.get(K9b) && doneCards.get(K9b).wasCopy === true && !part(K9b, '[data-done="delete"]'), JSON.stringify(doneCards.get(K9b) && doneCards.get(K9b).wasCopy));
+
+      // An extra copy through the row (#1074): the request says extra_copy and the chosen folder, the reply is the row's new shape (no outcome), the event stays
+      // importing until ingest://done, and that event's card is the extra copy's.
+      const K9c = "smoke|vf|9c";
+      const g9c = mk(K9c, rec({ verified: true }));
+      groups = [g9c];
+      window.render();
+      window.__SL_OPEN_ANSWER = "F:/Backup/Shoot3";
+      replyWith({ destination: "F:/Backup/Shoot3", extra_copy: true });
+      const n9c = window.__SL_CALLS.length;
+      await runImport(g9c, part(K9c, ""), true);
+      await wait(30);
+      const c9c = window.__SL_CALLS.slice(n9c).find((c) => c.cmd === "ingest_import");
+      window.__SL_OPEN_ANSWER = undefined;
+      ok("an extra copy asks the one row with extra_copy and the folder chosen", !!c9c && c9c.args.extraCopy === true && c9c.args.overrideDest === "F:/Backup/Shoot3", JSON.stringify(c9c && c9c.args));
+      ok("...opens no collection and stays importing until its done event", importing.has(K9c) && !part(K9c, ".done-card"), String(importing.has(K9c)));
+      window.__SL_EMIT("ingest://done", { key: K9c, destination: "F:/Backup/Shoot3", extra_copy: true, outcome: outcome({ destination: "F:/Backup/Shoot3" }), record: rec({ verified: true }) });
+      await wait(30);
+      ok("...and its done event ends it with the extra copy's card", !importing.has(K9c) && !!doneCards.get(K9c) && doneCards.get(K9c).wasCopy === true, String(importing.has(K9c)));
+
+      // The page waits longer than the row's longest turn for its answer, so a late failure is heard (a reply given up on leaves the event 'importing').
+      const K9d = "smoke|vf|9d";
+      groups = [mk(K9d, rec({ verified: true }))];
+      window.render();
+      window.__SL_BUS_SILENT["ingest.import.run"] = true;
+      const p9d = runImport(groups[0], part(K9d, ""), false, groups[0].imported && groups[0].imported.destination ? groups[0].imported.destination : "E:/Photography/2026/K9d");
+      await wait(30);
+      const wait9d = Bus.pendingSnapshot().find((p) => p.topic === "ingest.import.run");
+      delete window.__SL_BUS_SILENT["ingest.import.run"];
+      window.__SL_SETTLE_STUCK();
+      await p9d;
+      ok("the page's request for the import row waits longer than the row's 300 s lane turn", !!wait9d && wait9d.giveUpMs >= 600000, JSON.stringify(wait9d));
 
       // A finished import nobody verified (setting off, the app closed, a held verify): a way back.
       const K10 = "smoke|vf|10";
@@ -20928,21 +21004,21 @@
       // the same photo's slider save and its undo wait; they are promises, so the page runs on
       let ticks = 0;
       const timer = setInterval(() => ticks++, 5);
-      const save = afterAuto("E:/x/held.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/held.cr3", edit: {} }));
+      const save = afterAuto("E:/x/held.cr3", () => Bus.request("develop.set", { path: "E:/x/held.cr3", after: {}, step: false, actor: "user" }));
       const undo = afterAuto("E:/x/held.cr3", () => Bus.request("history.undo", { image: "E:/x/held.cr3", actor: "user" }));
       // a flag press, another photo's edit and another photo's undo go out at once
       Bus.request("photo.flag.set", { paths: ["E:/x/held.cr3"], flag: "pick" });
-      const other = afterAuto("E:/x/other.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/other.cr3", edit: {} }));
+      const other = afterAuto("E:/x/other.cr3", () => Bus.request("develop.set", { path: "E:/x/other.cr3", after: {}, step: false, actor: "user" }));
       const otherUndo = afterAuto("E:/x/other.cr3", () => Bus.request("history.undo", { image: "E:/x/other.cr3", actor: "user" }));
       await wait(60);
-      ok("the same photo's save and undo are held while its Auto runs", sentTo("history.undo").filter((p) => p.image === "E:/x/held.cr3").length === 0 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/held.cr3").length === 0);
-      ok("...a flag press and another photo's edit and undo went out at once", sentTo("photo.flag.set").length === 1 && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/other.cr3").length === 1 && sentTo("history.undo").filter((p) => p.image === "E:/x/other.cr3").length === 1);
+      ok("the same photo's save and undo are held while its Auto runs", sentTo("history.undo").filter((p) => p.image === "E:/x/held.cr3").length === 0 && window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).filter((p) => p.path === "E:/x/held.cr3").length === 0);
+      ok("...a flag press and another photo's edit and undo went out at once", sentTo("photo.flag.set").length === 1 && window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).filter((p) => p.path === "E:/x/other.cr3").length === 1 && sentTo("history.undo").filter((p) => p.image === "E:/x/other.cr3").length === 1);
       ok("...and the page kept running while they waited (a promise, not a block)", ticks >= 5, String(ticks));
       window.__SL_BUS_SILENT = wasSilent;
       window.__SL_SETTLE_STUCK(); // Auto's reply lands
       await wait(60);
-      const order = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && (c.args.payload || {}).image === "E:/x/held.cr3" || (c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && (c.args.payload || {}).path === "E:/x/held.cr3")).map((c) => c.args.topic);
-      ok("when Auto has landed the held save and undo go out, in the order they were asked", order.join() === "develop.edit.set,history.undo", order.join());
+      const order = window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && (c.args.payload || {}).image === "E:/x/held.cr3" || (c.cmd === "bus_request" && c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false && (c.args.payload || {}).path === "E:/x/held.cr3")).map((c) => (c.args.payload.step === false ? "save" : c.args.topic));
+      ok("when Auto has landed the held save and undo go out, in the order they were asked", order.join() === "save,history.undo", order.join());
       ok("...and Auto is no longer busy on the photo", !autoBusyHas("E:/x/held.cr3"));
       clearInterval(timer);
       await Promise.allSettled([save, undo, other, otherUndo]);
@@ -20951,18 +21027,18 @@
       const vibeDone = applyVibe("Warm", ["E:/x/vibed.cr3"]);
       await wait(30);
       const heldByVibe = autoBusyHas("E:/x/vibed.cr3");
-      const heldSave = afterAuto("E:/x/vibed.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/vibed.cr3", edit: {} }));
+      const heldSave = afterAuto("E:/x/vibed.cr3", () => Bus.request("develop.set", { path: "E:/x/vibed.cr3", after: {}, step: false, actor: "user" }));
       await wait(30);
-      ok("a vibe being solved holds the photo's edit save too", heldByVibe && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 0);
+      ok("a vibe being solved holds the photo's edit save too", heldByVibe && window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).filter((p) => p.path === "E:/x/vibed.cr3").length === 0);
       window.__SL_BUS_SILENT = wasSilent;
       window.__SL_SETTLE_STUCK();
       await vibeDone;
       await heldSave;
-      ok("...and lets it go with the vibe's reply", !autoBusyHas("E:/x/vibed.cr3") && sentTo("develop.edit.set").filter((p) => p.path === "E:/x/vibed.cr3").length === 1);
+      ok("...and lets it go with the vibe's reply", !autoBusyHas("E:/x/vibed.cr3") && window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).filter((p) => p.path === "E:/x/vibed.cr3").length === 1);
       // with no Auto on the photo, nothing is held: the request goes out in the same tick
-      const n = sentTo("develop.edit.set").length;
-      afterAuto("E:/x/free.cr3", () => Bus.request("develop.edit.set", { path: "E:/x/free.cr3", edit: {} }));
-      ok("a photo with no Auto running is not held at all", sentTo("develop.edit.set").length === n + 1);
+      const n = window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).length;
+      afterAuto("E:/x/free.cr3", () => Bus.request("develop.set", { path: "E:/x/free.cr3", after: {}, step: false, actor: "user" }));
+      ok("a photo with no Auto running is not held at all", window.__SL_CALLS.slice(mark).filter((c) => (c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload && c.args.payload.step === false)).map((c) => c.args.payload).length === n + 1);
     } finally {
       window.__SL_BUS_SILENT = wasSilent;
       window.__SL_SETTLE_STUCK();
@@ -21514,7 +21590,7 @@
       try {
         palette.searchWideAfterMs = 80;
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
-        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: member || null });
         window.__SL_CANNED.library_search = [
           hit("collection", "Sunset probly dup", "E:/other/sunset"),
           hit("stack", "golden hour", "E:/other/pisgah", "_T1A0001.CR3"),
@@ -21624,7 +21700,7 @@
       const realEnter = window.enterCollection;
       const realWait = palette.searchWideAfterMs;
       const entered = [];
-      const hit = (name, collection) => ({ kind: "photo", name, path: collection + "/" + name, collection, member: null });
+      const hit = (name, collection) => ({ kind: "photo", name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: null });
       const labelsOf = () => r.rows().filter((n) => n.classList.contains("photo") || n.classList.contains("else")).map((n) => n.textContent);
       const rowFor = (re) => r.rows().find((n) => re.test(n.textContent));
       try {
@@ -21724,7 +21800,7 @@
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
         palette.words = { q: null, hits: [], avail: null };
         window.__SL_CANNED.library_words_available = true;
-        const h = (name, coll, score, more) => ({ kind: "photo", name, path: coll + "/" + name, collection: coll, member: null, fuzzy: false, sensitive: false, locked: false, score, ...(more || {}) });
+        const h = (name, coll, score, more) => ({ kind: "photo", name, path: coll + "/" + name, collection: coll, collection_leaf: coll.split("/").pop(), member: null, fuzzy: false, sensitive: false, locked: false, score, ...(more || {}) });
         window.__SL_CANNED.library_words_search = [h("_T1A0170.CR3", "E:/Pisgah", 9.1), h("_T1A0171.CR3", "E:/Pisgah", 8.7), h("hidden.CR3", "E:/Secret", 8.5, { sensitive: true }), h("shut.CR3", "E:/Shut", 8.4, { locked: true })];
         const n0 = asked().length;
         r2.open("search butterfly on a flower");
@@ -22034,7 +22110,7 @@
       const realWait = palette.searchWideAfterMs;
       try {
         palette.searchWideAfterMs = 40;
-        const hit = (kind, name, collection, fuzzy) => ({ kind, name, path: collection + "/" + name, collection, member: null, fuzzy });
+        const hit = (kind, name, collection, fuzzy) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: null, fuzzy });
         window.__SL_CANNED.library_search = [
           hit("collection", "Sunrise with Lisbon", "E:/loose/lisbon", true),
           hit("collection", "Sunrse Beach", "E:/exact/beach", false),
@@ -22213,7 +22289,7 @@
       } finally {
         groupings[0].frames.pop();
       }
-      ok("preview caption: a photo no frame knows falls back to the path's last part", frameNameOf("E:/nowhere/Odd.CR3") === "Odd.CR3");
+      ok("preview caption: a photo no frame and no reply described shows its key (the page never guesses a leaf from slashes)", frameNameOf("E:/nowhere/Odd.CR3") === "E:/nowhere/Odd.CR3");
     } catch (e) {
       results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -23762,7 +23838,7 @@
         ok("cancel resolves false", (await cancelled) === false && !dlg.open);
 
         // the Utilities boxes of an open collection
-        CANNED.collection_privacy_get = { archived: true, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: "E:/priv", sensitive_from: null, lock_owner: null, unlocked_secs: null };
+        CANNED.collection_privacy_get = { archived: true, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: "E:/priv", archived_from_leaf: "priv", sensitive_from: null, lock_owner: null, unlocked_secs: null };
         // (the Utilities card of an open collection holds #privacy-rows; here a stand-in host, so no scan starts)
         const host707 = document.createElement("div");
         host707.id = "privacy-rows";
@@ -23820,7 +23896,7 @@
       const savedElse = palette.else;
       const savedExpanded = new Set(palette.expanded);
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const hit = (name, collection, extra) => ({ kind: "photo", name, path: `${collection}/${name}`, collection, member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
+      const hit = (name, collection, extra) => ({ kind: "photo", name, path: `${collection}/${name}`, collection, collection_leaf: String(collection).split("/").pop(), member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
       try {
         const hits = [hit("beach.cr3", "E:/s/Beach", { sensitive: true }), hit("beach2.cr3", "E:/s/Beach", { sensitive: true }), hit("cove.cr3", "E:/s/Cove", { sensitive: true, locked: true }), hit("plain.cr3", "E:/p/Plain")];
         const split = splitSensitiveHits(hits);
@@ -24459,7 +24535,7 @@
 
     section("loose state in ui/", () => {
       const LOOSE_MAX = 145; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
-      const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
+      const LOOSE_STATE_MAX = 2; // #1070: the Settings example's ask counter and typing timer (Code Reviewer's yes); // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "sl.collStatusFilter", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
@@ -24744,7 +24820,7 @@
         palette.searchWideAfterMs = 120;
         palette.searchImplicitAfterMs = 60;
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
-        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, member: member || null });
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: member || null });
         window.__SL_CANNED.library_search = [
           hit("photo", "_T1A0099.CR3", "E:/other/zoo"),
           hit("collection", "Sunrise Safari", "E:/other/sunrise"),
@@ -25732,6 +25808,17 @@
     // #1048 4a: the page asks for what it reads through the bus (rows off the lane); its old direct commands are gone from the backend, so none is called
     {
       const gone = ["photo_export_run", "ingest_merge", "ingest_split", "ingest_forget_edits", "ingest_relink", "photo_caption_get", "frames_tags", "tag_vocabulary", "crop_hints", "develop_peek", "photo_shot_info", "list_profiles", "wb_sample", "export_name_clashes", "ingest_delete_from_card"];
+      // #1070 A3 final: no screen writes one path with both separators (the page keeps no rule that mixes the platform's form with the stored one)
+      {
+        const mixed = (t) => (String(t).match(/[A-Za-z]:[^\s"'<>|]*/g) || []).filter((p) => p.includes("/") && p.includes("\\"));
+        const seen = [];
+        for (const v of ["settings", "library", "home"]) {
+          try { showView(v); } catch (e) { continue; }
+          await new Promise((r) => setTimeout(r, 60));
+          seen.push(...mixed(document.body.innerText).map((p) => v + ": " + p));
+        }
+        ok("#1070: no screen shows a path with both separators (Settings, Library, Home)", seen.length === 0, seen.slice(0, 5).join(" | "));
+      }
       const direct = window.__SL_CALLS.filter((c) => gone.includes(c.cmd) && c.via !== "bus").map((c) => c.cmd);
       ok("the page called none of the retired read and event commands directly (each went through the bus as a row)", direct.length === 0, [...new Set(direct)].join(", "));
       // an undone event edit makes the Import screen read the card again (#1048 4d)
@@ -25843,6 +25930,23 @@
       await wait(30);
       ok("a fact without a version or a page shows nothing", !StatusModel.get("notice:update"));
       ok("Check for new versions is a checkbox in Settings, on by default, saved with the settings", $("check-for-updates").checked === true && settingsFromForm().check_for_updates === true && (() => { $("check-for-updates").checked = false; const off = settingsFromForm().check_for_updates === false; $("check-for-updates").checked = true; return off; })());
+    }
+    // #1070 A3: the name to show for a photo is the row the page holds; a key nobody described shows as the key and is recorded, never guessed from slashes
+    {
+      // a screen that shows a key where the page holds the photo's row is a bug: every key the run asked a name for that a held row describes was answered by the row
+      const heldRows = new Set(Object.values(SL.getState().data.stacks || {}).flatMap((st) => (st.frames || []).map((fr) => SLState.keyOf(fr.path))));
+      const shownAsKey = Places.missed().filter((k) => heldRows.has(SLState.keyOf(k)));
+      ok("no screen of the run showed a photo's key where the page holds its row", shownAsKey.length === 0, shownAsKey.slice(0, 5).join(", "));
+      const was = loupeFrames;
+      Places._clear();
+      loupeFrames = [{ path: "c:/shoot/a.cr3", filename: "A.CR3" }];
+      ok("Places names a photo by the row the page holds", Places.leaf("c:/shoot/a.cr3") === "A.CR3" && Places.missed().length === 0, Places.leaf("c:/shoot/a.cr3"));
+      ok("...and a key nobody described answers with the key itself and is recorded (never a guess from its slashes)", Places.leaf("d:/other/x.cr3") === "d:/other/x.cr3" && Places.missed().join() === "d:/other/x.cr3");
+      SL.dispatch({ type: "fact/library.collections.loaded", list: [{ path: "d:/shoots/a", name: "My trip", leaf: "a", shown: "D:\\Shoots\\a" }] });
+      ok("Places gives a collection folder's leaf from its row ('name' is the collection's own and is not read)", Places.leaf("d:/shoots/a") === "a" && Places.leaf("d:/shoots/a/") !== "My trip");
+      SL.dispatch({ type: "fact/library.collections.loaded", list: [] });
+      loupeFrames = was;
+      Places._clear();
     }
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks

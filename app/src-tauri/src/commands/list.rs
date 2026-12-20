@@ -33,7 +33,7 @@ const STACK_NAME_PARAMS: &str = r#"{"type":"object","properties":{"key":{"type":
 const STACK_ORDER_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"order":{"type":"array","items":{"type":"object"},"description":"Top-level elements in their new order: {\"stack\": uuid} or {\"photo\": filename}."},"actor":{"type":"string"}},"required":["path","order"]}"#;
 const STACK_RESET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"params":{"type":"object","description":"Stacking parameters."},"keep_kept":{"type":"boolean","description":"Re-cluster only the drafts and leave every kept stack as it is (the Similarity slider); the value is kept for the collection."},"actor":{"type":"string"}},"required":["path"]}"#;
 const COVER_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string"},"cover":{"type":["string","null"],"description":"The frame path to pin; empty or null unpins."},"actor":{"type":"string"}},"required":["collection"]}"#;
-const DEVELOP_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"One photo's gesture: its path, with before and after."},"before":{"type":"object","description":"The edit before the gesture."},"after":{"type":"object","description":"The edit after it."},"paths":{"type":"array","items":{"type":"string"},"description":"Several photos at once, with settings: one change, one undo step in the library history."},"settings":{"type":"object","description":"With paths: the Develop settings to put on each."},"mode":{"type":"string","enum":["set","add"],"description":"With paths: set (default) or add to each photo's own value."},"actor":{"type":"string"}}}"#;
+const DEVELOP_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"One photo's gesture: its path, with before and after."},"before":{"type":"object","description":"The edit before the gesture."},"after":{"type":"object","description":"The edit after it."},"paths":{"type":"array","items":{"type":"string"},"description":"Several photos at once, with settings: one change, one undo step in the library history."},"settings":{"type":"object","description":"With paths: the Develop settings to put on each."},"step":{"type":"boolean","description":"The Develop screen's own save of the sliders mid-drag only: false stores the whole `after` and records NO undo step (the gesture's own develop.set is the step). Default true. An agent is refused false."},"mode":{"type":"string","enum":["set","add"],"description":"With paths: set (default) or add to each photo's own value."},"actor":{"type":"string"}}}"#;
 const HISTORY_PARAMS: &str = r#"{"type":"object","properties":{"scope":{"type":"string","description":"'library' (default)."},"image":{"type":"string","description":"A photo path: that photo's Develop history instead."},"actor":{"type":"string"},"expected":{"type":"integer","description":"The history entry id the sender means: refused (status stale) unless it is the one on top."},"own_only":{"type":"boolean","description":"Refused (status not_yours) unless the step on top was made by the same actor."}}}"#;
 
 const HDR_MERGE_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection the bracket is in."},"bracket":{"type":"string","description":"The bracket's id (its first frame by name)."},"files":{"type":"array","items":{"type":"string"},"description":"The bracket's mergeable raws (paths)."},"base":{"type":"string","description":"The Base among them (path)."},"actor":{"type":"string"}},"required":["collection","bracket","files","base"]}"#;
@@ -96,6 +96,16 @@ const BACKDROP_SMOOTH_AGENT: Agent = Agent {
 const REMOVE_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"spots":{"type":"array","items":{"type":"object"},"description":"Circles {kind:'circle', cx, cy, r, feather?} and brush strokes {kind:'brush', points:[[x,y],..], size, feather?}: x and y fractions of the picture's width and height, r and size fractions of its long edge, feather 0 to 100 (default 20)."},"mode":{"type":"string","enum":["add","set"],"description":"add (default): the spots go last in the list; set: they are the whole list (an empty list takes every spot away)."}},"required":["path","spots"]}"#;
 
 const MASK_SKY_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"mask":{"type":"string","description":"The id of the Sky mask in the photo's edit."},"mode":{"type":"string","enum":["clear","whole"],"description":"clear: the sky with the clouds weaker; whole: everything above the land, clouds and haze at full strength."},"precise":{"type":"boolean","description":"true: closed-form matting edges (slow the first time, a stored swap after); false: the ordinary ones."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","mask"]}"#;
+
+const MASK_SKY_AGENT: Agent = Agent {
+    about: "Change a Sky mask's choices on a photo (the same command as the Sky mask's switches in Develop): `mode` is `clear` (the sky with the clouds weaker) or `whole` (everything above the land, clouds and haze at full strength), and `precise` true gives closed-form matting edges instead of the ordinary ones; give either or both. `mask` is the id of a Sky mask in the photo's edit (develop_get lists the masks; a Sky mask is one made with develop_mask_add group sky). A selection made before is swapped in at once; one not made yet is made first, as a task (the whole sky takes a few seconds, the precise edges seconds to tens of seconds; it shows in the Tasks panel). Either way it is ONE undoable change of the photo's edit (history_undo takes it back).",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"mask":{"type":"string","description":"The id of the Sky mask in the photo's edit (develop_get)."},"mode":{"type":"string","enum":["clear","whole"],"description":"clear: the sky with the clouds weaker; whole: everything above the land, clouds and haze at full strength."},"precise":{"type":"boolean","description":"true: closed-form matting edges (slow the first time, a stored swap after); false: the ordinary ones."}},"required":["collection_id","filename","mask"],"additionalProperties":false}"#,
+};
+
+const OVERFLOW_AGENT: Agent = Agent {
+    about: "Read the folders listed in Settings > Organize > Folders (the read-in-place ones and the other writable ones, not the folder imports go into: library_sync_run reads that one) into the catalog: each folder under them that holds photos becomes a collection (its photos are read when it is opened; nothing is decoded). The same command as the Read now button. Give `path` to read one listed folder (a path that is not listed is refused, and the reply lists the ones that are), or none to read every listed folder. It runs as a task (progress in the Tasks panel, cancellable with task_cancel) and says what was new when it ends; a folder whose drive is not there is skipped and reported as offline. Run it again and it adds only what is new. Folders marked Sensitive are registered as Sensitive and are never described.",
+    params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read; none: every listed folder."}},"additionalProperties":false}"#,
+};
 
 const REMOVE_AGENT: Agent = Agent {
     about: "Remove spots from a photo: dust, a blemish, a wire, a stray object. Give circles and brush strokes; each is filled by the removal model from the picture around it (a model on this computer; it is a download, models_download_run with id remove). The spots are stored in the photo's edit (one undo step per call, history_undo takes them off) and the fill is drawn when the photo is open in the app, a few seconds after it opens or the list changes; it is made once at the working picture's resolution and matched to the photo's own noise, so it looks like the rest at 100 % and in an export. Positions are fractions of the picture as it is shown upright and uncropped: x of its width, y of its height (0,0 top left); a circle's r and a brush's size are fractions of its long edge (0.01 is one hundredth of it). Nothing is written to Lightroom: the spots live in Storylight's edit only. Changes the user's edit - use it only when they asked. Weak case: a spot inside a clipped highlight is filled from the flat plateau around it, so it cannot bring back detail that is not there.",
@@ -354,6 +364,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
+        id: "ingest.import.run", // the literal: the smoke scrape reads ids here (it is ingest_cmds::IMPORT_RUN)
+        label: "Import photos",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"key":{"type":"string","description":"The group's key (its card event)."},"name":{"type":"string","description":"The event's name: the collection and the folder are named after it."},"start":{"type":"string"},"content_hash":{"type":"string"},"shots":{"type":"array","items":{"type":"object"},"description":"The card files to copy."},"dest":{"type":"string","description":"A folder chosen for this import."},"extra_copy":{"type":"boolean","description":"Make another copy into dest, without touching the import record or making a collection."},"force_verify":{"type":"boolean"},"rename":{"type":"string"},"auto_color":{"type":"boolean"},"auto_wb":{"type":"boolean"}},"required":["key"]}"#,
+        enabled: always,
+        run: |c| crate::ingest_cmds::import_run(c),
+        mcp: None, // the agent face is #1077
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::PhotoFiles, Store::Tasks], kept: Kept::Decision, undo: Undo::Not }, // a copy of new files: the card's originals are never touched, and an import stays out of the history
+    },
+    CommandSpec {
         id: "photo.export.run",
         label: "Export photos",
         bindings: &[],
@@ -417,7 +437,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "photo.delete.run",
         label: "Delete from disk",
         bindings: &[],
-        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"expect":{"type":"array","items":{"type":"object"},"description":"Each file's size as the dialog showed it."}},"required":["collection","files"]}"#,
+        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"expect":{"type":"array","items":{"type":"object"},"description":"Each file's size as the dialog showed it."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos by their own paths, instead of collection and files (one folder)."}},"required":[]}"#,
         enabled: always,
         run: |c| photo_delete::run(c),
         mcp: None,
@@ -719,7 +739,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: MASK_SKY_PARAMS,
         enabled: always,
         run: mask::sky,
-        mcp: None,
+        mcp: Some(MASK_SKY_AGENT),
         effects: Effects::EDIT_STEP,
     },
     CommandSpec {
@@ -886,17 +906,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
-        id: crate::ui_writes::DEVELOP_EDIT_SET,
-        label: "Save the Develop edit",
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"edit":{"type":"object","description":"The photo's whole Develop edit, as the sliders hold it."}},"required":["path","edit"]}"#,
-        enabled: always,
-        // the page's debounced save of the sliders: the whole edit, no history step (the gesture's own step is develop.set's), answered by the fact develop.saved
-        run: |c| crate::ui_writes::develop_edit_set(c.cat, c.msg).map(Run::Done),
-        mcp: None,
-        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not },
-    },
-    CommandSpec {
         id: crate::ui_writes::KEYMAP_SET,
         label: "Save the key bindings",
         bindings: &[],
@@ -1042,7 +1051,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(SYNC_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
-    // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. No MCP tool: no agent starts it.
+    // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. An agent starts it with library_overflow_run (#1078), the same row.
     CommandSpec {
         id: "library.overflow.run",
         label: "Read a folder",
@@ -1050,7 +1059,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read (a read-in-place one); none: every one."}}}"#,
         enabled: overflow::enabled,
         run: overflow::run,
-        mcp: None,
+        mcp: Some(OVERFLOW_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
@@ -1168,6 +1177,26 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: queries::tags_list,
         mcp: None,
         effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
+        id: "photo.path.shown.get",
+        label: "Paths as the platform writes them",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}}},"required":["paths"]}"#,
+        enabled: always,
+        run: queries::path_shown_get,
+        mcp: None,
+        effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "import.template.example.get",
+        label: "Example import folder",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"template":{"type":"string"},"root":{"type":"string"}},"required":["template","root"]}"#,
+        enabled: always,
+        run: queries::template_preview_get,
+        mcp: None,
+        effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "tag.vocabulary.list",
@@ -1353,7 +1382,7 @@ pub const OFF_LANE: &[&str] = &[
     // the card delete reads every card file and its copy (minutes): the person's own row, on its own thread (#1048 step 6)
     super::card_delete::ID,
     "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "app.link.open", "develop.mask.flatten.run", "photo.pending.list",    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
-    "photo.caption.get", "photo.tags.list", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
+    "photo.caption.get", "photo.tags.list", "photo.path.shown.get", "import.template.example.get", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
     // #1025: Auto on up to 3 photos reads them (a second or more) on its own thread and sends the lane one apply step
     "develop.auto.run", "develop.look.run", "develop.vibe.run", "develop.wb.match.run",
@@ -1367,6 +1396,8 @@ pub const OFF_LANE: &[&str] = &[
     "problem.report.run",
     // the Import screen's own Ctrl+Z asks which step is its card's (#1057)
     "ingest.event.step.get",
+    // the import (#1074): the room on the volume and the folder are disk work; it sends the lane its writes as one step (IMPORT_BEGIN)
+    crate::ingest_cmds::IMPORT_RUN,
 ];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
@@ -1381,10 +1412,10 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // seconds. It sends the lane its two quick steps (stack::RESET_BEGIN and
     // RESET_FINISH, which are not commands) and runs the scan on its own thread.
     let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| !OFF_LANE.contains(id)).collect();
-    // `develop.edit.set` (the page's debounced save, no history step) is a row like the rest: it and `develop.set` store the same whole edit, so they are served
+    // `develop.set` carries both the gesture and the page's debounced save (`step: false`, #1074): one row, so the two are served
     // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
     // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, super::saves::DESCRIBE_WORDS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE, super::photo_export::REMEMBER]);
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, super::saves::DESCRIBE_WORDS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE, super::photo_export::REMEMBER, crate::ingest_cmds::IMPORT_BEGIN]);
     super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
@@ -1405,6 +1436,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         super::event_edits::EDITS_WRITE => super::event_edits::edits_write(&lane_cat, m),
         super::event_edits::RELINK_WRITE => super::event_edits::relink_write(&lane_cat, m),
         super::photo_export::REMEMBER => super::photo_export::remember(&lane_cat, m),
+        crate::ingest_cmds::IMPORT_BEGIN => crate::ingest_cmds::import_begin(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),

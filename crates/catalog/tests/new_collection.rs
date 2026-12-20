@@ -22,7 +22,7 @@ fn seeded(name: &str) -> Catalog {
     let (cat, _) = Catalog::open_at(&tmp(name), None).unwrap();
     cat.collection_add(SRC, "Shoot", "import").unwrap();
     cat.replace_draft_stacks(SRC, &[NewDraftStack { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) }]).unwrap();
-    cat.set_flag(&format!("{SRC}/a.cr3"), 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&format!("{SRC}/a.cr3")).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     cat.develop_set(&format!("{SRC}/a.cr3"), r#"{"exposure":0.5}"#).unwrap();
     cat.record_recent("photo", &format!("{SRC}/a.cr3"), 20).unwrap();
     cat
@@ -59,7 +59,7 @@ fn adopting_files_leaves_the_rest_of_the_source_and_groups_the_new_folder_fresh(
 fn adopting_is_all_or_nothing() {
     let cat = seeded("atomic");
     // The destination already has a photo row under a moved name.
-    cat.set_flag(&format!("{DST}/a.cr3"), -1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&format!("{DST}/a.cr3")).unwrap(), -1, Actor::User, SeqId::next()).unwrap();
     let r = cat.collection_adopt_files(SRC, DST, "Moved", &files(&["b.cr3", "a.cr3"]));
     assert!(r.is_err(), "a clash must fail the whole move");
     assert_eq!(cat.photo_flag_label(&format!("{SRC}/a.cr3")).unwrap().0, 1, "the source is untouched");
@@ -84,7 +84,7 @@ fn adopting_rekeys_the_undo_bookkeeping() {
     let old = format!("{SRC}/a.cr3");
     let new = format!("{DST}/a.cr3");
     cat.transaction(|tx| {
-        tx.set_last_change(&old, "flag", "m1")?;
+        tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(&old), "flag", "m1")?;
         tx.history_push(&NewHistory {
             scope: "library".into(),
             msg_id: "m1".into(),
@@ -112,8 +112,8 @@ fn adopting_rekeys_the_undo_bookkeeping() {
     cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
 
     cat.transaction(|tx| {
-        assert_eq!(tx.last_change(&new, "flag")?.as_deref(), Some("m1"), "the conflict check follows the photo");
-        assert_eq!(tx.last_change(&old, "flag")?, None);
+        assert_eq!(tx.last_change(&storylight_catalog::ChangeKey::photo_text(&new), "flag")?.as_deref(), Some("m1"), "the conflict check follows the photo");
+        assert_eq!(tx.last_change(&storylight_catalog::ChangeKey::photo_text(&old), "flag")?, None);
         Ok(())
     })
     .unwrap();
@@ -121,7 +121,7 @@ fn adopting_rekeys_the_undo_bookkeeping() {
     let (op, inverse) = (serde_json::to_string(&lib[0].op).unwrap(), serde_json::to_string(&lib[0].inverse).unwrap());
     assert!(op.contains(&new) && !op.contains(&old), "{op}");
     assert!(inverse.contains(&new) && !inverse.contains(&old), "{inverse}");
-    assert_eq!(lib[0].prev[0].key, new, "the entry's own record of what it touched follows the photo");
+    assert_eq!(lib[0].prev[0].key.as_str(), new, "the entry's own record of what it touched follows the photo");
     assert_eq!(cat.history_list(&format!("image:{new}"), 10).unwrap().len(), 1, "Develop history moved scope");
     assert!(cat.history_list(&format!("image:{old}"), 10).unwrap().is_empty());
 }
@@ -131,10 +131,10 @@ fn adopting_does_not_restamp_the_edit_time_or_leave_a_stale_cover() {
     let cat = seeded("stamp");
     let old = format!("{SRC}/a.cr3");
     cat.transaction(|tx| tx.set_cover(SRC, Some(&old))).unwrap();
-    let before = cat.photo_edited_at(&old).unwrap();
+    let before = cat.photo_edited_at(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
-    let after = cat.photo_edited_at(&format!("{DST}/a.cr3")).unwrap();
+    let after = cat.photo_edited_at(&storylight_ingest::location::File::parse(&format!("{DST}/a.cr3")).unwrap()).unwrap();
     assert_eq!(before, after, "a move is not an edit: a pending sidecar change must still win its freshness check");
     assert_eq!(cat.transaction(|tx| tx.cover_of(SRC)).unwrap(), None, "the source's cover was a moved photo");
 }
@@ -158,23 +158,23 @@ fn a_scan_writer_does_not_recreate_a_row_for_a_file_a_move_took_away() {
     cat.collection_add(&s, "Shoot", "registered").unwrap();
     let old = format!("{s}/a.cr3");
     cat.load_images(&[LoadedImage { path: old.clone(), captured_at: Some(1) }]).unwrap();
-    assert!(cat.photo_exists(&old).unwrap());
+    assert!(cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap());
     // the move: the file goes on disk, then the catalog re-keys the row
     std::fs::rename(src.join("a.cr3"), dst.join("a.cr3")).unwrap();
     cat.collection_adopt_files(&s, &d, "Moved", &files(&["a.cr3"])).unwrap();
-    assert!(!cat.photo_exists(&old).unwrap() && cat.photo_exists(&format!("{d}/a.cr3")).unwrap());
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap() && cat.photo_exists(&storylight_ingest::location::File::parse(&format!("{d}/a.cr3")).unwrap()).unwrap());
     // the scan's writers arrive late, for the path the file was at
     cat.load_images(&[LoadedImage { path: old.clone(), captured_at: Some(2) }]).unwrap();
-    assert!(!cat.photo_exists(&old).unwrap(), "load_images made the row again");
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap(), "load_images made the row again");
     cat.set_exif_rows(&[ExifRow { path: old.clone(), model: Some("R5".into()), exif_json: Some("{}".into()), captured_at: Some(3), width: Some(1), height: Some(1) }]).unwrap();
-    assert!(!cat.photo_exists(&old).unwrap(), "set_exif made the row again");
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap(), "set_exif made the row again");
     cat.set_stats_rows(&[StatsRow { path: old.clone(), stats_json: "{}".into() }]).unwrap();
-    assert!(!cat.photo_exists(&old).unwrap(), "set_stats made the row again");
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap(), "set_stats made the row again");
     cat.set_decode_error(&old, "bad").unwrap();
-    assert!(!cat.photo_exists(&old).unwrap(), "set_decode_error made the row again");
+    assert!(!cat.photo_exists(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap(), "set_decode_error made the row again");
     // a file that is there still gets its row, and a path in a folder that is not there keeps the old behaviour
     cat.load_images(&[LoadedImage { path: format!("{s}/b.cr3"), captured_at: Some(2) }]).unwrap();
-    assert!(cat.photo_exists(&format!("{s}/b.cr3")).unwrap(), "a file that is there gets its row");
+    assert!(cat.photo_exists(&storylight_ingest::location::File::parse(&format!("{s}/b.cr3")).unwrap()).unwrap(), "a file that is there gets its row");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -218,7 +218,7 @@ fn measure_a_thousand_frame_move() {
     let path = |n: &str| format!("{SRC}/{n}");
     cat.transaction(|tx| {
         for n in &names {
-            tx.set_flag(&path(n), 1, Actor::User, SeqId::next())?;
+            tx.set_flag(&storylight_ingest::location::File::parse(&path(n)).unwrap(), 1, Actor::User, SeqId::next())?;
         }
         let all = |on: i32| names.iter().map(|n| format!(r#"{{"op":"set_flag","path":"{}","flag":{on}}}"#, path(n))).collect::<Vec<_>>().join(",");
         tx.history_push(&NewHistory {
@@ -262,9 +262,9 @@ fn a_moved_photo_is_marked_for_its_sidecar_at_the_new_place() {
     let (_, stamps) = cat.sidecar_state(&old).unwrap();
     cat.sidecar_mark_clean(&old, &stamps).unwrap();
     assert!(cat.sidecar_dirty().unwrap().is_empty(), "clean before the move");
-    let before = cat.photo_edited_at(&old).unwrap();
+    let before = cat.photo_edited_at(&storylight_ingest::location::File::parse(&old).unwrap()).unwrap();
     cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
     let dirty = cat.sidecar_dirty().unwrap();
     assert!(dirty.iter().any(|p| p.eq_ignore_ascii_case(&new)) && !dirty.iter().any(|p| p.eq_ignore_ascii_case(&old)), "{dirty:?}");
-    assert_eq!(cat.photo_edited_at(&new).unwrap(), before, "a move is not an edit");
+    assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(&new).unwrap()).unwrap(), before, "a move is not an edit");
 }

@@ -19,14 +19,15 @@ function shortlistMarkShown(view) {
 const SHORTLIST_MARK_TITLE = "On the shortlist";
 
 /// Read a folder's shortlist once (when a collection opens, or for a photo outside the open one).
+/// `dir` is a collection's folder, or `{ photo }`: the folder of that photo (the backend finds it).
 function loadShortlist(dir, here) {
-  return invoke("library_shortlist", { dir })
+  return invoke("library_shortlist", typeof dir === "string" ? { dir } : dir)
     .then((list) => {
       if (here && !here()) return;
       const map = {};
       for (const p of Array.isArray(list) ? list : []) map[p] = true;
       SL.dispatch({ type: "fact/shortlists.loaded", shortlist: map, replace: !!here });
-      if (here) shortlistReadFor(dir); // a collection left in the Grid view opens in it now, if the stacks are in too
+      if (here && typeof dir === "string") shortlistReadFor(dir); // a collection left in the Grid view opens in it now, if the stacks are in too
     })
     .catch(() => {});
 }

@@ -4,9 +4,9 @@
 //! where it was: no undo, nothing for an agent to press. They are written here on their own thread, in the order sent, so a wait for the
 //! catalog's writer never freezes the window (CONTRIBUTING §6b, "direct message and forget"); `<topic>/done` or `/failed` is the reply.
 //!
-//! The other saves the page used to send here (`keymap.set`, `ingest.settings.set`, `ingest.name.set`, `develop.edit.set`) are rows of
+//! The other saves the page used to send here (`keymap.set`, `ingest.settings.set`, `ingest.name.set`) are rows of
 //! [`crate::commands::COMMANDS`] since #1048: they change what the person chose, so they go through `execute` on the command lane, and an agent
-//! can run them. Their functions stay here (`keymap_set`, `ingest_settings_set`, `ingest_name_set`, `develop_edit_set`) for the rows to call.
+//! can run them. Their functions stay here (`keymap_set`, `ingest_settings_set`, `ingest_name_set`) for the rows to call. The page's save of a Develop edit is not one of them any more: it is `develop.set` with `step: false` (#1074).
 
 use std::sync::{Arc, OnceLock};
 
@@ -24,9 +24,6 @@ pub const RECENT_PHOTO_ADD: &str = "recent.photo.add";
 pub const LOCATION_SET: &str = "ui.location.set";
 /// The user's key bindings: `{json}`. A command row (#1048).
 pub const KEYMAP_SET: &str = "keymap.set";
-/// A photo's whole Develop edit, as the sliders hold it: `{path, edit}`. Served on the COMMAND lane, not this one (#1048): the gesture's
-/// `develop.set` and the next drag's save have to reach the catalog in the order the page sent them, and two lanes do not keep that.
-pub const DEVELOP_EDIT_SET: &str = "develop.edit.set";
 /// The import settings: `{settings}`. A command row (#1048).
 pub const INGEST_SETTINGS_SET: &str = "ingest.settings.set";
 /// An event's name at import: `{key, name}`. A command row (#1048).
@@ -56,7 +53,7 @@ pub fn init_on(bus: &Bus, cat: Arc<Catalog>) -> Vec<Receiver> {
 
 /// The library root as a comparable key: canonical, without a trailing slash; empty when none is set.
 fn root_key(root: &str) -> String {
-    storylight_catalog::pathkey::canon(root.trim()).trim_end_matches('/').to_string()
+    storylight_catalog::pathkey::trim_trailing(&storylight_catalog::pathkey::canon(root.trim())).to_string()
 }
 
 fn text<'a>(m: &'a Message, field: &str) -> Result<&'a str, String> {
@@ -85,7 +82,7 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
     if let Some(c) = t.chars().find(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control()) {
         return Err(format!("folder_template: {c:?} cannot be in a folder name"));
     }
-    if t.split(['/', '\\']).any(|part| part == "..") {
+    if storylight_ingest::location::parts(t).any(|part| part == "..") {
         return Err("folder_template: \"..\" would leave the library folder".into());
     }
     if !(30..=172_800).contains(&s.gap_secs) {
@@ -109,19 +106,6 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
         return Err("wait_card_secs: between 1 and 60 seconds".into());
     }
     Ok(())
-}
-
-/// `develop.edit.set`: store the photo's whole edit as the sliders hold it, and say it was saved (`develop.saved`). Not a history step. Run by the
-/// command lane (`commands::list::init_on`), one lane with `develop.set`, so a save and a gesture are stored in the order the page sent them (#1048).
-pub fn develop_edit_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
-    let path = text(m, "path")?;
-    // Through the struct, so a stored edit has every field and no unknown one.
-    let edit: crate::DevelopEdit = serde_json::from_value(m.payload.get("edit").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
-    cat.develop_set(path, &json).map_err(|e| e.to_string())?;
-    // `trained_denoise` rides along: the deep-denoise worker starts or stops that photo's work on it (#933, `deep_worker::watch_edits`)
-    crate::bus_bridge::publish("develop.saved", json!({ "path": path, "trained_denoise": edit.trained_denoise }));
-    Ok(Value::Null)
 }
 
 /// `keymap.set`: store the user's key bindings. A command row, no history step.
@@ -381,7 +365,7 @@ mod tests {
     #[test]
     fn the_saves_of_what_the_person_chose_are_command_rows_and_this_lane_keeps_only_view_state() {
         assert_eq!(TOPICS, &[LOG_ADD, RECENT_COLLECTION_ADD, RECENT_PHOTO_ADD, LOCATION_SET], "the closed group \"view state\"");
-        for id in [KEYMAP_SET, INGEST_SETTINGS_SET, INGEST_NAME_SET, DEVELOP_EDIT_SET] {
+        for id in [KEYMAP_SET, INGEST_SETTINGS_SET, INGEST_NAME_SET] {
             let spec = crate::commands::find(id).unwrap_or_else(|| panic!("{id} is a command row"));
             assert!(spec.effects.writes.contains(&crate::commands::Store::Catalog), "{id} writes the catalog");
             assert_eq!(spec.effects.undo, crate::commands::Undo::Not, "{id} is no history step");
@@ -468,18 +452,6 @@ mod tests {
         photos.sort();
         assert_eq!(photos, vec!["c:/a.cr3", "c:/b.cr3"]);
         assert_eq!(cat.recents("collection", 10).unwrap(), vec!["c:/shoot"]);
-    }
-
-    /// A Develop edit goes in through the struct: fields the struct does not know
-    /// are dropped and the ones it has are filled, as `develop_save` did.
-    #[test]
-    fn a_develop_edit_is_stored_through_the_struct() {
-        let (_bus, cat, _lane) = lane("develop");
-        develop_edit_set(&cat, &Message::backend(DEVELOP_EDIT_SET, json!({ "path": "c:/shoot/a.cr3", "edit": { "exposure": 0.5, "nonsense": 1 } }))).unwrap();
-        let (stored, _) = cat.develop_get("c:/shoot/a.cr3").unwrap().expect("stored");
-        let v: Value = serde_json::from_str(&stored).unwrap();
-        assert_eq!(v["exposure"], 0.5);
-        assert!(v.get("nonsense").is_none(), "{v}");
     }
 
     /// A name for an event at import, the catalog's name row and nothing else.

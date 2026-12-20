@@ -45,7 +45,7 @@ pub struct Moved {
 
 /// The volume a path is on: its drive letter, or `\\server\share`.
 fn volume_of(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let s = storylight_catalog::pathkey::native(&p.to_string_lossy()).to_ascii_lowercase();
     if let Some(rest) = s.strip_prefix("\\\\") {
         let mut parts = rest.split('\\');
         return format!("\\\\{}\\{}", parts.next().unwrap_or(""), parts.next().unwrap_or(""));
@@ -393,8 +393,8 @@ mod tests {
             cat.collection_add(&path, &storylight_ingest::pathkey::display_name(&path), "registered").unwrap();
         }
         let key = |dir: &Path, f: &str| pathkey::canon(&dir.join(f).to_string_lossy());
-        cat.set_flag(&key(&a, "IMG_1.CR3"), 1, Actor::User, SeqId::next()).unwrap();
-        cat.set_flag(&key(&a, "IMG_2.CR3"), -1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&key(&a, "IMG_1.CR3")).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&key(&a, "IMG_2.CR3")).unwrap(), -1, Actor::User, SeqId::next()).unwrap();
         (Root(d), cat, a, b)
     }
 
@@ -417,7 +417,7 @@ mod tests {
     }
 
     fn flag(cat: &Catalog, dir: &Path, f: &str) -> i8 {
-        cat.transaction(|tx| tx.flag_of(&dir.join(f).to_string_lossy())).unwrap()
+        cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(&dir.join(f).to_string_lossy()).unwrap())).unwrap()
     }
 
     /// Move two photos, undo, redo: the files are where they should be each time (the sidecar with its photo), the photos'

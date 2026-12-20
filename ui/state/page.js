@@ -537,6 +537,8 @@
     const st = d.stacks[d.stackOf[SLState.keyOf(path)]];
     return st ? (st.frames || []).find((x) => x.path === path) || null : null;
   };
+  SL.collectionOfPath = (path) => SL.getState().data.library.byPath[SLState.keyOf(path)] || null; // the collection row the page holds (its leaf is the folder's own name)
+  SL.frameOfPath = frameAtPath; // the row the page holds for a photo (ui/places.js reads its name)
   Object.defineProperty(window, "focusFile", {
     configurable: true,
     get: () => {

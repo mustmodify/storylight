@@ -79,7 +79,13 @@ pub fn init(app: tauri::AppHandle) {
     let _ = APP.set(app);
 }
 
-/// The app's handle, once the tasks are set up: for a row that must ask the render thread something (`develop.colormix.shares.get`).
+/// The running app's handle (None before startup, and in a test): a row that sets a task going and must emit events needs it, and one that must ask the
+/// render thread something (`develop.colormix.shares.get`) does too.
+pub(crate) fn app() -> Option<&'static tauri::AppHandle> {
+    APP.get()
+}
+
+/// [`app`] under the name the Color Mixer's row (#1081) was written with.
 pub fn app_handle() -> Option<&'static tauri::AppHandle> {
     APP.get()
 }

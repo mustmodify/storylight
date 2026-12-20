@@ -36,17 +36,21 @@ impl Sink for CatalogSink {
     }
 
     fn announce(&mut self, collection: &str, rows: &[(String, i64)]) {
-        crate::bus_bridge::publish(
-            "photo.added",
-            serde_json::json!({
-                "collection": collection,
-                // Spelled as the Library scan spells a frame's path (forward slashes,
-                // the file's own case), so the screen takes them for the same files.
-                "paths": rows.iter().map(|(p, _)| storylight_ingest::pathkey::from_path(std::path::Path::new(p))).collect::<Vec<_>>(),
-                "mtimes": rows.iter().map(|(_, t)| *t).collect::<Vec<_>>(),
-            }),
-        );
+        crate::bus_bridge::publish("photo.added", added_payload(collection, rows));
     }
+}
+
+/// The `photo.added` fact. `paths` are spelled as the Library scan spells a frame's path (forward slashes, the file's own case), so the screen takes them
+/// for the same files; `leaves` are their file names, one for each, so the page never splits a path to show one (#1070 A3).
+pub fn added_payload(collection: &str, rows: &[(String, i64)]) -> serde_json::Value {
+    let paths: Vec<String> = rows.iter().map(|(p, _)| storylight_ingest::pathkey::from_path(std::path::Path::new(p))).collect();
+    let leaves: Vec<String> = paths.iter().map(|p| storylight_ingest::place::Place::file_text(p).map(|pl| pl.leaf).unwrap_or_else(|| p.clone())).collect();
+    serde_json::json!({
+        "collection": collection,
+        "paths": paths,
+        "leaves": leaves,
+        "mtimes": rows.iter().map(|(_, t)| *t).collect::<Vec<_>>(),
+    })
 }
 
 /// A sink that hands each committed batch's paths on, after the commit and the announcement: the
@@ -145,6 +149,16 @@ mod tests {
         fn announce(&mut self, collection: &str, rows: &[(String, i64)]) {
             self.0.borrow_mut().events.push(format!("announce {collection} {}", rows.len()));
         }
+    }
+
+    /// #1070 A3: the fact carries each file's name beside its path, in the same order, so the page shows a name without splitting a path.
+    #[test]
+    fn the_added_fact_names_each_file() {
+        let rows = vec![("D:\\Shoots\\A\\IMG_1.CR3".to_string(), 5), ("D:\\Shoots\\A\\IMG_2.CR3".to_string(), 6)];
+        let v = added_payload("d:/shoots/a", &rows);
+        assert_eq!(v["leaves"], serde_json::json!(["IMG_1.CR3", "IMG_2.CR3"]), "{v}");
+        assert_eq!(v["paths"].as_array().unwrap().len(), 2);
+        assert_eq!(v["mtimes"], serde_json::json!([5, 6]));
     }
 
     fn file(n: &str, t: i64) -> Landed {

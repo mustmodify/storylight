@@ -153,7 +153,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     let strength = (p.get("strength").and_then(Value::as_f64).unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
     let only = Only::parse(p.get("only"))?;
-    if !c.cat.photo_exists(&from).map_err(|e| e.to_string())? {
+    if !crate::commands::photo_known(c.cat, &from).map_err(|e| e.to_string())? {
         return Err(format!("Not applied: {from} (the photo to match) is not in the catalog."));
     }
     let from_key = storylight_catalog::pathkey::canon(&from);
@@ -166,7 +166,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             return Err(format!("A dry run covers at most {SYNC_MAX} photos (each takes a couple of seconds to solve); run it on fewer, or apply for real, which runs as a task."));
         }
         for path in &list {
-            if !c.cat.photo_exists(path).map_err(|e| e.to_string())? {
+            if !crate::commands::photo_known(c.cat, path).map_err(|e| e.to_string())? {
                 return Err(format!("Not applied: {path} is not in the catalog."));
             }
         }

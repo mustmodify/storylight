@@ -83,7 +83,7 @@ fn opening_moves_every_grouping_key_to_the_canonical_dir_and_keeps_a_copy() {
         vec![vec!["e:/photography/shoot|IMG_1.CR3".to_string(), "e:/photography/shoot|IMG_5.CR3".to_string()]]
     );
     assert_eq!(cat.splits("grouping").unwrap(), vec![("e:/photography/shoot|IMG_1.CR3".to_string(), "IMG_3.CR3".to_string())]);
-    let lc = cat.transaction(|tx| tx.last_change("name:e:/photography/shoot|IMG_1.CR3", "name")).unwrap();
+    let lc = cat.transaction(|tx| tx.last_change(&storylight_catalog::ChangeKey::name("e:/photography/shoot|IMG_1.CR3"), "name")).unwrap();
     assert_eq!(lc.as_deref(), Some("m-old"), "the undo guard follows the key");
 
     // The copy holds the rows as they were, losing name included.

@@ -48,7 +48,7 @@ fn measure(cat: &Arc<Catalog>, write: impl FnOnce(&Catalog) + Send + 'static) ->
     let mut i = 0i8;
     while !done.load(SeqCst) {
         let t = Instant::now();
-        cat.set_flag(&path(1), i % 2, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path(1)).unwrap(), i % 2, Actor::User, SeqId::next()).unwrap();
         waits.push(t.elapsed().as_secs_f64() * 1000.0);
         i = i.wrapping_add(1);
         std::thread::sleep(std::time::Duration::from_millis(1));

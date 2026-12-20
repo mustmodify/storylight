@@ -111,10 +111,13 @@ pub fn describe_from_catalog(cat: &Catalog, path: &str, name: &str, cover: Optio
         Some((lo, hi)) => (fmt_local(lo), fmt_local(hi)),
         None => (String::new(), String::new()),
     };
+    let place = storylight_ingest::place::Place::folder_text(path);
     lib::Collection {
         present: state != State::Missing,
         offline: state == State::Offline,
         path: path.to_string(),
+        shown: place.as_ref().map(|p| p.shown.clone()).unwrap_or_else(|| path.to_string()),
+        leaf: place.map(|p| p.leaf).unwrap_or_else(|| path.to_string()),
         name: name.to_string(),
         count: s.photos,
         unread: s.photos == 0,
@@ -179,7 +182,7 @@ mod tests {
         let p = ing::pathkey::canon_keep_case(&dir.to_string_lossy());
         cat.collection_add(&p, &ing::pathkey::display_name(&p), "registered").unwrap();
         for f in files {
-            cat.set_flag(&format!("{p}/{f}"), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(&format!("{p}/{f}")).unwrap(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         }
         p
     }

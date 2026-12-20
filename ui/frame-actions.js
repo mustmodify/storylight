@@ -113,13 +113,12 @@ if (window.Bus) window.Bus.on("photo.remove.changed", (p) => {
   }).catch(() => {});
 });
 
-/// A path as Windows writes it (#916): the page keeps them with forward slashes.
-const winPath = (p) => String(p).replace(/\//g, "\\");
-
-/// The menus' and the palette's "Copy file path" (#916): what the clipboard gets (one path per line) and the item's words. `offline` is the
-/// collection's own flag: a file that is not there still copies its path, and the item says so.
-function copyPathText(paths) {
-  return paths.map(winPath).join("\n");
+/// The menus' and the palette's "Copy file path" (#916): what the clipboard gets (one path per line: each as the platform writes it, which the backend says,
+/// the page keeps no such rule) and the item's words. `offline` is the collection's own flag: a file that is not there still copies its path, and the item says so.
+async function copyPathText(paths) {
+  const r = await Bus.request("photo.path.shown.get", { paths });
+  const shown = (r && r.shown) || {};
+  return paths.map((p) => shown[p] || p).join("\n");
 }
 function copyPathLabel(n, offline) {
   return `${n === 1 ? "Copy file path" : `Copy ${n} file paths`}${offline ? " (offline)" : ""}`;
@@ -128,7 +127,7 @@ function copyPathLabel(n, offline) {
 async function copyPathsToClipboard(paths, { folder = false } = {}) {
   if (!paths.length) return;
   try {
-    await navigator.clipboard.writeText(copyPathText(paths));
+    await navigator.clipboard.writeText(await copyPathText(paths));
     showKeyHint(folder ? "Copied folder path" : paths.length === 1 ? "Copied path" : `Copied ${paths.length} paths`);
   } catch (e) {
     showKeyHint(`Couldn't copy: ${String(e).replace(/^Error: /, "")}`);

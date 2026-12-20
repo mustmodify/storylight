@@ -40,7 +40,8 @@ pub fn damage_dismiss(c: &Ctx) -> Result<Value, String> {
 
 pub fn verify_dismiss(c: &Ctx) -> Result<Value, String> {
     let path = c.msg.payload.get("path").and_then(Value::as_str).ok_or("path (text) is required")?;
-    c.cat.clear_verify_failed(path).map_err(|e| e.to_string())?;
+    let file = storylight_ingest::location::File::parse(path).map_err(|e| e.to_string())?;
+    c.cat.clear_verify_failed(&file).map_err(|e| e.to_string())?;
     Ok(Value::Null)
 }
 

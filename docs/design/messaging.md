@@ -8,7 +8,7 @@ The in-app check of the undo flows is on JW's first-run list, not yet done. Code
 `app/src-tauri/src/commands/`, the schema version is `CURRENT_VERSION` in `crates/catalog/src/schema.rs`.
 
 **Develop has two writers of the edit row.** During a drag the UI saves live: the
-`develop.edit.set` request on the `ui_writes` lane (debounced, off the window thread;
+`develop.set` (`step: false`) request on the `ui_writes` lane (debounced, off the window thread;
 the old `develop_save` command is gone, #166(d)). At the end of each gesture the UI
 sends `develop.set` with the state before and after, which the `commands/develop.rs`
 receiver writes and records in that photo's own history (only the settings that

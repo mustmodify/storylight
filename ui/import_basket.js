@@ -200,7 +200,7 @@ function basketTodoHtml(gs, title) {
   const b = basketState();
   const count = gs.reduce((n, g) => n + basketShots(g).length, 0); // (#795: the duplicates are not in it; nor the photos taken out here)
   const res = basketResolvedNow(gs);
-  const into = (res && res.ok && res.ok.dest) || b.target.trim() || basketDefaultDest.value || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
+  const into = (res && res.ok && res.ok.dest) || b.target.trim() || basketDefaultDest.value || (importBase() ? importBase() : "your import folder");
   const there = !!(res && res.ok && res.ok.dest_exists); // R23: the folder is made only when it is not there yet
   const from = (typeof device !== "undefined" && device && device.root) || "the card";
   const dest = `<code class="basket-dest-text">${esc(into)}</code>`;
@@ -279,7 +279,7 @@ function basketPlacesPick() {
   const b = basketState();
   const ps = basketPlaces.places;
   if (b.root || !ps || !ps.length) return;
-  const same = (a, c) => a.replace(/[\\/]+$/, "").toLowerCase() === c.replace(/[\\/]+$/, "").toLowerCase();
+  const same = (a, c) => a.toLowerCase() === c.toLowerCase(); // both are the backend's stored text, which has no trailing separator
   SL.dispatch(basketPlaceDefaults(ps.find((p) => same(p.path, basketPlaces.last)) || ps[0]));
 }
 
@@ -369,7 +369,7 @@ function basketResolve(gs, quiet) {
 /// two fields change). The other collections keep the defaults the places answer gave. The next card asks for the places again.
 function basketRemember(snap) {
   if (!snap.root) return;
-  const same = (a, c) => a.replace(/[\\/]+$/, "").toLowerCase() === c.replace(/[\\/]+$/, "").toLowerCase();
+  const same = (a, c) => a.toLowerCase() === c.toLowerCase(); // both are the backend's stored text, which has no trailing separator
   const sub = snap.sub.split(/[\\/]/).map((x) => x.trim()).filter(Boolean).join("/");
   const others = (basketPlaces.places || []).filter((p) => !same(p.path, snap.root) && (p.subfolder || !p.on)).map((p) => ({ root: p.path, subfolder: p.subfolder, on: p.on }));
   Bus.request("ingest.settings.set", { settings: { import_last: [{ root: snap.root, subfolder: sub, on: snap.subOn }, ...others], import_last_root: snap.root } }).catch((e) => slog(`could not keep the import's subfolder for next time: ${e}`, "error"));
@@ -465,7 +465,7 @@ function renderBasket() {
   const idx = BASKET_STEPS.findIndex(([id]) => id === step);
   const shots = gs.flatMap((g) => basketShots(g));
   const bytes = shots.reduce((n, s) => n + (s.size || 0), 0);
-  const where = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "");
+  const where = b.target.trim() || (importBase() ? importBase() : "");
   const busy = gs.some((g) => importing.has(g.key));
   // The heading (X, title, summary) is on every step; the step buttons, the step's body and the footer follow.
   aside.innerHTML = `
