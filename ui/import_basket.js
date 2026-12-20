@@ -157,7 +157,16 @@ function basketStepBodyHtml(id, gs, title) {
       <div class="basket-thumbs">${basketGridHtml(gs)}</div>`;
   }
   if (id === "options") {
-    return `<h3 class="basket-sub">Options</h3>
+    // R16: the folder question first (slice 6 replaces the Folder row under it), then today's choices
+    return `<h3 class="basket-sub" id="basket-where">Where do you want to store these images?</h3>
+      <div class="sub-setting basket-where-body">
+        <label class="basket-field" for="basket-target">Folder</label>
+        <div class="basket-target-row">
+          <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
+          <button class="link" data-basket-browse>Choose…</button>
+        </div>
+      </div>
+      <h3 class="basket-sub">Options</h3>
       <label class="basket-opt"><input type="checkbox" data-basket-delete ${b.deleteAfter ? "checked" : ""}> Delete from card after the import is confirmed</label>
       <div class="basket-note">The originals go only once every copy has been read back and matches. Cards have no Recycle Bin.</div>
       <label class="basket-opt"><input type="checkbox" data-basket-rename ${b.renameOn ? "checked" : ""}> Rename images</label>
@@ -171,13 +180,7 @@ function basketStepBodyHtml(id, gs, title) {
       <div class="basket-note">Lightroom-like Light and Colour sliders on the photos, after the copy, as one undoable step for the import; a photo you have already edited keeps its edit. The files are never changed.</div>
       <label class="basket-opt"><input type="checkbox" data-basket-auto-wb ${b.autoWb ? "checked" : ""}> Auto white balance</label>
       <div class="basket-note">On dark, high-ISO photos (the stage, indoors) the light is pulled a quarter of the way toward 3200 K; every other photo keeps its white balance. The same undoable step.</div>
-      <div class="sub-setting">
-        <label class="basket-field" for="basket-target">Folder</label>
-        <div class="basket-target-row">
-          <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
-          <button class="link" data-basket-browse>Choose…</button>
-        </div>
-      </div>`;
+      `;
   }
   const count = gs.reduce((n, g) => n + basketShots(g).length, 0); // (#795: the duplicates are not in it; nor the photos taken out here)
   const into = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
@@ -198,6 +201,9 @@ function basketStepBodyHtml(id, gs, title) {
     }`;
 }
 
+// loose: a cache of the last answer of ingest_destination (name and start asked, and what came back): bookkeeping, not view state
+const basketDefaultDest = { asked: null, value: null };
+
 /// The folder the import would go to if the user does not choose one, shown in the folder field as its placeholder.
 function basketFillDefaultFolder(gs, title) {
   const el = $("basket-target");
@@ -205,14 +211,29 @@ function basketFillDefaultFolder(gs, title) {
   if (el && !named) el.placeholder = "Name this import to choose its folder";
   if (!named) return;
   const start = gs.map((g) => g.start).sort()[0];
+  const show = (d) => {
+    const now = $("basket-target");
+    if (now) now.placeholder = d;
+    const sum = $("basket-dest");
+    if (sum && !basketState().target.trim()) {
+      sum.textContent = d;
+      $("basket-dest-wrap").hidden = !d;
+    }
+  };
+  // Asked of the backend only when the name or the start changes; every other redraw reuses the answer.
+  const asked = JSON.stringify([title, start]);
+  if (basketDefaultDest.asked === asked) return basketDefaultDest.value == null ? undefined : show(basketDefaultDest.value);
+  basketDefaultDest.asked = asked;
+  basketDefaultDest.value = null;
   invoke("ingest_destination", { name: title, start })
     .then((d) => {
-      const now = $("basket-target");
-      if (now) now.placeholder = d;
-      const sum = $("basket-dest");
-      if (sum && !basketState().target.trim()) sum.textContent = d;
+      if (basketDefaultDest.asked !== asked) return; // a newer name has been asked since
+      basketDefaultDest.value = d;
+      show(d);
     })
-    .catch(() => {});
+    .catch(() => {
+      if (basketDefaultDest.asked === asked) basketDefaultDest.asked = null;
+    });
 }
 
 /// Under the Rename images field: the first and last names the files would get, or why the text is refused (the same check the
@@ -266,7 +287,7 @@ function renderBasket() {
     <div class="basket-head">
       <button type="button" class="icon-btn basket-x" id="basket-clear" title="Clear this import" aria-label="Clear this import">${HEADER_ICONS.closeX}</button>
       <input id="basket-title" class="basket-title-input" value="${esc(title)}" placeholder="Name this import" aria-label="The import's name" spellcheck="false">
-      <div class="basket-heading-summary" id="basket-heading-summary">Importing ${shots.length} ${shots.length === 1 ? "photo" : "photos"} · ${esc(fmtBytes(bytes))} · <span id="basket-dest">${esc(where)}</span></div>
+      <div class="basket-heading-summary" id="basket-heading-summary">Importing ${shots.length} ${shots.length === 1 ? "photo" : "photos"} · ${esc(fmtBytes(bytes))} <span id="basket-dest-wrap"${where ? "" : " hidden"}>· <span id="basket-dest">${esc(where)}</span></span></div>
     </div>
     <nav class="basket-tabs" role="tablist">${BASKET_STEPS.map(
       ([id, label, icon]) =>

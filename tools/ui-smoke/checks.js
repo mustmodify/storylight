@@ -17367,6 +17367,9 @@
         panel().querySelector('[data-basket-step="images"]').click();
         { const t = getComputedStyle(panel().querySelector("#basket-title")); // R11: a collection title's size, a bottom line always drawn, no box
           ok("#R11: the title is 30px with a bottom line and no other border; the step buttons and subheadings carry no numbers", t.fontSize === "30px" && parseFloat(t.borderBottomWidth) >= 1 && t.borderTopWidth === "0px" && t.borderLeftWidth === "0px" && ![...panel().querySelectorAll("[data-basket-step]")].some((x) => /\d/.test(x.textContent)) && !/\d\./.test(panel().querySelector(".basket-sub").textContent), `${t.fontSize} ${t.borderBottomWidth}`);
+          { const asks = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_destination").length; // the default folder is asked once per name and start, not on every redraw
+            await wait(20); const n = asks(); renderBasket(); renderBasket(); await wait(20);
+            ok("the default folder is not asked again on a redraw with the same name and start", asks() === n, `${n} -> ${asks()}`); }
           ok("#R12: the card has right padding the same as its left", getComputedStyle(panel()).paddingRight === getComputedStyle(panel()).paddingLeft || parseFloat(getComputedStyle(panel()).paddingRight) >= 16); }
         // taking one out, and the first one out
         basketQ(`[data-basket-remove="${CSS.escape(a.key)}"]`).click();
@@ -17458,6 +17461,11 @@
 
         row(a.key).querySelector('[data-act="basket-add"]').click();
         ok("the card has an Options step between the images and the confirm", [...panel().querySelectorAll("[data-basket-step]")].map((t) => t.dataset.basketStep).join() === "images,options,confirm");
+        { const was = basketState().step; // R16: the folder question leads the Options step, then the kept choices
+          basketQ("[data-basket-delete]");
+          const q = document.querySelector("#import-basket .basket-sub");
+          ok("#R16: the Options step opens with 'Where do you want to store these images?' and the Folder row, then Delete, Rename and the Auto choices", q && q.textContent === "Where do you want to store these images?" && !!q.nextElementSibling.querySelector("#basket-target") && ["[data-basket-delete]", "[data-basket-rename]", "[data-basket-auto-color]", "[data-basket-auto-wb]"].every((x) => !!document.querySelector("#import-basket " + x)));
+          SL.dispatch({ type: "import.basket.step.set", id: was }); renderBasket(); }
         ok("Delete from card after the import is confirmed is off, and the folder is the default", basketQ("[data-basket-delete]").checked === false && basketQ("#basket-target").value === "");
         // delete after, the folder left as it is
         const del = basketQ("[data-basket-delete]");
