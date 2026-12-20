@@ -165,7 +165,7 @@ These are the ones JW feels most often, and they are cheap. The order is mine.
 | Where | Claim | Cost if wrong | Measure |
 |---|---|---|---|
 | ui/loading.js:225 | the splash stops animating below a health score of 1.5, set by feel | animates on a loaded machine, or stops on a fine one | log scores during launches |
-| ui/develop.js:2071 | edit save debounce 400 ms | edits lost on a crash, or too many catalog writes | count develop.edit.set per drag and the writer wait at 200/400/800 ms |
+| ui/develop.js:2071 | edit save debounce 400 ms | edits lost on a crash, or too many catalog writes | count develop.set (step:false) per drag and the writer wait at 200/400/800 ms |
 | ui/develop.js:2337 | histogram retry every 500 ms for up to 20 s | a missing histogram for 20 s after a hiccup | same run as #8 |
 | ui/develop.js:1902-1903 | slider peek cache: 20 s, 12 edits | sliders not ready on a step back | log the hit rate on arrows and hovers |
 | ui/develop.js:1940 | WRITE_SETTLE_MS 2000, "long enough for a slow drive" | an open waits up to 2 s, or reads a stale edit | log the save round-trip on E: and a USB card |

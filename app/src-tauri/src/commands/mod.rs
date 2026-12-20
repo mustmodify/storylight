@@ -94,6 +94,10 @@ pub struct Ctx<'a> {
     pub bus: &'a storylight_bus::Bus,
 }
 
+/// Test only: the tests that register the command lanes on the process-wide bus take turns (a topic takes one receiver, and the lanes drop with their test).
+#[cfg(test)]
+pub(crate) static GLOBAL_BUS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The catalog handles the command lane serves, by address: a row that starts background work needs the `Arc` (a job outlives the call) and its `Ctx` holds
 /// only a reference. [`init_on`] records its catalog here; a catalog nobody recorded has none (a test that runs a row by hand).
 static ARCS: std::sync::Mutex<Vec<(usize, std::sync::Arc<Catalog>)>> = std::sync::Mutex::new(Vec::new());
@@ -197,6 +201,7 @@ impl Effects {
     pub const CATALOG_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable };
     /// A step that changes a photo's flag or stored edit: the sidecar writer wakes on `photo.flag.` and `develop.` (main.rs) and rewrites the
     /// photo's .xmp beside the file, so it writes the photo files too.
+    /// (`develop.set` is this too, with one exception the table cannot say: the Develop screen's own save mid-drag, `step: false`, stores the edit and writes no history step.)
     pub const EDIT_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Undoable };
     /// A question the catalog answers: writes nothing.
     pub const CATALOG_QUERY: Effects = Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not };

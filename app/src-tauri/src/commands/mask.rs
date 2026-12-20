@@ -382,8 +382,10 @@ pub fn sky(c: &Ctx) -> Result<Run, String> {
         writes_disk: false,
     };
     let mask_id = id.clone();
+    // the catalog this row was served on (the app's, and a test's own), not the global one
+    let cat = crate::commands::arc_of(c.cat).or_else(|| crate::CATALOG.get().cloned()).ok_or("the catalog is not ready")?;
     let task = tasks::spawn_job_task(spec, move |task| {
-        let cat = crate::CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
+        let cat = &cat;
         tasks::progress(task, 0);
         // the selection, made and stored first when there is none yet; the mask is changed after, as it is then
         let raster = match &plan {
@@ -428,6 +430,55 @@ mod tests {
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let rx = crate::commands::init_on(bus, cat.clone());
         (bus, cat, rx)
+    }
+
+    /// #1074 (#1076, JW 327): the page and an agent change the same sky mask through the one row, each as ONE change of the photo's edit, so one undo step each,
+    /// and the undo puts the mask back. The selections are stored already (a swap: no model runs).
+    #[test]
+    fn the_page_and_an_agent_change_the_same_sky_mask_through_one_row_each_one_undo_step() {
+        let _turn = crate::commands::GLOBAL_BUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("sl-sky-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let path = "c:/shoot/sky1074.cr3";
+        cat.photo_add(&[(path.into(), 1)]).unwrap();
+        let bus = storylight_bus::bus();
+        let _lanes = crate::commands::init_on(bus, cat.clone());
+        let sky = json!({"id": "s1", "name": "Sky", "group": "sky", "sky_mode": "clear", "precise": false, "rasters": {"clear": "r-clear", "whole": "r-whole"},
+            "invert": false, "amount": 100, "components": [{"op": "add", "invert": false, "kind": "raster", "raster": "r-clear"}], "local": {}});
+        let turn = std::time::Duration::from_secs(10);
+        bus.call(storylight_bus::Message::backend(develop::TOPIC, json!({"path": path, "after": {"masks": [sky]}, "step": false})), turn).unwrap();
+        let mode = || masks_of(&cat, path).unwrap()[0]["sky_mode"].as_str().unwrap_or_default().to_string();
+        let raster = || masks_of(&cat, path).unwrap()[0]["components"][0]["raster"].as_str().unwrap_or_default().to_string();
+        // a change written for `paths` (as the sky job writes it) is a step of the library history, not of the photo's own
+        let steps = || cat.history_list("library", 20).unwrap().len();
+        let wait_for = |want: &str| {
+            for _ in 0..400 {
+                if mode() == want {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            bus.wait_idle(std::time::Duration::from_secs(5));
+        };
+        assert_eq!((mode().as_str(), steps()), ("clear", 0), "the page's save is no history step");
+        let ask = |actor: &str, mode: &str| bus.call(storylight_bus::Message::backend(SKY, json!({"path": path, "mask": "s1", "mode": mode, "actor": actor})), turn).unwrap();
+        // the page
+        assert!(ask("user", "whole")["task"].is_u64(), "the row starts the change as a task");
+        wait_for("whole");
+        assert_eq!((raster().as_str(), steps()), ("r-whole", 1), "one change, one step");
+        // an agent
+        assert!(ask("assistant", "clear")["task"].is_u64());
+        wait_for("clear");
+        assert_eq!((raster().as_str(), steps()), ("r-clear", 2), "the agent's change is a step of its own");
+        // undo takes them back one at a time
+        let undo = || bus.call(storylight_bus::Message::backend("history.undo", json!({"scope": "library"})), turn).unwrap();
+        undo();
+        assert_eq!((mode().as_str(), raster().as_str()), ("whole", "r-whole"), "the agent's change is undone");
+        undo();
+        assert_eq!((mode().as_str(), raster().as_str()), ("clear", "r-clear"), "and the page's");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn disc() -> Value {

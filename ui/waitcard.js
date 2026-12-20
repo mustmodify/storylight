@@ -40,7 +40,6 @@ const { WaitCard, waitCardClock } = (() => {
     "photo.restore.run": "bringing photos back",
     "models.download.run": "downloading a model",
     "collection.add": "adding the collection",
-    "develop.edit.set": "saving your edit",
     "develop.set": "saving your edit",
     // the rows the page sends that can be slow (#1048 step 4, Tech Lead 4221)
     "photo.shot.get": "reading the photo's camera details",

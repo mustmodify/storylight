@@ -388,7 +388,7 @@ pause pipe was a stopgap for.
   IntersectionObserver over the grid's tiles publishes `visible`, 150 ms); no
   reply; the latest supersedes. **Still direct Tauri commands, not requests:**
   `library_recycle_file`, `ingest_import` and `library_add_collection`; they
-  announce afterwards. (The `develop_save` live save is the `develop.edit.set`
+  announce afterwards. (The `develop_save` live save is the `develop.set` (`step: false`)
   request now, served on the command lane in the order sent, #1048.) All milestone transitions: one message per user gesture (a
   whole rubber-band flag is one `photo.flag.set`), never per-frame; the ~12 fps
   progress firehose is `stacking/progress`, replaceable per folder in the bridge.

@@ -1305,6 +1305,7 @@ mod tests {
         let collection = dir.to_string_lossy().replace('\\', "/");
         cat.collection_add(&collection, "shoot", "registered").unwrap();
         crate::library_cmds::scan_now(&cat, &collection, None).unwrap();
+        let _turn = crate::commands::GLOBAL_BUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let _receivers = crate::commands::init_on(storylight_bus::bus(), cat.clone());
 
         let files: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();

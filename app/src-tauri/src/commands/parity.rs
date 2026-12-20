@@ -46,7 +46,6 @@ const EXEMPT_HANDLERS: &[(&str, &str, &str)] = &[
 /// (file under app/src-tauri/src, catalog write method, text the call line must contain ("" for any), how many call lines, category, reason): calls outside `commands/`.
 const EXEMPT_CATALOG: &[CatalogEx] = &[
     ("devtools.rs", "meta_set", "", 1, "row-callee", "the dev settings row's lane step (dev.settings.write)"),
-    ("ui_writes.rs", "develop_set", "", 1, "row-callee", "the lane step of develop.edit.set"),
     ("ui_writes.rs", "meta_set", "meta_set(\"keymap\"", 1, "row-callee", "the keymap.set row's lane step"),
     ("ui_writes.rs", "meta_set", "meta_set(\"ui_location\"", 1, "view-state", "the screen the person was on (ui.location.set)"),
     ("ui_writes.rs", "save_settings", "", 1, "row-callee", "the ingest.settings.set row's lane step"),

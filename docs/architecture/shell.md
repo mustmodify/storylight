@@ -81,7 +81,7 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
 - **viewport / develop** (@app/src-tauri/src/main.rs, drawing in
   @app/src-tauri/src/render.rs) — `set_viewport_rect`,
   `open_preview`/`open_image`, `set_params`, `set_crop_tool`, `histogram`
-  (the live save of an edit is the `develop.edit.set` request, below). The decodes ahead of the open photo are not a command: the UI
+  (the live save of an edit is the `develop.set` (`step: false`) request, below). The decodes ahead of the open photo are not a command: the UI
   reports its position on the bus (`attention/set`) and the wanted list
   (@app/src-tauri/src/decodes.rs) follows it.
 - **Every command is async** (`async fn` or `#[tauri::command(async)]`), because a plain command runs on the window's thread; the
@@ -90,7 +90,7 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
 - **app plumbing** (@app/src-tauri/src/main.rs) — window title/cursor, logging,
   build info, keymap (`keymap_get`), `tasks_list`, Claude Code
   setup, the UI's small catalog writes (`keymap.set`, `ui.location.set`,
-  `recent.*.add`, `develop.edit.set`, `ingest.settings.set`, `ingest.name.set`,
+  `recent.*.add`, `develop.set` (`step: false`), `ingest.settings.set`, `ingest.name.set`,
   `ui.log.add`: requests served in order on one lane,
   @app/src-tauri/src/ui_writes.rs), `bus_publish` and `bus_request` (@app/src-tauri/src/bus_bridge.rs, the UI's
   end of the message bus: publish is a broadcast, request queues a request for
