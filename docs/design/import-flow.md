@@ -199,3 +199,100 @@ the per-file push; no change to this plan's behaviour, only its cost.
 
 - **N1** the fact a committed file publishes: **`photo.added`** (JW, item 101, 2026-09-12: "Hm... ok photo.added is fine").
 - **N2** the collection header while copying: **"importing 412 of 1797"** (JW, item 102, 2026-09-12).
+
+## 8. The Import screen and the Import card, redesign requirements
+
+**Status:** requirements only, **not built, not planned**. JW, 2026-12-19, working from screenshots of the
+current Import screen and card. JW's words are the source; the wording below is his, tidied. Anything marked
+**open** is for JW and the builder to settle together, with the screen in front of them. Nothing here is
+scheduled: JW paused all work on it for token budget until he says otherwise. Pairs with `ui-conventions.md`
+(the "active" button style, the step icons and the second-tier choice buttons from the Develop card, the
+settings indentation from the Settings screen).
+
+### 8.1 The Import screen (the source list; the red box "A" in JW's screenshot)
+
+- **R1 Title.** The screen has no title. It reads **"Import Photos"**.
+- **R2 Help text** under the title, JW's words: "Move files from an external source to your Librar(y/ies).
+  Click "Import" next to a set you want to import and you will be given some options. At that time you can
+  click on the same button to add other sets to the same import / library folder if desired. (We break
+  images into sets based on time between images. You can change this time in settings.)" Then a second
+  paragraph: "Note that if you want to add folders to your library manually, just put the folder in the right
+  spot, go to your library, and click "{{the add-folder button's real name}}"." **Open:** JW does not remember
+  the button's name; the builder reads it from the Library screen.
+- **R3 "Import From:" label** to the left of the source (today "CFexpress B  D:\ · 136 files · 7.3 GB").
+- **R4 Alignment.** The source and the Utilities button sit on one line, aligned (today the source is lower
+  than Utilities).
+- **R5 Selected sets use the "active" style** picked for buttons: every set that is in the import is drawn
+  with it. JW: "I'm not sure how this will work but let's try."
+- **R6 Button wording.** With no set in the import, each set's button says **"Import"**. Once the import card is
+  open, the buttons that said "Import" say **"Add to import"** (they say what they now do). A set already in
+  the import keeps its "In the import · remove" form.
+
+### 8.2 The Import card: a multi-step card
+
+- **R7 Three steps, one at a time:** **Images, Options, Confirm.** Same icon-and-button step mechanism as the
+  Develop card. Today everything is on one screen.
+- **R8 Buttons at the bottom:** **Previous** (left-justified, shown only when there is a previous step) and
+  **Next** or, on the last step, **Start Import** (right-justified). Both with icons.
+- **R9 No numbers in the subheadings** (they were meant as step numbers; the step buttons now do that).
+- **R10 Subheadings look like subheadings** (today they are body text): bold or larger, with bottom margin or
+  padding. **Open:** JW wants to see options (bold, bigger, or both) before choosing.
+- **R11 The card's heading** sits above the step buttons and stays on every step:
+  - an **X**, docked in the corner, to close the card;
+  - an **editable title**: the field that collects the event name today is not title-sized. About 3x the
+    font, matching the font of a collection's title; **an underline only, not four walls, and always drawn**
+    so it is plainly a field (a collection's title shows the underline only on hover);
+  - the **summary**, reworked to **"Importing # photos · 17 GB · {{destination folder}}"**;
+  - more room all round; JW: "Currently feels cluttered. I don't need a LOT of room, but definitely more."
+- **R12 Right margin.** The card has none; it needs one.
+- **R13 Text fields** ("Rename images", "Folder") are far too big. They take the same **settings indentation**
+  JW asked for on the Settings screen, and the normal field size. JW: it is easy to make these too small too;
+  keep them comfortable.
+
+### 8.3 Step 1, Images
+
+- **R14** "What's in this import" (the list of event date-times with their photo counts and remove links)
+  moves to the **top** of the step, above the images.
+- **R15 Excluding a photo.** Hover an image in the card and an **X** shows; clicking it takes that photo out of
+  the import. The excluded photo is **not imported**, shows **normally (not greyed)** in the main source list,
+  and shows **greyed out** in the card; hovering the greyed tile shows a **"+"**, which puts it back.
+
+### 8.4 Step 2, Options
+
+- **R16 The folder question** reads **"Where do you want to store these images?"** (replaces today's
+  instructions).
+- **R17 Which collection.** When the import could go into several collections, start with a **dropdown of those
+  collections**.
+- **R18 What the catalog must keep.** For each collection, store **the parent folder that the most recent import
+  into it was deposited in**; the defaults below come from it.
+- **R19 The destination controls: open, to be designed together.** JW's sketch, two shapes of one idea:
+  - an **"Into Subfolder"** checkbox on the next line; when checked, a dropdown to its right goes from
+    read-only/blank to active and lists **all folders inside that collection**; the line defaults to what was
+    used last time for that collection (JW's case: `2026`, followed by a text " / ");
+  - then a **dropdown of the folders there, defaulting to the last one used**;
+  - then an **"Add folder"** button after it.
+  The Options step also keeps today's choices (Delete from card, Rename images, Auto color correction, Auto
+  white balance), restyled per R9, R10 and R13.
+
+### 8.5 Step 3, Confirm
+
+- **R20 Images again**, unchanged from step 1 (R14's list is not repeated).
+- **R21 Preview.** Clicking an image shows a **light-weight modal to the left of the card** with that image
+  shown large. It uses the **camera's embedded preview** (JW assumes that is the fastest) and carries a
+  **"Camera Preview" chit** somewhere on it.
+- **R22 "Import and:" choice** ("go to the new collection" / "stay on the import screen"): the radio buttons
+  become the **button-as-choice control from the second tier of the Develop screen**. There are only two, so
+  keep that styling at the larger size and **wider rather than square**. **Open:** JW: "IDK whatever you think
+  and we'll adjust."
+- **R23 Steps list.** A bullet list of what the import will actually do, in order, with the real paths, for
+  example: create folder `D:\…`; copy files from `E:\…` to `D:\…`; verify each copy is completely correct;
+  update the database; (if the option is on) remove the files from `E:\…`. The list is built from the chosen
+  options, so a step that will not happen is not listed.
+- **R24 Closing line:** **"Click 'Import' below to start."** **Open:** R8 names the button "Start Import" and
+  this line says 'Import'; JW to pick one word for both.
+
+### 8.6 Not decided here
+
+R5 (will the active style read well on many selected sets), R10 (heading style), R19 (the whole folder UI) and
+R22 (the choice control's shape) are all expected to change after JW sees them. Build them cheaply enough that
+changing them is easy.
