@@ -21251,6 +21251,47 @@
     }
   }
 
+  // --- #1109: the lens database is fetched on first use: the open photo asks again when it arrives ---
+  { // lens database arrives (awaited)
+    const sent = () => window.__SL_CALLS.filter((c) => c.cmd === "set_lens_correction");
+    const mark = window.__SL_CALLS.length;
+    const saved = { profile: lensProfile, on: lensOn, own: developState.lens_correction, path: currentDevelopPath, loaded: developEditLoaded, tab: developTab, reason: lensReason, kind: lensKind };
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const line = () => document.getElementById("lens-profile").textContent;
+    try {
+      currentDevelopPath = "E:/x/a.cr3";
+      developEditLoaded = true;
+      developState.lens_correction = null;
+      [lensProfile, lensOn, lensReason, lensKind] = [null, false, "Lens corrections need the lens database", "no_database"];
+      setDevelopTab("shape");
+      window.__SL_LENS = { lens_profile: null, lens_profile_reason: "Fetching the lens database…", lens_profile_kind: "fetching" };
+      const box = document.getElementById("lens-correction");
+      box.checked = true;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+      await tick();
+      ok("#1109: ticking the box with no database asks for the correction (which starts the fetch), and the line says so", sent().length === 1 && sent()[0].args.on === true && line() === "Fetching the lens database…", `${sent().length} ${line()}`);
+      box.checked = false;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+      await tick();
+      ok("#1109: unticking while it is fetched is heard", sent().length === 2 && sent()[1].args.on === false, JSON.stringify(sent().map((c) => c.args.on)));
+      window.__SL_LENS = { lens_profile: "Canon RF 15-35mm f/2.8L IS USM, lensfun", lens_profile_reason: null, lens_profile_kind: null };
+      window.__SL_FACT("lens.database.changed", {});
+      await tick();
+      ok("#1109: when the database arrives the open photo asks again and names its profile", sent().length === 3 && sent()[2].args.path === "E:/x/a.cr3" && sent()[2].args.on === false && /Canon RF 15-35mm/.test(line()), `${sent().length} ${line()}`);
+      window.__SL_FACT("lens.database.changed", {});
+      await tick();
+      ok("#1109: with a profile already shown the fact asks nothing", sent().length === 3, `${sent().length}`);
+    } finally {
+      delete window.__SL_LENS;
+      window.__SL_CALLS.splice(mark);
+      [lensProfile, lensOn, lensReason, lensKind] = [saved.profile, saved.on, saved.reason, saved.kind];
+      developState.lens_correction = saved.own;
+      currentDevelopPath = saved.path;
+      developEditLoaded = saved.loaded;
+      setDevelopTab(saved.tab);
+    }
+  }
+
   // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
     // The clicked row grows into the header (a layout rect measured before anything moves), the panel slides away and the mask's own panel
     // slides in; Back reverses it. One transition at a time: a click in the middle finishes the first. Reduced motion: a cross-fade, no movement.

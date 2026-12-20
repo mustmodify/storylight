@@ -930,8 +930,36 @@ function lensBlocked() {
   return lensKind == null || lensKind === "unknown_camera" || lensKind === "unknown_lens";
 }
 
+/// The photo has no profile because there is no database yet: it is fetched on first use (#1109).
+function lensAwaitsDatabase() {
+  return !lensProfile && ["no_database", "fetching", "fetch_failed"].includes(lensKind);
+}
+
+/// Ask for the open photo's correction again and take the answer: asking with it on starts the database's fetch.
+function lensAsk(on) {
+  const path = currentDevelopPath;
+  lensOn = on;
+  invoke("set_lens_correction", { path, on }).then((r) => {
+    if (!r || path !== currentDevelopPath) return;
+    lensProfile = r.lens_profile ?? null;
+    lensReason = r.lens_profile_reason ?? null;
+    lensKind = r.lens_profile_kind ?? null;
+    paintLensRow();
+  }).catch((e) => slog(`set_lens_correction failed: ${e}`, "warn"));
+}
+
+/// The photo's own choice, else the setting.
+function lensWanted() {
+  return developState.lens_correction ?? (typeof settings === "undefined" || !settings ? true : settings.lens_correction_default !== false);
+}
+
+if (window.Bus) window.Bus.on("lens.database.changed", () => {
+  if (currentDevelopPath && lensAwaitsDatabase()) lensAsk(lensWanted());
+});
+
 function syncLens() {
-  const want = developState.lens_correction ?? (typeof settings === "undefined" || !settings ? true : settings.lens_correction_default !== false);
+  const want = lensWanted();
+  if (lensAwaitsDatabase() && want !== lensOn) { lensAsk(want); paintLensRow(); return; }
   if (!lensProfile || want === lensOn) return;
   lensOn = want;
   invoke("set_lens_correction", { path: currentDevelopPath, on: want }).catch((e) => slog(`set_lens_correction failed: ${e}`, "warn"));

@@ -502,6 +502,8 @@ window.__TAURI__ = {
         }
         return Promise.resolve(args.id);
       }
+      // set_lens_correction answers the photo's profile (#1109): window.__SL_LENS
+      if (cmd === "set_lens_correction") return Promise.resolve(window.__SL_LENS || null);
       // photo_caption_get (the Info card's caption field): window.__SL_CAPTION = text or null.
       // path_shown: the backend writes each path the platform's way; this stub plays Windows
       // template_example: the backend's destination rule, played for Windows with the made-up event
