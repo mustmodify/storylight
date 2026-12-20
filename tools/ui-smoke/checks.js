@@ -13447,6 +13447,23 @@
           ok("...each starts at the clicked card (its first keyframe overlaps the card's box), not at the top or the right of the view", boxes.length > 0 && boxes.every((b) => overlaps(b, c3Box)), JSON.stringify({ c3Box: { l: c3Box.left, r: c3Box.right, t: c3Box.top, b: c3Box.bottom }, first: boxes[0] }));
           ok("...staggered, and with the drawer's ease", ghosts.length > 1 && ghosts[1].getAnimations()[0].effect.getTiming().delay > ghosts[0].getAnimations()[0].effect.getTiming().delay && ghosts[0].getAnimations()[0].effect.getTiming().easing === "cubic-bezier(0.22, 0.7, 0.3, 1)", JSON.stringify(ghosts[0].getAnimations()[0].effect.getTiming()));
         }
+        // #1103: nothing moves until the drawer is built and drawn; a photo flies to where its tile is THEN, not where it first was
+        {
+          const ghosts = [...document.querySelectorAll(".entry-ghost")];
+          const moving = () => [...slides(), ...ghosts.flatMap((gh) => gh.getAnimations())];
+          ok("(#1103) the cards and the photos are held where they start until the drawer has been drawn", moving().length > ghosts.length && moving().every((a) => a.playState === "paused"), [...new Set(moving().map((a) => a.playState))].join());
+          const late = d0.querySelector(".frame-grid figure");
+          const held = moving(), flying = [...d0.querySelectorAll('.frame-grid figure[style*="visibility: hidden"]')];
+          late.dataset.ar = "0.5000"; // a shape learned late: every tile moves
+          layoutDrawer();
+          for (let t = 0; t < ENTRY_HOLD_MS + 100 && held.some((a) => a.playState === "paused"); t += 10) await wait(10);
+          ok("(#1103) ...then they all run", held.length > 0 && held.every((a) => a.playState !== "paused"), [...new Set(held.map((a) => a.playState))].join());
+          const off = flying.filter((fig) => {
+            const r = R(fig.querySelector("img") || fig);
+            return !ghosts.some((gh) => near(parseFloat(gh.style.left), r.left, 2) && near(parseFloat(gh.style.top), r.top, 2) && near(parseFloat(gh.style.width), r.width, 2));
+          });
+          ok("(#1103) ...each photo aimed at the tile as it is now, after the late reflow", ghosts.length > 0 && off.length === 0, `${off.length} of ${ghosts.length} aimed at an old place`);
+        }
         await settle();
         ok("...nothing is left animating or transformed", slides().length === 0 && cards().every((c) => !c.style.transform));
         document.querySelectorAll(".entry-ghost").forEach((gh) => gh.getAnimations().forEach((a) => a.finish())); // (the animations run on their own clock: finish them)
