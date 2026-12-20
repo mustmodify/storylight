@@ -66,7 +66,7 @@ function basketAdd(key) {
 function basketRemove(key) {
   // its excluded photos go with it (they are no longer in the import to be left out of)
   const g = groups.find((x) => x.key === key);
-  if (g) for (const s of g.shots || []) SL.dispatch({ type: "import.basket.exclude.set", path: s.path, on: false });
+  if (g) SL.dispatch({ type: "import.basket.exclude.drop", paths: (g.shots || []).map((s) => s.path) });
   SL.dispatch({ type: "import.basket.remove", key });
   render();
 }
@@ -182,23 +182,69 @@ function basketStepBodyHtml(id, gs, title) {
       <div class="basket-note">On dark, high-ISO photos (the stage, indoors) the light is pulled a quarter of the way toward 3200 K; every other photo keeps its white balance. The same undoable step.</div>
       `;
   }
-  const count = gs.reduce((n, g) => n + basketShots(g).length, 0); // (#795: the duplicates are not in it; nor the photos taken out here)
-  const into = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
+  const busy = gs.some((g) => importing.has(g.key));
+  // R20: the same photo grid as Images (its X and + still work); a click on a photo opens it large beside the card (R21)
   return `<h3 class="basket-sub">Confirm</h3>
-    <div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
-      into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.${
-    b.renameOn && b.renameText.trim() ? ` The files are renamed ${esc(b.renameText.trim())}-1, ${esc(b.renameText.trim())}-2 … in the order they were shot.` : ""
-  }${b.autoColor || b.autoWb ? ` ${[b.autoColor && "Auto color", b.autoWb && "Auto white balance"].filter(Boolean).join(" and ")} ${b.autoColor && b.autoWb ? "are" : "is"} put on the photos afterwards, as one undoable step.` : ""}${
-    b.deleteAfter ? " The card's originals are deleted afterwards, once every copy is verified." : ""
-  }</div>
+    <div class="basket-thumbs basket-confirm-thumbs">${basketGridHtml(gs)}</div>
     ${
-      gs.some((g) => importing.has(g.key))
+      busy
         ? `<div class="basket-note" role="status">Importing… its progress is on the left. This panel closes when it is done.</div>`
-        : `<fieldset class="basket-after"><legend>Import and:</legend>
-            <label class="basket-opt"><input type="radio" name="basket-after" data-basket-after="go" ${b.stay ? "" : "checked"}> go to the new collection</label>
-            <label class="basket-opt"><input type="radio" name="basket-after" data-basket-after="stay" ${b.stay ? "checked" : ""}> stay on the import screen</label>
-          </fieldset>`
+        : `<h3 class="basket-sub">Import and:</h3>
+           <div class="basket-after">
+             <button type="button" class="btn choice basket-after-btn${b.stay ? "" : " on"}" data-basket-after="go">Go to the new collection</button>
+             <button type="button" class="btn choice basket-after-btn${b.stay ? " on" : ""}" data-basket-after="stay">Stay on the import screen</button>
+           </div>
+           <h3 class="basket-sub">What will happen</h3>
+           <ul class="basket-summary basket-todo">${basketTodoHtml(gs, title)}</ul>
+           <p class="basket-closing">Click 'Start Import' below to start.</p>`
     }`;
+}
+
+/// R23: what the import will do, in order, from the options and with the real paths; a step that will not happen is not listed.
+function basketTodoHtml(gs, title) {
+  const b = basketState();
+  const count = gs.reduce((n, g) => n + basketShots(g).length, 0); // (#795: the duplicates are not in it; nor the photos taken out here)
+  const into = b.target.trim() || basketDefaultDest.value || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
+  const from = (typeof device !== "undefined" && device && device.root) || "the card";
+  const dest = `<code class="basket-dest-text">${esc(into)}</code>`;
+  const text = b.renameOn ? b.renameText.trim() : "";
+  const auto = [b.autoColor && "Auto color correction", b.autoWb && "Auto white balance"].filter(Boolean);
+  const lines = [
+    `Create the folder ${dest}`,
+    `Copy ${count} ${count === 1 ? "file" : "files"} from <code>${esc(from)}</code> to ${dest}${text ? ` (renamed ${esc(text)}-1, ${esc(text)}-2 …, in the order they were shot)` : ""}`,
+    "Check that every copy matches its original",
+    `Add them to the library as the collection “${esc(title)}”`,
+    auto.length ? `Put ${auto.join(" and ")} on the photos, as one undoable step` : "",
+    b.deleteAfter ? `Delete the originals from <code>${esc(from)}</code> once every copy is checked` : "",
+  ].filter(Boolean);
+  return lines.map((l) => `<li>${l}</li>`).join("");
+}
+
+/// R21: a photo of the import shown large in a light box over the events (left of the card). The camera's own preview, from the same
+/// address the tiles use at a larger size; Esc, a click outside the picture, or the X closes it.
+function basketPreviewOpen(path) {
+  const el = $("import-preview");
+  if (!el) return;
+  el.dataset.path = path;
+  el.innerHTML = `<div class="import-preview-box">
+      <img src="${esc(thumbSrc(path, 1600))}" alt="">
+      <span class="import-preview-chit">Camera Preview</span>
+      <button type="button" class="icon-btn import-preview-x" aria-label="Close the preview" title="Close">${HEADER_ICONS.closeX}</button>
+    </div>`;
+  el.hidden = false;
+  el.onclick = (e) => {
+    if (e.target === el || e.target.closest(".import-preview-x")) basketPreviewClose();
+  };
+}
+
+function basketPreviewClose() {
+  const el = $("import-preview");
+  if (!el) return false;
+  const was = !el.hidden;
+  el.hidden = true;
+  el.innerHTML = "";
+  delete el.dataset.path;
+  return was;
 }
 
 // loose: a cache of the last answer of ingest_destination (name and start asked, and what came back): bookkeeping, not view state
@@ -214,10 +260,10 @@ function basketFillDefaultFolder(gs, title) {
   const show = (d) => {
     const now = $("basket-target");
     if (now) now.placeholder = d;
-    const sum = $("basket-dest");
-    if (sum && !basketState().target.trim()) {
-      sum.textContent = d;
-      $("basket-dest-wrap").hidden = !d;
+    if (!basketState().target.trim()) {
+      document.querySelectorAll("#import-basket .basket-dest-text").forEach((x) => (x.textContent = d));
+      const wrap = $("basket-dest-wrap");
+      if (wrap) wrap.hidden = !d;
     }
   };
   // Asked of the backend only when the name or the start changes; every other redraw reuses the answer.
@@ -269,6 +315,7 @@ function renderBasket() {
   aside.hidden = gs.length === 0;
   if (!gs.length) {
     aside.innerHTML = "";
+    basketPreviewClose();
     return;
   }
   const b = basketState();
@@ -287,7 +334,7 @@ function renderBasket() {
     <div class="basket-head">
       <button type="button" class="icon-btn basket-x" id="basket-clear" title="Clear this import" aria-label="Clear this import">${HEADER_ICONS.closeX}</button>
       <input id="basket-title" class="basket-title-input" value="${esc(title)}" placeholder="Name this import" aria-label="The import's name" spellcheck="false">
-      <div class="basket-heading-summary" id="basket-heading-summary">Importing ${shots.length} ${shots.length === 1 ? "photo" : "photos"} · ${esc(fmtBytes(bytes))} <span id="basket-dest-wrap"${where ? "" : " hidden"}>· <span id="basket-dest">${esc(where)}</span></span></div>
+      <div class="basket-heading-summary" id="basket-heading-summary">Importing ${shots.length} ${shots.length === 1 ? "photo" : "photos"} · ${esc(fmtBytes(bytes))} <span id="basket-dest-wrap"${where ? "" : " hidden"}>· <span id="basket-dest" class="basket-dest-text">${esc(where)}</span></span></div>
     </div>
     <nav class="basket-tabs" role="tablist">${BASKET_STEPS.map(
       ([id, label, icon]) =>
@@ -329,6 +376,7 @@ function renderBasket() {
   const next = aside.querySelector("[data-basket-next]");
   if (next) next.onclick = () => basketSetStep(BASKET_STEPS[idx + 1][0]);
   basketFillDefaultFolder(gs, title);
+  aside.querySelectorAll(".basket-confirm-thumbs .basket-tile img").forEach((im) => (im.onclick = () => basketPreviewOpen(im.dataset.path)));
   aside.querySelectorAll("[data-basket-exclude]").forEach(
     (x) =>
       (x.onclick = () => {
@@ -352,7 +400,7 @@ function renderBasket() {
       };
   }
   aside.querySelectorAll("[data-basket-after]").forEach((r) => {
-    r.onchange = () => {
+    r.onclick = () => {
       SL.dispatch({ type: "import.basket.stay.set", on: r.dataset.basketAfter === "stay" });
       renderBasket();
     };

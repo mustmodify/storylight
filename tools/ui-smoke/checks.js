@@ -17370,6 +17370,25 @@
           { const asks = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_destination").length; // the default folder is asked once per name and start, not on every redraw
             await wait(20); const n = asks(); renderBasket(); renderBasket(); await wait(20);
             ok("the default folder is not asked again on a redraw with the same name and start", asks() === n, `${n} -> ${asks()}`); }
+          { basketQ(".basket-todo"); // Confirm (R20 to R24)
+            const li = () => [...document.querySelectorAll("#import-basket .basket-todo li")].map((x) => x.textContent);
+            const first = () => document.querySelector("#import-basket .basket-confirm-thumbs .basket-tile img");
+            ok("#R23: the list names the folder and the card and leaves out Delete and Auto while they are off", li().length === 4 && /^Create the folder /.test(li()[0]) && /^Copy 5 files from .* to /.test(li()[1]) && /^Check that every copy matches/.test(li()[2]) && /^Add them to the library as the collection/.test(li()[3]) && !li().some((x) => /Delete|Auto/.test(x)), li().join(" | "));
+            SL.dispatch({ type: "import.basket.deleteAfter.set", on: true }); SL.dispatch({ type: "import.basket.autoColor.set", on: true }); renderBasket();
+            ok("...and lists them, last, once they are on", li().length === 6 && /^Put Auto color correction on/.test(li()[4]) && /^Delete the originals from .* once every copy is checked/.test(li()[5]), li().join(" | "));
+            SL.dispatch({ type: "import.basket.deleteAfter.set", on: false }); SL.dispatch({ type: "import.basket.autoColor.set", on: false }); renderBasket();
+            ok("#R24: the card ends with the Start Import line, and the same grid is on Confirm", /Click 'Start Import' below to start\./.test(document.querySelector("#import-basket .basket-closing").textContent) && document.querySelectorAll("#import-basket .basket-confirm-thumbs .basket-tile").length === 5);
+            const pv = document.getElementById("import-preview");
+            ok("#R21: the preview is closed until a photo is clicked", pv.hidden === true);
+            first().click();
+            ok("...then a box over the events (not inside the card) shows it large with a Camera Preview chit", pv.hidden === false && !document.getElementById("import-basket").contains(pv) && !!pv.querySelector("img") && /Camera Preview/.test(pv.textContent) && pv.querySelector("img").getAttribute("src") === thumbSrc(first().dataset.path, 1600));
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            ok("...Esc closes it", pv.hidden === true);
+            first().click(); pv.click();
+            ok("...and so does a click outside the picture", pv.hidden === true);
+            first().click(); pv.querySelector(".import-preview-x").click();
+            ok("...and its X", pv.hidden === true);
+            SL.dispatch({ type: "import.basket.step.set", id: "images" }); renderBasket(); }
           ok("#R12: the card has right padding the same as its left", getComputedStyle(panel()).paddingRight === getComputedStyle(panel()).paddingLeft || parseFloat(getComputedStyle(panel()).paddingRight) >= 16); }
         // taking one out, and the first one out
         basketQ(`[data-basket-remove="${CSS.escape(a.key)}"]`).click();
@@ -17471,7 +17490,7 @@
         const del = basketQ("[data-basket-delete]");
         del.checked = true;
         del.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("ticking it shows in the confirm", basketState().deleteAfter === true && /deleted afterwards, once every copy is verified/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
+        ok("ticking it shows in the confirm", basketState().deleteAfter === true && /Delete the originals from .* once every copy is checked/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
         let n0 = window.__SL_CALLS.length;
         basketQ("[data-basket-import]").click();
         await wait(80);
@@ -17744,7 +17763,7 @@
         const ac = basketQ("[data-basket-auto-color]");
         ac.checked = true;
         ac.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("ticking Auto color shows in the confirm", basketState().autoColor === true && /Auto color is put on the photos afterwards, as one undoable step/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
+        ok("ticking Auto color shows in the confirm", basketState().autoColor === true && /Put Auto color correction on the photos, as one undoable step/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
         n0 = window.__SL_CALLS.length;
         basketQ("[data-basket-import]").click();
         await wait(80);
@@ -17757,7 +17776,7 @@
         const aw = basketQ("[data-basket-auto-wb]");
         aw.checked = true;
         aw.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("ticking Auto white balance shows in the confirm too, with Auto color", basketState().autoWb === true && /Auto white balance is put on the photos afterwards|Auto color and Auto white balance are put on/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
+        ok("ticking Auto white balance shows in the confirm too, with Auto color", basketState().autoWb === true && /Put (Auto color correction and )?Auto white balance on the photos/.test(basketQ(".basket-summary").textContent), basketQ(".basket-summary").textContent);
         n0 = window.__SL_CALLS.length;
         basketQ("[data-basket-import]").click();
         await wait(80);
@@ -17768,7 +17787,7 @@
         groups = [a];
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
-        ok("Import and: go to the new collection is the default, with stay beside it", basketQ('[data-basket-after="go"]').checked === true && basketQ('[data-basket-after="stay"]').checked === false);
+        ok("#R22: Import and: 'Go to the new collection' is the default and shown on, with 'Stay on the import screen' beside it, as wide choice buttons", basketQ('[data-basket-after="go"]').classList.contains("on") && !basketQ('[data-basket-after="stay"]').classList.contains("on") && basketQ('[data-basket-after="go"]').classList.contains("choice") && basketQ('[data-basket-after="go"]').getBoundingClientRect().width > basketQ('[data-basket-after="go"]').getBoundingClientRect().height * 2 && !document.querySelector('#import-basket input[type="radio"]'));
         let entered = 0;
         enterCollection = async () => { entered++; };
         const describeWas = CANNED.library_describe;
@@ -17784,9 +17803,8 @@
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
         const stay = basketQ('[data-basket-after="stay"]');
-        stay.checked = true;
-        stay.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("stay is chosen", basketState().stay === true && basketQ('[data-basket-after="stay"]').checked === true);
+        stay.click();
+        ok("stay is chosen", basketState().stay === true && basketQ('[data-basket-after="stay"]').classList.contains("on") && !basketQ('[data-basket-after="go"]').classList.contains("on"));
         entered = 0;
         basketQ("[data-basket-import]").click();
         await wait(80);

@@ -507,6 +507,13 @@
     if (cur.includes(path) === !!on) return same(v, d);
     return same(bsk(v, { excluded: on ? cur.concat([path]) : cur.filter((p) => p !== path) }), d);
   });
+  // An event leaves the import: its photos stop being "left out" in one step (`paths`: all the event's files).
+  def("import.basket.exclude.drop", (v, d, { paths }) => {
+    const cur = v.import.basket.excluded || [];
+    const drop = new Set(paths);
+    const keep = cur.filter((p) => !drop.has(p));
+    return same(keep.length === cur.length ? v : bsk(v, { excluded: keep }), d);
+  });
   // The card shows one step at a time (R7): "images" | "options" | "confirm". A basket stored before this had `open` and no `step`: it reads as "images".
   def("import.basket.step.set", (v, d, { id }) => {
     if (!["images", "options", "confirm"].includes(id)) return same(v, d);
