@@ -2,8 +2,8 @@
 
 Builds the requirements R1 to R24 in `import-flow.md` section 8 (JW, 2026-12-19). Read that section first; this
 file says how. One dev, in slices; each slice lands on its own through the Code Reviewer with its ui-smoke count.
-R17 to R19 (the destination controls) wait for JW to pick a mockup (slice 6): build everything else around today's
-Folder field.
+R17 to R19 (the destination controls) are slice 6, as JW picked them (item 418); slices 1 to 5 keep today's Folder
+field until slice 6 replaces it.
 
 **Settled since section 8 was written:** the button and the closing line both say **"Start Import"** (JW, item
 419). R24's line is "Click 'Start Import' below to start."
@@ -111,17 +111,31 @@ Test: ui-smoke: an excluded path is not in the shots `importBasket` sends, not i
 
 Test: ui-smoke: the list leaves out Delete and Auto lines when they are off and names the target path.
 
-## Slice 6: the destination controls (R17 to R19), after JW picks a mockup
+## Slice 6: the destination controls (R17 to R19), as JW picked (item 418, 2026-12-19)
 
-Not to be built until JW picks one of the mockups (item 418). The parts every shape needs, which can be done
-first if the dev has time:
+JW's pick, under "Where do you want to store these images?":
 
-- R18: the catalog remembers, per library folder an import can go into, the parent folder the last import into it
-  went to. A setting or a small catalog table, written when an import starts (not when it is set up), read by a
-  new `ingest_destination`-style request. Keep it in the same place as `import_destination` (settings) unless
-  that is awkward: a Rust change, so it needs the full crate test counts.
-- A request listing the folders inside a folder (one level), for the dropdowns; and "Add folder" making a
-  folder through the existing create-folder path, never deleting.
+- **Collection tiles (R17)**: one tile per place an import can go (the listed library folders an import may land
+  in), drawn like Develop's mask tiles (`.mask-tiles` / `.mask-tile`: an icon above the name, the drive or root
+  as a small note under it). The chosen one has the **active fill only** (`--choice-active-bg`,
+  `--choice-active-text`, as Develop's Masks button), **no bottom bar**. JW expects no more than about three, so
+  tiles, not a dropdown. Shown only when there is more than one; it starts on the one used last.
+- **"Into subfolder"**: a checkbox, then **one** text box on the same line (about 220px, a normal field) holding
+  the whole subfolder path, e.g. `2026` or `2025/Africa` (`/` separates levels). It offers the paths used before
+  under the chosen collection as suggestions (a datalist or the app's own suggestion list), and accepts a new one,
+  which is marked "new folder" beside the box and is made when the import runs. Unchecked: the box is disabled
+  and the import goes straight into the collection. No separate "Add folder" button.
+- **The full path** under the line, small and monospaced: `<collection>\<subfolder>\<import name>`; it is the
+  `dest` the import gets (replaces today's Folder row and Choose… button).
+- **Defaults (R18)**: per collection, the subfolder path the last import into it used, and whether the box was on.
+  Stored when an import starts (not when it is set up). Keep it with `import_destination` in settings unless that
+  is awkward; a Rust change, so it needs the full crate test counts. The suggestions come from the paths stored
+  there plus the folders that already exist one and two levels down (an async request; never block the page).
+- The summary in the card's heading (R11) and the steps list (R23) show this same path.
+
+Test: ui-smoke: the tile row is hidden with one collection; the active tile has no changed bar; a typed new path is
+marked new and reaches `runImport` as `dest`; the box disabled means `dest` is the collection itself. Rust: the
+last-used path is stored per collection and read back.
 
 ## Rules for this work
 

@@ -265,7 +265,9 @@ settings indentation from the Settings screen).
   collections**.
 - **R18 What the catalog must keep.** For each collection, store **the parent folder that the most recent import
   into it was deposited in**; the defaults below come from it.
-- **R19 The destination controls: open, to be designed together.** JW's sketch, two shapes of one idea:
+- **R19 The destination controls: settled (JW, item 418, 2026-12-19): collection tiles in Develop's mask-tile look
+  (active fill, no bar), then an "Into subfolder" checkbox with one path box (`2026`, `2025/Africa`); see
+  `import-redesign-plan.md` slice 6.** JW's first sketch, kept for the record:
   - an **"Into Subfolder"** checkbox on the next line; when checked, a dropdown to its right goes from
     read-only/blank to active and lists **all folders inside that collection**; the line defaults to what was
     used last time for that collection (JW's case: `2026`, followed by a text " / ");
