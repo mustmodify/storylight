@@ -1721,7 +1721,7 @@ pub struct CollCard {
 
 /// A photo file that exists ([`ing::is_media_path`] checks the name only). The name is checked first: a sidecar or
 /// any other file is then never statted (#415).
-fn is_media_file(p: &Path) -> bool {
+pub(crate) fn is_media_file(p: &Path) -> bool {
     ing::is_media_path(p) && p.is_file()
 }
 

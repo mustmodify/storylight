@@ -32,6 +32,7 @@
         full: null,
         menu: null, // the open header menu's id (filter, sort, stack, utilities, develop-utilities), or null
         drawerOrder: [], // the file names of the open stack's drawer in the order it SHOWS them: set when the drawer is built or sorted again, not on every flag (a photo does not jump while it is being flagged)
+        buildUp: { gen: 0, path: null, files: null, shown: 0 }, // a never-opened folder building itself up on screen (#1044): gen counts the starts; path its folder (null: none); files the listing once it has come (null before); shown how many of them are drawn
         expandedBrackets: [], // the bracket ids the user opened in the grid (each shows its frames instead of its base)
         numbers: false, // a big faded number over each photo: its place in the stack's order (the palette word /numbers)
         justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
@@ -270,6 +271,21 @@
   def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
   def("library.drawerOrder.set", (v, d, { names }) => same(lib(v, { drawerOrder: sameList(v.library.drawerOrder, names) ? v.library.drawerOrder : names.slice() }), d));
   def("library.brackets.set", (v, d, { ids }) => same(lib(v, { expandedBrackets: sameList(v.library.expandedBrackets, ids) ? v.library.expandedBrackets : ids.slice() }), d));
+  // The build-up of a never-opened folder (#1044): started for a folder, given its listing, told how many are shown, stopped. Each is the same state when it changes nothing.
+  def("library.buildUp.start", (v, d, { path }) => same(lib(v, { buildUp: { gen: v.library.buildUp.gen + 1, path: keyOf(path), files: null, shown: 0 } }), d));
+  def("library.buildUp.listed", (v, d, { path, files }) => {
+    const b = v.library.buildUp;
+    if (b.path === null || b.path !== keyOf(path) || b.files !== null || !Array.isArray(files)) return same(v, d);
+    return same(lib(v, { buildUp: with_(b, { files: files.slice() }) }), d);
+  });
+  def("library.buildUp.shown", (v, d, { n }) => {
+    const b = v.library.buildUp;
+    return same(b.path === null || !(n > b.shown) ? v : lib(v, { buildUp: with_(b, { shown: n }) }), d);
+  });
+  def("library.buildUp.stop", (v, d) => {
+    const b = v.library.buildUp;
+    return same(b.path === null ? v : lib(v, { buildUp: with_(b, { path: null, files: null, shown: 0 }) }), d);
+  });
   def("library.numbers.set", (v, d, { on }) => same(lib(v, { numbers: !!on }), d));
   def("library.justified.set", (v, d, { on }) => same(lib(v, { justified: !!on }), d));
   def("library.sort.set", (v, d, { which, key }) => same(lib(v, { sort: with_(v.library.sort, { [which]: key }) }), d));

@@ -421,6 +421,16 @@ window.__TAURI__ = {
         );
         return Promise.resolve(args.id);
       }
+      // library.listing.get (#1044 step 2): answered at once, the folder follows as the fact library/listing. CANNED["library.listing"] is the files
+      // ({path, name, taken?}), or a function of the folder's path.
+      if (cmd === "bus_request" && args && args.topic === "library.listing.get") {
+        const payload = args.payload || {};
+        window.__SL_CALLS.push({ cmd: "library.listing.get", args: payload });
+        const v = CANNED["library.listing"];
+        const files = typeof v === "function" ? v(payload.path) : v || [];
+        setTimeout(() => window.__SL_FACT("library/listing", { path: payload.path, files }), 0);
+        return Promise.resolve(args.id);
+      }
       if (cmd === "bus_request" && args && args.id) {
         const t = args.topic;
         // the page's save of a whole edit (develop.set with step:false) is held, failed or answered under its own key, apart from the gestures (#1074)

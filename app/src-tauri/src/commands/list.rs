@@ -10,7 +10,7 @@ use storylight_bus::{bus, Receiver};
 use storylight_catalog::{Actor, Catalog};
 
 use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
-use super::{event_edits, collection, collection_privacy, collection_status, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
+use super::{event_edits, listing, collection, collection_privacy, collection_status, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
 use super::{Agent, Binding, CommandSpec, Ctx, Effects, Kept, Run, Store, Undo, execute};
 
 /// The MCP tool name for a command id: noun first, dots as underscores.
@@ -562,6 +562,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: auto::runs_list,
         mcp: None,
         effects: Effects::CATALOG_QUERY,
+    },
+    // The photos of a folder, read without stacking (#1044 step 2): answers at once, the folder is read off the command lane and arrives as `library/listing`.
+    CommandSpec {
+        id: "library.listing.get",
+        label: "List a folder's photos",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."}},"required":["path"]}"#,
+        enabled: always,
+        run: listing::get,
+        mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "flight.timeline.get",
