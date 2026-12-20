@@ -18556,6 +18556,47 @@
       await wait(30);
       ok("an extra copy's card follows its own verify but never offers Delete from card", text(K9, ".done-card b") === "Imported and verified" && !part(K9, '[data-done="delete"]'), text(K9, ".done-card"));
 
+      // The extra copy ends on ingest://done like every import (#1074): its payload says extra_copy, and its card is the extra copy's.
+      const K9b = "smoke|vf|9b";
+      const g9b = mk(K9b, rec({ verified: true }));
+      groups = [g9b];
+      window.render();
+      window.__SL_EMIT("ingest://done", { key: K9b, destination: "F:/Backup/Shoot2", extra_copy: true, outcome: outcome({ destination: "F:/Backup/Shoot2" }), record: rec({ verified: true }) });
+      await wait(30);
+      ok("an extra copy that ends on ingest://done shows its own card and never offers Delete from card", doneCards.get(K9b) && doneCards.get(K9b).wasCopy === true && !part(K9b, '[data-done="delete"]'), JSON.stringify(doneCards.get(K9b) && doneCards.get(K9b).wasCopy));
+
+      // An extra copy through the row (#1074): the request says extra_copy and the chosen folder, the reply is the row's new shape (no outcome), the event stays
+      // importing until ingest://done, and that event's card is the extra copy's.
+      const K9c = "smoke|vf|9c";
+      const g9c = mk(K9c, rec({ verified: true }));
+      groups = [g9c];
+      window.render();
+      window.__SL_OPEN_ANSWER = "F:/Backup/Shoot3";
+      replyWith({ destination: "F:/Backup/Shoot3", extra_copy: true });
+      const n9c = window.__SL_CALLS.length;
+      await runImport(g9c, part(K9c, ""), true);
+      await wait(30);
+      const c9c = window.__SL_CALLS.slice(n9c).find((c) => c.cmd === "ingest_import");
+      window.__SL_OPEN_ANSWER = undefined;
+      ok("an extra copy asks the one row with extra_copy and the folder chosen", !!c9c && c9c.args.extraCopy === true && c9c.args.overrideDest === "F:/Backup/Shoot3", JSON.stringify(c9c && c9c.args));
+      ok("...opens no collection and stays importing until its done event", importing.has(K9c) && !part(K9c, ".done-card"), String(importing.has(K9c)));
+      window.__SL_EMIT("ingest://done", { key: K9c, destination: "F:/Backup/Shoot3", extra_copy: true, outcome: outcome({ destination: "F:/Backup/Shoot3" }), record: rec({ verified: true }) });
+      await wait(30);
+      ok("...and its done event ends it with the extra copy's card", !importing.has(K9c) && !!doneCards.get(K9c) && doneCards.get(K9c).wasCopy === true, String(importing.has(K9c)));
+
+      // The page waits longer than the row's longest turn for its answer, so a late failure is heard (a reply given up on leaves the event 'importing').
+      const K9d = "smoke|vf|9d";
+      groups = [mk(K9d, rec({ verified: true }))];
+      window.render();
+      window.__SL_BUS_SILENT["ingest.import.run"] = true;
+      const p9d = runImport(groups[0], part(K9d, ""), false, groups[0].imported && groups[0].imported.destination ? groups[0].imported.destination : "E:/Photography/2026/K9d");
+      await wait(30);
+      const wait9d = Bus.pendingSnapshot().find((p) => p.topic === "ingest.import.run");
+      delete window.__SL_BUS_SILENT["ingest.import.run"];
+      window.__SL_SETTLE_STUCK();
+      await p9d;
+      ok("the page's request for the import row waits longer than the row's 300 s lane turn", !!wait9d && wait9d.giveUpMs >= 600000, JSON.stringify(wait9d));
+
       // A finished import nobody verified (setting off, the app closed, a held verify): a way back.
       const K10 = "smoke|vf|10";
       groups = [mk(K10, rec({ verified: false }))];

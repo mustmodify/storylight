@@ -1677,19 +1677,21 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
   let res = null;
   let failed = null;
   try {
-    res = await invoke("ingest_import", {
+    // The one command (#1074): it answers at once with where the copy goes, and every import, an extra copy too, ends on ingest://done.
+    res = await Bus.request("ingest.import.run", {
       key: g.key,
       name: g.name || "",
       start: g.start,
-      contentHash: g.content_hash,
+      content_hash: g.content_hash,
       shots: opts.shots || (extraCopy || finishInto ? g.shots : importShots(g)), // a new import leaves out the duplicates (#795)
-      overrideDest: dest,
-      extraCopy,
-      forceVerify: !!opts.forceVerify,
+      dest,
+      extra_copy: extraCopy,
+      force_verify: !!opts.forceVerify,
       rename: opts.rename || null,
-      autoColor: !!opts.autoColor,
-      autoWb: !!opts.autoWb,
-    });
+      auto_color: !!opts.autoColor,
+      auto_wb: !!opts.autoWb,
+      actor: "user",
+    }, { giveUpMs: IMPORT_START_WAIT_MS });
   } catch (e) {
     failed = e;
   }
@@ -1702,7 +1704,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
   if (started) {
     // "Import and: go to the new collection" (the default) opens it as the copy starts; "stay" leaves the Import screen as it is, its
     // panel showing the import until it ends (#794 S5).
-    if (!opts.stay) await openImportingCollection(res.destination, g.key, g.count);
+    if (!opts.stay && !extraCopy) await openImportingCollection(res.destination, g.key, g.count);
   } else if (res) {
     await importFinished(g, res, extraCopy);
   } else if ((await invoke("ingest_importing").catch(() => [])).includes(g.key)) {
@@ -1780,7 +1782,7 @@ listen("ingest://done", async (e) => {
     }
     return;
   }
-  await importFinished(g, d, false);
+  await importFinished(g, d, !!d.extra_copy);
 });
 
 /// The done card of an import: what was copied, what went wrong, and where its
@@ -1940,6 +1942,9 @@ const deletingFromCard = new Set();
 
 // The card delete reads every card file and its copy: a full card takes minutes, so its request waits far longer than the bus default of 60 s (#1048 step 6).
 const CARD_DELETE_WAIT_MS = 30 * 60 * 1000;
+// The import row checks the room and makes the folder before it answers; a drive that stalls can hold it up to the lane's 300 s turn. The page waits longer than that, so a
+// failure after a long wait is still heard (a reply given up on leaves the event disabled as importing until a reload).
+const IMPORT_START_WAIT_MS = 10 * 60 * 1000;
 
 // What a failed card delete says. When the long wait ends and the delete is still going (the bus's "no reply yet": the work may still finish), it is NOT "Not deleted":
 // the files are still being deleted, and the Tasks panel shows how far it has got.

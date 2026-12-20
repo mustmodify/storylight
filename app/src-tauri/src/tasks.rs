@@ -79,6 +79,11 @@ pub fn init(app: tauri::AppHandle) {
     let _ = APP.set(app);
 }
 
+/// The running app's handle (None before startup, and in a test): a row that sets a task going and must emit events needs it.
+pub(crate) fn app() -> Option<&'static tauri::AppHandle> {
+    APP.get()
+}
+
 fn now_ms() -> u64 {
     crate::coalesce::now_ms()
 }

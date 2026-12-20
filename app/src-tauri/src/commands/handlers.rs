@@ -81,7 +81,6 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("import_places", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("import_subfolders", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("import_dest_resolve", Effects { reads: &[Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("ingest_import", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[Store::PhotoFiles, Store::Catalog, Store::Tasks], kept: Kept::Decision, undo: Undo::Not }),
     ("ingest_delete_preview", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("ingest_reveal", Effects { reads: &[], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_collections", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),

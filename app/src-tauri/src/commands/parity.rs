@@ -36,7 +36,6 @@ fn known(category: &str) -> bool {
 const EXEMPT_HANDLERS: &[(&str, &str, &str)] = &[
     ("bus_publish", "door", "the page's door onto the bus: the row of the request it carries states the exact facts"),
     ("bus_request", "door", "the page's door onto COMMANDS rows"),
-    ("ingest_import", "import", "copying a card into the library"),
     ("library_scan", "scan", "reading a collection's folder into the catalog"),
     ("library_seed_sidecars", "seeding", "the first read of a folder's sidecars"),
     ("library_exif", "analysis", "reading each photo's header"),
@@ -106,7 +105,7 @@ const EXEMPT_FILES: &[FileEx] = &[
     ("mcp.rs", "OpenOptions::new(", 1, "derived", "the agent's render files (not a photo)"),
     ("main.rs", "drain_shared(", 1, "row-callee", "at exit: writes the sidecars (.xmp) the flag and develop rows left pending, through the sidecar writer"),
     ("main.rs", "fs::write(", 1, "derived", "a backup of Claude's own config file (~/.claude.json) before the MCP server is registered: not the library, not a photo"),
-    ("ingest_cmds.rs", "import_group", 2, "import", "the importer's copy of a card into the library (ingest_import)"),
+    ("ingest_cmds.rs", "import_group", 2, "import", "the importer's copy of a card into the library (run_import, started by the row ingest.import.run)"),
 ];
 
 /// What a file-write check looks for: the file-system calls, and our own writers of photo files (the recycle bin, the sidecar writer, the importer's copy and card delete).
@@ -531,7 +530,7 @@ fn a_file_write_outside_commands_is_a_named_exemption() {
 }
 
 /// The real exemptions (not the things outside the rule), counted in all three tables. A new one changes this number: that is the moment to look at it.
-const REAL_EXEMPTIONS: usize = 43;
+const REAL_EXEMPTIONS: usize = 42; // 43 until the import became a row (#1074 S2): the list only gets shorter
 
 #[test]
 fn the_real_exemptions_are_counted() {

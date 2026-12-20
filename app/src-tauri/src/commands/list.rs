@@ -336,6 +336,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
+        id: "ingest.import.run", // the literal: the smoke scrape reads ids here (it is ingest_cmds::IMPORT_RUN)
+        label: "Import photos",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"key":{"type":"string","description":"The group's key (its card event)."},"name":{"type":"string","description":"The event's name: the collection and the folder are named after it."},"start":{"type":"string"},"content_hash":{"type":"string"},"shots":{"type":"array","items":{"type":"object"},"description":"The card files to copy."},"dest":{"type":"string","description":"A folder chosen for this import."},"extra_copy":{"type":"boolean","description":"Make another copy into dest, without touching the import record or making a collection."},"force_verify":{"type":"boolean"},"rename":{"type":"string"},"auto_color":{"type":"boolean"},"auto_wb":{"type":"boolean"}},"required":["key"]}"#,
+        enabled: always,
+        run: |c| crate::ingest_cmds::import_run(c),
+        mcp: None, // the agent face is #1077
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::PhotoFiles, Store::Tasks], kept: Kept::Decision, undo: Undo::Not }, // a copy of new files: the card's originals are never touched, and an import stays out of the history
+    },
+    CommandSpec {
         id: "photo.export.run",
         label: "Export photos",
         bindings: &[],
@@ -1279,6 +1289,8 @@ pub const OFF_LANE: &[&str] = &[
     "photo.export.run",
     // the Import screen's own Ctrl+Z asks which step is its card's (#1057)
     "ingest.event.step.get",
+    // the import (#1074): the room on the volume and the folder are disk work; it sends the lane its writes as one step (IMPORT_BEGIN)
+    crate::ingest_cmds::IMPORT_RUN,
 ];
 
 /// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
@@ -1296,7 +1308,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // `develop.set` carries both the gesture and the page's debounced save (`step: false`, #1074): one row, so the two are served
     // in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save). So are the other saves of what the
     // person chose (`keymap.set`, `ingest.settings.set`, `ingest.name.set`).
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, super::saves::DESCRIBE_WORDS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE, super::photo_export::REMEMBER]);
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::INGEST_SETTINGS_WRITE, super::saves::DEV_SETTINGS_WRITE, super::saves::DESCRIBE_WORDS_WRITE, mask::WRITE, super::event_edits::EDITS_WRITE, super::event_edits::RELINK_WRITE, super::photo_export::REMEMBER, crate::ingest_cmds::IMPORT_BEGIN]);
     super::remember_arc(&cat);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
@@ -1317,6 +1329,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         super::event_edits::EDITS_WRITE => super::event_edits::edits_write(&lane_cat, m),
         super::event_edits::RELINK_WRITE => super::event_edits::relink_write(&lane_cat, m),
         super::photo_export::REMEMBER => super::photo_export::remember(&lane_cat, m),
+        crate::ingest_cmds::IMPORT_BEGIN => crate::ingest_cmds::import_begin(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),

@@ -3184,7 +3184,6 @@ fn main() {
             ingest_cmds::import_places,
             ingest_cmds::import_subfolders,
             ingest_cmds::import_dest_resolve,
-            ingest_cmds::ingest_import,
             ingest_cmds::ingest_delete_preview,
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
