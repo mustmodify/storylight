@@ -729,11 +729,10 @@ function renderHome(reason = "unnamed") {
   d.recent_collections.forEach((c) => (c.sample || []).forEach(addFiller));
   d.random_stacks.forEach((p) => (p.sample || []).forEach(addFiller));
 
-  // Only draw fillers whose thumbnail is known to load; validate the rest in the
-  // background and re-render when they resolve, so a broken/missing thumbnail is
-  // never drawn (and the grid still fills, since only good ones are counted).
+  // Welcome is drawn once (#1059), so a photo not yet test-loaded is drawn too (#1102: drawing only known-good ones left the first Welcome with none,
+  // and a later draw gave another layout). One that turns out broken is swapped in place, below.
   const shown = [...essential];
-  const good = pool.filter((p) => thumbStatus.get(p) === "ok");
+  const good = pool.filter((p) => thumbStatus.get(p) !== "bad");
   // (#1041) the fillers as last drawn keep their places, in order; the pool fills what is left
   const kept = (homeRun.fillers || []).filter((p) => p === "" || (homeShowable(p) && thumbStatus.get(p) !== "bad"));
   const keptSet = new Set(kept.filter(Boolean));
@@ -752,9 +751,7 @@ function renderHome(reason = "unnamed") {
   // frame shows optimistically, and if its thumbnail turns out broken this pass
   // marks it `bad` and the re-render swaps it for a good one (or hides it).
   const toValidate = new Set();
-  if (good.length < fillersNeeded) {
-    pool.filter((p) => !thumbStatus.has(p)).slice(0, fillersNeeded - good.length + 12).forEach((p) => toValidate.add(p));
-  }
+  homeRun.fillers.filter((p) => p && !thumbStatus.has(p)).forEach((p) => toValidate.add(p));
   for (const t of essential) {
     const lists = t.type === "coll" ? [t.c.sample, t.c.stacks] : t.type === "stack" ? [t.p.sample] : [];
     for (const l of lists) (l || []).filter(homeShowable).slice(0, 8).forEach((p) => { if (!thumbStatus.has(p)) toValidate.add(p); });
@@ -834,11 +831,16 @@ function homeWireTile(el, d, fixed) {
       probeOrientation(el, (coll.sample || []).filter(homeShowable), Number(el.dataset.wport || 0), Number(el.dataset.hport || 0), coll.portrait);
   } else if (t === "filler") {
     el.onclick = () => { if (!openHomePhotoInFullView(el.dataset.path)) openInDevelop(el.dataset.path, null, { name: el.dataset.name }); }; // looking at a photo is not editing it (#928)
-    // A filler is disposable: if its thumbnail can't load, drop the whole tile rather than leave a broken-image glyph in the grid. The dense layout re-packs to close the hole.
+    // A filler whose thumbnail can't load gives its box to another photo (#1102: removing it moved every tile after it), never a broken-image glyph.
     const im = el.querySelector("img");
+    const drop = () => {
+      const path = el.dataset.path;
+      thumbStatus.set(path, "bad");
+      if (!homeRun.plan || !homeApplyGone([path])) el.remove();
+    };
     if (im) {
-      if (im.complete && im.naturalWidth === 0) el.remove();
-      else im.addEventListener("error", () => el.remove(), { once: true });
+      if (im.complete && im.naturalWidth === 0) queueMicrotask(drop); // (not while the tiles are still being wired)
+      else im.addEventListener("error", drop, { once: true });
     }
   } else if (t === "stack") {
     const p = d.random_stacks[i];
