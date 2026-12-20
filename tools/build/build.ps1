@@ -4,6 +4,7 @@
 #   build.ps1 test -p storylight-pipeline lensfun
 #   build.ps1 build
 #   build.ps1 run --release -p storylight-pipeline --example lens_vs_lr -- <example args>
+#   build.ps1 bundle                      # the installer (NSIS), under target\release\bundle\nsis
 #   build.ps1 retain                      # the clean-up alone: after a landing, or on a timer later
 #
 # Run it from inside the worktree you build in. Installed, it lives in C:\ProgramData\StorylightBuild\ (a folder only
@@ -40,7 +41,7 @@ $MaxBuilds = 8        # JW, #709: "that limit of 8 builds needs to be hard-coded
 $KeepPerAgent = 2
 $SweepDays = 2        # JW: 2 days. Green is never swept (JW's Start-menu shortcut runs its exe).
 $AlwaysKept = @('green', 'staging')
-$Compiles = @('build', 'b', 'test', 't', 'run', 'r', 'check', 'c', 'clippy', 'bench', 'doc', 'rustc')
+$Compiles = @('build', 'b', 'test', 't', 'run', 'r', 'check', 'c', 'clippy', 'bench', 'doc', 'rustc', 'bundle')
 
 $Root = $PSScriptRoot
 $Config = Get-Content (Join-Path $Root 'config.json') -Raw | ConvertFrom-Json
@@ -393,6 +394,8 @@ $RunFile = Join-Path $RunDir "$Token.json"
 $env:STORYLIGHT_BUILD_RUN = $Token
 
 $cargoArgs = @(if ($rest.Count) { $rest } else { 'build' })   # @(...): a single word must stay an array, or it splats letter by letter
+# `bundle` is not a cargo subcommand: it is the installer (#1086 B), Tauri's bundler with the installer's own config merged in (needs tauri-cli).
+if ($sub -eq 'bundle') { $cargoArgs = @('tauri', 'build', '--config', "$Top\app\src-tauri\tauri.bundle.conf.json") + @($rest | Select-Object -Skip 1) }
 Say "build.ps1: $Agent, lease $Lease, cargo $($cargoArgs -join ' ')"
 try {
     & $mcp lease-run --agent $Agent -- cargo @cargoArgs
