@@ -3203,6 +3203,7 @@ window.addEventListener("pointerdown", (e) => {
 /// phase, and stops it for every other handler; the screen's own back handlers (Develop, HDR, the drawer, preview-view, Winnow) never
 /// see that key. True when one closed. goBack asks it too, so the mouse's Back button closes the overlay before it leaves the screen.
 function closeTopOverlay() {
+  if (typeof basketPreviewClose === "function" && basketPreviewClose()) return true; // the Import card's photo preview (R21)
   if (typeof processingShown === "function" && processingShown()) { closeProcessing(); return true; } // the "processing" cover (#939) is over everything else
   if (headerMenuOpen()) { closeHeaderMenus(); return true; }
   const dd = $("health-dropdown");
