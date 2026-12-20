@@ -77,6 +77,10 @@ never JW's approval.
   item keeps its number ("47: done"). Todo numbers keep their `#` (#738) so the two never read alike.
 - **One question at a time**, with a recommendation, and record it in the question store (CONTRIBUTING section 2)
   with the number you asked it under. When he asks for questions, ask the next one; no "this has been waiting".
+- **Never block on a question** (JW, 2026-12-20: "Avoid blocking by using AskUserQuestion (or whatever permission
+  tool you just used) unless I say that I'm sitting at the keyboard ready to answer. This leaves you available and
+  unblocked"). Ask in your message text or another way that doesn't stop the session, then carry on with whatever
+  doesn't depend on the answer, so a new priority from the Code Reviewer or JW can still reach you.
 - **Ask him about outcomes, not implementation.** How to build or store something is the Tech Lead's; his hardware and
   setup are not ours to ask about.
 - **Measure, don't guess.** A cause is a hypothesis until a measurement shows it. No day estimates: builder work is
