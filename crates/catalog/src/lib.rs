@@ -17,7 +17,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
-use storylight_ingest::location::LocationArg;
 
 pub mod backup;
 mod search;

@@ -1299,7 +1299,7 @@ mod blur_tests {
     #[test]
     fn the_import_destination_is_stored_without_a_trailing_separator() {
         assert_eq!(trim_trailing_separator("D:/Shoots/Imports/"), "D:/Shoots/Imports");
-        assert_eq!(trim_trailing_separator("D:\\Shoots\\Imports\\\\"), "D:\\Shoots\\Imports");
+        assert_eq!(trim_trailing_separator("D:\\Shoots\\Imports\\"), "D:/Shoots/Imports", "either separator, kept as the settings keep folders");
         assert_eq!(trim_trailing_separator("D:/"), "D:/");
         assert_eq!(trim_trailing_separator(""), "");
         let s = Settings { library_root: "D:/Shoots".into(), import_destination: "D:/Shoots/Imports/".into(), ..Settings::default() }.normalized();
@@ -3181,12 +3181,10 @@ impl Settings {
     }
 }
 
-/// A folder text without its trailing separator(s), so a sentence or a join reads cleanly; a drive root ("E:/") keeps its one separator, as it is not a path without it.
+/// A folder text as the settings keep it: forward slashes and no trailing separator (a drive root keeps its one), by the location module's rule.
 pub fn trim_trailing_separator(p: &str) -> String {
-    let t = p.trim().trim_end_matches(['/', '\\']);
-    if t.len() == 2 && t.ends_with(':') { return format!("{t}/"); }
-    if t.is_empty() && !p.trim().is_empty() { return p.trim().to_string(); }
-    t.to_string()
+    let t = p.trim();
+    if t.is_empty() { String::new() } else { location::keep_case_of_text(t) }
 }
 
 /// Resolve the destination folder for a group name using the settings template.
