@@ -28,23 +28,33 @@ photographer's images and experience, centered on their vision.**
 
 ## What it does
 
-<!-- Screenshots go under each heading below once they're made from photos that are free to publish (#1120). -->
+<!-- Screenshots go under each heading below, made from photos JW has approved for it (#1120). -->
 
 **Import, safely.** Copies a card while checking every byte, keeps capture times, never writes to the card, and
 shows photos as each file lands. Or add a folder you already have.
+*Why:* a card is often the only copy, so nothing is trusted until it's checked, and seeing photos arrive and group
+themselves "feels like progress".
 
 **Stacks.** A shoot groups itself into stacks of similar frames as it's scanned, so you cull a burst as one thing,
 not forty. Brackets are found and kept together.
+*Why:* "a bracket that doesn't line up isn't a bracket", so only frames that really match are merged.
 
-**Culling.** Pick, Keep or Nope with a single key (Y, K or N), and on to the next photo. **Winnow** puts a stack's frames side by side, large,
-a page at a time; press and hold to compare details. A shortlist holds the photos you mean to publish.
+**Culling.** Pick, Keep or Nope with a single key (Y, K or N), and on to the next photo. **Winnow** puts a stack's
+frames side by side, large, a page at a time; press and hold to compare details. A shortlist holds the photos you mean
+to publish.
+*Why:* choosing between near-identical frames is about detail, which wing or eye is sharp, so the frames are shown
+big, together.
 
 **Develop, on the graphics card.** The full basic panel, Texture, Clarity and Dehaze, a Color Mixer, crop and
 straighten, lens corrections from the lensfun database, and masks, including ones drawn for you around the subject,
 people or sky. Slider changes show in a few milliseconds.
+*Why:* every picture is made from the raw file, never the camera's JPEG ("don't use a JPEG when we have raw"), and
+editing only feels right when the photo answers the slider at once.
 
 **Auto that fits the photo.** One button proposes an edit for this photo, with one Strength slider to turn it up or
 down.
+*Why:* the test is simple. If you open a photo you already edited, would you want to edit it again? Auto is a
+starting point you'd keep, not a filter.
 
 **AI tools, on your machine.** Noise reduction with a trained model, finding people and faces, describing photos in
 words so you can search for them. Each model is an optional download, checked before use; your photos never leave
@@ -56,9 +66,13 @@ with.
 **Find anything.** Press `/` and type: a command, a collection, or words describing a photo.
 
 **Lightroom-friendly.** Flags, labels and basic edits are written to XMP sidecars that Lightroom Classic reads.
+*Why:* you shouldn't have to choose. Lightroom is the measure we check our colour and sliders against, "quite
+good", though not necessarily the best we can do.
 
 **Works with Claude.** Storylight includes an MCP server, so Claude can look at your collections, cull, rank and
 render, through the same commands the app uses.
+*Why:* what you can do, Claude can do. One route for every change means an assistant can't do anything you
+couldn't, and you can always see and undo it.
 
 ## Download
 
