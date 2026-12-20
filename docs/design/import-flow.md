@@ -288,8 +288,7 @@ settings indentation from the Settings screen).
   example: create folder `D:\…`; copy files from `E:\…` to `D:\…`; verify each copy is completely correct;
   update the database; (if the option is on) remove the files from `E:\…`. The list is built from the chosen
   options, so a step that will not happen is not listed.
-- **R24 Closing line:** **"Click 'Import' below to start."** **Open:** R8 names the button "Start Import" and
-  this line says 'Import'; JW to pick one word for both.
+- **R24 Closing line:** **"Click 'Start Import' below to start."** (JW, item 419: the button and the line both say "Start Import".)
 
 ### 8.6 Not decided here
 
