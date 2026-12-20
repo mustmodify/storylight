@@ -50,6 +50,7 @@ const { WaitCard, waitCardClock } = (() => {
     "develop.remove.run": "removing spots",
     "ingest.settings.set": "checking the import folders",
     "photo.export.run": "starting the export",
+    "problem.report.run": "making the report", // #1089: reads the logs
     "collection.lock.set": "locking the collection",
     "collection.lock.remove": "taking the lock off",
     "ingest.event.merge.run": "merging the collections",
@@ -77,6 +78,7 @@ const { WaitCard, waitCardClock } = (() => {
     "hdr.mosaic.get": "read",
     "ingest.event.step.get": "read",
     "models.list": "read",
+    "update.notice.get": "read", // #1090: the notice the backend holds, asked once at start
     "photo.caption.get": "read",
     "photo.export.clashes.get": "read",
     "photo.export.estimate.get": "read",
@@ -106,6 +108,7 @@ const { WaitCard, waitCardClock } = (() => {
     "label.name.set": "write",
     "library.verify.remove": "write",
     "photo.caption.set": "write",
+    "update.notice.close": "write", // #1090: one small write
     "photo.flag.set": "write",
     "photo.label.set": "write",
     "photo.score.set": "write",

@@ -48,6 +48,8 @@ pub mod photo_collection;
 pub mod photo_delete;
 pub mod photo_remove;
 pub mod photo_export;
+pub mod problem_report;
+pub mod update_check;
 pub mod handlers;
 pub mod saves;
 pub mod event_edits;

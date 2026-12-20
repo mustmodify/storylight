@@ -2235,6 +2235,7 @@ function fillSettingsForm() {
   paintTrainedCache();
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
   $("processing-cover").checked = settings.processing_cover !== false; // on unless turned off (#939)
+  $("check-for-updates").checked = settings.check_for_updates !== false; // on unless turned off (#1090)
   $("advance-on-flag").checked = settings.advance_on_flag === true;
   $("allow-archiving").checked = settings.allow_archiving !== false;
   $("allow-sensitive").checked = settings.allow_sensitive !== false;
@@ -2791,6 +2792,7 @@ function settingsFromForm() {
     render_above_normal: $("render-above-normal").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
     processing_cover: $("processing-cover").checked,
+    check_for_updates: $("check-for-updates").checked,
     advance_on_flag: $("advance-on-flag").checked,
     allow_archiving: $("allow-archiving").checked,
     allow_sensitive: $("allow-sensitive").checked,
@@ -2848,7 +2850,7 @@ function saveSettings() {
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "auto-tag-images", "render-above-normal", "show-flag-in-preview", "processing-cover", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "auto-tag-images", "render-above-normal", "show-flag-in-preview", "processing-cover", "check-for-updates", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {

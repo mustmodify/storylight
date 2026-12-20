@@ -311,17 +311,8 @@ pub fn fetch_to(url: &str, dest: &Path, bytes: u64, sha256: &str, progress: &mut
     done
 }
 
-/// The HTTP agent. ureq 3 does not take its TLS provider from the features built in: a default config says Rustls whatever was
-/// compiled, and with only `native-tls` built the first https request PANICKED ("provider is Rustls but feature is not enabled"),
-/// so every model download failed within milliseconds (#760). The provider this crate builds with (native-tls: Windows' own
-/// certificate store) is named.
-fn agent() -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
-    ureq::Agent::new_with_config(ureq::config::Config::builder().tls_config(tls).build())
-}
-
 fn fetch_part(url: &str, part: &Path, bytes: u64, sha256: &str, progress: &mut dyn FnMut(u64) -> bool) -> Result<()> {
-    let mut resp = agent().get(url).call().map_err(|e| anyhow!("{url}: {e}"))?;
+    let mut resp = crate::http::agent().get(url).call().map_err(|e| anyhow!("{url}: {e}"))?;
     let mut body = resp.body_mut().as_reader();
     let mut out = std::fs::File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut hash = Sha256::new();

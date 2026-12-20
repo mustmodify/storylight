@@ -30,6 +30,7 @@ mod mcp_pipe;
 mod ranked_gate;
 mod units;
 mod previews;
+mod repo;
 mod processing;
 mod process_lock;
 mod rendered;
@@ -3088,6 +3089,7 @@ fn main() {
                 // photos deleted from disk wait in a hidden holding folder; the due ones go to the Recycle Bin, now and every minute (#859)
                 commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
+                commands::update_check::spawn(catalog.clone()); // #1090: nothing starts while the repository is not named
                 render::note_settings(&catalog.settings());
                 storylight_library::describe_words::set_auto_tag(catalog.settings().auto_tag_images); // #1064
                 commands::saves::describe_words_load(&catalog); // the tag words in force: the catalog's row, the old file once, or the defaults (#1064)

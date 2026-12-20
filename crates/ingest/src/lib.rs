@@ -2852,6 +2852,10 @@ pub struct Settings {
     /// should be 'auto-tag images'"). On, as it always was. Off: no describe tag is made or kept up to date; search by description still works.
     #[serde(default = "yes")]
     pub auto_tag_images: bool,
+    /// Ask the project's public release list, at most once a day, whether a newer version is out, and say so in the notice bar (Settings > Advanced, #1090).
+    /// On. Off: no request is ever made.
+    #[serde(default = "yes")]
+    pub check_for_updates: bool,
     /// A soft green or red glow around the big photo in full-view and the preview-view for a
     /// pick or a reject (#614; JW: "something you can disable in config"). Not shown in Develop.
     #[serde(default = "yes")]
@@ -3022,6 +3026,7 @@ impl Default for Settings {
             hdr_confirm_undo: true,
             store_auto_training: true,
             auto_tag_images: true,
+            check_for_updates: true,
             show_flag_in_preview: true,
             processing_cover: true,
             advance_on_flag: false,

@@ -71,7 +71,9 @@ pub fn link_open(c: &Ctx) -> Result<Value, String> {
 }
 
 pub fn open_link(url: &str) -> Result<(), String> {
-    if !LINKS.contains(&url) {
+    // the repository's new-issue page opens once its address is set (#1089); until then only the listed pages do
+    let issues = crate::repo::issues_new_url();
+    if !LINKS.contains(&url) && issues.as_deref() != Some(url) && !super::update_check::is_notice_url(url) {
         return Err(format!("this address is not one the app opens: {url}"));
     }
     spawn_opener(url)

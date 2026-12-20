@@ -495,6 +495,11 @@ window.__TAURI__ = {
       (window.__SL_OPENS || (window.__SL_OPENS = [])).push(opts);
       return Promise.resolve(window.__SL_OPEN_ANSWER === undefined ? null : window.__SL_OPEN_ANSWER);
     },
+    // The save dialog: a check sets __SL_SAVE_ANSWER (a file path, or null for cancel) and reads __SL_SAVES for what was asked.
+    save: (opts) => {
+      (window.__SL_SAVES || (window.__SL_SAVES = [])).push(opts);
+      return Promise.resolve(window.__SL_SAVE_ANSWER === undefined ? null : window.__SL_SAVE_ANSWER);
+    },
     message: (message, opts) => {
       (window.__SL_MESSAGES || (window.__SL_MESSAGES = [])).push({ message, opts });
       return Promise.resolve();
