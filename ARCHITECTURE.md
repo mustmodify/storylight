@@ -17,7 +17,7 @@ at a file you can open; follow them down as far as you need.
 - Landed plans, kept only for their reasoning — **not needed on init, skip them**: @docs/old/README.md
 - Start here if you are new: @README.md, then @AGENTS.md (the rules every session follows, the roles)
 - How to change the code safely alongside other sessions (the build script, worktrees, landing, the dev tools): @CONTRIBUTING.md
-- The principles (the priority order, at the top of @README.md); the engineering standards and how we code: @CODING.md
+- The principles (the priority order, in @README.md); the engineering standards and how we code: @CODING.md
 - The MCP server Claude Code talks to — hosted in the running app, reached via the thin `storylight-mcp` relay (@crates/mcp-proxy): @app/src-tauri/src/mcp.rs; tool definitions in @crates/mcp-proxy/tools.json; authoring guide @docs/building-mcp-tools.md; the skills that teach a Claude to *use* it: @skills/
 
 ## The priority order
