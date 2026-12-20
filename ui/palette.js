@@ -138,7 +138,7 @@ function paletteWelcomeRows() {
 // ------------------------------------------------------------------ reading the line
 
 function paletteParse(text) {
-  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath").replace(/^(remove|forget)\s+collection\b/i, "removecollection").replace(/^clear\s+spots?\b/i, "clearspots").replace(/^remove\s+spots?\b/i, "removespots"); // "copy path" is one word (#916), and so are "remove collection" and "clear spots" (#1049)
+  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath").replace(/^(remove|forget)\s+collection\b/i, "removecollection").replace(/^problem\s+report\b/i, "problemreport").replace(/^clear\s+spots?\b/i, "clearspots").replace(/^remove\s+spots?\b/i, "removespots"); // "copy path" is one word (#916), and so are "remove collection" and "clear spots" (#1049)
   const m = /^(\S*)(\s+)?([\s\S]*)$/.exec(t);
   return { cmdTok: m[1], spaced: !!m[2], rest: m[3] || "" };
 }
@@ -223,7 +223,7 @@ function paletteCompute(text) {
 function paletteUsage(e) {
   const w = e.words[0];
   const target = e.takes === "photos" || e.takes === "photo" ? " <photo | .>" : e.takes === "stack" ? " ." : "";
-  const value = e.value === "flag" ? " <pick | reject | clear>" : e.value === "text" ? " <text>" : e.value === "flags" ? " [pick unflagged reject | pur]" : "";
+  const value = e.value === "flag" ? " <pick | keep | reject | clear>" : e.value === "text" ? " <text>" : e.value === "flags" ? " [pick kept undecided reject | pkur]" : "";
   return `/${w}${target}${value}`;
 }
 
@@ -529,6 +529,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
+  if (entry.view === "problemReport") {
+    // /problem report (#1089): the card that shows what the report would hold, then saves it where the person chooses
+    const extra = rest.trim();
+    return {
+      p,
+      rows: [{ kind: "note", label: "show what a problem report would hold, then save it as a file you attach to an issue (nothing is sent)" }],
+      plan: extra ? need("problem report takes nothing after it") : { run: () => problemReport.open(), what: "problem report", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "copyPath") {
     // /copy path (#916): the selection's file paths, else the current photo's, one per line
     const extra = rest.trim();
@@ -610,8 +622,8 @@ function paletteStageB(entry, rest, p, spaced = false) {
   if (entry.view === "show") {
     const parsed = paletteParseShow(rest);
     const inLibrary = onScreen("library");
-    const names = { p: "picked", u: "unflagged", r: "rejected" };
-    const label = parsed.error ? parsed.error : parsed.letters === "pur" ? "show everything" : parsed.letters === "" ? "show nothing" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
+    const names = { p: "picked", k: "kept", u: "undecided", r: "rejected" };
+    const label = parsed.error ? parsed.error : parsed.letters === "pkur" ? "show everything" : parsed.letters === "" ? "show nothing" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
     return {
       p,
       rows: [{ kind: parsed.error ? "note" : "selection", label }],
@@ -694,12 +706,42 @@ function paletteStageB(entry, rest, p, spaced = false) {
     else if (!open) plan = need("open a photo in Develop first");
     else if (pathKey(open) === pathKey(one.frame.path)) plan = need("that is the open photo: name another one");
     else {
-      const given = String(value || "").trim();
+      // after the photo: "light" or "colour" (only that group, #1095) and/or how much, 0 to 100, in either order
+      const parts = String(value || "").trim().split(/\s+/).filter(Boolean);
+      const wordOnly = parts.filter((x) => /^(light|colou?r)$/i.test(x));
+      const nums = parts.filter((x) => !/^(light|colou?r)$/i.test(x));
+      const given = nums.join(" ");
       const strength = given === "" ? null : Number(given);
-      if (given !== "" && !(Number.isFinite(strength) && strength >= 0 && strength <= 100)) plan = need(`${word} takes a photo, then optionally how much, 0 to 100`);
-      else plan = { topic: "develop.look.run", payload: { from: one.frame.path, paths: [open], ...(strength === null ? {} : { strength }), actor: "user" }, what: `Match the look of ${one.frame.filename}`, word };
+      const only = wordOnly.length ? (/^light$/i.test(wordOnly[0]) ? "light" : "colour") : null;
+      if (wordOnly.length > 1 || (given !== "" && !(Number.isFinite(strength) && strength >= 0 && strength <= 100))) plan = need(`${word} takes a photo, then optionally light or colour, then how much, 0 to 100`);
+      else plan = { topic: "develop.look.run", payload: { from: one.frame.path, paths: [open], ...(strength === null ? {} : { strength }), ...(only ? { only } : {}), actor: "user" }, what: `Match the ${only ? only + " " : ""}look of ${one.frame.filename}`, word };
     }
     return { p, rows: palettePhotoRows(paletteMatchPhotos(targetTok, pool)), plan, entry, stage: "target", marks: one.frame ? [one.frame.path] : [] };
+  }
+
+  if (entry.command === "develop.wb.match.run") {
+    // /matchwb <photo | .> (#1095): the open photo's last eyedropper spot is the reference; the named photo (from the whole open collection, like /match) or
+    // the selection takes its colour at the same place: Temp and Tint only, one undo step. Without a pick on this photo it says to pick one.
+    const pool = groupings.flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path })));
+    const dot = targetTok === ".";
+    const one = dot ? null : paletteOnePhoto(targetTok, pool);
+    let paths = [];
+    let plan;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const open = typeof currentDevelopPath === "string" ? currentDevelopPath : "";
+      const pick = wbPick && open && pathKey(wbPick.path) === pathKey(open) ? wbPick : null;
+      paths = paths.filter((q) => pathKey(q) !== pathKey(open));
+      if (!pick) plan = need("pick the spot on this photo with the eyedropper first");
+      else if (!paths.length) plan = need("name another photo: that one is the open photo");
+      else if (value) plan = need(`${word} takes a photo or ".", nothing after it`);
+      else plan = { topic: "develop.wb.match.run", payload: { from: pick.path, x: pick.x, y: pick.y, paths, actor: "user" }, what: `Match white balance of ${paths.length} photo${paths.length === 1 ? "" : "s"} to the spot`, word };
+    }
+    return { p, rows: dot ? [paletteSelectionRow()] : palettePhotoRows(paletteMatchPhotos(targetTok, pool)), plan, entry, stage: "target", marks: one && one.frame ? [one.frame.path] : [] };
   }
 
   const frames = paletteTargets();
@@ -727,12 +769,12 @@ function paletteStageB(entry, rest, p, spaced = false) {
       } else {
         const v = paletteFlagValue(value);
         if (!v) {
-          plan = need(`${word} what? pick, reject or clear`);
-          rows.push(...[["pick", "pick"], ["reject", "reject"], ["clear", "clear the flag"]].map(([w, l]) => ({ kind: "note", label: `${word} ${dot ? "." : targetTok} ${w}: ${l}` })));
+          plan = need(`${word} what? pick, keep, reject or clear`);
+          rows.push(...[["pick", "pick"], ["keep", "keep"], ["reject", "reject"], ["clear", "clear the flag"]].map(([w, l]) => ({ kind: "note", label: `${word} ${dot ? "." : targetTok} ${w}: ${l}` })));
         } else flag = v.flag;
       }
       if (!plan) {
-        const verb = flag === "pick" ? "Pick" : flag === "reject" ? "Reject" : "Clear the flag on";
+        const verb = flag === "pick" ? "Pick" : flag === "keep" ? "Keep" : flag === "reject" ? "Reject" : "Clear the flag on";
         plan = { topic: "photo.flag.set", payload: { paths, flag }, what: `${verb} ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
       }
     }
@@ -1137,7 +1179,8 @@ function paletteClose() {
 // ------------------------------------------------------------------ keys
 
 window.addEventListener("keydown", (e) => {
-  if (e.key !== "/" || e.ctrlKey || e.altKey || e.metaKey || palette.open) return;
+  // the palette opens on its keymap key (openPalette, "/" by default; Settings > Keyboard rebinds it, #1092)
+  if (e.altKey || e.metaKey || palette.open || keyAction(e) !== "openPalette") return;
   const t = e.target;
   if (t && t.nodeType === 1 && (t.matches("input, textarea, select") || t.isContentEditable)) return;
   if (document.querySelector("dialog[open]")) return;

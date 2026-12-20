@@ -22,6 +22,7 @@ pub mod backup;
 mod search;
 pub mod privacy;
 pub mod statuses;
+pub mod receipts;
 use statuses::NEW_IMPORT_STATUS;
 pub use statuses::{CollectionStatus, StatusEdit, STATUS_COLORS, STATUS_NAME_MAX};
 mod sync;
@@ -158,7 +159,7 @@ CREATE TABLE IF NOT EXISTS photos (
   -- EXIF capture time in unix seconds, read by the Load pass. NULL until an
   -- image has been loaded (falls back to mtime for ordering/date display).
   captured_at INTEGER,
-  flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1,0,1)),
+  flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1,0,1,2)),
   label_slot INTEGER REFERENCES labels(slot) ON DELETE SET NULL,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -571,7 +572,7 @@ impl CatalogTx<'_> {
              VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 1)
              ON CONFLICT(path) DO UPDATE SET flag=excluded.flag,
                edited_at=max(unixepoch('subsec'), edited_at + 0.001), xmp_dirty=1",
-            params![key, coll, filename, flag.clamp(-1, 1)],
+            params![key, coll, filename, flag.clamp(-1, 2)],
         )?;
         Ok(())
     }
@@ -4808,7 +4809,7 @@ impl Catalog {
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     let coll = Self::collection_for_photo(&tx, &key);
-                    let flag = read.flag.map(|f| f.clamp(-1, 1)).unwrap_or(0);
+                    let flag = read.flag.map(|f| f.clamp(-1, 2)).unwrap_or(0);
                     let slot: Option<u8> = match &read.label {
                         Some(name) => match tx
                             .query_row("SELECT slot FROM labels WHERE name=?1", [name], |r| r.get(0))

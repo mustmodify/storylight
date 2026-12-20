@@ -39,7 +39,9 @@ pub mod hdr_orient;
 pub mod hdr_region;
 pub mod history;
 mod change;
+pub mod keys;
 pub mod look_match;
+pub mod wb_match;
 pub mod mask;
 pub mod models;
 pub mod name;
@@ -48,6 +50,8 @@ pub mod photo_collection;
 pub mod photo_delete;
 pub mod photo_remove;
 pub mod photo_export;
+pub mod problem_report;
+pub mod update_check;
 pub mod handlers;
 pub mod saves;
 pub mod event_edits;
@@ -614,6 +618,7 @@ mod tests {
             ("label", &["photo.label.set"]),
             ("label_name", &["label.name.set"]),
             ("look_match", &["develop.look.run"]),
+            ("wb_match", &["develop.wb.match.run"]),
             ("mask", &["develop.mask.add", "develop.mask.sky.set"]),
             ("photo_collection", &["photo.collection.set"]),
             ("remove", &["develop.remove.run"]),
@@ -686,7 +691,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 21, "pick, reject, unflag, the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
+        assert_eq!(seen, 23, "pick, reject, unflag, keep (#1073), the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper, show before (#1092) and open Settings are the bound actions");
     }
 
     /// #1048 step 2: no file but `change.rs` can record a history step. Every catalog change goes through `apply_change` (an Op list) or

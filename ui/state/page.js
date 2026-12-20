@@ -118,6 +118,8 @@
   devOpt("cropGuide", "cropGuide");
   devOpt("cropAspect", "cropAspect");
   devOpt("wbEyedropperOn", "wbOn");
+  devOpt("wbPick", "wbPick"); // the last spot the eyedropper read, { path, x, y }: the reference "Match white balance…" matches to (#1095)
+  devOpt("beforeAll", "beforeAll"); // the whole-photo Before is showing (#1092)
   // What the open photo's reply reported (D2): the profile the viewport rendered with, the lens profile and whether the correction is on are
   // view.develop.shown (the viewport's report, not edit values: the edit's own choices are developState.profile and .lens_correction); the
   // colour profiles of the camera model are data.profiles[model]; the photo's displayed aspect and full size are data.photos[path].shape.

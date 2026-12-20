@@ -20,10 +20,10 @@ const SORT_KEYS = [
 /// What a screen opens sorted by: the collection by shoot time, a stack picks first.
 const SORT_DEFAULTS = { collection: "time", stack: "flag" };
 
-/// 0 for a pick, 1 for an unflagged frame, 2 for a reject: the order flags sort in.
-const flagRank = (flag) => (flag === 1 ? 0 : flag === -1 ? 2 : 1);
+/// 0 for a pick, 1 for a keep, 2 for an undecided frame, 3 for a reject: the order flags sort in (#1073).
+const flagRank = (flag) => (flag === 1 ? 0 : flag === 2 ? 1 : flag === -1 ? 3 : 2);
 /// What a frame adds to its stack's rating.
-const flagScore = (flag) => (flag === 1 ? 3 : flag === -1 ? -1 : 1);
+const flagScore = (flag) => (flag === 1 ? 3 : flag === 2 ? 2 : flag === -1 ? -1 : 1);
 
 /// Compare two frames' shoot times: the capture stamp, then the file's own time.
 function sortCompareTime(a, b) {
@@ -50,9 +50,9 @@ function stackScore(stack, flagOf) {
   return (stack.frames || []).reduce((n, f) => n + flagScore(flagOf(f.path)), 0);
 }
 
-/// A stack's best flag, as a rank: any pick -> 0, else any unflagged -> 1, else 2.
+/// A stack's best flag, as a rank: any pick -> 0, else any keep -> 1, else any undecided -> 2, else 3.
 function stackFlagRank(stack, flagOf) {
-  let best = 2;
+  let best = 3;
   for (const f of stack.frames || []) best = Math.min(best, flagRank(flagOf(f.path)));
   return best;
 }

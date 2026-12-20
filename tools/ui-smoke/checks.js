@@ -65,7 +65,9 @@
   // The element's own box is left out: it is the line that changed.
   const around = (el) => {
     const p = el.parentElement;
-    const box = (n) => { const b = n.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); };
+    // Positions are measured from the parent's top left, so a pane that has scrolled or settled by a pixel between two readings is not a move (the flake in #973's check).
+    const o = p.getBoundingClientRect();
+    const box = (n) => { const b = n.getBoundingClientRect(); return [b.left - o.left, b.top - o.top, b.width, b.height].map(Math.round).join(","); };
     return [box(p), ...[...p.children].filter((c) => c !== el).map(box), ...(p.parentElement ? [...p.parentElement.children].filter((c) => c !== p).map(box) : [])].join("|");
   };
   const inView = (el, fn) => {
@@ -282,6 +284,32 @@
       ok("its slider shows the value, in Lightroom's units", document.querySelector('[data-out="hsl_sat_green"]').textContent === "-29" && Math.abs(posToValue(DEVELOP_SECTIONS.flatMap((x) => x.rows).find((r) => r.k === "hsl_sat_green"), parseFloat(sl.value)) + 29) < 1);
       document.querySelector('[data-reset="' + DEVELOP_SECTIONS.findIndex((x) => x.extras === "mixer") + '"]').click();
       ok("the mixer's Reset clears every colour at once", DEVELOP_SECTIONS.find((x) => x.extras === "mixer").rows.every((r) => developState[r.k] === 0) && !document.querySelector("[data-mixer-band].set"));
+      { // #1081: each colour's dot is a pie of how much of that colour the photo has; hovering a chip shows where it is
+        const wasShares = bandShares;
+        bandShares = [0.02, 0.12, 0.0, 0.004, 0.0, 0.24, 0.06, 0.0]; // Blue is the most present; Orange half of it
+        buildDevelopPanel();
+        const chip = (b) => document.querySelector(`[data-mixer-band="${b}"]`);
+        const bg = (b) => chip(b).querySelector(".swatch").style.background;
+        ok("#1081: a dot is a conic-gradient pie", /conic-gradient/.test(bg("blue")) && /conic-gradient/.test(bg("orange")), bg("blue"));
+        ok("#1081: the most present colour (Blue) fills its dot", /\b100(\.0)?%/.test(bg("blue")), bg("blue"));
+        ok("#1081: Orange, half of Blue, is filled to 50%", /\b50(\.0)?%/.test(bg("orange")), bg("orange"));
+        ok("#1081: a colour the photo does not have is an empty dot", /\b0(\.0)?%/.test(bg("yellow")) && !/\b(100|50)(\.0)?%/.test(bg("yellow").split("color-mix")[0]), bg("yellow"));
+        ok("#1081: the chip's title says the true share", /Orange: 12% of the photo/.test(chip("orange").title) && /Red: 2% of the photo/.test(chip("red").title) && /Green: under 1% of the photo/.test(chip("green").title), `${chip("orange").title} | ${chip("red").title} | ${chip("green").title}`);
+        bandShares = [0.001, 0.002, 0, 0, 0.004, 0.001, 0, 0.003]; // a grey photo: every share under 0.5%
+        paintMixerPies();
+        ok("#1081: a grey photo shows every dot empty", HSL_BANDS.every(([b]) => !/\b(100|50)(\.0)?%/.test(bg(b).split("color-mix")[0]) && /\b0(\.0)?%/.test(bg(b))), bg("aqua"));
+        const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "set_band_overlay").map((c) => c.args.band);
+        const n0 = calls().length;
+        chip("orange").dispatchEvent(new Event("mouseenter"));
+        ok("#1081: hovering Orange asks the render thread to show where Orange is (band 2)", calls().slice(n0).join() === "2", calls().slice(n0).join());
+        chip("orange").dispatchEvent(new Event("mouseleave"));
+        ok("#1081: leaving it clears the overlay", calls().slice(n0).join() === "2,0", calls().slice(n0).join());
+        chip("blue").dispatchEvent(new Event("focus"));
+        chip("blue").dispatchEvent(new Event("blur"));
+        ok("#1081: keyboard focus does the same (Blue is band 6)", calls().slice(n0).join() === "2,0,6,0", calls().slice(n0).join());
+        bandShares = wasShares;
+        buildDevelopPanel();
+      }
       // grading
       const tabs = [...document.querySelectorAll("#develop-controls [data-grade-wheel]")];
       ok("#79: the grading has four wheels, Shadows chosen, and its Blending (50) and Balance (0)", tabs.map((t) => t.dataset.gradeWheel).join() === "shadows,midtones,highlights,global" && tabs[0].classList.contains("on") && sliders().includes("grading_blending") && sliders().includes("grading_balance") && document.querySelector('[data-out="grading_blending"]').textContent === "50" && document.querySelector('[data-out="grading_balance"]').textContent === "0");
@@ -1108,17 +1136,17 @@
       for (const p of ["E:/x/a.cr3", "E:/x/c.cr3", "E:/x/d.cr3", "E:/x/e.cr3"]) shortlistMap[pathKey(p)] = true;
       // on the shortlist: a (pick), c (unflagged), d (reject), e (unflagged); not on it: b (pick)
       const passing = (filter) => groupings.flatMap((x) => x.frames).filter((f) => framePassesFilter(filter, f.path)).map((f) => f.filename.replace(".cr3", "")).join("");
-      ok("Shortlisted alone (every flag ticked) shows all the shortlisted photos, any flag", passing("purs") === "acde", passing("purs"));
+      ok("Shortlisted alone (every flag ticked) shows all the shortlisted photos, any flag", passing("pkurs") === "acde", passing("pkurs"));
       ok("Shortlisted + Picked shows the shortlisted photos that are picked", passing("ps") === "a", passing("ps"));
       ok("Shortlisted + Picked + Rejected", passing("prs") === "ad", passing("prs"));
       ok("Shortlisted + Unflagged", passing("us") === "ce", passing("us"));
       ok("Picked alone is today's: every pick, shortlisted or not", passing("picks") === "ab" && passing("p") === "ab", passing("p"));
       ok("off is everything", passing("all") === "abcde");
       ok("Shortlisted with no flag ticked shows nothing, and is an empty flag filter", passing("s") === "" && emptyFlagFilter("s") && emptyFlagFilter("") && !emptyFlagFilter("ps"));
-      ok("filterForLetters keeps the box: the flags then s", filterForLetters("pur") === "all" && filterForLetters("p") === "picks" && filterForLetters("purs") === "purs" && filterForLetters("sp") === "ps" && filterForLetters("s") === "s");
+      ok("filterForLetters keeps the box: the flags then s", filterForLetters("pkur") === "all" && filterForLetters("p") === "picks" && filterForLetters("pkurs") === "pkurs" && filterForLetters("sp") === "ps" && filterForLetters("s") === "s");
       ok("a stack under it shows only its passing frames, with the rest counted as hidden", (() => { const v = visibleStacks(groupings, "ps"); return v.length === 1 && v[0].key === "k1" && v[0].frames.length === 1 && v[0].hidden === 2; })());
-      ok("the Filter card has a Shortlisted row with its count, beside the flag rows", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("ps", flagCounts()); const r = h.querySelector('input[data-flag="s"]'); return !!r && r.checked && !h.querySelector('input[data-flag="p"]:not(:checked)') === true && h.querySelector('input[data-flag="u"]').checked === false && h.querySelector('.hcount[data-count="s"]').textContent === "4" && h.querySelectorAll("input").length === 4; })());
-      ok("...unticked when the filter has no s", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pur", flagCounts()); return h.querySelector('input[data-flag="s"]').checked === false; })());
+      ok("the Filter card has a Shortlisted row with its count, beside the flag rows", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("ps", flagCounts()); const r = h.querySelector('input[data-flag="s"]'); return !!r && r.checked && !h.querySelector('input[data-flag="p"]:not(:checked)') === true && h.querySelector('input[data-flag="u"]').checked === false && h.querySelector('.hcount[data-count="s"]').textContent === "4" && h.querySelectorAll("input").length === 5; })());
+      ok("...unticked when the filter has no s", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pkur", flagCounts()); return h.querySelector('input[data-flag="s"]').checked === false; })());
       ok("flagCounts counts the shortlisted photos of the collection, not what the filter shows", flagCounts().s === 4 && flagCounts().p === 2);
 
       // the header count
@@ -1202,7 +1230,7 @@
       radio("grid").click();
       ok("choosing Grid opens the drawer on the synthetic stack (the store's open stack is its key, the view says so)", gridViewOpen() && openGrouping === SLK && SL.getState().view.library.view === "grid" && !!document.querySelector(`.stack-loupe[data-key="${SLK}"]`) && document.body.classList.contains("grid-view"), String(openGrouping));
       ok("Grid shows EVERY photo the Filter lets through, flat, in Sort order: the shortlist is not a filter of the view (a, b, c, d, e, f)", names() === "abcdef" && !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack"), names());
-      setFlagFilter("purs"); // the Filter card's Shortlisted box (with every flag): the shortlisted photos, the rest of this section is about those
+      setFlagFilter("pkurs"); // the Filter card's Shortlisted box (with every flag): the shortlisted photos, the rest of this section is about those
       ok("ticking Shortlisted in the Filter narrows it to the shortlisted photos (a, c, e, f)", names() === "acef", names());
       ok("SPIKE: the drawer on the synthetic stack leaves data.stacks and data.stackOf exactly as they were", unchanged(), JSON.stringify(Object.keys(data().stacks)));
       ok("...and openLoupeG is the derived stack, which is not among the stacks", openLoupeG.key === SLK && openLoupeG.synthetic === true && !data().stacks[SLK] && !Object.values(data().stackOf).includes(SLK));
@@ -1239,7 +1267,7 @@
       ok("ticking the Filter card in the drawer changes the filter (Unflagged off: nothing is left of Shortlisted alone)", flagFilter === "s" && names() === "", flagFilter + " " + names());
       setFlagFilter("all");
       ok("the filter off: every photo again", names() === "abcdef" && sub() === "6 photos", names());
-      setFlagFilter("purs");
+      setFlagFilter("pkurs");
       ok("(Shortlisted ticked again: the four)", names() === "acef" && sub() === "4 photos \u00b7 2 hidden", names());
 
       // ---- the cursor, a single click, a double click, the rail, next and previous
@@ -1604,7 +1632,7 @@
       ok("with nothing selected Shift+Right selects the first card", keys() === "g0", keys());
       // a flag filter: the range is the cards shown
       for (const f of [...groupings[3].frames, ...groupings[4].frames]) flagMap[pathKey(f.path)] = -1;
-      flagFilter = "keep";
+      flagFilter = "pu";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
       groupings.forEach((g) => wireGrouping(g));
@@ -1729,7 +1757,7 @@
 
       // the flag filter: the order is the displayed one, hidden cards are not in the range
       for (const f of [...groupings[4].frames, ...groupings[5].frames]) flagMap[pathKey(f.path)] = -1;
-      flagFilter = "keep";
+      flagFilter = "pu";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
       groupings.forEach((g) => wireGrouping(g));
@@ -1937,11 +1965,17 @@
       const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       const flag = (n) => flagMap[`e:/x/pn-${n}.cr3`];
       const at = (n) => { focusFile = `${n}.cr3`; frameSelection = new Set([focusFile]); };
-      ok("K and N are bound, and have names in the keymap editor", KEYMAP.pickNext.includes("k") && KEYMAP.rejectNext.includes("n") && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
+      ok("K and N are bound, and have names in the keymap editor", KEYMAP.keepNext.includes("k") && KEYMAP.pickNext.includes("y") && KEYMAP.rejectNext.includes("n") && /Keep and next/.test(KEYMAP_LABELS.keepNext) && /Pick and next/.test(KEYMAP_LABELS.pickNext) && /Reject and next/.test(KEYMAP_LABELS.rejectNext));
 
       at("a");
       press("k");
-      ok("K picks the photo and moves to the next one", flag("a") === 1 && focusFile === "b.cr3", `${flag("a")} ${focusFile}`);
+      ok("K keeps the photo (flag 2) and moves to the next one (#1073)", flag("a") === 2 && focusFile === "b.cr3", `${flag("a")} ${focusFile}`);
+      press("y");
+      ok("Y picks the photo (sets flag 1, never a toggle) and moves on (#1073)", flag("b") === 1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
+      at("b");
+      press("y");
+      ok("...Y again leaves it picked: it sets, never toggles", flag("b") === 1);
+      at("b");
       press("n");
       ok("N rejects it and moves on", flag("b") === -1 && focusFile === "c.cr3", `${flag("b")} ${focusFile}`);
       press("p");
@@ -1957,7 +1991,7 @@
       press("n");
       ok("at the last photo N flags it and stays", flag("d") === -1 && focusFile === "d.cr3");
       press("k");
-      ok("...and K too", flag("d") === 1 && focusFile === "d.cr3");
+      ok("...and K too", flag("d") === 2 && focusFile === "d.cr3");
 
       at("a");
       frameSelection = new Set(["a.cr3", "b.cr3"]);
@@ -1970,12 +2004,12 @@
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       fullViewOpen(frames[0].path, g);
       press("k");
-      ok("in full-view K picks the photo and shows the next", flag("a") === 1 && fullView.frames[fullView.index].filename === "b.cr3");
+      ok("in full-view K keeps the photo and shows the next", flag("a") === 2 && fullView.frames[fullView.index].filename === "b.cr3");
       press("n");
       ok("...N rejects it and shows the next", flag("b") === -1 && fullView.frames[fullView.index].filename === "c.cr3");
       fullViewStep(1);
       press("k");
-      ok("...at the last photo it flags and stays", flag("d") === 1 && fullView.frames[fullView.index].filename === "d.cr3");
+      ok("...at the last photo it flags and stays", flag("d") === 2 && fullView.frames[fullView.index].filename === "d.cr3");
       fullViewClose(false);
 
       // Preview-view follows the cursor.
@@ -1983,7 +2017,7 @@
       at("a");
       previewViewOpen(frames[0].path, g);
       press("k");
-      ok("preview-view follows K to the next photo", flag("a") === 1 && previewView && previewView.path === frames[1].path, previewView && previewView.path);
+      ok("preview-view follows K to the next photo", flag("a") === 2 && previewView && previewView.path === frames[1].path, previewView && previewView.path);
       previewViewClose();
     } finally {
       toggleScreen("library", wasLib);
@@ -3212,6 +3246,23 @@
       ok("pressing it holds the group back, reads After and shows the struck-through eye", bypassTab === "light" && /After/.test(document.getElementById("group-bypass").textContent) && eye() !== before, String(bypassTab));
       document.getElementById("group-bypass").click();
       ok("pressing again brings it back", bypassTab === null && eye() === before);
+      // #1092: the whole-photo Before, an empty edit; view state only
+      ok("#1092: the keymap has the Before key (a backslash) and the palette key (a slash), read from the one table", KEYMAP.developBefore && KEYMAP.developBefore[0] === "\\" && KEYMAP.openPalette && KEYMAP.openPalette[0] === "/" && KEYMAP_LABELS.developBefore === "Show before / Show after");
+      const callsBefore = window.__SL_CALLS.length;
+      ok("Before is off to begin with and the picture is the edit", !beforeAll && effectiveEdit() === developState && $("before-note").hidden);
+      setBeforeAll(true);
+      ok("Before on: the picture is rendered from an EMPTY edit and the note shows", beforeAll && Object.keys(effectiveEdit()).length === 0 && !$("before-note").hidden);
+      ok("...the sliders and the edit still hold what they were", developState !== effectiveEdit() && Object.keys(developState).length > 0);
+      pushDevelop();
+      ok("an edit pushed while Before shows turns it off first, so no edit is made blind", !beforeAll && effectiveEdit() === developState && $("before-note").hidden);
+      setBeforeAll(true);
+      setBeforeAll(false);
+      ok("pressing again ends it", !beforeAll && effectiveEdit() === developState);
+      ok("...and Before makes no saved edit and no history step", !window.__SL_CALLS.slice(callsBefore).some((c) => /develop\.edit\.set|develop\.set|history/.test(JSON.stringify(c))));
+      setBeforeAll(true);
+      setScreen("library");
+      ok("leaving Develop ends it", !beforeAll);
+      setScreen("develop");
       setDevelopTab("info");
       ok("on Info Reset is off and Before / After is gone", document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
     } finally {
@@ -3845,7 +3896,7 @@
       previewViewShow("E:/x/b.cr3");
       ok("...Rejected for a reject", word() === "Rejected" && el().querySelector(".pv-name").textContent === "b.cr3", word());
       previewViewShow("E:/x/c.cr3");
-      ok("...Unflagged for neither", word() === "Unflagged" && el().querySelector(".pv-name").textContent === "c.cr3", word());
+      ok("...Undecided for neither", word() === "Undecided" && el().querySelector(".pv-name").textContent === "c.cr3", word());
       focusFile = "c.cr3"; // the drawer's cursor is on the photo preview-view shows
       paintFrameSelection(document.querySelector(".stack-loupe"));
       press("p");
@@ -3859,7 +3910,7 @@
       ok("the menu is closed and shows no key letters", menu().hidden && menu().textContent === "" && !/\b[PXU]\b/.test(btn().textContent));
       btn().click();
       const items = () => [...menu().querySelectorAll("[data-flag]")].map((b) => `${b.children[0].textContent} ${b.children[1].textContent}`);
-      ok("a click opens it: Pick, Reject and Unflag with P, X and U", !menu().hidden && items().join("|") === "Pick P|Reject X|Unflag U", items().join("|"));
+      ok("a click opens it: Pick, Keep, Reject and Clear flag, with P, X and U (Keep has no key yet)", !menu().hidden && items().join("|") === "Pick P|Keep |Reject X|Clear flag U", items().join("|"));
       ok("...the current state is highlighted", menu().querySelector(".current").dataset.flag === "-1");
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       ok("Esc closes the menu and stays in preview-view", menu().hidden && previewViewIsOpen());
@@ -4137,7 +4188,7 @@
     ok("sort functions exist", typeof sortStacks === "function" && typeof sortFrames === "function");
     ok("shoot time: a stack sits at its earliest frame (B at 10:00, not its pick at 10:09)", keys(sortStacks(list, "time", flagOf)) === "E B A D C", keys(sortStacks(list, "time", flagOf)));
     // scores: A 1, B 3-1=2, C 2, D -1, E 4. B and C tie at 2: B is earlier.
-    ok("rating: +3 pick, +1 unflagged, -1 reject, best first; a tie goes to the earlier stack", keys(sortStacks(list, "rating", flagOf)) === "E B C A D", keys(sortStacks(list, "rating", flagOf)));
+    ok("rating: +3 pick, +1 undecided, -1 reject, best first; a tie goes to the earlier stack", keys(sortStacks(list, "rating", flagOf)) === "E B C A D", keys(sortStacks(list, "rating", flagOf)));
     ok("flag: stacks with a pick, then unflagged, then only rejects; time inside each", keys(sortStacks(list, "flag", flagOf)) === "E B A C D", keys(sortStacks(list, "flag", flagOf)));
     ok("hand: the stored order, unchanged", keys(sortStacks(list, "hand", flagOf)) === "A B C D E");
     ok("sorting does not touch its input", keys(list) === "A B C D E");
@@ -5846,14 +5897,14 @@
       const c = mk(18, "c");
       flag(c, 2, 15);
       d = tile(c);
-      ok("2 picks, 15 rejects, 1 unflagged: all three segments", JSON.stringify(bar(d)) === '["pk 11","rj 83","uf 6"]', JSON.stringify(bar(d)));
-      ok("...the badge says what is left to decide", d.querySelector(".count").textContent.trim() === "1 unflagged" && d.querySelector(".count").classList.contains("unflagged"), d.querySelector(".count").outerHTML);
+      ok("2 picks, 15 rejects, 1 undecided: all three segments", JSON.stringify(bar(d)) === '["pk 11","rj 83","uf 6"]', JSON.stringify(bar(d)));
+      ok("...the badge says what is left to decide", d.querySelector(".count").textContent.trim() === "1 undecided" && d.querySelector(".count").classList.contains("unflagged"), d.querySelector(".count").outerHTML);
       ok("...and the caption has all three, coloured", d.querySelectorAll(".grouping-cap small .pk, .grouping-cap small .rj, .grouping-cap small .uf").length === 3);
 
       const e = mk(5, "e");
       flag(e, 0, 0);
       d = tile(e);
-      ok("a stack with nothing flagged is all grey and says 5 unflagged", JSON.stringify(bar(d)) === '["uf 100"]' && d.querySelector(".count").textContent.trim() === "5 unflagged");
+      ok("a stack with nothing flagged is all grey and says 5 undecided", JSON.stringify(bar(d)) === '["uf 100"]' && d.querySelector(".count").textContent.trim() === "5 undecided");
       ok("a single photo keeps its own glyph and has no bar", !tile(mk(1, "s")).querySelector(".flag-bar"));
 
       // The tile repaints from the flag map: flag a normal photo and the bar and badge follow.
@@ -5918,16 +5969,16 @@
 
       // One setting per control: the filter and the sort do not move each other.
       sortKeys.collection = "time";
-      flagFilter = "keep"; // hides C's rejects
+      flagFilter = "pu"; // hides C's rejects
       const filtered = visibleStacks(groupings);
       ok("filter and sort are separate: Hide rejects drops C and the time order stays", keys(filtered) === "a,b,d", keys(filtered));
       setSortKey("collection", "flag");
-      ok("...changing the sort did not change the filter", flagFilter === "keep" && keys(visibleStacks(groupings)) === "b,d,a", `${flagFilter} ${keys(visibleStacks(groupings))}`);
+      ok("...changing the sort did not change the filter", flagFilter === "pu" && keys(visibleStacks(groupings)) === "b,d,a", `${flagFilter} ${keys(visibleStacks(groupings))}`);
       setFlagFilter("all");
       ok("...nor the filter the sort", sortKeys.collection === "flag");
 
       // The list the renderer gets is the list the header counts.
-      for (const f of ["all", "picks", "keep", "r", "pr", "nr"]) {
+      for (const f of ["all", "picks", "pu", "r", "pr", "nr"]) {
         flagFilter = f;
         const list = visibleStacks(groupings);
         const want = groupings.filter((g) => g.frames.some((fr) => framePassesFilter(f, fr.path))).length;
@@ -6073,14 +6124,16 @@
       // Filter: checkboxes, several at once, one setting each.
       $("menu-filter").click();
       const box = (c) => $("card-filter").querySelector(`[data-flag="${c}"]`);
-      ok("Filter has Pick, Unflagged and Rejected, all checked", ["p", "u", "r"].every((c) => box(c) && box(c).checked));
+      ok("Filter has Picked, Kept, Undecided and Rejected, all checked", ["p", "k", "u", "r"].every((c) => box(c) && box(c).checked));
       box("r").checked = false;
       box("r").dispatchEvent(new Event("change", { bubbles: true }));
-      ok("unchecking Rejected hides rejects", flagFilter === "keep", flagFilter);
+      ok("unchecking Rejected hides rejects", flagFilter === "pku", flagFilter);
       ok("...the card stays open and shows the new state", open("filter") && !box("r").checked && box("p").checked && box("u").checked);
       box("u").checked = false;
       box("u").dispatchEvent(new Event("change", { bubbles: true }));
-      ok("two boxes off leaves Picked only, and no box is disabled", flagFilter === "picks" && !box("p").disabled, `${flagFilter} ${box("p").disabled}`);
+      box("k").checked = false;
+      box("k").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("three boxes off leaves Picked only, and no box is disabled", flagFilter === "picks" && !box("p").disabled, `${flagFilter} ${box("p").disabled}`);
       press("Escape");
 
       // Sort: one radio per order, and choosing one does not touch the filter.
@@ -6427,7 +6480,7 @@
       ok("...the stack keeps its frames that pass, a count and the hidden number", picks[0].frames.length === 3 && picks[0].count === 3 && picks[0].hidden === 9, JSON.stringify([picks[0].frames.length, picks[0].count, picks[0].hidden]));
       ok("...and its real key and uuid, so actions address the real stack", picks[0].key === "a" && picks[0].uuid === "u-a");
       ok("...the real stack is not touched", a.frames.length === 12 && a.count === 12 && a.hidden === undefined);
-      const keep = visibleStacks(list, "keep");
+      const keep = visibleStacks(list, "pu");
       ok("Hide rejects: unflagged stacks stay, all-rejected ones go", keep.map((g) => g.key).join() === "a,c", keep.map((g) => g.key).join());
       ok("...a stack with nothing hidden is the same object", keep[1] === c);
     } finally {
@@ -6507,15 +6560,15 @@
       // Hide rejects, with two unflagged frames.
       delete flagMap["e:/x/f0.cr3"];
       delete flagMap["e:/x/f1.cr3"];
-      flagFilter = "keep";
+      flagFilter = "pu";
       paint();
-      ok("Hide rejects: picked and unflagged are shown, the 7 rejected are hidden", cap().startsWith("3 picked \u00b7 2 unflagged \u00b7 7 hidden"), cap());
-      ok("...the badge still asks for the 2 unflagged", badge() === "2 unflagged", badge());
+      ok("Hide rejects: picked and unflagged are shown, the 7 rejected are hidden", cap().startsWith("3 picked \u00b7 2 undecided \u00b7 7 hidden"), cap());
+      ok("...the badge still asks for the 2 undecided", badge() === "2 undecided", badge());
 
       // A flag change under the filter re-derives what the tile shows.
       flagMap["e:/x/f9.cr3"] = -1;
       paintGridFlags();
-      ok("a reject under Hide rejects takes the frame out of the tile", cap().startsWith("2 picked \u00b7 2 unflagged \u00b7 8 hidden") && label() === "4 images", `${cap()} | ${label()}`);
+      ok("a reject under Hide rejects takes the frame out of the tile", cap().startsWith("2 picked \u00b7 2 undecided \u00b7 8 hidden") && label() === "4 images", `${cap()} | ${label()}`);
 
       // The last pick of a stack leaves under Picks only: the stack leaves the grid.
       flagFilter = "picks";
@@ -6993,7 +7046,7 @@
       ok("flag <photo> rej reads the value by prefix", !!f && f.args.payload.flag === "reject" && f.args.payload.paths[0] === "E:/x/_T1A5812.CR3", f && JSON.stringify(f.args.payload));
       r.open("flag _T1A5812 zzz");
       r.key("Enter");
-      ok("an unknown flag value is refused", /pick, reject or clear/.test(r.status()), r.status());
+      ok("an unknown flag value is refused", /pick, keep, reject or clear/.test(r.status()), r.status());
       const c0 = sent("stack.cover.set").length;
       r.open("cover . 5813");
       r.key("Enter");
@@ -7070,6 +7123,28 @@
       r.open("match _T1A5812 60");
       r.key("Enter");
       ok("...with how much, when given", sent("develop.look.run").slice(-1)[0].args.payload.strength === 60);
+      r.open("match _T1A5812 light");
+      r.key("Enter");
+      ok("#1095: /match <photo> light sends only: light and no strength", sent("develop.look.run").slice(-1)[0].args.payload.only === "light" && !("strength" in sent("develop.look.run").slice(-1)[0].args.payload));
+      r.open("match _T1A5812 colour 40");
+      r.key("Enter");
+      ok("...colour with a strength, in either order", sent("develop.look.run").slice(-1)[0].args.payload.only === "colour" && sent("develop.look.run").slice(-1)[0].args.payload.strength === 40);
+      // #1095: Match white balance names no reference but the spot picked on the open photo with the eyedropper
+      ok("#1095: Match white balance is in the table and offered in Develop", PALETTE_WORDS.some((w) => w.command === "develop.wb.match.run" && w.label === "Match white balance…") && paletteEntries().some((e) => e.command === "develop.wb.match.run"));
+      const w0 = sent("develop.wb.match.run").length;
+      wbPick = null;
+      r.open("matchwb _T1A5812");
+      r.key("Enter");
+      ok("...with no pick it sends nothing and says to pick the spot first", sent("develop.wb.match.run").length === w0 && /eyedropper first/.test(r.status()), r.status());
+      wbPick = { path: "E:/x/_T1A5811.CR3", x: 0.2, y: 0.3 };
+      r.open("matchwb _T1A5812");
+      r.key("Enter");
+      const wm = sent("develop.wb.match.run").slice(w0);
+      ok("...with a pick on the open photo it sends the reference spot and the named photo", wm.length === 1 && wm[0].args.payload.from === "E:/x/_T1A5811.CR3" && wm[0].args.payload.x === 0.2 && wm[0].args.payload.y === 0.3 && JSON.stringify(wm[0].args.payload.paths) === '["E:/x/_T1A5812.CR3"]' && wm[0].args.payload.actor === "user", JSON.stringify(wm));
+      r.open("matchwb _T1A5811");
+      r.key("Enter");
+      ok("...and the open photo itself is refused", sent("develop.wb.match.run").length === w0 + 1 && /open photo/.test(r.status()), r.status());
+      wbPick = null;
       const l1 = sent("develop.look.run").length;
       r.open("match");
       r.key("Enter");
@@ -7189,7 +7264,7 @@
   });
 
   section("every word names a registry id and its values fit that command", () => {
-    const flag = JSON.parse('{"type":"object","properties":{"paths":{"type":"array"},"flag":{"type":["string","null"],"enum":["pick","reject",null]},"actor":{"type":"string"}},"required":["paths","flag"]}');
+    const flag = JSON.parse('{"type":"object","properties":{"paths":{"type":"array"},"flag":{"type":["string","null"],"enum":["pick","keep","reject",null]},"actor":{"type":"string"}},"required":["paths","flag"]}');
     const history = JSON.parse('{"type":"object","properties":{"scope":{"type":"string"}}}');
     const none = JSON.parse('{"type":"object","properties":{}}');
     const schemas = { "photo.flag.set": flag, "history.undo": history, "history.redo": history, "stack.name.set": none, "stack.cover.set": none };
@@ -7366,25 +7441,35 @@
     try {
       const letters = (t) => paletteParseShow(t).letters;
       ok("pick == p == Picks only", letters("pick") === "p" && letters("p") === "p" && filterForLetters("p") === "picks");
-      ok("picked unflagged == pu == up == Hide rejects", letters("picked unflagged") === "pu" && letters("pu") === "pu" && letters("up") === "pu" && filterForLetters("pu") === "keep");
+      ok("picked unflagged == pu == up == Hide rejects", letters("picked unflagged") === "pu" && letters("pu") === "pu" && letters("up") === "pu" && filterForLetters("pu") === "pu");
       ok("r == x == rejected: rejects only", letters("r") === "r" && letters("x") === "r" && letters("rejected") === "r" && filterForLetters("r") === "r");
-      ok("all clears; none, or /show alone, shows nothing", letters("all") === "pur" && filterForLetters("pur") === "all" && letters("none") === "" && letters("") === "" && filterForLetters("") === "");
-      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /picked, unflagged, rejected, all, none/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
+      ok("all clears; none, or /show alone, shows nothing", letters("all") === "pkur" && filterForLetters("pkur") === "all" && letters("none") === "" && letters("") === "" && filterForLetters("") === "");
+      ok("a bad word or letter is refused with the list", !!paletteParseShow("pz").error && /picked, kept, undecided, rejected, all, none/.test(paletteParseShow("pz").error) && !!paletteParseShow("bogus").error);
       r.open("show r");
       r.key("Enter");
       ok("/show r shows rejects only", flagFilter === "r", flagFilter);
       ok("the Filter card checks the flags shown, and disables none", /data-flag="r" checked>/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="u" checked>/.test(filterCardHtml("ur")) && !/disabled/.test(filterCardHtml("r")) && !/disabled/.test(filterCardHtml("")) && !/checked/.test(filterCardHtml("")));
       r.open("show picked unflagged");
       r.key("Enter");
-      ok("/show picked unflagged is the Hide rejects vibe", flagFilter === "keep", flagFilter);
+      ok("/show picked unflagged is the Hide rejects vibe", flagFilter === "pu", flagFilter);
       ok("/show unflagged, /show u, and the old /show normal and letter n all mean unflagged only", letters("unflagged") === "u" && letters("u") === "u" && letters("normal") === "u" && letters("n") === "u" && letters("pn") === "pu" && filterForLetters("n") === "u");
-      ok("the Filter card reads Picked, Unflagged and Rejected, with no Normal", /Picked/.test(filterCardHtml("pur")) && /Unflagged/.test(filterCardHtml("pur")) && /Rejected/.test(filterCardHtml("pur")) && !/Normal/.test(filterCardHtml("pur")));
+      // #1073: Keep is JW's middle flag (2): its letter k, its words, its place in the sort, its share of a stack's bar and badge.
+      ok("/show kept, keep and the letter k all mean Kept only; 'all' is pkur", letters("kept") === "k" && letters("keep") === "k" && letters("k") === "k" && letters("pku") === "pku" && letters("all") === "pkur" && filterForLetters("pku") === "pku" && filterForLetters("pkur") === "all");
+      ok("the old name 'keep' no longer means picks and undecided: it is not a filter name", FILTER_LETTERS.keep === undefined && SLState.filterLetters("keep") === "keep");
+      ok("Keep sorts between pick and undecided, and scores 2", flagRank(1) === 0 && flagRank(2) === 1 && flagRank(0) === 2 && flagRank(-1) === 3 && flagScore(2) === 2 && flagScore(1) === 3 && flagScore(0) === 1 && flagScore(-1) === -1);
+      ok("a stack's bar and badge count the keeps: undecided first, then a check with picks and keeps together", (() => {
+        const c = { pick: 1, keep: 2, rej: 1, undecided: 1 };
+        const done = { pick: 1, keep: 2, rej: 1, undecided: 0 };
+        return stackBadge(c).text === "1 undecided" && stackBadge(done).text === "\u2713 3" && stackBadge({ pick: 0, keep: 0, rej: 2, undecided: 0 }).text === "\u2715" && /class="kp"/.test(stackBarHtml(c)) && /2 kept/.test(stackMetaHtml({ count: 5, frames: [] }, c, ""));
+      })());
+      ok("the Filter card's four flag rows read Picked, Kept, Undecided, Rejected with P, K, U, X", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pkur", {}); return [...h.querySelectorAll("label")].slice(0, 4).map((l) => l.textContent.replace(/\s+/g, " ").trim()).join("|") === "Picked P|Kept K|Undecided U|Rejected X"; })(), "");
+      ok("the Filter card reads Picked, Kept, Undecided and Rejected, with no Normal", /Picked/.test(filterCardHtml("pkur")) && /Kept/.test(filterCardHtml("pkur")) && /Undecided/.test(filterCardHtml("pkur")) && /Rejected/.test(filterCardHtml("pkur")) && !/Normal/.test(filterCardHtml("pkur")));
       flagMap["e:/x/_t1a5811.cr3"] = -1;
       flagMap["e:/x/_t1a5812.cr3"] = 1;
       ok("the filter passes exactly the flags it names", framePassesFilter("r", "E:/x/_T1A5811.CR3") && !framePassesFilter("r", "E:/x/_T1A5812.CR3") && framePassesFilter("u", "E:/x/_T1A5813.CR3") && !framePassesFilter("u", "E:/x/_T1A5812.CR3") && framePassesFilter("pr", "E:/x/_T1A5811.CR3"));
       r.open("show pz");
       r.key("Enter");
-      ok("/show pz is refused and the filter stays", flagFilter === "keep" && /not a flag/.test(r.status()), `${flagFilter} ${r.status()}`);
+      ok("/show pz is refused and the filter stays", flagFilter === "pu" && /not a flag/.test(r.status()), `${flagFilter} ${r.status()}`);
       r.open("show");
       r.key("Enter");
       ok("/show alone shows nothing (#781)", flagFilter === "", JSON.stringify(flagFilter));
@@ -7429,7 +7514,7 @@
     const r = paletteRig();
     try {
       flagMap["e:/x/_t1a9001.cr3"] = -1;
-      flagFilter = "keep";
+      flagFilter = "pu";
       r.open("s 9001");
       ok("a rejected photo under Hide rejects is not matched", !r.rows().some((x) => x.classList.contains("photo")) && /Nothing in this collection/.test(r.rows().map((x) => x.textContent).join()));
       flagFilter = "all";
@@ -7491,7 +7576,7 @@
       setFlags({ "e:/x/a.cr3": 1, "e:/x/b.cr3": 1, "e:/x/c.cr3": -1 });
       setQuality({});
       groupings = [mk("k1", ["a", "b", "c"])];
-      flagFilter = "keep";
+      flagFilter = "pu";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       tagGroupingFrames();
       expandStack(groupings[0], null);
@@ -7512,7 +7597,7 @@
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       const cover = () => { const imgs = [...body.querySelectorAll(".stack .sheet img")]; return imgs.length ? imgs[imgs.length - 1].dataset.path : ""; };
       ok("filter off: a rejected top-ranked frame is not the cover either, the best unrejected frame is (#710)", cover() === "E:/x/b.cr3", cover());
-      flagFilter = "keep";
+      flagFilter = "pu";
       body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
       ok("Hide rejects: a rejected winner is not the cover, the best frame that passes is", cover() === "E:/x/b.cr3", cover());
       ok("...and the saved stack is not changed by it", groupings[0].frames.length === 3 && groupings[0].count === 3);
@@ -8103,7 +8188,7 @@
 
       // the counts line
       const counts = () => document.querySelector(".stack-loupe .wv-counts")?.textContent || "";
-      ok("the counts line shows the stack, the total, picked, rejected, unflagged and the page", /Garden › 8:25pm · 5 photos · 0 picked · 0 rejected · 5 unflagged · page 1 of 1/.test(counts()), counts());
+      ok("the counts line shows the stack, the total, picked, rejected, unflagged and the page", /Garden › 8:25pm · 5 photos · 0 picked · 0 rejected · 5 undecided · page 1 of 1/.test(counts()), counts());
       {
         // #914 note 4: the header has a band of its own: no photo starts above its bottom, so nothing is drawn over a figure
         const hdrBottom = Math.max(...[".wv-counts", ".wv-top"].map((sel) => document.querySelector(sel).getBoundingClientRect().bottom));
@@ -8117,12 +8202,12 @@
       focusFile = "a1.cr3";
       frameSelection = new Set();
       press("p");
-      ok("P changes it at once", /1 picked · 0 rejected · 4 unflagged/.test(counts()), counts());
+      ok("P changes it at once", /1 picked · 0 rejected · 4 undecided/.test(counts()), counts());
       focusFile = "a2.cr3";
       press("x");
-      ok("X too", /1 picked · 1 rejected · 3 unflagged/.test(counts()), counts());
+      ok("X too", /1 picked · 1 rejected · 3 undecided/.test(counts()), counts());
       press("u");
-      ok("U too", /1 picked · 0 rejected · 4 unflagged/.test(counts()), counts());
+      ok("U too", /1 picked · 0 rejected · 4 undecided/.test(counts()), counts());
       press("Escape");
       press("w");
 
@@ -8226,7 +8311,7 @@
       ok("an all-rejected stack looks the same as a rejected single", getComputedStyle(badge("rr")).backgroundColor === rj.backgroundColor && getComputedStyle(badge("rr")).color === rj.color);
       ok("a picked single shows a green flag badge at the top right", badge("ps") && badge("ps").textContent === "\u2691" && badge("ps").classList.contains("done") && rgb(getComputedStyle(badge("ps")).backgroundColor)[1] > rgb(getComputedStyle(badge("ps")).backgroundColor)[0] && Math.abs(off("ps") - off("rs")) <= 2);
       ok("an unflagged single has no badge", !badge("us"));
-      ok("a stack with some flagged keeps its count badge", badge("mx") && /unflagged/.test(badge("mx").textContent));
+      ok("a stack with some flagged keeps its count badge", badge("mx") && /undecided/.test(badge("mx").textContent));
       ok("no flag mark sits top-left on any card: no old chip, and every badge is in the right half", !body.querySelector(".stack-flags") && [...body.querySelectorAll(".stack > .count")].every((b) => { const r = b.getBoundingClientRect(), st = b.parentElement.getBoundingClientRect(); return (r.left + r.right) / 2 > st.left + st.width / 2; }));
       // a flag changes: the mark follows, in place
       flagMap[pathKey("E:/x/us1.cr3")] = -1;
@@ -8327,7 +8412,7 @@
       const shown = () =>
         (body.querySelector(".grouping-cap small")?.textContent || "") +
         ` | bar:${body.querySelectorAll(".flag-bar > i").length} | ${body.querySelector(".count")?.textContent || ""}`;
-      const right = () => shown().includes("1 picked") && shown().includes("1 rejected") && shown().includes("bar:3") && shown().includes("1 unflagged");
+      const right = () => shown().includes("1 picked") && shown().includes("1 rejected") && shown().includes("bar:3") && shown().includes("1 undecided");
       ok("the card shows its pick and reject counts", right(), shown());
       refreshRanking("E:/x");
       ok("...and still does after the covers are repainted", right(), shown());
@@ -8896,7 +8981,7 @@
         ok("#1028: and checking it", settingsFromForm().render_above_normal === true);
       }
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
-      ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use \(N\)ope or \(K\)eep to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
+      ok("Culling has 'Advance when pressing P and X', off by default, with the help line naming N and K", !document.getElementById("advance-on-flag").checked && /^Alternately, you can use Y \(Yes\), \(K\)eep or \(N\)ope to flag and move on\.$/.test(advanceHelpText()), advanceHelpText());
       ok("...and the help line shows rebound keys", (() => { const keep = KEYMAP.rejectNext; KEYMAP.rejectNext = ["x"]; const t = advanceHelpText(); KEYMAP.rejectNext = keep; return t.includes("X (Nope)"); })());
       ok("...with the line under Culling's pointing at Keyboard (#1061; JW's older words, 'also available under keyboard', are gone)", /The same shortcuts are under Keyboard\./.test(document.querySelector('.settings-pane[data-section="culling"]').textContent));
 
@@ -9100,6 +9185,46 @@
       window.__SL_OPEN_ANSWER = undefined;
     } catch (e) {
       results.push({ name: "Export (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the High quality choice on the Export screen (#1066) ---
+    try {
+      const screenWas = SL.getState().view.screen;
+      const stateWas = { lists: exportScreen.lists, source: exportScreen.source, size: exportScreen.size, dir: exportScreen.dir, run: exportScreen.run, status: exportScreen.status, quality: exportScreen.quality };
+      Object.assign(exportScreen, { lists: { selected: [], shortlist: ["E:/x/A.cr2", "E:/x/B.cr2"], picks: [], unrejected: [] }, source: "shortlist", size: "small", dir: "E:/out/c", run: null, status: null, quality: null });
+      showView("export");
+      renderExport();
+      { // #1066: the High quality checkbox is there ONLY when it applies; the estimated time is always there
+        const tick = () => new Promise((r) => setTimeout(r, 30));
+        const was = window.__SL_READS.photo_export_estimate_get, wasHq = exportScreen.hq;
+        window.__SL_READS.photo_export_estimate_get = { high_quality_applies: false, help: null, estimate: "about 5 seconds", seconds: 5, seconds_off: 5, seconds_on: 5, remembered: false };
+        exportCheckEstimate();
+        await tick();
+        ok("#1066: no High quality box when no step applies (a JPEG, or the original size)", !!$("export-hq") && $("export-hq").hidden && !$("export-hq-box"));
+        ok("#1066: the estimated time shows even then", /Estimated time: about 5 seconds/.test($("export-time").textContent) && !$("export-time").hidden);
+        window.__SL_READS.photo_export_estimate_get = { high_quality_applies: true, help: "High quality: removes colour fringes along edges; adds about 2 minutes", estimate: "about 3 minutes", seconds: 180, seconds_off: 60, seconds_on: 180, remembered: false };
+        exportScreen.hq = false;
+        exportCheckEstimate();
+        await tick();
+        ok("#1066: the box shows when a step applies, unchecked the first time, with the help line", !!$("export-hq-box") && !$("export-hq-box").checked && /removes colour fringes along edges; adds about 2 minutes/.test($("export-hq").textContent));
+        const asked = () => window.__SL_CALLS.filter((c) => c.cmd === "photo_export_estimate_get").slice(-1)[0];
+        $("export-hq-box").checked = true;
+        $("export-hq-box").dispatchEvent(new Event("change"));
+        await tick();
+        ok("#1066: ticking the box keeps the choice and asks for the time again with it", exportScreen.hq === true && !!asked() && asked().args.highQuality === true);
+        const run0 = window.__SL_CALLS.filter((c) => c.cmd === "photo_export_run").length;
+        await exportStart();
+        const r = window.__SL_CALLS.filter((c) => c.cmd === "photo_export_run").slice(run0)[0];
+        ok("#1066: the run carries high_quality while the box applies", !!r && r.args.highQuality === true, JSON.stringify(r && r.args));
+        clearInterval(exportScreen.poll);
+        exportScreen.run = null; exportScreen.status = null; exportScreen.hq = wasHq;
+        window.__SL_READS.photo_export_estimate_get = was;
+        renderExport();
+      }
+      Object.assign(exportScreen, stateWas);
+      showView(screenWas);
+    } catch (e) {
+      results.push({ name: "Export High quality (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- XMP-18: a key combination is not the bare key's binding ---------------------
@@ -11453,7 +11578,7 @@
         const ALL = "a.CR3,b.CR3,c.CR3,d.CR3,e.CR3,f.CR3,g.CR3,h.CR3";
 
         // (a) selected while the shortlist filter shows 2 of the 8: the selection is those 2, and stays those 2 when the filter is cleared
-        flagFilter = "purs"; render(); selectedGroupings.clear();
+        flagFilter = "pkurs"; render(); selectedGroupings.clear();
         selectedGroupings.add("e1"); selectedGroupings.add("e2");
         ok("#1042 (a): two stacks selected under the shortlist filter: the selection is the 2 shown photos", names() === "a.CR3,e.CR3" && gridSelectedPaths().length === 2, names());
         const m1 = menu();
@@ -11482,7 +11607,7 @@
         selectedGroupings.add("e1"); selectedGroupings.add("e2");
         ok("#1042 (b): no filter, both stacks selected: 8 photos", names() === ALL && exportListsNow().selected.length === 8, names());
         ok("...the menu says 2 stacks", /Pick 2 stacks/.test(menu()) && /Delete 8 photos from disk/.test(menu()), menu());
-        flagFilter = "purs"; render();
+        flagFilter = "pkurs"; render();
         ok("(b) narrowed to the shortlist: the menu says 2 and the selection bar counts photos", /Delete 2 photos from disk/.test(menu()) && /Pick 2 photos/.test(menu()) && !/8 photos/.test(menu()), menu());
         ok("...Export's Selected follows: 2", exportListsNow().selected.length === 2 && names() === "a.CR3,e.CR3", names());
         await deleteFromDisk(gridSelectedFiles(), () => {});
@@ -11492,7 +11617,7 @@
         ok("(b) back to no filter: all 8 are selected again", names() === ALL && exportListsNow().selected.length === 8, names());
 
         // the flags take the same photos (JW 341, the Tech Lead's ruling): P under the shortlist filter flags the 2, with no filter the 8
-        flagFilter = "purs"; render();
+        flagFilter = "pkurs"; render();
         const f0 = bus("photo.flag.set").length;
         applyGridFlag(1);
         const fl = bus("photo.flag.set").slice(f0);
@@ -11503,16 +11628,16 @@
         ok("...and with no filter the 8", fl2.length === 1 && fl2[0].paths.length === 8, JSON.stringify(fl2));
 
         // selecting AFTER the filter changed, then changing it: the stack's other photos stay out (JW's first case)
-        selectedGroupings.clear(); flagFilter = "purs"; render();
+        selectedGroupings.clear(); flagFilter = "pkurs"; render();
         selectedGroupings.add("e1");
         flagFilter = "all"; render();
         ok("#1042: selected under the filter, then widened: only the photo that was shown is selected", names() === "a.CR3", names());
         // #1044: the collection's own filter being set (setFlagFilter) never changes who is picked; opening a collection empties the selection
-        selectedGroupings.clear(); setFlagFilter("purs"); selectedGroupings.add("e1"); setFlagFilter("all");
+        selectedGroupings.clear(); setFlagFilter("pkurs"); selectedGroupings.add("e1"); setFlagFilter("all");
         ok("#1042/#1044: setFlagFilter after selecting leaves the picked photos alone (only a)", names() === "a.CR3", names());
         selectedGroupings.clear();
         ok("...and clearing the selection (what opening another collection does) leaves nothing picked", names() === "" && SL.getState().view.library.selection.picked.length === 0, names());
-        selectedGroupings.clear(); flagFilter = "purs"; render(); selectedGroupings.add("e1"); flagFilter = "all"; render();
+        selectedGroupings.clear(); flagFilter = "pkurs"; render(); selectedGroupings.add("e1"); flagFilter = "all"; render();
         paintGroupingSelection();
         ok("...the card looks selected (a photo of it that is shown is picked)", document.querySelector('.grouping[data-key="e1"]').classList.contains("selected"));
         selectedGroupings.add("e2"); paintGroupingSelection();
@@ -13636,6 +13761,48 @@
       ok("...and the default and range are as they were: 0 to 100, at 50", !!row && row.min === 0 && row.max === 100 && row.def === 50);
     } catch (e) {
       results.push({ name: "vignette midpoint row (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- sliders that wait on another say so (#1079) ---------------------------------------------------------
+    try {
+      const keep = { ...developState };
+      const rows = DEVELOP_SECTIONS.flatMap((s) => s.rows || []);
+      const row = (k) => rows.find((r) => r.k === k);
+      try {
+        for (const k of ["vignette_amount", "sharpen_amount", "grading_global_sat", "grading_shadows_sat", "grading_midtones_sat", "grading_highlights_sat"]) developState[k] = 0;
+        ok("(#1079) with Shading at 0 the vignette's Midpoint, Softness and Roundness ask for it first", ["vignette_midpoint", "vignette_feather", "vignette_roundness"].every((k) => needsFirst(k) === "Set Shading first"), ["vignette_midpoint", "vignette_feather", "vignette_roundness"].map(needsFirst).join("|"));
+        ok("...and their rows are drawn dimmed, with the hint", /needs-first/.test(rowHtml(row("vignette_midpoint"))) && />Set Shading first</.test(rowHtml(row("vignette_midpoint"))), rowHtml(row("vignette_midpoint")));
+        ok("with Sharpen Amount at 0 Radius and Masking ask for it", needsFirst("sharpen_radius") === "Set Amount first" && needsFirst("sharpen_masking") === "Set Amount first");
+        ok("with no wheel saturated each wheel's Hue, and Blending and Balance, ask for a Saturation", needsFirst("grading_global_hue") === "Set Saturation first" && needsFirst("grading_shadows_hue") === "Set Saturation first" && /Saturation first/.test(needsFirst("grading_blending") || "") && /Saturation first/.test(needsFirst("grading_balance") || ""));
+        developState.vignette_amount = -30;
+        developState.sharpen_amount = 40;
+        developState.grading_global_sat = 20;
+        ok("set the parent and the dependents stop asking", needsFirst("vignette_midpoint") === null && needsFirst("sharpen_radius") === null && needsFirst("grading_global_hue") === null && needsFirst("grading_blending") === null && needsFirst("grading_shadows_hue") === "Set Saturation first", [needsFirst("vignette_midpoint"), needsFirst("sharpen_radius"), needsFirst("grading_global_hue"), needsFirst("grading_blending"), needsFirst("grading_shadows_hue")].join("|"));
+        // while the camera's preview is up, a moved slider says it waits for the photo to open
+        const was = { r: developPictureReady, t: touchedBeforePicture };
+        try {
+          developPictureReady = false;
+          touchedBeforePicture = true;
+          developState.exposure = 1;
+          const host = document.createElement("div");
+          host.innerHTML = rowHtml(row("exposure"));
+          paintNeedsFirst(host);
+          const c = host.querySelector(".control");
+          ok("(#1079) a slider moved while the camera preview is on screen is dimmed and says it applies when the photo opens", c.classList.contains("needs-first") && /Applies once the photo finishes loading/.test(c.querySelector(".needs-hint").textContent), c.outerHTML);
+          developPictureReady = true;
+          paintNeedsFirst(host);
+          ok("...and says nothing once the photo has opened", !c.classList.contains("needs-first") && c.querySelector(".needs-hint").textContent === "");
+        } finally {
+          developPictureReady = was.r;
+          touchedBeforePicture = was.t;
+        }
+        ok("a slider with no parent never asks", needsFirst("exposure") === null && needsFirst("vignette_amount") === null && needsFirst("sharpen_amount") === null && needsFirst("grading_global_sat") === null);
+      } finally {
+        Object.keys(developState).forEach((k) => delete developState[k]);
+        Object.assign(developState, keep);
+      }
+    } catch (e) {
+      results.push({ name: "sliders that wait on another (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Home says an import did not finish (#551) ---------------------------------------------------------
@@ -21826,7 +21993,7 @@
       if (dwPane) showSettingsSection(dwPane.dataset.section); // (the table is on its own Settings page)
       const dwBefore = inView($("describe-words-note"), () => around($("describe-words-note")));
       await saveDescribeWords();
-      await wait(60);
+      for (let i = 0; i < 50 && !/Saved/.test($("describe-words-note").textContent); i++) await wait(20); // until the reply has been drawn, not a fixed guess
       ok("#973: the table's buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && /Saved/.test($("describe-words-note").textContent) && JSON.stringify(around($("describe-words-note"))) === JSON.stringify(dwBefore)), $("describe-words-note").textContent);
       ok("saving sends the list as the table has it", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.payload.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }]), JSON.stringify(setCalls()[s0] && setCalls()[s0].args.payload));
     } catch (e) {
@@ -22218,6 +22385,31 @@
         field.remove();
         slash();
         ok("(#831) slash on Welcome opens the palette", isOpen() && document.activeElement === line);
+        // #1092: the palette opens on its keymap key, the one the person can rebind
+        paletteClose();
+        const palWas = KEYMAP.openPalette;
+        KEYMAP.openPalette = ["F2"];
+        slash();
+        ok("#1092: with the palette key moved, a slash opens nothing", !isOpen());
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true }));
+        ok("...and the key it moved to opens it", isOpen());
+        paletteClose();
+        KEYMAP.openPalette = palWas;
+        slash();
+        ok("...and back on its own key it opens again", isOpen());
+        // #1092: the keymap arrives from Rust a moment after the page starts; a key pressed before then does nothing (no action fires, nothing throws)
+        paletteClose();
+        const keep = JSON.parse(JSON.stringify(KEYMAP));
+        for (const k of Object.keys(KEYMAP)) delete KEYMAP[k];
+        const callsAt = window.__SL_CALLS.length;
+        let threw = null;
+        const onErr = (ev) => { threw = ev.message; };
+        window.addEventListener("error", onErr);
+        for (const k of ["/", "p", "x", "ArrowRight", "Enter", "\\", "i", "r"]) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+        window.removeEventListener("error", onErr);
+        ok("#1092: before the defaults arrive a key is a no-op: nothing opens, nothing is sent, nothing throws", !isOpen() && window.__SL_CALLS.length === callsAt && threw === null, String(threw));
+        Object.assign(KEYMAP, keep);
+        slash(); // the palette is open again for the checks that follow
         await wait(80);
         const tiles = rowList().filter((r) => r.classList.contains("tile"));
         ok("an empty line on Welcome leads with the library's collections as tiles", tiles.length === 2 && /Into The Orchard/.test(tiles[0].textContent) && /Witchy Photo Shoot with Jo/.test(tiles[1].textContent), tiles.map((t) => t.textContent).join(" | "));
@@ -22664,10 +22856,10 @@
       const was = { size: loupeSize, filter: flagFilter, sortC: sortKeys.collection, sortS: sortKeys.stack, just: drawerJustified };
       try {
         loupeSize = "l";
-        flagFilter = "keep";
+        flagFilter = "pu";
         sortKeys.collection = "name";
         drawerJustified = true;
-        ok("the drawer's size, the flag filter, the sort and the justified rows are view.library's", lib().size === "l" && lib().flagFilter === "keep" && lib().sort.collection === "name" && lib().justified === true && loupeSize === "l" && flagFilter === "keep" && sortKeys.collection === "name" && drawerJustified === true, JSON.stringify(lib()));
+        ok("the drawer's size, the flag filter, the sort and the justified rows are view.library's", lib().size === "l" && lib().flagFilter === "pu" && lib().sort.collection === "name" && lib().justified === true && loupeSize === "l" && flagFilter === "pu" && sortKeys.collection === "name" && drawerJustified === true, JSON.stringify(lib()));
         ok("sortKeys reads and spreads like the object it replaced", JSON.stringify({ ...sortKeys }) === JSON.stringify(lib().sort) && "stack" in sortKeys);
         // a header menu: its button opens the card and puts its id in the store; closing clears it
         const head = document.createElement("div");
@@ -23771,7 +23963,7 @@
         bar.querySelector("#dock-menu-filter").click();
         const card = document.getElementById("card-filter");
         ok("clicking the docked Filter opens THE Filter card (the same node), under the docked button (#785)", !card.hidden && card.parentElement.classList.contains("dock-hmenu") && SL.getState().view.library.menu === "filter" && bar.querySelector("#dock-menu-filter").getAttribute("aria-expanded") === "true");
-        ok("...with the current boxes, and ticking one changes the filter", card.querySelectorAll("input:checked").length === 3 && (() => { card.querySelector('input[data-flag="r"]').click(); return flagFilter === "keep"; })(), String(flagFilter));
+        ok("...with the current boxes, and ticking one changes the filter", card.querySelectorAll("input:checked").length === 4 && (() => { card.querySelector('input[data-flag="r"]').click(); return flagFilter === "pku"; })(), String(flagFilter));
         // ticking redrew the header: the card is still open under the docked button of the NEW bar
         bar = document.querySelector(".coll-compact");
         ok("after the header is redrawn by a tick, the card is still open under the docked button (#785)", !bar.hidden && !!bar.querySelector(".dock-hmenu .hcard:not([hidden])") && bar.querySelector(".dock-hmenu .hcard").id === "card-filter" && bar.querySelector("#dock-menu-filter").getAttribute("aria-expanded") === "true", bar.innerHTML.slice(0, 200));
@@ -23949,7 +24141,7 @@
         EMPTY_FILTER_SECONDS = 2;
 
         await setup(0);
-        untick("p"); untick("u"); untick("r");
+        untick("p"); untick("k"); untick("u"); untick("r");
         const text = () => getComputedStyle(body, "::after").content;
         const text0 = text;
         ok("unticking all three shows nothing and the empty state counts down (#784)", flagFilter === "" && body.classList.contains("no-flags") && /showing everything in .?2.? s/.test(text()), `${JSON.stringify(flagFilter)} ${text()}`);
@@ -23959,7 +24151,7 @@
         ok("...and after the time all three are ticked again and the photos are back", flagFilter === "all" && box("p").checked && box("u").checked && box("r").checked && !!body.querySelector(".grouping"), `${JSON.stringify(flagFilter)}`);
 
         await setup(0);
-        untick("p"); untick("u"); untick("r");
+        untick("p"); untick("k"); untick("u"); untick("r");
         await wait(500);
         box("r").click();
         ok("ticking a box within the time is the A-to-B switch: Rejected only", flagFilter === "r", JSON.stringify(flagFilter));
@@ -23967,7 +24159,7 @@
         ok("...and no reset follows it", flagFilter === "r", JSON.stringify(flagFilter));
 
         await setup(3);
-        untick("p"); untick("r"); // Unflagged only: the cursor's photo passes
+        untick("p"); untick("k"); untick("r"); // Undecided only: the cursor's photo passes
         const before = [lib().stack, lib().level, lib().photo];
         untick("u");
         await wait(300);
@@ -23985,11 +24177,11 @@
         // ticked with Shortlisted still ticked (not to "everything")
         await setup(0);
         box("s").click();
-        ok("ticking Shortlisted from everything is Shortlisted with every flag", flagFilter === "purs" && box("s").checked && box("p").checked && box("u").checked && box("r").checked, JSON.stringify(flagFilter));
-        untick("p"); untick("u"); untick("r");
+        ok("ticking Shortlisted from everything is Shortlisted with every flag", flagFilter === "pkurs" && box("s").checked && box("p").checked && box("u").checked && box("r").checked, JSON.stringify(flagFilter));
+        untick("p"); untick("k"); untick("u"); untick("r");
         ok("...unticking the three flags then shows nothing and counts down", flagFilter === "s" && body.classList.contains("no-flags") && /showing everything in .?2.? s/.test(text0()), `${JSON.stringify(flagFilter)} ${text0()}`);
         await wait(2600);
-        ok("...and after the time every flag is ticked again, Shortlisted still ticked", flagFilter === "purs" && box("s").checked && box("p").checked && !body.classList.contains("no-flags"), JSON.stringify(flagFilter));
+        ok("...and after the time every flag is ticked again, Shortlisted still ticked", flagFilter === "pkurs" && box("s").checked && box("p").checked && !body.classList.contains("no-flags"), JSON.stringify(flagFilter));
         box("s").click();
         ok("unticking Shortlisted is everything again", flagFilter === "all", JSON.stringify(flagFilter));
 
@@ -24141,16 +24333,16 @@
         const count = (c) => document.querySelector(`#card-filter .hcount[data-count="${c}"]`).textContent;
         const shownText = () => document.querySelector(".collection-head .event-meta span:nth-child(2)")?.textContent;
         const cardText = () => document.getElementById("card-filter").textContent.replace(/\s+/g, " ");
-        ok("the card's words are Picked, Unflagged and Rejected (#781)", /Picked/.test(cardText()) && /Unflagged/.test(cardText()) && /Rejected/.test(cardText()) && !/\bPick\b/.test(cardText()), cardText());
+        ok("the card's words are Picked, Kept, Undecided and Rejected (#781, #1073)", /Picked/.test(cardText()) && /Kept/.test(cardText()) && /Undecided/.test(cardText()) && /Rejected/.test(cardText()) && !/\bPick\b/.test(cardText()), cardText());
         ok("each row shows its flag's count for the whole collection (#781)", count("p") === "2" && count("u") === "1" && count("r") === "3", `${count("p")} ${count("u")} ${count("r")}`);
         // open the card, then use the keys
         document.getElementById("menu-filter").click();
         ok("(the check is set up: the Filter card is open)", !document.getElementById("card-filter").hidden);
         const key = (k) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
         key("x");
-        ok("X unchecks the Rejected row, as a click does", !box("r").checked && box("p").checked && box("u").checked && flagFilter === "keep", `${flagFilter}`);
-        key("p"); key("u");
-        ok("P and U toggle their rows down to none: no box is disabled, nothing is shown (#781)", flagFilter === "" && !box("p").disabled && !box("u").disabled && !box("r").disabled && !document.querySelector("#card-filter input:checked") && /^0 of 6 photos shown/.test(shownText()), `${JSON.stringify(flagFilter)} ${shownText()}`);
+        ok("X unchecks the Rejected row, as a click does", !box("r").checked && box("p").checked && box("k").checked && box("u").checked && flagFilter === "pku", `${flagFilter}`);
+        key("p"); key("k"); key("u");
+        ok("P and U toggle their rows down to none: no box is disabled, nothing is shown (#781)", flagFilter === "" && !box("p").disabled && !box("k").disabled && !box("u").disabled && !box("r").disabled && !document.querySelector("#card-filter input:checked") && /^0 of 6 photos shown/.test(shownText()), `${JSON.stringify(flagFilter)} ${shownText()}`);
         ok("...and the grid says why it is empty", body.classList.contains("no-flags") && body.classList.contains("all-filtered") && !body.querySelector(".grouping"));
         // Unflagged only -> Rejected only, both orders
         box("u").click();
@@ -24342,7 +24534,7 @@
     });
 
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 145; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 2; // #1070: the Settings example's ask counter and typing timer (Code Reviewer's yes); // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "sl.collStatusFilter", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
@@ -25026,7 +25218,7 @@
         const flagged = cards();
         ok("a flag press on one stack: every card is the same element, and that one shows all picked", flagged.get("a") === before.get("a") && flagged.get("c") === before.get("c") && flagged.get("b") === before.get("b") && /✓ 3/.test(flagged.get("b").querySelector(".stack .count").textContent), flagged.get("b").querySelector(".stack .count")?.textContent);
         SL.dispatch({ type: "fact/photo.flag.changed", changes: groupings[1].frames.map((f) => ({ path: f.path, after: 0 })) });
-        ok("...and clearing the flags puts the count back", /3 unflagged/.test(cards().get("b").querySelector(".stack .count").textContent) && cards().get("a") === before.get("a"));
+        ok("...and clearing the flags puts the count back", /3 undecided/.test(cards().get("b").querySelector(".stack .count").textContent) && cards().get("a") === before.get("a"));
         openCollection = { path: "E:/other", name: "other", count: 9, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
         renderCollection();
         ok("another collection's cards are not this one's, whatever their keys: all are new", ["c", "a", "d"].every((k) => cards().get(k) !== moved.get(k)));
@@ -25672,6 +25864,93 @@
       const asked = ["develop.edit.get", "photo.shot.get", "photo.caption.get", "develop.wb.eyedropper.get", "photo.tags.list", "crop.hints.get", "camera.profiles.list", "photo.export.clashes.get", "tag.vocabulary.list", "ingest.event.merge.run", "ingest.event.edits.reset", "photo.export.run", "ingest.card.delete.run"];
       const missing = asked.filter((tp) => !(window.__SL_ASKED && window.__SL_ASKED.has(tp)));
       ok("...and it did ask for them as rows (a bus request of each topic was sent in the run)", missing.length === 0, "never asked: " + missing.join(", "));
+    }
+    // #1089 Save a problem report: the palette word opens a card that SHOWS what the report holds (the row answers a preview, nothing written), saving asks
+    // the OS where, and the new-issue button appears only when the app has an address for it.
+    {
+      const prev = {
+        files: [{ name: "info.txt", bytes: 900 }, { name: "README.txt", bytes: 300 }, { name: "logs/storylight-2026-12-17.log", bytes: 52000 }],
+        names: [{ kind: "folder", name: "Beach <b>Trip</b>", count: 3 }, { kind: "photo", name: "_T1A0001.CR3", count: 1 }],
+        names_total: 2, private_replaced: 4, suggested_name: "storylight-problem-report-2026-12-17-1000.zip", sent: false, issue_url: null,
+      };
+      const askedFor = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "problem.report.run").map((c) => c.args.payload || {});
+      const wasReply = window.__SL_BUS_REPLY;
+      const n0 = window.__SL_CALLS.length;
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "problem.report.run": prev };
+      try {
+        ok("'problem report' typed with its space is the one word problemreport", paletteParse("problem report").cmdTok === "problemreport" && paletteEntries().some((e) => e.words.includes("problemreport")));
+        const word = paletteEntries().find((e) => e.words.includes("problemreport"));
+        const plan = paletteStageB(word, "", "problemreport").plan;
+        ok("the word plans opening the card, and takes nothing after it", !!plan && typeof plan.run === "function" && !!paletteStageB(word, "x", "problemreport").plan.error);
+        plan.run();
+        await wait(150);
+        const card = document.getElementById("problem-report");
+        ok("the card opens and the first ask is a preview: no path, so nothing is written", !!card && card.open && askedFor(n0).length === 1 && askedFor(n0)[0].path === undefined, JSON.stringify(askedFor(n0)));
+        const text = card ? card.textContent : "";
+        ok("it lists the files, the names found and says nothing is sent", /info\.txt/.test(text) && /logs\/storylight-2026-12-17\.log/.test(text) && /_T1A0001\.CR3/.test(text) && /Nothing is sent/.test(text) && /4 mention/.test(text), text.slice(0, 200));
+        ok("a name from the logs is text, never markup", !!card && !card.querySelector("b") && /Beach <b>Trip<\/b> × 3/.test(text));
+        ok("no attach button yet: the repository has no address, and nothing is saved", !document.getElementById("pr-attach") && !!document.getElementById("pr-save"));
+        window.__SL_SAVE_ANSWER = null;
+        document.getElementById("pr-save").click();
+        await wait(100);
+        ok("cancelling the save dialog sends nothing more", askedFor(n0).length === 1 && (window.__SL_SAVES || []).length === 1 && window.__SL_SAVES[0].defaultPath === prev.suggested_name);
+        window.__SL_SAVE_ANSWER = "C:/out/report.zip";
+        window.__SL_BUS_REPLY["problem.report.run"] = { ...prev, saved: { path: "C:/out/report.zip", bytes: 1200 } };
+        document.getElementById("pr-save").click();
+        await wait(150);
+        ok("choosing a place asks the same row again with that path", askedFor(n0).length === 2 && askedFor(n0)[1].path === "C:/out/report.zip", JSON.stringify(askedFor(n0)));
+        ok("the card says where it was saved and the save button is gone", /Saved: C:\/out\/report\.zip/.test(card.textContent) && !document.getElementById("pr-save"));
+        ok("still no attach button without an address", !document.getElementById("pr-attach"));
+        problemReport.render({ ...prev, issue_url: "https://example.test/new" }, { saved: { path: "C:/out/report.zip" } });
+        ok("with an address the 'Attach this file to a new issue' button shows", !!document.getElementById("pr-attach"));
+        window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "problem.report.run": "A file named report.zip already exists there." };
+        problemReport.render(prev, {});
+        document.getElementById("pr-save").click();
+        await wait(150);
+        ok("a refusal is shown with its reason and the card stays open", /already exists there/.test(card.textContent) && card.open && !!document.getElementById("pr-save"));
+      } finally {
+        if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["problem.report.run"];
+        window.__SL_BUS_REPLY = wasReply;
+        delete window.__SL_SAVE_ANSWER;
+        const c = document.getElementById("problem-report");
+        if (c && c.open) c.close();
+      }
+    }
+    // #1090 the update notice: a found version puts a notice-bar entry with two buttons; "See what's new" opens the page the check found, "Not now" asks the close
+    // row and takes the entry away; the Settings checkbox is on by default and is saved with the settings.
+    {
+      const callsFrom = (n0, topic) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload || {});
+      const n0 = window.__SL_CALLS.length;
+      window.__SL_FACT("update.available", { version: "0.3.1", url: "https://github.com/o/n/releases/tag/v0.3.1" });
+      await wait(100);
+      const entry = StatusModel.get("notice:update");
+      ok("a found version puts one notice in the bar, with its words", !!entry && entry.kind === "warning" && entry.text === "Storylight 0.3.1 is out" && entry.actions.map((a) => a.label).join("|") === "See what's new|Not now", JSON.stringify(entry && entry.text));
+      window.__SL_FACT("update.available", { version: "0.3.1", url: "https://github.com/o/n/releases/tag/v0.3.1" });
+      await wait(50);
+      ok("the same fact again is still one notice", StatusModel.list("notice").filter((e) => e.id === "notice:update").length === 1);
+      entry.actions[0].onclick();
+      await wait(50);
+      ok("See what's new opens the address the check found, through app.link.open", JSON.stringify(callsFrom(n0, "app.link.open")) === JSON.stringify([{ url: "https://github.com/o/n/releases/tag/v0.3.1" }]), JSON.stringify(callsFrom(n0, "app.link.open")));
+      ok("...and the notice stays until the person decides", !!StatusModel.get("notice:update"));
+      StatusModel.get("notice:update").actions[1].onclick();
+      await wait(50);
+      ok("Not now takes the notice away and asks the close row for that version", !StatusModel.get("notice:update") && JSON.stringify(callsFrom(n0, "update.notice.close")) === JSON.stringify([{ version: "0.3.1" }]), JSON.stringify(callsFrom(n0, "update.notice.close")));
+      // a fresh page asks the backend for the notice it already holds (#1090): the fact may have come before the page was there
+      const wasReply = window.__SL_BUS_REPLY;
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "update.notice.get": { version: "0.3.2", url: "https://github.com/o/n/releases/tag/v0.3.2" } };
+      const n1 = window.__SL_CALLS.length;
+      await updateNoticeStart();
+      await wait(50);
+      ok("a fresh page asks update.notice.get and shows the notice the backend already holds", callsFrom(n1, "update.notice.get").length === 1 && !!StatusModel.get("notice:update") && StatusModel.get("notice:update").text === "Storylight 0.3.2 is out", JSON.stringify(StatusModel.get("notice:update") && StatusModel.get("notice:update").text));
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "update.notice.get": null };
+      await updateNoticeStart();
+      await wait(50);
+      ok("...and when it holds none the page shows none", !StatusModel.get("notice:update"));
+      window.__SL_BUS_REPLY = wasReply;
+      window.__SL_FACT("update.available", { version: "", url: "" });
+      await wait(30);
+      ok("a fact without a version or a page shows nothing", !StatusModel.get("notice:update"));
+      ok("Check for new versions is a checkbox in Settings, on by default, saved with the settings", $("check-for-updates").checked === true && settingsFromForm().check_for_updates === true && (() => { $("check-for-updates").checked = false; const off = settingsFromForm().check_for_updates === false; $("check-for-updates").checked = true; return off; })());
     }
     // #1070 A3: the name to show for a photo is the row the page holds; a key nobody described shows as the key and is recorded, never guessed from slashes
     {

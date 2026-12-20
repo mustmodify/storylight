@@ -13,6 +13,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
 use std::time::Instant;
+use storylight_metrics::budget::Budget;
 use storylight_metrics::place::{next_waiter, Place, Waiter};
 use tokio::sync::oneshot;
 
@@ -32,6 +33,8 @@ pub struct RankedGate {
     /// How many permits may be in use for a request about this photo to be served (#983 D1): read live, so it can rise or fall with the
     /// machine's health. None: the gate's own number for everyone.
     limit_for: Option<fn(Option<&str>) -> usize>,
+    /// The budget this gate's running permits are counted in (#983 S3): it follows `in_flight` exactly, so other pools' limits can see it.
+    budget: Option<&'static Budget>,
     in_flight: AtomicUsize,
     next_arrival: AtomicU64,
     waiters: Mutex<Vec<Queued>>,
@@ -57,7 +60,23 @@ impl RankedGate {
 
     /// A gate whose limit depends on the request's photo and the live state (#983 D1). `limit` is the base: the floor.
     pub const fn new_with(limit: usize, rank: RankFn, cap: u32, limit_for: Option<fn(Option<&str>) -> usize>) -> RankedGate {
-        RankedGate { limit, limit_for, in_flight: AtomicUsize::new(0), next_arrival: AtomicU64::new(0), waiters: Mutex::new(Vec::new()), rank, cap }
+        RankedGate { limit, limit_for, budget: None, in_flight: AtomicUsize::new(0), next_arrival: AtomicU64::new(0), waiters: Mutex::new(Vec::new()), rank, cap }
+    }
+
+    /// This gate's running permits are counted in `budget` (#983 S3).
+    pub const fn counted_in(mut self, budget: &'static Budget) -> RankedGate {
+        self.budget = Some(budget);
+        self
+    }
+
+    fn counted(&self, n: usize, up: bool) {
+        if let Some(b) = self.budget {
+            if up {
+                b.add(n);
+            } else {
+                b.release(n);
+            }
+        }
     }
 
     /// Permits in use now (held, or handed to a waiter that has not yet woken).
@@ -78,7 +97,10 @@ impl RankedGate {
                 return false;
             }
             match self.in_flight.compare_exchange_weak(cur, cur + 1, SeqCst, SeqCst) {
-                Ok(_) => return true,
+                Ok(_) => {
+                    self.counted(1, true);
+                    return true;
+                }
                 Err(now) => cur = now,
             }
         }
@@ -136,6 +158,7 @@ impl RankedGate {
             let in_use_after = self.in_flight.load(SeqCst).saturating_sub(1);
             let Some(i) = self.pick(&q, in_use_after) else {
                 self.in_flight.fetch_sub(1, SeqCst);
+                self.counted(1, false);
                 return;
             };
             let w = q.remove(i);
@@ -165,6 +188,7 @@ impl RankedGate {
             if let Err(permit) = w.tx.send(RankedPermit { gate: self }) {
                 std::mem::forget(permit); // it went away in this instant
                 self.in_flight.fetch_sub(1, SeqCst);
+                self.counted(1, false);
             }
         }
     }
@@ -199,6 +223,26 @@ mod tests {
 
     fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap()
+    }
+
+    /// #983 S3: a gate counted in a budget keeps the budget equal to its permits in use: taken, handed on to a waiter, and given back.
+    #[test]
+    fn a_counted_gate_keeps_the_budget_equal_to_its_permits_in_use() {
+        let budget: &'static Budget = Box::leak(Box::new(Budget::new(100)));
+        let g: &'static RankedGate = Box::leak(Box::new(RankedGate::new(2, by_name, 8).counted_in(budget)));
+        rt().block_on(async {
+            let a = g.acquire(Some("o1")).await;
+            let b = g.acquire(Some("o2")).await;
+            assert_eq!((g.in_flight(), budget.used()), (2, 2));
+            let waiting = tokio::spawn(g.acquire(Some("o3")));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(a); // handed on to the waiter: still two in use
+            let c = waiting.await.unwrap();
+            assert_eq!((g.in_flight(), budget.used()), (2, 2));
+            drop(b);
+            drop(c);
+            assert_eq!((g.in_flight(), budget.used()), (0, 0));
+        });
     }
 
     /// With a permit free, no one waits; at the limit the next one does, and a freed permit lets it through.

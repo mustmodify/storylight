@@ -2880,6 +2880,10 @@ pub struct Settings {
     /// should be 'auto-tag images'"). On, as it always was. Off: no describe tag is made or kept up to date; search by description still works.
     #[serde(default = "yes")]
     pub auto_tag_images: bool,
+    /// Ask the project's public release list, at most once a day, whether a newer version is out, and say so in the notice bar (Settings > Advanced, #1090).
+    /// On. Off: no request is ever made.
+    #[serde(default = "yes")]
+    pub check_for_updates: bool,
     /// A soft green or red glow around the big photo in full-view and the preview-view for a
     /// pick or a reject (#614; JW: "something you can disable in config"). Not shown in Develop.
     #[serde(default = "yes")]
@@ -2900,6 +2904,9 @@ pub struct Settings {
     /// The last export folders, newest first, at most [`EXPORT_RECENT_MAX`] (the Export screen offers them; #954). `export_folder` is the first.
     #[serde(default)]
     pub export_recent: Vec<String>,
+    /// The Export screen's "High quality" choice, as the person last left it while it applied (#1066). Off until chosen.
+    #[serde(default)]
+    pub export_high_quality: bool,
     /// Where the user keeps the lensfun lens database (its `data/db` folder), read for the
     /// lens corrections (#604). Empty until chosen; none of the database is bundled.
     #[serde(default)]
@@ -3047,11 +3054,13 @@ impl Default for Settings {
             hdr_confirm_undo: true,
             store_auto_training: true,
             auto_tag_images: true,
+            check_for_updates: true,
             show_flag_in_preview: true,
             processing_cover: true,
             advance_on_flag: false,
             export_folder: String::new(),
             export_recent: Vec::new(),
+            export_high_quality: false,
             lensfun_folder: String::new(),
             lens_correction_default: true,
             rcd_preview_view: true,

@@ -40,12 +40,21 @@ pub const REMEMBER: &str = "photo.export.folder.remember";
 
 const LANE_TURN: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// `REMEMBER`: `{ dir }`.
+/// `REMEMBER`: `{ dir?, high_quality? }`: the folder, and the High quality choice when the Export screen sent one (it does only while the choice applies).
 pub fn remember(cat: &Catalog, m: &storylight_bus::Message) -> Result<Value, String> {
-    let dir = m.payload.get("dir").and_then(Value::as_str).ok_or("dir is required")?;
+    let dir = m.payload.get("dir").and_then(Value::as_str);
+    let hq = m.payload.get("high_quality").and_then(Value::as_bool);
+    if dir.is_none() && hq.is_none() {
+        return Err("dir or high_quality is required".into());
+    }
     let mut s = cat.settings();
-    s.remember_export_folder(dir);
-    cat.save_settings(&s).map_err(|e| format!("Could not remember the export folder: {e}"))?;
+    if let Some(dir) = dir {
+        s.remember_export_folder(dir);
+    }
+    if let Some(hq) = hq {
+        s.export_high_quality = hq;
+    }
+    cat.save_settings(&s).map_err(|e| format!("Could not remember the export choices: {e}"))?;
     Ok(Value::Null)
 }
 
@@ -58,33 +67,84 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
     let out_dir = c.msg.payload.get("out_dir").and_then(Value::as_str);
     let long_edge = c.msg.payload.get("long_edge").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
+    // off unless asked for: an export that does not say is today's export
+    let high_quality = c.msg.payload.get("high_quality").and_then(Value::as_bool).unwrap_or(false);
     let actor = super::actor_of(&c.msg.payload);
     // The Export screen names the folder: it must pass the same checks (refused: a library folder, a relative one) before anything is remembered.
     if actor == Actor::User {
-        if let Some(dir) = out_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        let dir = out_dir.map(str::trim).filter(|d| !d.is_empty());
+        if let Some(dir) = dir {
             crate::export::export_dest(c.cat, Some(dir))?;
-            c.bus.call(storylight_bus::Message::backend(REMEMBER, json!({ "dir": dir })), LANE_TURN)?;
+        }
+        // the screen sends high_quality only while the choice applies, so a run where it did not leaves the remembered choice as it was
+        let mut remember = serde_json::Map::new();
+        if let Some(dir) = dir {
+            remember.insert("dir".into(), json!(dir));
+        }
+        if c.msg.payload.get("high_quality").is_some() {
+            remember.insert("high_quality".into(), json!(high_quality));
+        }
+        if !remember.is_empty() {
+            c.bus.call(storylight_bus::Message::backend(REMEMBER, Value::Object(remember)), LANE_TURN)?;
         }
     }
     let cat = CATALOG.get().cloned().ok_or("the catalog is not ready")?;
-    let task = crate::export::start_export(cat, paths, out_dir, long_edge, actor)?;
+    let task = crate::export::start_export_with(cat, paths, out_dir, long_edge, high_quality, actor)?;
     Ok(Run::Done(json!({ "task": task })))
+}
+
+/// `photo.export.estimate`: `{ paths, long_edge?, high_quality? }` -> whether High quality applies to this export, its help line, and the expected time
+/// (#1066). A read: the page asks it as the size, the choice or the photos change, and Claude asks it before offering the choice.
+pub fn estimate(c: &Ctx) -> Result<Value, String> {
+    let paths: Vec<String> = c.msg.payload.get("paths").and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let long_edge = c.msg.payload.get("long_edge").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
+    let on = c.msg.payload.get("high_quality").and_then(Value::as_bool).unwrap_or_else(|| c.cat.settings().export_high_quality);
+    let photos: Vec<crate::export_quality::Facts> = paths.iter().map(|p| crate::export_quality::facts_of(c.cat, p)).collect();
+    let past = c.cat.export_receipts_recent(50).map_err(|e| e.to_string())?.iter().filter_map(crate::export_quality::Past::of).collect();
+    let mut v = crate::export_quality::estimate(crate::export_quality::STEPS, &photos, long_edge, on, &crate::export_quality::Learned(past));
+    v["remembered"] = json!(c.cat.settings().export_high_quality);
+    Ok(v)
 }
 
 /// Record the export that task `task` made of `files` as one library history step.
 pub fn record(cat: &Catalog, task: u64, files: &[PathBuf]) -> Result<(), String> {
+    record_with(cat, task, files, Vec::new())
+}
+
+/// [`record`], with the export's receipts (#1071): they are written in the same transaction and ride in the step, so one undo takes the files and the
+/// receipts away and a redo puts the receipts back.
+pub fn record_with(cat: &Catalog, task: u64, files: &[PathBuf], receipts: Vec<storylight_catalog::receipts::ExportReceipt>) -> Result<(), String> {
     let guards: Vec<FileGuard> = files.iter().filter_map(|f| guard_of(f)).collect();
     if guards.is_empty() {
         return Err("no exported file is there to record".into());
     }
     let msg_id = format!("export-{task}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
     let label = format!("Claude: Export {} photo(s)", guards.len());
-    let (forward, inverse) = (Op::SetExported { files: guards.clone(), present: true }, Op::SetExported { files: guards, present: false });
-    super::record_change(cat, TOPIC, &msg_id, history::LIBRARY, Actor::Assistant, |_tx| Ok(((), Some(super::Recorded { forward, inverse, label }))))
+    let (forward, inverse) = (
+        Op::SetExported { files: guards.clone(), present: true, receipts: receipts.clone() },
+        Op::SetExported { files: guards, present: false, receipts: receipts.clone() },
+    );
+    super::record_change(cat, TOPIC, &msg_id, history::LIBRARY, Actor::Assistant, |tx| {
+        tx.export_receipts_add(&receipts)?;
+        Ok(((), Some(super::Recorded { forward, inverse, label })))
+    })
     .map_err(|e| {
         crate::applog::warn("export", &format!("could not record the export for undo: {e}"));
         e.to_string()
     })
+}
+
+/// A person's export leaves receipts and no history step (their exports are not history): the receipts only, through `change.rs`.
+pub fn record_receipts(cat: &Catalog, task: u64, receipts: &[storylight_catalog::receipts::ExportReceipt]) -> Result<(), String> {
+    if receipts.is_empty() {
+        return Ok(());
+    }
+    let msg_id = format!("export-receipts-{task}");
+    super::record_change(cat, TOPIC, &msg_id, history::LIBRARY, Actor::User, |tx| {
+        tx.export_receipts_add(receipts)?;
+        Ok(((), None))
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// The disk half of undoing (or redoing) an export entry, before the history steps: on undo, the files that are there and
@@ -161,6 +221,28 @@ mod tests {
         let before = cat.settings().export_folder;
         let e = bus.call(storylight_bus::Message::backend(TOPIC, json!({ "paths": ["c:/x/a.cr3"], "out_dir": "relative/folder" })), wait).unwrap_err();
         assert!(!e.is_empty() && cat.settings().export_folder == before, "a folder the checks refuse is refused and not remembered: {e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #1071: the receipts of Claude's export ride in its step: written with it, gone with an undo, back with a redo.
+    #[test]
+    fn an_export_steps_receipts_go_with_an_undo_and_come_back_with_a_redo() {
+        let d = temp("receipts");
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
+        let a = d.join("a.jpg");
+        std::fs::write(&a, b"one").unwrap();
+        let rec = storylight_catalog::receipts::ExportReceipt { photo: "e:/p/a.cr3".into(), destination: "local".into(), location: "d:/out/a.jpg".into(), bytes: 3, fingerprint: "00000000deadbeef".into(), at_ms: 5, task: 11, ..Default::default() };
+        record_with(&cat, 11, &[a], vec![rec.clone()]).unwrap();
+        assert_eq!(cat.export_receipts_of("e:/p/a.cr3").unwrap(), vec![rec.clone()], "written with the step");
+        let undo = crate::commands::history::step(&cat, history::LIBRARY, false, Actor::Assistant).unwrap();
+        assert!(matches!(undo, history::Outcome::Applied { .. }), "{undo:?}");
+        assert!(cat.export_receipts_of("e:/p/a.cr3").unwrap().is_empty(), "an undo takes the receipts away");
+        let redo = crate::commands::history::step(&cat, history::LIBRARY, true, Actor::Assistant).unwrap();
+        assert!(matches!(redo, history::Outcome::Applied { .. }), "{redo:?}");
+        assert_eq!(cat.export_receipts_of("e:/p/a.cr3").unwrap(), vec![rec.clone()], "a redo puts them back");
+        let undo2 = crate::commands::history::step(&cat, history::LIBRARY, false, Actor::Assistant).unwrap();
+        assert!(matches!(undo2, history::Outcome::Applied { .. }), "{undo2:?}");
+        assert!(cat.export_receipts_of("e:/p/a.cr3").unwrap().is_empty(), "and a second undo takes them away again (undo, redo, undo)");
         let _ = std::fs::remove_dir_all(&d);
     }
 

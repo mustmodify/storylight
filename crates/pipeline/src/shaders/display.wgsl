@@ -528,6 +528,12 @@ fn photo_pixel(in: VsOut) -> vec4<f32> {
     } else if (overlay > 0.0) {
         c = mix(c, vec3<f32>(0.9, 0.1, 0.1), 0.55 * overlay);
     }
+    if (overlay_band() > 0u) {
+        // the Color Mixer's hover (#1081): where this colour is stays as it is, the rest is dimmed and a little greyer
+        let bw = hsl_band_share_weights(G_HSL_IN);
+        let k = clamp(bw[min(overlay_band(), 8u) - 1u], 0.0, 1.0);
+        c = mix(mix(vec3<f32>(luma(c)), c, 0.4) * 0.2, c, k);
+    }
     c = gradient_handles(c, G_POS);
     c = spot_guides(c, G_POS);
     // Sharpening changes brightness only, like Lightroom's, and in the encoded

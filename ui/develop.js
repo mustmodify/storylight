@@ -522,6 +522,8 @@ function noteProfile(res) {
   // A new photo starts with everything in the picture. Carrying a bypass
   // across would silently hide a group of the NEXT photo's stored edit.
   bypassTab = null;
+  beforeAll = false; // nor does the next photo open in Before (#1092)
+  paintBeforeNote();
   renderGroupActions();
   const cb = $("crop-tool");
   if (cb) cb.classList.remove("on");
@@ -783,6 +785,7 @@ async function wbSample(x, y) {
     return;
   }
   if (path !== currentDevelopPath) return;
+  wbPick = { path, x, y }; // the reference "Match white balance…" reads (#1095)
   commitUndoSnapshot({ ...developState });
   for (const k of ["temp", "tint"]) {
     developState[k] = r[k];
@@ -1667,6 +1670,9 @@ window.addEventListener("keydown", (e) => {
   } else if (act === "eyedropper") {
     e.preventDefault();
     developEyedropperToggle();
+  } else if (act === "developBefore") {
+    e.preventDefault();
+    developBeforeToggle();
   } else if (act === "back" && wbEyedropperOn) {
     e.preventDefault();
     setWbEyedropper(false);
@@ -1678,6 +1684,7 @@ window.addEventListener("keydown", (e) => {
 if (window.Bus) {
   window.Bus.on("develop.crop.requested", () => developCropToggle());
   window.Bus.on("develop.eyedropper.requested", () => developEyedropperToggle());
+  window.Bus.on("develop.before.requested", () => developBeforeToggle());
 }
 
 // ---- info card ----------------------------------------------------------
@@ -2045,6 +2052,7 @@ function tabDirty(tabId) {
 /// diagram still read the real values, so they keep telling the truth about the
 /// crop while you are looking at the picture without it.
 function effectiveEdit() {
+  if (beforeAll) return {}; // the whole-photo Before (#1092): an EMPTY edit, what an agent's `original: true` renders; the sliders and the saved edit are untouched
   if (!bypassTab) return developState;
   const e = { ...developState };
   DEVELOP_SECTIONS.filter((s) => s.tab === bypassTab).forEach((s) =>
@@ -2090,6 +2098,7 @@ function resetGroup() {
 /// drag tick — hence toggling a class on eight nodes rather than re-rendering
 /// the nav.
 function updateTabStates() {
+  paintNeedsFirst();
   // the colour mixer's chips and the grading's wheel tabs carry a dot while their values are set (#79)
   document.querySelectorAll("[data-mixer-band]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`hsl_${p}_${c.dataset.mixerBand}`])));
   document.querySelectorAll("[data-grade-wheel]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`grading_${c.dataset.gradeWheel}_${p}`])));
@@ -2278,12 +2287,61 @@ function wireDevelopUtilities(card) {
 /// on the DOM; a section never toggled falls back to its own default.
 // (sectionCollapsed, section index -> collapsed, is view.prefs.sectionCollapsed)
 
-/// The colour mixer's chips: one per colour, a dot on the ones that are set; the chosen one's three sliders are drawn below (#79).
+/// How much of each colour the photo has (#1081): the eight band shares (0 to 1) of the last histogram read that asked for them, in HSL_BANDS' order;
+/// null until one has come. The pies are drawn from these.
+// loose: the last measurement of the open photo, a cache the next histogram read replaces: never saved, in no edit and no undo step
+let bandShares = null;
+/// Under this share of every colour the photo has no colour to speak of (a grey photo): every dot shows empty.
+const PIE_FLOOR = 0.005;
+
+/// A band's pie: the dot filled, from 12 o'clock clockwise, by its share over the largest share (the most present colour fills its dot); the rest is
+/// the same colour muted.
+function pieBackground(rgb, share, most) {
+  const fill = bandShares && most >= PIE_FLOOR ? Math.max(0, Math.min(1, share / most)) * 100 : 0;
+  return `conic-gradient(${rgb} 0 ${fill.toFixed(1)}%, color-mix(in srgb, ${rgb} 35%, var(--raised)) ${fill.toFixed(1)}% 100%)`;
+}
+
+/// The chip's title: the name, the true share of the photo when known, and whether it is changed.
+function mixerChipTitle(name, i, set) {
+  const s = bandShares ? bandShares[i] : null;
+  const share = s == null ? "" : s < 0.01 ? ": under 1% of the photo" : `: ${Math.round(s * 100)}% of the photo`;
+  return `${name}${share}${set ? " (changed)" : ""}`;
+}
+
+/// The colour mixer's chips: one per colour, a dot on the ones that are set; the chosen one's three sliders are drawn below (#79). Each colour's dot is
+/// a pie of how much of it the photo has (#1081).
 function mixerExtrasHtml() {
-  return `<div class="pick-chips" role="tablist" aria-label="Colour">${HSL_BANDS.map(([band, name, rgb]) => {
+  const most = bandShares ? Math.max(...bandShares) : 0;
+  return `<div class="pick-chips" role="tablist" aria-label="Colour">${HSL_BANDS.map(([band, name, rgb], i) => {
     const set = ["hue", "sat", "lum"].some((p) => developState[`hsl_${p}_${band}`] != null && developState[`hsl_${p}_${band}`] !== 0);
-    return `<button type="button" role="tab" class="pick-chip${band === mixerBand ? " on" : ""}${set ? " set" : ""}" data-mixer-band="${band}" aria-selected="${band === mixerBand}" title="${name}${set ? " (changed)" : ""}"><span class="swatch" style="background:${rgb}"></span></button>`;
+    return `<button type="button" role="tab" class="pick-chip${band === mixerBand ? " on" : ""}${set ? " set" : ""}" data-mixer-band="${band}" aria-selected="${band === mixerBand}" title="${mixerChipTitle(name, i, set)}"><span class="swatch" style="background:${pieBackground(rgb, bandShares ? bandShares[i] : 0, most)}"></span></button>`;
   }).join("")}</div>`;
+}
+
+/// Is the Color Mixer on screen (its chips are in the panel)? The shares are asked for only then.
+function mixerOpen() {
+  return onScreen("develop") && !!document.querySelector("[data-mixer-band]");
+}
+
+/// Redraw the eight pies and titles from `bandShares` without rebuilding the panel (a read came back).
+function paintMixerPies() {
+  const most = bandShares ? Math.max(...bandShares) : 0;
+  document.querySelectorAll("[data-mixer-band]").forEach((c) => {
+    const i = HSL_BANDS.findIndex((b) => b[0] === c.dataset.mixerBand);
+    if (i < 0) return;
+    const sw = c.querySelector(".swatch");
+    if (sw) sw.style.background = pieBackground(HSL_BANDS[i][2], bandShares ? bandShares[i] : 0, most);
+    c.title = mixerChipTitle(HSL_BANDS[i][1], i, c.classList.contains("set"));
+  });
+}
+
+/// Which band the photo is showing the place of (0 = none): sent to the render thread only when it changes (#1081, view state like the mask overlay).
+// loose: the cursor last set on the viewport, to skip a repeat write
+let bandOverlayShown = 0;
+function showBandOverlay(band) {
+  if (band === bandOverlayShown) return;
+  bandOverlayShown = band;
+  invoke("set_band_overlay", { band }).catch(() => {});
 }
 
 /// The colour grading's wheel chooser: Shadows, Midtones, Highlights, Global, a dot on the ones that are set (#79).
@@ -2296,12 +2354,22 @@ function gradingExtrasHtml() {
 
 /// Choosing a colour or a wheel only changes which sliders show: no edit, no undo step.
 function wireColourPickers(host) {
-  host.querySelectorAll("[data-mixer-band]").forEach((b) =>
+  // the panel was rebuilt: a chip that had the pointer may be gone, and its leave never comes
+  showBandOverlay(0);
+  host.querySelectorAll("[data-mixer-band]").forEach((b) => {
     b.addEventListener("click", () => {
       mixerBand = b.dataset.mixerBand;
       buildDevelopPanel();
-    })
-  );
+    });
+    // hovering (or focusing) a colour shows where it is in the photo (#1081)
+    const band = () => HSL_BANDS.findIndex((x) => x[0] === b.dataset.mixerBand) + 1;
+    b.addEventListener("mouseenter", () => showBandOverlay(band()));
+    b.addEventListener("mouseleave", () => showBandOverlay(0));
+    b.addEventListener("focus", () => showBandOverlay(band()));
+    b.addEventListener("blur", () => showBandOverlay(0));
+  });
+  // the panel shows the mixer: ask for the shares now (the next reads carry them while it stays)
+  if (host.querySelector("[data-mixer-band]")) refreshHistogram("mixer");
   host.querySelectorAll("[data-grade-wheel]").forEach((b) =>
     b.addEventListener("click", () => {
       gradeWheel = b.dataset.gradeWheel;
@@ -2311,6 +2379,36 @@ function wireColourPickers(host) {
 }
 
 
+/// #1079: sliders that do nothing until another is set (the shader multiplies by the parent): the hint to show while the parent is at its start, else null.
+/// The row stays usable (a value can be set ahead); it is dimmed and says what to set first.
+function needsFirst(k) {
+  const zero = (p) => !(Math.abs(developState[p] || 0) > 0);
+  if (k === "vignette_midpoint" || k === "vignette_feather" || k === "vignette_roundness") return zero("vignette_amount") ? "Set Shading first" : null;
+  if (k === "sharpen_radius" || k === "sharpen_masking") return zero("sharpen_amount") ? "Set Amount first" : null;
+  const wheel = /^grading_(shadows|midtones|highlights|global)_hue$/.exec(k);
+  if (wheel) return zero(`grading_${wheel[1]}_sat`) ? "Set Saturation first" : null;
+  if (k === "grading_blending" || k === "grading_balance") {
+    return ["shadows", "midtones", "highlights", "global"].every((w) => zero(`grading_${w}_sat`)) ? "Set a wheel's Saturation first" : null;
+  }
+  return null;
+}
+
+/// Dim the rows that wait on another slider and say which, from the values now in developState. Cheap: called with every dot refresh.
+/// While the camera's preview is still up (the picture not ready) a moved slider is dimmed too and says it applies when the photo opens: its value is kept
+/// and drawn then (touchedBeforePicture), but the preview shows no grading, so the move would otherwise seem to do nothing (#1079).
+function paintNeedsFirst(root = document.getElementById("develop-controls")) {
+  const waiting = !developPictureReady && touchedBeforePicture;
+  const rows = waiting ? DEVELOP_SECTIONS.flatMap((s) => s.rows || []) : [];
+  if (!root) return;
+  root.querySelectorAll(".control[data-k]").forEach((c) => {
+    const row = waiting ? rows.find((r) => r.k === c.dataset.k) : null;
+    const why = needsFirst(c.dataset.k) || (row && developState[row.k] != null && developState[row.k] !== row.def ? "Applies once the photo finishes loading" : null);
+    c.classList.toggle("needs-first", !!why);
+    const hint = c.querySelector(".needs-hint");
+    if (hint) hint.textContent = why || "";
+  });
+}
+
 /// One slider row's markup: its label, its value as the photo has it, and the range input (wired by the panel's renderer).
 function rowHtml(r) {
   const fmt = r.fmt || ((v) => `${v > 0 && r.min < 0 ? "+" : ""}${Math.round(v)}`);
@@ -2318,13 +2416,14 @@ function rowHtml(r) {
   // switch and the picture is already rendered with developState.
   const cur = developState[r.k] != null ? developState[r.k] : r.def;
   return `
-          <div class="control ${r.soon ? "soon" : ""}" data-k="${r.k}" title="${esc(r.tip || r.label)}">
+          <div class="control ${r.soon ? "soon" : ""}${needsFirst(r.k) ? " needs-first" : ""}" data-k="${r.k}" title="${esc(r.tip || r.label)}">
             <label>
               <span>${esc(r.label)}</span>
               <output data-out="${r.k}">${fmt(cur)}</output>
             </label>
             <input type="range" data-slider="${r.k}"${r.ramp ? ` data-ramp="${r.ramp}"` : ""}
                    min="0" max="1" step="0.0002" value="${valueToPos(r, cur)}">
+            <small class="needs-hint">${esc(needsFirst(r.k) || "")}</small>
           </div>`;
 }
 
@@ -2928,7 +3027,30 @@ let devRendering = false;
 let devPending = false;
 // The frame spans (#920): when and which control first moved since the last frame was sent, and the last frame's own times, which go with the next set_params.
 const devSpan = { at: 0, key: "", prev: null };
-async function pushDevelop() {
+const BEFORE_WORDS = { note: "Before: the photo without any edit. Move a slider to see your edit again." };
+/// Show or end the whole-photo Before (#1092). View state, not an edit: nothing is saved and no history step is made.
+function setBeforeAll(on) {
+  if (on === beforeAll) return;
+  beforeAll = on;
+  paintBeforeNote();
+  pushDevelop({ keep: true });
+}
+function paintBeforeNote() {
+  const n = $("before-note");
+  if (!n) return;
+  n.hidden = !beforeAll;
+  n.textContent = beforeAll ? BEFORE_WORDS.note : "";
+}
+/// The key (and the palette's "Show before / Show after") flips it. The crop tool shows its own whole frame and owns the picture while it is open.
+function developBeforeToggle() {
+  if (onScreen("develop") && developEditLoaded && !cropToolOn) setBeforeAll(!beforeAll);
+}
+async function pushDevelop(opts) {
+  // an edit made while Before shows turns it off first, so the picture it makes is never made blind (#1092); a re-send of a frame already decided (keep) leaves it
+  if (beforeAll && !(opts && opts.keep)) {
+    beforeAll = false;
+    paintBeforeNote();
+  }
   const enteredAt = performance.now();
   // Every way a value can move — a drag, an aspect preset, a quarter-turn, a
   // reset, an undo — ends up here, so the crop readout, the crop diagram and
@@ -2968,7 +3090,7 @@ async function pushDevelop() {
     devRendering = false;
     if (devPending) {
       devPending = false;
-      pushDevelop();
+      pushDevelop({ keep: true });
     }
   }
   scheduleHistogram();
@@ -3011,7 +3133,7 @@ async function refreshHistogram(why = "other", sampled = false) {
   let refused = false;
   let superseded = false;
   try {
-    h = await invoke("histogram", { why, sampled });
+    h = await invoke("histogram", { why, sampled, bands: mixerOpen() });
   } catch (e) {
     refused = true;
     // The app dropped a read that was overtaken (the photo changed under it): not a failure, and nothing to retry on a timer: the
@@ -3033,6 +3155,10 @@ async function refreshHistogram(why = "other", sampled = false) {
     return;
   }
   drawHistogram(canvas, h);
+  if (h.bands && h.bands.length === 8) {
+    bandShares = h.bands;
+    paintMixerPies();
+  }
   if (histogramAgain) {
     histogramAgain = false;
     refreshHistogram("again");

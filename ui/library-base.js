@@ -379,50 +379,12 @@ function loadBrackets(dir, still) {
 // rebinds + persists one action at runtime; the Settings dialog's keymap editor calls it.
 // Values are matched case-insensitively against KeyboardEvent.key.
 const KEYMAP = {
-  pick: ["p"],
-  reject: ["x"],
-  unflag: ["u"],
-  openSettings: ["ctrl+,"],
-  // Flag and go on to the next photo, whatever the Auto-advance toggle says (#643): culling is
-  // N N K N instead of X > X > K > X.
-  // Color labels, as Lightroom has them (#111): the same key again clears; purple and "unlabel" are in the palette.
-  red: ["6"],
-  yellow: ["7"],
-  green: ["8"],
-  blue: ["9"],
-  purple: [],
-  unlabel: [],
-  // Score by hand (#710): the photo's score, in place of the measured one; /rescore takes a decimal.
-  score0: ["0"],
-  score1: ["1"],
-  score2: ["2"],
-  score3: ["3"],
-  score4: ["4"],
-  pickNext: ["k"],
-  rejectNext: ["n"],
-  next: ["ArrowRight", "ArrowDown"],
-  prev: ["ArrowLeft", "ArrowUp"],
-  edit: ["Enter", "e"],
-  back: ["Escape"],
-  cover: ["c"],
-  stack: [],
-  // The collection shortlist (#839): S puts the photos P and X act on on the shortlist, or takes them off (it was the stack key).
-  shortlist: ["s"],
-  winnow: ["w"],
-  copySettings: ["ctrl+shift+c"],
-  pasteSettings: ["ctrl+shift+v"],
-  crop: ["r"],
-  eyedropper: ["i"],
-  // From the stack drawer, preview-view and full-view: the next stack (its first photo) and the previous one (its last).
-  nextStack: ["ctrl+ArrowRight"],
-  prevStack: ["ctrl+ArrowLeft"],
-  // The photo on the screen, with its edits, to the clipboard (#682). Text still copies as text: see photoCopyKey.
-  photoCopy: ["ctrl+c"],
+  // empty on purpose: the defaults come from Rust (`keymap_defaults`: every row's bindings and the actions with no row), so there is no second copy (#1092)
 };
-/// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
+/// How a flag value (1, 2, -1, 0) is named in a `photo.flag.set` request: "pick",
 /// "reject", or null for none.
 function flagForRequest(n) {
-  return n === 1 ? "pick" : n === -1 ? "reject" : null;
+  return n === 1 ? "pick" : n === 2 ? "keep" : n === -1 ? "reject" : null;
 }
 
 /// Flag these photos: the change is applied to the store at once (the screen shows it on the next frame, from the renderer below),
@@ -475,13 +437,13 @@ invoke("keymap_get")
     applyKeymap();
   })
   .catch(() => {});
-invoke("command_list")
+invoke("keymap_defaults")
   .then((list) => {
     if (!Array.isArray(list)) return;
-    registryBindings = list.flatMap((c) => (c.bindings || []).map((b) => ({ ...b, command: c.id })));
+    registryBindings = list; // [{ action, label, keys, command }]: the rows' bindings and the keys of the actions that have no row
     applyKeymap();
   })
-  .catch((e) => slog(`command_list failed: ${e}`, "warn"));
+  .catch((e) => slog(`keymap_defaults failed: ${e}`, "warn"));
 
 /// Redraw every open drawer's flag legend from the keymap (a rebind or the registry's defaults arriving).
 function paintFlagLegends() {
@@ -514,38 +476,7 @@ async function setKeyBinding(action, keys) {
 // lists are stored as the overrides, in the catalog's keymap setting.
 // A full multi-binding editor is SPEC C-9.2 and wants its own screen.
 const KEYMAP_LABELS = {
-  pick: "Pick",
-  reject: "Reject",
-  unflag: "Unflag",
-  red: "Red label",
-  yellow: "Yellow label",
-  green: "Green label",
-  blue: "Blue label",
-  purple: "Purple label",
-  unlabel: "Clear color label",
-  score0: "Score 0",
-  score1: "Score 1",
-  score2: "Score 2",
-  score3: "Score 3",
-  score4: "Score 4",
-  pickNext: "Pick and next",
-  rejectNext: "Reject and next",
-  next: "Next frame",
-  prev: "Previous frame",
-  edit: "Open in Develop",
-  back: "Back",
-  cover: "Set as collection cover",
-  shortlist: "Shortlist",
-  stack: "Open or close the stack",
-  winnow: "Winnow the stack",
-  copySettings: "Copy settings",
-  pasteSettings: "Paste settings",
-  openSettings: "Open Settings",
-  crop: "Crop tool",
-  eyedropper: "White balance eyedropper",
-  nextStack: "Next stack",
-  prevStack: "Previous stack",
-  photoCopy: "Copy photo to clipboard",
+  // empty on purpose, likewise
 };
 
 /// The drawer's flag legend, " · P pick · X reject · U unflag", from the keymap so it says what the keys really are. It follows the
@@ -591,7 +522,7 @@ const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b
 let keymapCapture = null; // what is listening for a keypress: "act" (the first key of act), "act#2" (its third), "act#+" (a new one)
 
 /// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
-const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4", "shortlist"];
+const CULLING_ACTIONS = ["pick", "keep", "reject", "unflag", "keepNext", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4", "shortlist"];
 
 /// Paint every keymap editor on the screen (Culling's and Keyboard's): one keymap, both live.
 function renderKeymapEditor() {

@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 36;
+pub const CURRENT_VERSION: i64 = 38;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -58,18 +58,32 @@ pub fn migrate_to(conn: &mut Connection, db_path: &std::path::Path, target: i64)
     }
 
     for v in (have + 1)..=target {
-        let tx = conn.transaction()?;
-        apply(&tx, v).with_context(|| format!("applying schema migration v{v}"))?;
-        tx.execute(
-            "INSERT INTO meta(key,value) VALUES('schema_version', ?1)
-             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [v.to_string()],
-        )?;
-        tx.commit()?;
+        // A step that rebuilds a table other tables point at (v37: photos) must run with foreign keys OFF, or the DROP would delete
+        // every row that cascades from it. The pragma cannot change inside a transaction, so it is set around the step; SQLite documents
+        // this order for a table rebuild. It is put back whatever the step does, and the step checks the keys itself before it commits.
+        let keys_off = v == 37;
+        let keys_were_on: bool = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
+        if keys_off {
+            conn.pragma_update(None, "foreign_keys", "OFF")?;
+        }
+        let stepped = (|| -> Result<()> {
+            let tx = conn.transaction()?;
+            apply(&tx, v).with_context(|| format!("applying schema migration v{v}"))?;
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES('schema_version', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [v.to_string()],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })();
+        if keys_off && keys_were_on {
+            conn.pragma_update(None, "foreign_keys", "ON")?;
+        }
+        stepped?;
     }
     Ok(())
 }
-
 /// The version recorded in the catalog. `0` means "never stamped" — either a
 /// brand-new database or one from before the ladder existed.
 fn read_version(conn: &Connection) -> Result<i64> {
@@ -137,6 +151,8 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         34 => v34_excluded(tx),
         35 => v35_auto_runs(tx),
         36 => v36_collection_statuses(tx),
+        37 => v37_keep_flag(tx),
+        38 => v38_export_receipts(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1262,6 +1278,34 @@ fn v36_collection_statuses(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+/// v38 — export receipts (#1071): `export_receipts`, one row per file an export made: the photo, where it went, how big, its fingerprint, when, and the
+/// export task (what an undo of that export takes away together). A new empty table and its index: no existing table or row is touched, nothing is
+/// copied or rewritten, so it cannot lose picture data and takes the same few milliseconds on any catalog. `UNIQUE(task, location)` makes a redo's
+/// second insert a no-op. It also keeps what the export ran with and how long it took (#1066): the long edge, the source's size, the quality steps
+/// that ran and the stage times, the input of the time estimate.
+fn v38_export_receipts(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE export_receipts (
+             id          INTEGER PRIMARY KEY,
+             photo       TEXT NOT NULL,
+             destination TEXT NOT NULL,
+             location    TEXT NOT NULL,
+             bytes       INTEGER NOT NULL,
+             fingerprint TEXT NOT NULL,
+             at_ms       INTEGER NOT NULL,
+             task        INTEGER NOT NULL,
+             long_edge   INTEGER,
+             mp_milli    INTEGER NOT NULL DEFAULT 0,
+             steps       TEXT NOT NULL DEFAULT '',
+             render_ms   INTEGER NOT NULL DEFAULT 0,
+             write_ms    INTEGER NOT NULL DEFAULT 0,
+             UNIQUE (task, location)
+         );
+         CREATE INDEX export_receipts_photo ON export_receipts(photo);",
+    )?;
+    Ok(())
+}
+
 /// v33 — `edited_at` never goes backwards or stands still (#658). Two writes to one `photos` or `develop_edits` row inside the same
 /// millisecond used to share a stamp, so `sidecar_mark_clean`'s match on `edited_at` could clear the dirty bit for the newer change.
 /// The two update triggers now stamp `max(now, the old stamp + 1 ms)`. (The upserts in `lib.rs` that set `edited_at` themselves say the
@@ -1346,4 +1390,110 @@ fn v19_caption(tx: &Transaction) -> Result<()> {
            BEGIN UPDATE photos SET edited_at = {NOW_SUBSEC} WHERE rowid = NEW.rowid; END;"
     ))?;
     Ok(())
+}
+
+/// v37 — the Keep flag (#1073). `photos.flag` is -1 (reject), 0 (undecided: what "unflagged" was), 1 (pick) and now 2 (Keep: JW's middle flag,
+/// seen as unflagged by Lightroom, which has none). A CHECK cannot be altered, so the table is rebuilt the way SQLite documents it: a new
+/// table with the same text but for the CHECK, every row copied under its own id, the old one dropped, the new one renamed, and the triggers
+/// and indexes the old one had put back from their own stored text (read from `sqlite_master`, so none written later is forgotten). The
+/// caller has foreign keys OFF for this step (mask rasters hang off a photo by a cascade and a DROP would take them); the rows are counted
+/// and the keys checked before it commits, and any difference undoes the step. No value changes: every stored 0 already means undecided.
+/// Does this table text have a CHECK whose own brackets name `flag` (a column or table CHECK on the flag)? A CHECK on another column does not count.
+fn check_names_flag(sql: &str) -> bool {
+    let upper = sql.to_ascii_uppercase();
+    let mut from = 0;
+    while let Some(i) = upper[from..].find("CHECK") {
+        let start = from + i + "CHECK".len();
+        from = start;
+        let rest = &sql[start..];
+        let Some(open) = rest.find('(') else { continue };
+        if !rest[..open].trim().is_empty() {
+            continue;
+        }
+        let mut depth = 0;
+        let mut end = rest.len();
+        for (k, c) in rest[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + k;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if rest[open..end].to_ascii_lowercase().contains("flag") {
+            return true;
+        }
+    }
+    false
+}
+
+fn v37_keep_flag(tx: &Transaction) -> Result<()> {
+    let sql: String = tx.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='photos'", [], |r| r.get(0))?;
+    const OLD: &str = "flag IN (-1,0,1)";
+    const NEW: &str = "flag IN (-1,0,1,2)";
+    // (compared without spaces and case, so a table made from a spelling like "flag IN (-1, 0, 1, 2)" is the new text too)
+    let squeezed: String = sql.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    if sql.contains(NEW) || squeezed.contains("flagin(-1,0,1,2)") {
+        // Built from this version's text already: nothing to rebuild.
+        return Ok(());
+    }
+    // A photos table walked up from the first versions never had a CHECK on the flag (only a table made from the later full text has one): it already takes a 2,
+    // so there is nothing to rebuild. "Has a CHECK on the flag" is: some CHECK( whose own text, up to its closing bracket, names flag.
+    if !check_names_flag(&sql) {
+        return Ok(());
+    }
+    // Any other spelling is not guessed at: stamping 37 over a CHECK that still refuses a Keep would fail later, at a flag press.
+    anyhow::ensure!(sql.contains(OLD), "the photos table does not have the flag check v37 expects; its text is: {sql}");
+    // Rows that already point at a photo that is gone (an older build ran with keys off) are not this step's to fix or to fail on.
+    let orphans_before: i64 = tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+    let mut objects: Vec<String> = Vec::new();
+    {
+        let mut st = tx.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='photos' AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type DESC, rowid")?;
+        for r in st.query_map([], |r| r.get::<_, String>(0))? {
+            objects.push(r?);
+        }
+    }
+    let columns: Vec<String> = {
+        let mut st = tx.prepare("SELECT name FROM pragma_table_info('photos') ORDER BY cid")?;
+        let v = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        v
+    };
+    let open = sql.find('(').ok_or_else(|| anyhow::anyhow!("the photos table text has no column list"))?;
+    let rows_before: i64 = tx.query_row("SELECT count(*) FROM photos", [], |r| r.get(0))?;
+    tx.execute_batch(&format!("CREATE TABLE photos_new {}", sql[open..].replacen(OLD, NEW, 1)))?;
+    let list = columns.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+    tx.execute_batch(&format!("INSERT INTO photos_new({list}) SELECT {list} FROM photos;"))?;
+    let rows_after: i64 = tx.query_row("SELECT count(*) FROM photos_new", [], |r| r.get(0))?;
+    anyhow::ensure!(rows_before == rows_after, "the photos rebuild copied {rows_after} of {rows_before} rows");
+    // The new table is renamed onto the old name AFTER the old one is dropped (the order SQLite documents): the tables that say
+    // `REFERENCES photos` keep that text and resolve again once the name exists. The other order would rewrite them to the old table.
+    tx.execute_batch("DROP TABLE photos; ALTER TABLE photos_new RENAME TO photos;")?;
+    // The order of these is irrelevant: no index or trigger of photos names another.
+    for o in &objects {
+        tx.execute_batch(o)?;
+    }
+    let now: String = tx.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='photos'", [], |r| r.get(0))?;
+    anyhow::ensure!(now.contains(NEW), "the photos rebuild did not take: {now}");
+    let orphans_after: i64 = tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+    anyhow::ensure!(orphans_after <= orphans_before, "the photos rebuild left {} more rows pointing at a photo that is gone", orphans_after - orphans_before);
+    Ok(())
+}
+
+#[cfg(test)]
+mod v37_tests {
+    use super::check_names_flag;
+
+    #[test]
+    fn a_check_on_the_flag_is_found_and_one_on_another_column_or_none_is_not() {
+        assert!(check_names_flag("CREATE TABLE photos (id INTEGER, flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1,0,1)), x TEXT)"));
+        assert!(check_names_flag("CREATE TABLE photos (id INTEGER, flag INTEGER, check(flag in (-1, 0, 1, 2)))"));
+        assert!(!check_names_flag("CREATE TABLE photos (id INTEGER, flag INTEGER NOT NULL DEFAULT 0, x TEXT)"));
+        assert!(!check_names_flag("CREATE TABLE photos (id INTEGER, flag INTEGER NOT NULL DEFAULT 0, w INTEGER CHECK (w > 0))"), "a CHECK on another column");
+        assert!(!check_names_flag("CREATE TABLE photos (flag INTEGER, checked INTEGER)"), "a word that only starts like CHECK");
+    }
 }

@@ -41,6 +41,9 @@ const exportScreen = {
   room: null, // { need, avail, fits, line } for the chosen photos, folder and size (the backend's export_room); null until answered or when it has nothing to say (#1050)
   roomToken: 0,
   roomTimer: 0,
+  hq: false, // the "High quality" choice; remembered (settings.export_high_quality) while it applies (#1066)
+  quality: null, // { applies, help, estimate } from photo.export.estimate.get for the chosen photos and size; null until answered
+  qualityToken: 0,
   run: null, // { task } while the export is made and after it: the polled status is `status`
   status: null,
   poll: 0,
@@ -130,6 +133,7 @@ function exportHtml(st, recent) {
     <div class="mask-tiles export-tiles export-sizes" role="radiogroup" aria-label="Size">${EXPORT_SIZES.map(sizeTile).join("")}</div>
     <p class="export-warn" id="export-bad"${bad ? "" : " hidden"}>The long edge is between ${EXPORT_CUSTOM_MIN} and ${EXPORT_CUSTOM_MAX} px.</p>
     <p class="export-line" id="export-quality">${EXPORT_QUALITY_LINE}</p>
+    <div id="export-quality-box">${exportQualityHtml(st)}</div>
     ${exportRoomHtml(st.room)}
     <p class="export-line" id="export-names">Each file keeps its original name with .jpg. ${esc(names)}</p>
     <p class="export-warn" id="export-error"${st.error ? "" : " hidden"}>${esc(st.error)}</p>
@@ -229,6 +233,8 @@ function exportWire(host) {
     exportCheckNames();
     exportCheckRoom();
   };
+  const hqBox = host.querySelector("#export-hq-box");
+  if (hqBox) hqBox.onchange = () => { st.hq = hqBox.checked; exportCheckEstimate(); };
   const go = host.querySelector("#export-run");
   if (go) go.onclick = exportStart;
   const cancel = host.querySelector("#export-cancel");
@@ -254,6 +260,37 @@ async function exportCheckNames() {
   }
 }
 
+/// "High quality" (#1066, JW 332): a checkbox shown ONLY while it applies to the chosen photos and size, with the line that says what it does and what it
+/// adds; and the estimated time of the whole export, whether or not the box is there. Both come from photo.export.estimate.get (the agent asks the same row).
+function exportQualityHtml(st) {
+  const q = st.quality;
+  const box = q && q.high_quality_applies
+    ? `<label class="export-check" id="export-hq"><input type="checkbox" id="export-hq-box"${st.hq ? " checked" : ""}> <span>${esc(q.help || "High quality")}</span></label>`
+    : '<label class="export-check" id="export-hq" hidden></label>';
+  const time = q && q.estimate ? `<p class="export-line" id="export-time">Estimated time: ${esc(q.estimate)}</p>` : '<p class="export-line" id="export-time" hidden></p>';
+  return box + time;
+}
+
+/// Ask what this export would take and whether High quality applies; again whenever the photos, size or choice change. A late answer is dropped.
+function exportCheckEstimate() {
+  const st = exportScreen, token = ++st.qualityToken;
+  const paths = exportCurrentPaths();
+  const { edge, bad } = exportEdge(st.size, st.custom);
+  const draw = () => {
+    const host = $("export-quality-box");
+    if (!host) return;
+    host.innerHTML = exportQualityHtml(st);
+    const box = $("export-hq-box");
+    if (box) box.onchange = () => { st.hq = box.checked; exportCheckEstimate(); };
+  };
+  if (bad || !paths.length) { st.quality = null; draw(); return; }
+  Bus.request("photo.export.estimate.get", { paths, long_edge: edge, high_quality: st.hq }).then((q) => {
+    if (token !== st.qualityToken || st.run) return;
+    st.quality = q || null;
+    draw();
+  }).catch((e) => slog(`export: estimate not asked: ${e}`, "warn"));
+}
+
 /// Whether Export is enabled: photos, a folder, a size that is a number, and room (when the backend has said there is none, it stays off; no answer yet or an unreadable disk does not stop it).
 function exportCanRun(st, n, bad) {
   return n > 0 && !!st.dir.trim() && !bad && !(st.room && st.room.fits === false);
@@ -269,6 +306,7 @@ function exportRoomHtml(room) {
 /// The answer is drawn into the line and the Export button without redrawing the page; a late answer for an older choice is dropped. The old answer is
 /// cleared at once, so a line never describes a choice that is gone. The run asks again when it starts.
 function exportCheckRoom() {
+  exportCheckEstimate();
   const st = exportScreen, token = ++st.roomToken;
   clearTimeout(st.roomTimer);
   st.room = null;
@@ -302,7 +340,10 @@ async function exportStart() {
   if (bad || !paths.length || !st.dir.trim()) return;
   st.error = "";
   try {
-    const task = (await Bus.request("photo.export.run", { paths, out_dir: st.dir.trim(), long_edge: edge })).task;
+    // High quality goes with the run only while it applies (so a run where it did not leaves the remembered choice alone)
+    const run = { paths, out_dir: st.dir.trim(), long_edge: edge };
+    if (st.quality && st.quality.high_quality_applies) run.high_quality = !!st.hq;
+    const task = (await Bus.request("photo.export.run", run)).task;
     st.run = { task };
     st.status = { task, total: paths.length, index: 0, current: "", written: [], problems: [], done: false, cancelled: false };
     slog(`export started: ${paths.length} photo(s) to ${st.dir}${edge ? ` at ${edge} px` : ""}`);
@@ -338,6 +379,8 @@ function openExportScreen(source) {
   st.lists = exportListsNow();
   st.source = source && st.lists[source] && st.lists[source].length ? source : exportDefaultSource(st.lists);
   st.size = "original";
+  st.hq = !!(typeof settings !== "undefined" && settings && settings.export_high_quality);
+  st.quality = null;
   try { st.custom = Number(localStorage.getItem(EXPORT_CUSTOM_KEY)) || 4096; } catch (_) { st.custom = 4096; }
   st.dir = (typeof settings !== "undefined" && settings && settings.export_folder) || "";
   st.run = null;

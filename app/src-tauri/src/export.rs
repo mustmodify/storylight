@@ -347,7 +347,7 @@ pub(crate) fn engine_for_task() -> Result<EngineGuard, String> {
     take_engine("trained denoise")
 }
 
-/// The demosaic of an export that is drawn at full size (every one over [`FIT_MAX`], and none under it): Settings > Image quality's
+/// The demosaic of an export that is drawn at full size (every one over [`FIT_MAX`], and, when the person chose High quality (#1066), a raw's under it): Settings > Image quality's
 /// choice for exports, whatever the size asked for (#1001). Until then (#711) a size under the frame's own was pinned to Malvar-He-Cutler so
 /// that it "came out as it always did", and that band kept MHC's green and cyan rims round small bright lights; JW's answer 238 moved it to
 /// RCD with the rest. `frame` is the full frame's size once the photo is loaded.
@@ -538,6 +538,14 @@ fn file_stem_as_stored(src: &str) -> String {
 /// sensor: 4096 for a 45 MP R5.
 pub(crate) const FIT_MAX: u32 = 4096;
 
+/// Does this draw go through the full-size tiles (and so take the RCD setting, then shrink)? One decision for every band (#1066): a size over
+/// [`FIT_MAX`] or no size always does; below it, only the quality step `full_size_draw` ([`crate::export_quality`]) does, for a raw, when the person
+/// chose High quality. Every other draw (Develop's fit view, stills, rendered://, frame_render, the histogram) and every export with the choice off
+/// keeps the one pass up to [`FIT_MAX`], as before.
+pub(crate) fn draws_full_size(high_quality: bool, raw: bool, long_edge: Option<u32>) -> bool {
+    long_edge.is_none_or(|le| le > FIT_MAX) || (high_quality && raw)
+}
+
 /// A photo developed: its pixels and what goes into the file besides them.
 pub struct Developed {
     pub image: storylight_pipeline::ExportImage,
@@ -547,7 +555,7 @@ pub struct Developed {
 /// Develop `src` with its stored edit (the defaults when it has none), as Develop shows it:
 /// at full size through the tiles when `long_edge` is None, else shrunk to fit that many pixels
 /// on its long side (never enlarged). Up to [`FIT_MAX`] the picture is drawn from the working
-/// image in one pass (about a Develop frame); a longer edge takes the tiles and is shrunk
+/// image in one pass (about a Develop frame), except a raw exported with High quality on (#1066: [`draws_full_size`]); a longer edge takes the tiles and is shrunk
 /// afterwards. `progress` is asked before each tile with (done, in all) and says whether to go
 /// on; `cancel` stops a raw decode at its next stop point.
 pub fn develop_photo(
@@ -572,7 +580,7 @@ pub fn develop_photo_as(
     with_edit: bool,
 ) -> Result<Developed, Failure> {
     let how = if with_edit { crate::deep_export::Use::IfReady } else { crate::deep_export::Use::Off };
-    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) }, None, how)
+    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) }, None, how, false)
 }
 
 /// [`develop_photo`] (or, with `settings`, [`develop_photo_settings`]) with the photo's mask `mask` = (id, alpha only) drawn over it as Develop's
@@ -590,7 +598,7 @@ pub fn develop_photo_masked(
         Some(s) => Some(edit_with_settings(cat, src, s)?),
         None => None,
     };
-    develop_photo_edit(cat, src, long_edge, cancel, &mut |_, _| true, edit, Some((slot, mask.1)), crate::deep_export::Use::Off)
+    develop_photo_edit(cat, src, long_edge, cancel, &mut |_, _| true, edit, Some((slot, mask.1)), crate::deep_export::Use::Off, false)
 }
 
 /// The photo with its stored edit and `settings` on top (the same keys as `develop.set`), as a dry run: nothing is
@@ -604,7 +612,7 @@ pub fn develop_photo_settings(
     settings: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Developed, Failure> {
     let edit = edit_with_settings(cat, src, settings)?;
-    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit), None, crate::deep_export::Use::Off)
+    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit), None, crate::deep_export::Use::Off, false)
 }
 
 /// The photo's stored edit with `settings` merged on top (a dry run: nothing is written).
@@ -630,8 +638,10 @@ fn develop_photo_edit(
     edit_override: Option<crate::DevelopEdit>,
     overlay: Option<(u32, bool)>,
     how: crate::deep_export::Use,
+    high_quality: bool,
 ) -> Result<Developed, Failure> {
     let rcd = cat.settings().rcd_export;
+    let full_size = draws_full_size(high_quality, crate::decodes_as_raw(Path::new(src)), long_edge);
     // Trained denoise (#933 S5): a raw whose edit says so is drawn from its denoised frame. Asked for BEFORE the engine is taken: making the
     // result takes an engine of its own, and an export that cannot have it fails or goes on without it as crate::deep_export::WHEN_IT_CANT_RUN says.
     let on = match &edit_override {
@@ -645,7 +655,7 @@ fn develop_photo_edit(
             vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
         }
         match long_edge {
-        Some(le) if le <= FIT_MAX => {
+        Some(le) if !full_size => {
             // a cropped photo's fit draw reaches the full-size demosaic window: it takes the setting like every other draw there (#1040 e)
             vp.demosaic_method = demosaic_for(rcd);
             vp.export_fit_rgb8(le)
@@ -657,7 +667,7 @@ fn develop_photo_edit(
         }
     })?;
     refuse_black(src, &developed.image)?;
-    if let Some(le) = long_edge.filter(|le| *le > FIT_MAX && *le < developed.image.w.max(developed.image.h)) {
+    if let Some(le) = long_edge.filter(|le| full_size && *le < developed.image.w.max(developed.image.h)) {
         developed.image = shrink(developed.image, le).map_err(|e| failed(format!("{e:#}")))?;
     }
     Ok(developed)
@@ -1187,7 +1197,7 @@ pub fn measure_look(cat: &Catalog, src: &str, cancel: &CancelFlag, edit_override
 /// The Light and Colour sliders that make `src` measure like `targets`, as an absolute look (what `develop_look_run`
 /// uses: look like another picture; a vibe does not, see [`solve_for_vibe`]): its stored edit with the matched groups
 /// reset, solved on the small render (`look::solve`). One decode and one upload for all the renders.
-pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets) -> Result<storylight_pipeline::look::Solved, Failure> {
+pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets, groups: storylight_pipeline::look::Groups) -> Result<storylight_pipeline::look::Solved, Failure> {
     with_photo(cat, src, cancel, None, &mut |vp| {
         let start = vp.params;
         let mut render = |p: &storylight_pipeline::PipelineParams| {
@@ -1195,8 +1205,107 @@ pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &story
             let img = vp.export_fit_rgb8(LOOK_EDGE)?;
             Ok((img.rgb, img.w, img.h))
         };
-        storylight_pipeline::look::solve(&mut render, &start, targets, None)
+        storylight_pipeline::look::solve_groups(&mut render, &start, targets, None, groups)
     })
+}
+
+/// What a spot of a developed photo looks like (#1095): the mean of the screen's encoded colour of the pixels in the patch the white balance
+/// picker reads (the same patch size), as R/G and B/G, with the photo as Develop shows it now (every slider of the stored edit on).
+#[derive(Clone, Copy, Debug)]
+pub struct SpotColour {
+    pub rg: f32,
+    pub bg: f32,
+}
+
+/// The patch at (`x`, `y`) (fractions of the developed frame) of what `vp` draws now, as R/G and B/G, or why it cannot be judged.
+fn spot_of(vp: &mut storylight_pipeline::Viewport, x: f32, y: f32) -> anyhow::Result<Result<SpotColour, String>> {
+    let (fw, fh) = vp.export_frame_size().ok_or_else(|| anyhow::anyhow!("no image is loaded"))?;
+    let side = (fw.min(fh) / 200).clamp(5, 41);
+    let left = ((x.clamp(0.0, 1.0) * fw as f32) as i64 - side as i64 / 2).clamp(0, (fw - side.min(fw)) as i64) as u32;
+    let top = ((y.clamp(0.0, 1.0) * fh as f32) as i64 - side as i64 / 2).clamp(0, (fh - side.min(fh)) as i64) as u32;
+    let (sw, sh) = (side.min(fw), side.min(fh));
+    let win = [(left as f32 + 0.25) / fw as f32, (top as f32 + 0.25) / fh as f32, (sw as f32 - 0.5) / fw as f32, (sh as f32 - 0.5) / fh as f32];
+    let img = vp.export_window_rgb8(win)?;
+    let (mut sum, mut used) = ([0.0f32; 3], 0usize);
+    for px in img.rgb.chunks_exact(3) {
+        let hi = px[0].max(px[1]).max(px[2]);
+        if hi >= 250 || hi < 4 || px.iter().any(|&v| v == 0) {
+            continue; // blown or black: its colour is not known
+        }
+        for c in 0..3 {
+            sum[c] += px[c] as f32 / 255.0;
+        }
+        used += 1;
+    }
+    let of = (img.w * img.h) as usize;
+    if used * 2 < of || sum[1] <= 0.0 {
+        return Ok(Err(format!("{} of the {} pixels there are clipped (pure white) or black, so the colour cannot be judged", of - used, of)));
+    }
+    Ok(Ok(SpotColour { rg: sum[0] / sum[1], bg: sum[2] / sum[1] }))
+}
+
+/// The colour of a spot of `src` as developed now (its stored edit). Refused with the reason when it cannot be judged.
+pub fn spot_colour(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFlag) -> Result<SpotColour, Failure> {
+    let r = with_photo(cat, src, cancel, None, &mut |vp| spot_of(vp, x, y))?;
+    r.map_err(Failure::Failed)
+}
+
+/// What [`solve_spot_wb`] found.
+#[derive(Clone, Copy, Debug)]
+pub struct SpotWb {
+    /// Temp and Tint, -1..1 (Develop shows them x100).
+    pub temp: f32,
+    pub tint: f32,
+    /// The spot's colour with them.
+    pub got: SpotColour,
+    pub renders: u32,
+}
+
+/// The Temp and Tint that make the spot at (`x`, `y`) of `src`, as developed with its OWN stored edit (every other slider as it is), have the colour
+/// `target` (#1095): Newton on the two log ratios, the Jacobian from finite differences, a few small renders of the one patch. Nothing is written.
+pub fn solve_spot_wb(cat: &Catalog, src: &str, x: f32, y: f32, target: SpotColour, cancel: &CancelFlag) -> Result<SpotWb, Failure> {
+    let r = with_photo(cat, src, cancel, None, &mut |vp| {
+        let (start_t, start_n) = (vp.params.temp, vp.params.tint);
+        let mut renders = 0u32;
+        let mut at = |vp: &mut storylight_pipeline::Viewport, t: f32, n: f32| -> anyhow::Result<Result<SpotColour, String>> {
+            vp.params.temp = t.clamp(-1.0, 1.0);
+            vp.params.tint = n.clamp(-1.0, 1.0);
+            renders += 1;
+            spot_of(vp, x, y)
+        };
+        let want = [target.rg.max(1e-4).ln(), target.bg.max(1e-4).ln()];
+        let ln = |c: &SpotColour| [c.rg.max(1e-4).ln(), c.bg.max(1e-4).ln()];
+        let (mut t, mut n) = (start_t, start_n);
+        let mut cur = match at(vp, t, n)? {
+            Ok(c) => c,
+            Err(why) => return Ok(Err(why)),
+        };
+        for _ in 0..6 {
+            let e = [ln(&cur)[0] - want[0], ln(&cur)[1] - want[1]];
+            if e[0].abs() < 0.002 && e[1].abs() < 0.002 {
+                break;
+            }
+            let h = 0.05;
+            let (ht, hn) = (if t + h > 1.0 { -h } else { h }, if n + h > 1.0 { -h } else { h });
+            let ct = match at(vp, t + ht, n)? { Ok(c) => c, Err(why) => return Ok(Err(why)) };
+            let cn = match at(vp, t, n + hn)? { Ok(c) => c, Err(why) => return Ok(Err(why)) };
+            let (lt, lc, ln_) = (ln(&ct), ln(&cur), ln(&cn));
+            let j = [[(lt[0] - lc[0]) / ht, (ln_[0] - lc[0]) / hn], [(lt[1] - lc[1]) / ht, (ln_[1] - lc[1]) / hn]];
+            let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+            if det.abs() < 1e-6 {
+                break;
+            }
+            let step = [(j[1][1] * e[0] - j[0][1] * e[1]) / det, (-j[1][0] * e[0] + j[0][0] * e[1]) / det];
+            t = (t - step[0]).clamp(-1.0, 1.0);
+            n = (n - step[1]).clamp(-1.0, 1.0);
+            // Develop's sliders are in tenths: land on a value a slider can hold, and judge that
+            t = (t * 1000.0).round() / 1000.0;
+            n = (n * 1000.0).round() / 1000.0;
+            cur = match at(vp, t, n)? { Ok(c) => c, Err(why) => return Ok(Err(why)) };
+        }
+        Ok(Ok(SpotWb { temp: t, tint: n, got: cur, renders }))
+    })?;
+    r.map_err(Failure::Failed)
 }
 
 /// A photo's NEUTRAL look: its stored edit with the sliders a look decides (Light and Colour) at zero, so the white
@@ -1563,19 +1672,40 @@ pub fn export_photo(
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<Exported, Failure> {
+    let r = render_export(cat, src, quality, long_edge, false, cancel, progress)?;
+    let path = write_new(dest, &r.stem, "jpg", &r.jpeg).map_err(|e| failed(format!("could not write the file: {e}")))?;
+    Ok(Exported { path, width: r.width, height: r.height, bytes: r.jpeg.len(), tiles: r.tiles })
+}
+
+/// One photo, rendered and encoded, with the name it wants: step 1 of an export (render), before any destination is involved (#1071).
+pub struct Rendered {
+    /// What the export ran with (#1066), for its receipt: the steps that ran, the frame's megapixels (thousandths), and the milliseconds drawing took.
+    pub steps: Vec<&'static str>,
+    pub mp_milli: u32,
+    pub render_ms: u32,
+    pub jpeg: Vec<u8>,
+    pub stem: String,
+    pub width: u32,
+    pub height: u32,
+    pub tiles: usize,
+}
+
+pub fn render_export(cat: &Catalog, src: &str, quality: u8, long_edge: Option<u32>, high_quality: bool, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Rendered, Failure> {
     // an export may MAKE the Trained denoise result when the cache has none (a sheet or a tool's render only uses one that is there)
-    let Developed { image, meta } = develop_photo_edit(cat, src, long_edge, cancel, progress, None, None, crate::deep_export::Use::Make)?;
+    let t = std::time::Instant::now();
+    let facts = crate::export_quality::facts_of(cat, src);
+    let steps = crate::export_quality::steps_run(crate::export_quality::STEPS, high_quality, &facts, long_edge);
+    let Developed { image, meta } = develop_photo_edit(cat, src, long_edge, cancel, progress, None, None, crate::deep_export::Use::Make, high_quality)?;
     let jpeg = encode_jpeg(&image.rgb, image.w, image.h, quality, &meta).map_err(|e| failed(format!("{e:#}")))?;
-    let stem = file_stem_as_stored(src);
-    let path = write_new(dest, &stem, "jpg", &jpeg).map_err(|e| failed(format!("could not write the file: {e}")))?;
-    Ok(Exported { path, width: image.w, height: image.h, bytes: jpeg.len(), tiles: image.times.tiles })
+    let render_ms = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
+    Ok(Rendered { steps, mp_milli: (facts.megapixels * 1000.0).round() as u32, render_ms, jpeg, stem: file_stem_as_stored(src), width: image.w, height: image.h, tiles: image.times.tiles })
 }
 
 /// The picture an export makes (what [`export_photo`] draws, before it is encoded), with the Trained denoise made if the edit says so: for the
 /// measurement in `deep_export`'s tests.
 #[cfg(test)]
 pub fn develop_photo_for_measurement(cat: &Catalog, src: &str, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<storylight_pipeline::ExportImage, Failure> {
-    develop_photo_edit(cat, src, None, cancel, progress, None, None, crate::deep_export::Use::Make).map(|d| d.image)
+    develop_photo_edit(cat, src, None, cancel, progress, None, None, crate::deep_export::Use::Make, false).map(|d| d.image)
 }
 
 /// Whether an export can run here (a GPU device can be made); for tests that need one.
@@ -1681,10 +1811,99 @@ pub fn name_clashes(dir: &Path, paths: &[String]) -> usize {
     n
 }
 
+/// What the catalog keeps of a receipt.
+fn receipt_row(r: &storylight_export::Receipt, task: u64, long_edge: Option<u32>, ran: &Ran) -> storylight_catalog::receipts::ExportReceipt {
+    storylight_catalog::receipts::ExportReceipt {
+        long_edge,
+        mp_milli: ran.mp_milli,
+        steps: ran.steps.join(","),
+        render_ms: ran.render_ms,
+        write_ms: ran.write_ms,
+        photo: r.photo.clone(),
+        destination: r.destination.to_string(),
+        location: r.location.key(),
+        bytes: r.bytes,
+        fingerprint: format!("{:016x}", r.fingerprint),
+        at_ms: r.at_ms,
+        task,
+    }
+}
+
+/// What one photo of an export ran with and how long each stage took (#1066): the part of its receipt that is not the destination's.
+#[derive(Clone, Debug, Default)]
+struct Ran {
+    steps: Vec<&'static str>,
+    mp_milli: u32,
+    render_ms: u32,
+    write_ms: u32,
+}
+
+/// An export's way to this computer's folder: the batch, and the staging area the rendered files wait in.
+struct LocalExport {
+    batch: Option<Box<dyn storylight_export::Batch>>,
+    staging: storylight_export::Staging,
+    receipts: Vec<storylight_export::Receipt>,
+    /// One per receipt, in the same order.
+    ran: Vec<Ran>,
+}
+
+/// Where staged files wait: the app's own temporary area, never a folder of the person's.
+fn staging_root() -> Result<storylight_export::Folder, String> {
+    let dir = std::env::temp_dir().join("Storylight").join("export-staging");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the export's staging folder: {e}"))?;
+    storylight_export::Folder::parse(&dir.to_string_lossy()).map_err(|e| e.to_string())
+}
+
+fn open_local_export(dest_dir: &Path, task: u64) -> Result<LocalExport, String> {
+    use storylight_export::Destination;
+    let root = staging_root()?;
+    // what a crash left: staging folders of ours nothing has touched for an hour
+    storylight_export::Staging::sweep(&root, std::time::Duration::from_secs(3600));
+    let folder = storylight_export::Folder::parse(&dest_dir.to_string_lossy()).map_err(|e| e.to_string())?;
+    let batch = storylight_export::local::Local::new(&folder).start().map_err(|e| e.to_string())?;
+    let staging = storylight_export::Staging::new(&root, task).map_err(|e| e.to_string())?;
+    Ok(LocalExport { batch: Some(batch), staging, receipts: Vec::new(), ran: Vec::new() })
+}
+
+impl LocalExport {
+    /// Stage one rendered photo and send it; the name it got in the folder.
+    fn send(&mut self, src: &str, r: Rendered) -> Result<String, Failure> {
+        let t = std::time::Instant::now();
+        let ran = Ran { steps: r.steps.clone(), mp_milli: r.mp_milli, render_ms: r.render_ms, write_ms: 0 };
+        let staged = self.staging.stage("jpg", "image/jpeg", &r.jpeg).map_err(|e| failed(e))?;
+        drop(r.jpeg);
+        let item = storylight_export::Item { photo: src.to_string(), stem: r.stem };
+        let sent = self.batch.as_mut().expect("the batch is open until it ends").add(&staged, &item);
+        self.staging.release(&staged);
+        let receipt = sent.map_err(|e| failed(e))?;
+        let name = receipt.location.name().to_string();
+        self.receipts.push(receipt);
+        self.ran.push(Ran { write_ms: t.elapsed().as_millis().min(u32::MAX as u128) as u32, ..ran });
+        Ok(name)
+    }
+
+    /// The end of the batch: finished when the export ran out, given up when it was cancelled. What the check at the end found is logged.
+    fn end(&mut self, cancelled: bool) {
+        let Some(batch) = self.batch.take() else { return };
+        if cancelled {
+            batch.abandon();
+            return;
+        }
+        for (photo, why) in batch.finish().problems {
+            crate::applog::warn("export", &format!("{}: {why}", crate::applog::base(&photo)));
+        }
+    }
+}
+
 /// The work of the row `photo.export.run`, for the user's Export control and for Claude. What Claude exported is
 /// recorded as one library history step when the task has written its files (undo sends them to the Recycle Bin, #55);
 /// the user's own exports are not history.
 pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>, long_edge: Option<u32>, actor: storylight_catalog::Actor) -> Result<u64, String> {
+    start_export_with(cat, paths, out_dir, long_edge, false, actor)
+}
+
+/// [`start_export`] with the quality choice (#1066): `high_quality` runs the quality steps that apply ([`crate::export_quality::STEPS`]).
+pub fn start_export_with(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>, long_edge: Option<u32>, high_quality: bool, actor: storylight_catalog::Actor) -> Result<u64, String> {
     use crate::tasks::{Active, Class, Resource, Spec};
     if let Some(le) = long_edge {
         if !(EXPORT_LONG_EDGE_MIN..=EXPORT_LONG_EDGE_MAX).contains(&le) {
@@ -1710,23 +1929,38 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
     tauri::async_runtime::spawn_blocking(move || {
         let (mut written, mut problems) = (Vec::<String>::new(), Vec::<(String, String)>::new());
         let (mut base_done, mut base_total) = (0usize, 0usize);
+        // render -> stage -> send -> finish -> tidy (#1071): the destination is this computer's folder; the staging area is the app's own (never in the
+        // person's folder) and is cleared when it drops, whatever ends the export
+        let mut sent = match open_local_export(&dest_dir, task) {
+            Ok(s) => s,
+            Err(why) => {
+                RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != task);
+                status_edit(task, |s| {
+                    s.done = true;
+                    s.problems.push((String::new(), why.clone()));
+                });
+                active.fail(&why);
+                return;
+            }
+        };
         for (i, src) in paths.iter().enumerate() {
             status_edit(task, |s| {
                 s.index = i + 1;
                 s.current = src.clone();
             });
             let mut last = (0usize, 0usize);
-            let result = export_photo(&cat, src, &dest_dir, JPEG_QUALITY, long_edge, &cancel, &mut |done, total| {
+            let result = render_export(&cat, src, JPEG_QUALITY, long_edge, high_quality, &cancel, &mut |done, total| {
                 crate::tasks::set_total(task, base_total + total);
                 crate::tasks::progress(task, base_done + done);
                 last = (done, total);
                 !cancel.is_set()
-            });
+            })
+            .and_then(|r| sent.send(src, r));
             base_done += last.1;
             base_total += last.1;
             match result {
-                Ok(e) => {
-                    let p = e.path.to_string_lossy().into_owned();
+                Ok(name) => {
+                    let p = dest_dir.join(name).to_string_lossy().into_owned();
                     status_edit(task, |s| s.written.push(p.clone()));
                     written.push(p);
                 }
@@ -1747,11 +1981,19 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
             s.done = true;
             s.cancelled |= cancel.is_set();
         });
+        sent.end(cancel.is_set());
         let n = written.len();
-        // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too.
+        let receipts: Vec<storylight_catalog::receipts::ExportReceipt> = sent.receipts.iter().zip(sent.ran.iter()).map(|(r, ran)| receipt_row(r, task, long_edge, ran)).collect();
+        // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too. The receipts go with it (one undo
+        // takes both); a person's export has no step, so its receipts are written alone. A receipt that cannot be written never fails the export.
         let unrecorded = actor == storylight_catalog::Actor::Assistant
             && n > 0
-            && crate::commands::photo_export::record(&cat, task, &written.iter().map(PathBuf::from).collect::<Vec<_>>()).is_err();
+            && crate::commands::photo_export::record_with(&cat, task, &written.iter().map(PathBuf::from).collect::<Vec<_>>(), receipts.clone()).is_err();
+        if actor != storylight_catalog::Actor::Assistant {
+            if let Err(e) = crate::commands::photo_export::record_receipts(&cat, task, &receipts) {
+                crate::applog::warn("export", &format!("could not write the export's receipts: {e}"));
+            }
+        }
         if unrecorded {
             active.finish(&format!("{n} exported, but the step could not be recorded, so history_undo cannot remove them"));
         } else if cancel.is_set() && n == 0 {
@@ -1785,6 +2027,21 @@ mod tests {
         }
         assert_eq!(full_draw_demosaic(true, Some(5000), None), Rcd, "and before the frame's size is known");
     }
+    /// #1066: the one decision for every size band. Over the fit limit, or no size: full size, whatever the choice. Under it: the one pass, unless High
+    /// quality is on and the photo is a raw (the quality step full_size_draw). A non-raw never draws at full size by choice (nothing to demosaic).
+    #[test]
+    fn a_small_export_draws_at_full_size_only_for_a_raw_with_high_quality_on() {
+        let edges = [Some(64), Some(256), Some(2048), Some(FIT_MAX - 1), Some(FIT_MAX), Some(FIT_MAX + 1), Some(6000), Some(8192), Some(12000)];
+        for le in edges {
+            let over = le.is_some_and(|le| le > FIT_MAX);
+            assert_eq!(draws_full_size(false, true, le), over, "a raw, High quality off, at {le:?}: today's draw");
+            assert_eq!(draws_full_size(false, false, le), over, "a non-raw, off, at {le:?}");
+            assert!(draws_full_size(true, true, le), "a raw with High quality at {le:?} draws at full size");
+            assert_eq!(draws_full_size(true, false, le), over, "a non-raw with it on at {le:?} is unchanged");
+        }
+        assert!(draws_full_size(false, true, None) && draws_full_size(false, false, None), "no size: full size");
+    }
+
     /// #996: a taker that asks again while it holds the engine is refused by name (it would wait on itself), and the first still works.
     #[test]
     fn a_nested_take_is_refused_by_name_not_deadlocked() {
@@ -2070,6 +2327,102 @@ mod tests {
         }
         std::fs::write(Path::new(&out).join("bytes-per-pixel.csv"), csv).unwrap();
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// #1071 step (i): what `start_export` makes today, pinned on main's code BEFORE the export moves onto the `export` crate, so "no visible change" is a
+    /// test and not a promise. Three photos in one export (two different pictures that share the file name `IMG_0001.jpg`, and one that is not there), then
+    /// the same two at a long edge of 600 into a second folder, then the first again into the first folder (a name already taken). Pinned: the file
+    /// names written (the second picture of a name gets `-2`, the third `-3`, nothing is overwritten), the bytes of each (fingerprint), the status the
+    /// Export screen reads (written, problems, done, cancelled), and that nothing else is left in the destination.
+    #[test]
+    fn start_export_makes_these_names_and_these_bytes() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let f = fixture("pin1071");
+        let cat = std::sync::Arc::new(f.cat);
+        let make = |sub: &str, seed: u8| -> String {
+            let d = f.dir.join(sub);
+            std::fs::create_dir_all(&d).unwrap();
+            let img = image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb([(x / 5) as u8 ^ seed, (y / 4) as u8, 90u8.wrapping_add(seed)]));
+            let p = d.join("IMG_0001.jpg");
+            img.save(&p).unwrap();
+            storylight_ingest::pathkey::canon(&p.to_string_lossy())
+        };
+        let (a, b) = (make("a", 0), make("b", 40));
+        let gone = storylight_ingest::pathkey::canon(&f.dir.join("c").join("IMG_0002.jpg").to_string_lossy());
+        let run = |paths: Vec<String>, dest: &Path, long_edge: Option<u32>| -> ExportStatus {
+            let task = start_export(cat.clone(), paths, Some(&dest.to_string_lossy()), long_edge, storylight_catalog::Actor::User).expect("started");
+            for _ in 0..600 {
+                if let Some(s) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|s| s.task == task && s.done) {
+                    // the task's own end (its line) is written just after `done`: let the worker finish before the folder is read
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    return s;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            panic!("the export did not finish in 60 s");
+        };
+        let listing = |dir: &Path| -> Vec<(String, u64)> {
+            let mut v: Vec<(String, u64)> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()).map(|e| (e.file_name().to_string_lossy().into_owned(), fingerprint(&std::fs::read(e.path()).unwrap()))).collect();
+            v.sort();
+            v
+        };
+        let base = |p: &String| Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+        let one = run(vec![a.clone(), gone.clone(), b.clone()], &f.dest, None);
+        let second = f.dir.join("dest2");
+        let small = run(vec![a.clone(), b.clone()], &second, Some(600));
+        let again = run(vec![a.clone()], &f.dest, None);
+        let (l1, l2) = (listing(&f.dest), listing(&second));
+        // #1071: a receipt for every file made (a person's export: receipts, no history step), where it went, how big, its fingerprint
+        let key_of = |dir: &Path, name: &str| storylight_ingest::location::File::parse(&dir.join(name).to_string_lossy()).unwrap().key();
+        let mine = cat.export_receipts_of(&a).unwrap();
+        assert_eq!(mine.iter().map(|r| r.location.clone()).collect::<Vec<_>>(), [key_of(&f.dest, "IMG_0001.jpg"), key_of(&second, "IMG_0001.jpg"), key_of(&f.dest, "IMG_0001-3.jpg")], "photo a: three exports, three receipts");
+        assert!(mine.iter().all(|r| r.destination == "local" && r.task != 0 && r.bytes > 0 && r.at_ms > 0));
+        assert_eq!(mine[0].fingerprint, format!("{:016x}", l1[2].1), "the receipt's fingerprint is the file's");
+        assert_eq!(mine[0].bytes, std::fs::metadata(f.dest.join("IMG_0001.jpg")).unwrap().len());
+        assert_eq!(cat.export_receipts_of(&b).unwrap().len(), 2, "photo b: two");
+        assert!(cat.export_receipts_of(&gone).unwrap().is_empty(), "the photo that was not there has none");
+        assert_eq!(cat.history_list(crate::commands::history::LIBRARY, 10).unwrap().len(), 0, "a person's export is not history");
+        eprintln!("PIN1071 one written={:?} problems={} cancelled={} files={l1:x?}", one.written.iter().map(base).collect::<Vec<_>>(), one.problems.len(), one.cancelled);
+        eprintln!("PIN1071 small written={:?} files={l2:x?}", small.written.iter().map(base).collect::<Vec<_>>());
+        eprintln!("PIN1071 again written={:?}", again.written.iter().map(base).collect::<Vec<_>>());
+        let staging_left = |why: &str| {
+            let root = std::env::temp_dir().join("Storylight").join("export-staging");
+            let ours: Vec<String> = std::fs::read_dir(&root).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(&format!("export-{}-", std::process::id()))).collect()).unwrap_or_default();
+            assert!(ours.is_empty(), "{why}: the staging area is tidied, left {ours:?}");
+        };
+        staging_left("after three exports, one with a failure");
+        // a cancel: asked at once, whatever it got to, the task ends cancelled with no staging left and only whole files in the folder
+        let third = f.dir.join("dest3");
+        let task = start_export(cat.clone(), vec![a.clone(), b.clone(), a.clone()], Some(&third.to_string_lossy()), None, storylight_catalog::Actor::User).expect("started");
+        assert!(cancel(task), "the running export is found");
+        let stopped = (0..600)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|s| s.task == task && s.done)
+            })
+            .expect("a cancelled export still ends");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(stopped.cancelled, "the status says cancelled");
+        staging_left("after a cancel");
+        for (name, h) in listing(&third) {
+            assert!([0xbfa3e98ea6dfed82, 0x572bca23e00e35dd].contains(&h), "{name} is a whole file, never half of one");
+        }
+        let _ = std::fs::remove_dir_all(&f.dir);
+        let names = |l: &[(String, u64)]| l.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(one.written.iter().map(base).collect::<Vec<_>>(), ["IMG_0001.jpg", "IMG_0001-2.jpg"]);
+        assert_eq!((one.problems.len(), one.problems[0].0.as_str(), one.total, one.done, one.cancelled), (1, gone.as_str(), 3, true, false));
+        assert_eq!(small.written.iter().map(base).collect::<Vec<_>>(), ["IMG_0001.jpg", "IMG_0001-2.jpg"]);
+        assert_eq!(again.written.iter().map(base).collect::<Vec<_>>(), ["IMG_0001-3.jpg"]);
+        assert_eq!(names(&l1), ["IMG_0001-2.jpg", "IMG_0001-3.jpg", "IMG_0001.jpg"], "nothing else is in the folder");
+        assert_eq!(names(&l2), ["IMG_0001-2.jpg", "IMG_0001.jpg"]);
+        // the bytes, recorded by running this test on main's code (2d09a5cc): the moved export must write these very files
+        assert_eq!(l1.iter().map(|(_, h)| *h).collect::<Vec<_>>(), [0xbfa3e98ea6dfed82, 0x572bca23e00e35dd, 0x572bca23e00e35dd], "the original-size files");
+        assert_eq!(l2.iter().map(|(_, h)| *h).collect::<Vec<_>>(), [0xfe989b28b3941158, 0xb5481899f9021223], "the 600 px files");
+        assert_eq!(l1[2].1, l1[1].1, "the third file is the first picture again, byte for byte");
+        assert_ne!(l1[0].1, l1[2].1, "the second picture is a different file");
     }
 
     /// FNV-1a over the bytes: a stable fingerprint for the pins below (no dependency; the same on every machine).

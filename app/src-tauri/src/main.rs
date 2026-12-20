@@ -19,7 +19,9 @@ mod commands;
 mod cutout;
 mod decodes;
 mod devtools;
+mod colormix;
 mod export;
+mod export_quality;
 mod export_room;
 mod health;
 mod mcp;
@@ -28,6 +30,7 @@ mod mcp_pipe;
 mod ranked_gate;
 mod units;
 mod previews;
+mod repo;
 mod processing;
 mod process_lock;
 mod rendered;
@@ -1744,6 +1747,12 @@ fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
 
 /// Draw mask `which` of the photo red over it (counting from 1; 0 = none): what a mask selects, while
 /// it is being edited (#147). View state, not part of the edit; sent to the render thread in order.
+/// Show where Color Mixer band `band` (1 to 8; 0 = none) is in the photo: the rest dimmed (#1081). View state, not part of the edit; sent in order.
+#[tauri::command]
+fn set_band_overlay(state: tauri::State<'_, AppState>, band: u32) {
+    state.render.send(render::Msg::BandOverlay(band));
+}
+
 #[tauri::command]
 fn set_mask_overlay(state: tauri::State<'_, AppState>, which: u32) {
     state.render.send(render::Msg::MaskOverlay(which));
@@ -1918,6 +1927,12 @@ fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Optio
     Some(serde_json::json!({ "w": w, "h": h, "alpha": base64::engine::general_purpose::STANDARD.encode(alpha) }))
 }
 
+/// Every action's default keys, the rows' bindings and the keys of the actions that are no row (#1092): the one table the page's keymap starts from.
+#[tauri::command]
+async fn keymap_defaults() -> serde_json::Value {
+    commands::keys::defaults_json()
+}
+
 /// Every command the app can run: id, label, key bindings, request schema (the
 /// UI seeds its keymap from this; see commands/list.rs).
 #[tauri::command]
@@ -1931,6 +1946,8 @@ struct HistogramResult {
     g: Vec<u32>,
     b: Vec<u32>,
     luma: Vec<u32>,
+    /// The Color Mixer's eight band shares of the photo, 0 to 1, when the ask wanted them (#1081); empty otherwise.
+    bands: Vec<f32>,
 }
 
 /// 256-bucket RGB+luma histogram of the image as currently graded (the same
@@ -1942,12 +1959,13 @@ struct HistogramResult {
 /// `sampled` (#1024 cut 2) takes a point sample of the picture, about 1/16 of the GPU work, for the frames of a drag; absent, or false, reads
 /// every texel, as every histogram at rest does. The read is sampled only when every ask waiting for it took one.
 #[tauri::command]
-async fn histogram(app: tauri::AppHandle, why: Option<String>, sampled: Option<bool>) -> Result<HistogramResult, String> {
+async fn histogram(app: tauri::AppHandle, why: Option<String>, sampled: Option<bool>, bands: Option<bool>) -> Result<HistogramResult, String> {
     frame_spans::spans().count_histogram_ask(why.as_deref().unwrap_or("other")); // #1024: who asked, counted in the roll-up
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.state::<AppState>().render.send(render::Msg::Histogram { reply: tx, sampled: sampled.unwrap_or(false) });
+    app.state::<AppState>().render.send(render::Msg::Histogram { reply: tx, sampled: sampled.unwrap_or(false), bands: bands.unwrap_or(false) });
     let h = render::await_reply("histogram", rx).await?;
-    Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
+    let shares = if bands.unwrap_or(false) { crate::colormix::shares(&h.bands) } else { Vec::new() };
+    Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec(), bands: shares })
 }
 
 // Saving a develop edit (`develop.set` with `step: false`), the UI's log lines (`ui.log.add`),
@@ -3077,6 +3095,7 @@ fn main() {
                 // photos deleted from disk wait in a hidden holding folder; the due ones go to the Recycle Bin, now and every minute (#859)
                 commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
+                commands::update_check::spawn(catalog.clone()); // #1090: nothing starts while the repository is not named
                 render::note_settings(&catalog.settings());
                 storylight_library::describe_words::set_auto_tag(catalog.settings().auto_tag_images); // #1064
                 commands::saves::describe_words_load(&catalog); // the tag words in force: the catalog's row, the old file once, or the defaults (#1064)
@@ -3128,6 +3147,7 @@ fn main() {
             trained_denoise_cache_clear,
             set_crop_tool,
             set_mask_overlay,
+            set_band_overlay,
             set_spot_guides,
             set_mask_overlay_style,
             mask_overlay_coverage,
@@ -3154,6 +3174,7 @@ fn main() {
             claude_code_setup,
             command_list,
             keymap_get,
+            keymap_defaults,
             dev_settings_get,
             dev_overview,
             ui_location_get,

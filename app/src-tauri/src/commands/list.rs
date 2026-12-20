@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, Receiver};
 use storylight_catalog::{Actor, Catalog};
 
-use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
+use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, wb_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
 use super::{event_edits, collection, collection_privacy, collection_status, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
 use super::{Agent, Binding, CommandSpec, Ctx, Effects, Kept, Run, Store, Undo, execute};
 
@@ -27,7 +27,7 @@ fn always(_: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
-const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":["string","null"],"enum":["pick","reject",null],"description":"pick, reject, or null to clear."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
+const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":["string","null"],"enum":["pick","keep","reject",null],"description":"pick, keep, reject, or null to clear (undecided)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
 const STACK_SET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"uuid":{"type":["string","null"],"description":"The stack; null makes a new one."},"images":{"type":["array","null"],"items":{"type":"string"},"description":"Its frames (filenames); null dissolves the stack."},"actor":{"type":"string"}},"required":["path"]}"#;
 const STACK_NAME_PARAMS: &str = r#"{"type":"object","properties":{"key":{"type":"string","description":"The stack key, <collection dir>|<anchor filename>."},"name":{"type":["string","null"],"description":"Empty or null clears the name."},"actor":{"type":"string"}},"required":["key"]}"#;
 const STACK_ORDER_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"order":{"type":"array","items":{"type":"object"},"description":"Top-level elements in their new order: {\"stack\": uuid} or {\"photo\": filename}."},"actor":{"type":"string"}},"required":["path","order"]}"#;
@@ -58,6 +58,18 @@ const MODELS_LIST_AGENT: Agent = Agent {
 const MODELS_DOWNLOAD_AGENT: Agent = Agent {
     about: "Download one AI model that is not installed (see models_list for the ids, sizes and what is missing). It runs as a task (progress in the Tasks panel, cancellable) and each file is kept only if its size and sha256 are exactly the expected ones. Refused when it would leave the drive under 20 GB free, for an unknown id, and for a model that ships with the app. A download is a large network transfer on the user's connection: do it only when the user asked for it, and tell them the size first.",
     params: r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"],"additionalProperties":false}"#,
+};
+const PROBLEM_REPORT_AGENT: Agent = Agent {
+    about: "Save a problem report: one .zip with the app's recent logs, the versions, the computer and the settings (folder paths cut to their last name), no photos and no catalog; Sensitive collections' names are replaced. Without path it only shows what the report would hold. It never replaces a file, refuses a place inside the photo folders, and sends nothing anywhere.",
+    params: r#"{"type":"object","properties":{"path":{"type":"string","description":"A new .zip file, in a folder outside the photos. Leave out to preview."}},"additionalProperties":false}"#,
+};
+const UPDATE_GET_AGENT: Agent = Agent {
+    about: "The update notice now: { version, url } while a newer Storylight is waiting to be shown, else null. The app asks at most once a day, and only when Settings > Advanced > Check for new versions is on.",
+    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+};
+const UPDATE_CLOSE_AGENT: Agent = Agent {
+    about: "Not now: hide the update notice for that version. A newer version shows it again.",
+    params: r#"{"type":"object","properties":{"version":{"type":"string","description":"The version the notice names."}},"required":["version"],"additionalProperties":false}"#,
 };
 const SYNC_AGENT: Agent = Agent {
     about: "Synchronize the catalog with the library folder: every folder under it that holds photos becomes a collection, and each photo file a catalog row (nothing is decoded, so it takes seconds, not hours). Run it when photos were put on the drive outside Storylight. It runs as a task (progress in the Tasks panel, cancellable) and is safe to run again: existing photos, flags, edits and stacks are never touched, and nothing is deleted or moved; folders and photos that are gone from the disk are only counted (a collection is marked Not found on disk). The reply to the task's end says what was new.",
@@ -117,10 +129,15 @@ const VIBE_APPLY_AGENT: Agent = Agent {
     about: "Apply a saved vibe (see develop_vibe_list) to photos of one collection: the vibe's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A vibe that carries a look decides per photo from its neutral colour cast: a photo in the source's light has its Light and Colour sliders solved to what the source's edit changed (about a second a photo), a photo in other light gets the saved values; a photo whose result would come out flat (a good deal narrower in tone than the source) is left unchanged and named (`how`: skipped); the answer says which (`how`: matched or copied), with the values, the residual of a matched one and a line like \"matched 18, copied the values on 6 (different light)\"; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The vibe's name from develop_vibe_list."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"pooled":{"type":"boolean","description":"Give every photo the same values (the median of the individual solves), for a burst or stack that must not flicker."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
 };
-const LOOK_MATCH_PARAMS: &str = r#"{"type":"object","properties":{"from":{"type":"string","description":"The photo whose look to match (its developed picture, as its stored edit shows it)."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos to change: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["from","paths"]}"#;
+const LOOK_MATCH_PARAMS: &str = r#"{"type":"object","properties":{"from":{"type":"string","description":"The photo whose look to match (its developed picture, as its stored edit shows it)."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos to change: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"only":{"type":"string","enum":["light","colour"],"description":"Solve only the Light sliders or only the Colour sliders; the other group stays as it is. Default both."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["from","paths"]}"#;
 const LOOK_MATCH_AGENT: Agent = Agent {
     about: "Make photos look like another photo: measure the developed picture of `from_filename` (colour cast, colour strength, and the tones from shadow to highlight) and set each of `filenames`' Light and Colour sliders (Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temp, Tint, Vibrance, Saturation) to the values that bring it closest to that picture. The target is the other photo as it looks, not the numbers on its sliders, so the photos may have been shot in different light; nothing else on a photo changes. ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. The answer gives per photo the values put, the residual (mean colour difference from the look; under 5 is a match, `matched`) and a line like \"matched 5 to _T1A2661; 1 couldn't fully match\". `dry_run` (at most three photos) answers without writing; `strength` (0-100) blends from neutral. Changes the user's edits - use it only when they asked.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"from_filename":{"type":"string","description":"The photo to look like (in the same collection)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to change."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."}},"required":["collection_id","from_filename","filenames"],"additionalProperties":false}"#,
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"from_filename":{"type":"string","description":"The photo to look like (in the same collection)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to change."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"only":{"type":"string","enum":["light","colour"],"description":"\"light\": solve only Exposure, Contrast, Highlights, Shadows, Whites and Blacks, and leave Temp, Tint, Vibrance and Saturation as they are (so a set matched on a backdrop by develop_wb_eyedropper_run keeps it). \"colour\": only Temp, Tint, Vibrance and Saturation. Default both."}},"required":["collection_id","from_filename","filenames"],"additionalProperties":false}"#,
+};
+const WB_MATCH_PARAMS: &str = r#"{"type":"object","properties":{"from":{"type":"string","description":"The photo whose spot to match."},"x":{"type":"number","description":"The spot on it, 0 to 1 of the developed frame across."},"y":{"type":"number","description":"0 to 1 of the developed frame down."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos to change: one change, one undo step in the library history."},"spots":{"type":"object","description":"Per photo path, {x, y}: where to measure it when that is not the same place as on the first photo."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["from","x","y","paths"]}"#;
+const WB_MATCH_AGENT: Agent = Agent {
+    about: "Match white balance: make a spot of each of `paths` look like a spot of the photo `from`, as developed: solves Temp and Tint only (everything else on a photo stays) on each, at the same place unless `spots` names another, as ONE undoable step in the library history, all or nothing. x, y and spots are fractions of the developed frame for now. Answers per photo the Temp and Tint put, where it measured and how far its R/G and B/G still are from the reference's (under 0.01 is a match). `dry_run` writes nothing.",
+    params: WB_MATCH_PARAMS,
 };
 const AUTO_AGENT: Agent = Agent {
     about: "Auto: set photos' Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation to what Lightroom's Auto would give them (a fixed recipe, plus an Exposure that follows how bright the photo is after its lens correction and white balance). White balance is never touched (set it with develop_wb_eyedropper_run or develop_set). Each photo also keeps what Auto proposed (develop_get shows `auto`, and `auto_edited` once a slider has been moved by hand), so the user can change the strength later. Values replace the photo's own for those eight sliders, as ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. `pooled` gives every photo the values of the middle photo, for a stack or burst that must not flicker. `dry_run` (at most three photos) reports the values per photo and writes nothing. Changes the user's edits - use it only when they asked.",
@@ -136,8 +153,8 @@ const VIBE_LIST_AGENT: Agent = Agent {
 };
 
 const FLAG_AGENT: Agent = Agent {
-    about: "Set, or clear, the pick/reject flag on frames of one collection - the P/X/U cull, from an assistant. Pass `flag`: 'pick', 'reject', or null (also 'clear') to remove the flag. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+    about: "Set, or clear, the pick/keep/reject flag on frames of one collection - the P/K/X/U cull, from an assistant. Pass `flag`: 'pick', 'keep', 'reject', or null (also 'clear') to make the frame undecided again. Lightroom has no Keep: it sees a kept frame as unflagged. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'keep', 'reject', or null (also 'clear'/'undecided') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 
 const STACK_AGENT: Agent = Agent {
@@ -202,7 +219,17 @@ const PHOTO_COLLECTION_AGENT: Agent = Agent {
 
 const PHOTO_EXPORT_AGENT: Agent = Agent {
     about: "Export photos as full-size JPEGs, each developed with its own edit, as a task (replies with its id at once; the files appear as it works). Writes new files only: a name already taken gets the next free one, so nothing is overwritten, and a folder inside the photo library is refused. One undoable step in the library history (history_undo sends the files to the Recycle Bin, if they are still as written). Writes files on the user's disk - use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"out_dir":{"type":"string","description":"Absolute folder to write into (made if missing), outside the photo library. Default: the user's Export folder setting."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"out_dir":{"type":"string","description":"Absolute folder to write into (made if missing), outside the photo library. Default: the user's Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"Take the slower, better draw where it applies to a photo (photo_export_estimate says whether, and what it costs). Default false."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
+const PHOTO_EXPORT_ESTIMATE_AGENT: Agent = Agent {
+    about: "Before exporting: does the High quality choice apply to this export (a camera raw at a size under full size), what does it do, and how long will the export take with it off and on. Changes nothing.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"The choice to estimate for; default the user's last choice."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
+const COLORMIX_SHARES_AGENT: Agent = Agent {
+    about: "How much of each Color Mixer colour (red, orange, yellow, green, aqua, blue, purple, magenta) the photo open in Develop has: each a share of the whole photo, 0 to 1, measured as the colour enters the mixer, so the mixer's own sliders do not change it. Greys count nothing. The photo in front; changes nothing.",
+    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
 };
 
 const COLLECTION_RENAME_AGENT: Agent = Agent {
@@ -247,8 +274,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Set flag",
         bindings: &[
             Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":"pick"}"# },
+            Binding { action: "keep", label: "Keep", keys: &[], params: r#"{"flag":"keep"}"# }, // JW (store 370): K is "Keep and next" (the UI action keepNext); Keep alone has no key
             Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":"reject"}"# },
-            Binding { action: "unflag", label: "Unflag", keys: &["u"], params: r#"{"flag":null}"# },
+            Binding { action: "unflag", label: "Clear flag", keys: &["u"], params: r#"{"flag":null}"# },
         ],
         params: FLAG_PARAMS,
         enabled: always,
@@ -349,11 +377,31 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "photo.export.run",
         label: "Export photos",
         bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"out_dir":{"type":"string","description":"Absolute folder; default the Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"out_dir":{"type":"string","description":"Absolute folder; default the Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"Take the slower, better draw where it applies (default false)."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
         run: |c| photo_export::run(c),
         mcp: Some(PHOTO_EXPORT_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::Catalog, Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Decision, undo: Undo::Undoable }, // records one library history step (photo_export::record), #1047
+    },
+    CommandSpec {
+        id: "photo.export.estimate.get",
+        label: "Estimate an export",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean"}},"required":["paths"]}"#,
+        enabled: always,
+        run: |c| photo_export::estimate(c).map(Run::Done),
+        mcp: Some(PHOTO_EXPORT_ESTIMATE_AGENT),
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
+        id: "develop.colormix.shares.get",
+        label: "Colours in the photo",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: |_| crate::colormix::get().map(Run::Done),
+        mcp: Some(COLORMIX_SHARES_AGENT),
+        effects: Effects { reads: &[Store::Window, Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "photo.remove.run",
@@ -603,6 +651,37 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Models], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
+        id: "problem.report.run",
+        label: "Save a problem report",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"Where to save the report: a new .zip file in a folder outside your photos. Leave it out to only see what the report would hold (nothing is written)."}}}"#,
+        enabled: always,
+        // OFF the lane: it reads the logs and writes one file. Reads the settings (the catalog) and the logs; writes a file outside the catalog and the photos. Nothing is sent.
+        run: super::problem_report::save,
+        mcp: Some(PROBLEM_REPORT_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::Logs], writes: &[Store::Outside], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "update.notice.get",
+        label: "Read the update notice",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: super::update_check::get,
+        mcp: Some(UPDATE_GET_AGENT),
+        effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "update.notice.close",
+        label: "Not now (update notice)",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"version":{"type":"string","description":"The version the notice names."}},"required":["version"]}"#,
+        enabled: always,
+        run: super::update_check::not_now,
+        mcp: Some(UPDATE_CLOSE_AGENT),
+        effects: Effects { reads: &[], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "models.download.run",
         label: "Download model",
         bindings: &[],
@@ -694,6 +773,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects::EDIT_STEP,
     },
     CommandSpec {
+        id: "develop.wb.match.run",
+        label: "Match white balance",
+        bindings: &[],
+        params: WB_MATCH_PARAMS,
+        enabled: always,
+        run: wb_match::run,
+        mcp: Some(WB_MATCH_AGENT), // reached by command_run for now; its named tool and the agents' unit for places come with #1093
+        effects: Effects::EDIT_STEP,
+    },
+    CommandSpec {
         id: "develop.vibe.list",
         label: "List vibes",
         bindings: &[],
@@ -769,6 +858,20 @@ pub static COMMANDS: &[CommandSpec] = &[
         // the crop tool is the screen's: the command asks the Develop screen to open or close it
         run: |_| {
             crate::bus_bridge::publish("develop.crop.requested", json!({}));
+            Ok(Run::Done(json!({ "requested": true })))
+        },
+        mcp: None,
+        effects: Effects::WINDOW_ONLY,
+    },
+    CommandSpec {
+        id: "develop.before.toggle",
+        label: "Show before / Show after",
+        bindings: &[Binding { action: "developBefore", label: "Show before / Show after", keys: &["\\"], params: "{}" }],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        // the whole-photo Before is the screen's own view state (#1092): the command asks the Develop screen to flip it
+        run: |_| {
+            crate::bus_bridge::publish("develop.before.requested", json!({}));
             Ok(Run::Done(json!({ "requested": true })))
         },
         mcp: None,
@@ -1282,11 +1385,15 @@ pub const OFF_LANE: &[&str] = &[
     "photo.caption.get", "photo.tags.list", "photo.path.shown.get", "import.template.example.get", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
     "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
     // #1025: Auto on up to 3 photos reads them (a second or more) on its own thread and sends the lane one apply step
-    "develop.auto.run", "develop.look.run", "develop.vibe.run",
+    "develop.auto.run", "develop.look.run", "develop.vibe.run", "develop.wb.match.run",
     // the Import screen's choices (#1048 4d): they scan the card or check a folder, so they run off the lane and send it the write as one step
     "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
     // the export: the folder and room checks read the disk (#1048 4c)
     "photo.export.run",
+    // the Color Mixer's shares are one read of the render thread, waited for here and not on the lane (#1081)
+    "develop.colormix.shares.get",
+    // the problem report reads the logs and writes one file (#1089)
+    "problem.report.run",
     // the Import screen's own Ctrl+Z asks which step is its card's (#1057)
     "ingest.event.step.get",
     // the import (#1074): the room on the volume and the folder are disk work; it sends the lane its writes as one step (IMPORT_BEGIN)
