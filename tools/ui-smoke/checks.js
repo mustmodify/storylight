@@ -24655,6 +24655,27 @@
         r.type("search yyxx");
         await wait(250);
         ok("search pending: a library search that finds nothing says so", labels().some((t) => /Nothing in your library matches "yyxx"/.test(t)), labels().join(" / "));
+        // #1111: two or more words are one search when the first matches no command well; a command that does still takes the rest
+        window.__SL_CANNED.library_search = [hit("collection", "Red Lantern Tea Party prob dup", "E:/other/redlantern"), hit("collection", "Sunrise Safari", "E:/other/sunrise")];
+        window.__SL_CALLS.length = 0;
+        entered.length = 0;
+        window.__SL_CANNED.library_describe = { path: "E:/other/redlantern", name: "Red Lantern Tea Party prob dup", present: true };
+        r.open("red lantern");
+        await wait(250);
+        ok("two-word search: \"red lantern\" lists the collection first, not \"no command matches\" (#1111)", /^Red Lantern Tea Party prob dup \(collection\)/.test(labels()[0] || "") && !/no command matches/.test(labels().join(" / ")), labels().join(" / "));
+        ok("two-word search: the library is asked for the whole text", window.__SL_CALLS.some((c) => c.cmd === "library_search" && c.args && c.args.text === "red lantern"), JSON.stringify(window.__SL_CALLS.filter((c) => c.cmd === "library_search").map((c) => c.args)));
+        r.key("Enter");
+        await wait(50);
+        ok("two-word search: Enter opens that collection", entered.length === 1 && entered[0][0] === "E:/other/redlantern", JSON.stringify(entered));
+        r.open("mad  hatter ");
+        await wait(250);
+        ok("two-word search: extra spaces make no difference", /^Red Lantern Tea Party prob dup \(collection\)/.test(labels()[0] || ""), labels().join(" / "));
+        r.open("pick something");
+        await wait(100);
+        ok("two-word search: a command that matches well still takes the rest as its argument (/pick something)", !labels().some((t) => /\(collection\)/.test(t)) && !/Red Lantern/.test(labels().join(" / ")), labels().join(" / "));
+        r.open("sun");
+        await wait(200);
+        ok("one-word search is unchanged by the two-word one", /Sunrise Safari \(collection\)/.test(labels().join(" / ")), labels().join(" / "));
       } finally {
         window.enterCollection = realEnter;
         palette.searchWideAfterMs = realWide;
