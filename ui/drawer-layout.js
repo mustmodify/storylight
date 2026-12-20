@@ -895,6 +895,7 @@ const ENTRY_MAX = 36; // photos that fly: the rest are just there
 const ENTRY_STAGGER_MS = 16; // the start of each photo after the one before it
 const ENTRY_STAGGERED = 10; // ...up to this many in a row, so the last one starts about 160 ms in
 const ENTRY_MS = SC_SLIDE_MS + 70;
+const ENTRY_HOLD_MS = 400; // the longest the motion of an open waits for the drawer to be drawn (#1103)
 
 /// The box the photos fly out from: the clicked stack's card (`stackEl`, or the card of stack `g` while it is on screen), else where the pointer is
 /// when the open was a click, else `{ edge: true }` (the drawer's own left edge). Taken before the stack column forms and moves the cards.
@@ -914,7 +915,8 @@ function entryOrigin(g, stackEl) {
 }
 
 /// Fly each on-screen photo of the new drawer from the box `from` to its tile. A ghost of the tile's picture does the flying (the drawer's scroll box
-/// would cut a tile off at its edge); the real tile waits, hidden, until its ghost lands.
+/// would cut a tile off at its edge); the real tile waits, hidden, until its ghost lands. The ghosts are held at the start; the returned
+/// function lets them go, each aimed at where its tile is by then (#1103), or lands them all at once when the drawer has gone.
 function flyFramesFrom(loupe, from) {
   const scroll = loupe.querySelector(".loupe-scroll");
   if (!scroll) return;
@@ -924,6 +926,14 @@ function flyFramesFrom(loupe, from) {
   const ox = o.left + o.width / 2;
   const oy = o.top + o.height / 2;
   let n = 0;
+  const flights = [];
+  // where the ghost of `fig` ends (its box, now) and the way there from the card
+  const aim = (fig, ghost) => {
+    const r = (fig.querySelector("img") || fig).getBoundingClientRect();
+    Object.assign(ghost.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    const s = Math.max(0.05, Math.min(o.width / r.width, o.height / r.height));
+    return [{ transform: `translate(${ox - (r.left + r.width / 2)}px, ${oy - (r.top + r.height / 2)}px) scale(${s})`, opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }];
+  };
   for (const fig of loupe.querySelectorAll(".frame-grid figure")) {
     if (n >= ENTRY_MAX) break;
     if (fig.classList.contains("filtered-out") || fig.classList.contains("winnow-off")) continue;
@@ -934,25 +944,48 @@ function flyFramesFrom(loupe, from) {
     ghost.className = "entry-ghost";
     const src = img && (img.currentSrc || img.getAttribute("src"));
     if (src) ghost.style.backgroundImage = `url("${src}")`;
-    Object.assign(ghost.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
     document.body.appendChild(ghost);
-    const s = Math.max(0.05, Math.min(o.width / r.width, o.height / r.height));
-    const dx = ox - (r.left + r.width / 2);
-    const dy = oy - (r.top + r.height / 2);
+    const keyframes = aim(fig, ghost);
     fig.style.visibility = "hidden";
     const land = () => {
       fig.style.visibility = "";
       ghost.remove();
     };
-    const a = ghost.animate(
-      [{ transform: `translate(${dx}px, ${dy}px) scale(${s})`, opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }],
-      { duration: ENTRY_MS, delay: Math.min(n, ENTRY_STAGGERED) * ENTRY_STAGGER_MS, easing: "cubic-bezier(.22,.7,.3,1)", fill: "backwards" }
-    );
+    const a = ghost.animate(keyframes, { duration: ENTRY_MS, delay: Math.min(n, ENTRY_STAGGERED) * ENTRY_STAGGER_MS, easing: "cubic-bezier(.22,.7,.3,1)", fill: "backwards" });
+    a.pause();
     a.onfinish = land;
     a.oncancel = land;
-    setTimeout(land, ENTRY_MS + ENTRY_STAGGERED * ENTRY_STAGGER_MS + 400); // a frame that never reports its end still lands
+    flights.push({ fig, ghost, a, land });
     n++;
   }
+  return () => {
+    for (const { fig, ghost, a, land } of flights) {
+      if (!ghost.isConnected) continue;
+      if (!loupe.isConnected) { land(); continue; }
+      a.effect.setKeyframes(aim(fig, ghost));
+      a.play();
+      setTimeout(land, ENTRY_MS + ENTRY_STAGGERED * ENTRY_STAGGER_MS + 400); // a frame that never reports its end still lands
+    }
+  };
+}
+
+/// Hold the motion of an open (the cards' slide, the photos' flight) until the new drawer has been drawn and settled, then start both
+/// together (#1103: started while the drawer was still being built, they jittered past unseen, and flew to places the tiles then left).
+/// A photo whose shape is not known yet is waited for, since its load moves the tiles; never longer than ENTRY_HOLD_MS.
+function holdMotion(loupe, slides, flight) {
+  if (!slides.length && !flight) return;
+  for (const a of slides) a.pause();
+  let started = false;
+  const start = () => {
+    if (started) return;
+    started = true;
+    for (const a of slides) if (a.playState === "paused") loupe.isConnected ? a.play() : a.cancel();
+    if (flight) flight();
+  };
+  const unknown = [...loupe.querySelectorAll(".frame-grid figure:not([data-ar]) img")].slice(0, ENTRY_MAX).filter((im) => !im.complete);
+  Promise.all(unknown.map((im) => new Promise((r) => { im.addEventListener("load", r, { once: true }); im.addEventListener("error", r, { once: true }); })))
+    .then(() => requestAnimationFrame(() => requestAnimationFrame(start))); // two frames: the relayout a load asked for, then its paint
+  setTimeout(start, ENTRY_HOLD_MS);
 }
 
 function expandStack(g0, stackEl, keep) {
@@ -999,8 +1032,9 @@ function expandStack(g0, stackEl, keep) {
 
   if (!synth) markOpenStack(g.key);
   applyBodyClasses();
+  let cardSlide = []; // the cards' slide into the column, held until the drawer is drawn (#1103)
   if (synth) enterGridColumn(); // no cards in the column: the drawer is the page
-  else enterStackColumn(); // level 2: the cards shrink into the column as the drawer slides in (a switch keeps it)
+  else cardSlide = enterStackColumn(); // level 2: the cards shrink into the column as the drawer slides in (a switch keeps it)
 
   const title = synth ? COLLECTION_VIEWS.find((v) => v.id === (SL.getState().view.library.view === "bento" ? "bento" : "grid")).label : g.name || timeRange(g.start, g.end);
   slog(`open stack: ${title} (${g.count} frames)`);
@@ -1139,7 +1173,7 @@ function expandStack(g0, stackEl, keep) {
   probeDrawerAspects(panel); // learn each frame's true aspect from its thumbnail
   drawerAutoSize(); // #1036: the largest size at which all the photos fit, unless the user chose one for this stack
   layoutDrawer(); // initial justified layout (defaults until aspects load)
-  if (entryFrom) flyFramesFrom(loupe, entryFrom); // the photos fly out of the clicked card to their tiles (#886)
+  const flight = entryFrom ? flyFramesFrom(loupe, entryFrom) : null; // the photos fly out of the clicked card to their tiles (#886)
   paintQualityBadges(); // show sharpness marks if the pass has already run
   paintTrophy(panel); // crown the best-of-stack frame if scores exist
   // Score in the background if this collection isn't scored yet, so the trophy +
@@ -1157,6 +1191,7 @@ function expandStack(g0, stackEl, keep) {
     if (keep.preview && landed) previewViewOpen(landed.path, g);
     if (keep.winnow) winnowToggle(true); // Winnow stays on, on its first page (#783)
   }
+  holdMotion(loupe, cardSlide, flight); // last: everything above can move a tile or a card
   // the drawer slides in from the right (its `entering` class comes off a frame later)
   requestAnimationFrame(() => loupe.classList.remove("entering"));
 }

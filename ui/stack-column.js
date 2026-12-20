@@ -245,9 +245,10 @@ function cardRects() {
 }
 
 /// Play each element in `first` from the box it had to the box it has now: a translate and a scale (FLIP). Reduced
-/// motion plays nothing.
+/// motion plays nothing. Returns the animations started.
 function flipFrom(first, ms = SC_SLIDE_MS) {
-  if (prefersReducedMotion()) return;
+  const played = [];
+  if (prefersReducedMotion()) return played;
   for (const [el, a] of first) {
     const b = el.getBoundingClientRect();
     if (!(b.width > 0) || !(b.height > 0)) continue;
@@ -256,11 +257,12 @@ function flipFrom(first, ms = SC_SLIDE_MS) {
     const sx = a.width / b.width;
     const sy = a.height / b.height;
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) continue;
-    el.animate(
+    played.push(el.animate(
       [{ transformOrigin: "0 0", transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` }, { transformOrigin: "0 0", transform: "none" }],
       { duration: ms, easing: "ease-out" }
-    );
+    ));
   }
+  return played;
 }
 
 // How long a photo that left the flag filter takes to shrink away, and the others to slide into its place.
@@ -306,10 +308,10 @@ function flipFrames(loupe, first) {
 
 /// Level 1 to 2: every stack card shrinks and slides into the column at the left, together with the drawer sliding in.
 function enterStackColumn() {
-  if (stackCol) return;
+  if (stackCol) return [];
   const body = document.getElementById("library-body");
   const view = views.library;
-  if (!body) return;
+  if (!body) return [];
   const stackTile = body.querySelector(".grouping .stack");
   const sb = view.offsetWidth - view.clientWidth;
   // the LAYOUT width (offsetWidth), never the painted rect: Back re-renders the grid and its FLIP scales every card to about half for the first frames, and a
@@ -322,7 +324,7 @@ function enterStackColumn() {
   view.scrollTop = 0; // the crumbs come back into view: the column starts under them
   setStackColumnVars(l1);
   scrollColumnToOpenStack(true);
-  flipFrom(first);
+  return flipFrom(first);
 }
 
 /// The Grid view's counterpart of enterStackColumn (#839): the column's geometry (its variables, which the preview's frame column and the picture's
