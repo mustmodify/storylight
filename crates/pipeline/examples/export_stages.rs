@@ -69,7 +69,7 @@ fn main() -> anyhow::Result<()> {
 
     let t = Instant::now();
     let img = export.export_rgb8(tile, 0, &mut |_, _| true)?;
-    let ExportTimes { tiles, render_ms, readback_ms, slowest_tile_ms } = img.times;
+    let ExportTimes { tiles, render_ms, readback_ms, slowest_tile_ms, .. } = img.times;
     println!(
         "export: {:>7.0} ms in all for {tiles} tiles: render {render_ms:.0} ms, readback {readback_ms:.0} ms, slowest tile {slowest_tile_ms:.0} ms",
         t.elapsed().as_secs_f64() * 1e3
