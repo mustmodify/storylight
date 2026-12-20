@@ -11,13 +11,12 @@
 //            this step is skipped and the run says so; with --release (the release check) the run FAILS instead. A finding prints the file, the line and "private word #N", NEVER the word, so logs stay clean.
 //
 //   image    a JPEG, PNG or WebP embedded as a base64 data URI, anywhere: it may be a photo. Only the files in IMAGE_OK may
-//            hold one, and only a tiny one (an icon or a test pixel); a file in IMAGE_ART may hold its one pinned picture. Never written to known.json.
+//            hold one, and only a tiny one (an icon or a test pixel). Never written to known.json.
 // A finding never prints the text it matched for `profile`, `email` or `private`. `known.json` is a ratchet: the counts of findings that still stand
 // in each file while they are being cleaned (#1088). The run fails when a file has MORE than its entry (something new) and when it has FEWER (clean the
 // entry up too), so the list only ever shrinks and ends empty.
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 const { execFileSync } = require("child_process");
 
 const ROOT = path.resolve(__dirname, "../..");
@@ -55,17 +54,9 @@ function hasWord(low, w) {
 const IMAGE = /data:image\/(?:jpe?g|png|webp);base64,([A-Za-z0-9+/=]+)/gi;
 const IMAGE_OK = new Set(["tools/ui-smoke/checks.js"]); // checked 2026-12-20: test pixels and stub bytes
 const IMAGE_TINY = 4096; // base64 characters, about 3 KB of picture
-// Art checked by hand and pinned by the sha256 of its base64 text: any other picture in these files, or a changed one, is found.
-// The logo's "light" is filled with a crop of NASA/ESA/CSA/STScI's Webb "Cosmic Cliffs" (THIRD-PARTY.md), checked 2026-12-20.
-const LOGO_NEBULA = "ac9388931accb500479ecbb9b1cc3974429e67483810e26e6984e5f2547a26c1";
-const IMAGE_ART = new Map([
-  ["docs/brand/storylight-wordmark.svg", LOGO_NEBULA],
-  ["docs/brand/storylight-wordmark-dark.svg", LOGO_NEBULA],
-]);
-const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 
 // Findings of one file's text: [{ line, kind, n? }]. `words` are the private words, lower case.
-function scanText(file, text, words, art = IMAGE_ART) {
+function scanText(file, text, words) {
   const out = [];
   const lines = text.split("\n");
   const testFile = isTestFile(file);
@@ -87,7 +78,6 @@ function scanText(file, text, words, art = IMAGE_ART) {
       }
     }
     for (const m of line.matchAll(IMAGE)) {
-      if (art.has(file) && art.get(file) === sha(m[1])) continue;
       if (!IMAGE_OK.has(file) || m[1].length > IMAGE_TINY) out.push({ line: lineNo, kind: "image" });
     }
     const low = line.toLowerCase();
@@ -210,11 +200,6 @@ function selfTest() {
   ok("an embedded photo type is found in any file, tests too", ["jpeg", "png", "webp"].every((x) => kinds("docs/a.html", uri(x, 400)).includes("image") && kinds("crates/x/src/tests.rs", uri(x, 8)).includes("image")));
   ok("an empty template is not an image", kinds("app/src/a.rs", uri("jpeg", 0)).length === 0);
   ok("a listed file may hold a tiny UI image, never a large one", kinds("tools/ui-smoke/checks.js", uri("png", 100)).length === 0 && kinds("tools/ui-smoke/checks.js", uri("png", 20000)).includes("image"));
-  ok("pinned art passes only with its own bytes", (() => {
-    const art = "A".repeat(9000), pin = new Map([["docs/brand/x.svg", sha(art)]]);
-    const k = (f, b) => scanText(f, `href="data:image/jpeg;base64,${b}"`, [], pin).map((x) => x.kind);
-    return k("docs/brand/x.svg", art).length === 0 && k("docs/brand/x.svg", art + "B").includes("image") && k("docs/a.svg", art).includes("image");
-  })());
   ok("with no words nothing private is found", kinds("docs/a.md", "see the Zebra folder", []).length === 0);
   ok("the ratchet fails on more, on fewer, passes on equal", compare({ "a drive": 2 }, { "a drive": 1 }).length === 1 && compare({ "a drive": 1 }, { "a drive": 2 }).length === 1 && compare({ "a drive": 1 }, { "a drive": 1 }).length === 0);
   ok("a release run with no private words fails, and says why", /STORYLIGHT_PRIVATE_WORDS/.test(releaseProblem(true, []) || ""));
