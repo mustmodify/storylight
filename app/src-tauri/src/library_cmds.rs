@@ -2977,6 +2977,35 @@ mod leaves_tests {
         assert!(super::folder_for(None, None).is_err());
     }
 
+    /// #1070 A3: every reply type that carries a place also carries what a screen shows of it (the platform's form, the last part), so the page never cuts a path.
+    /// Each entry is a source file, the text that opens the reply type there, and the keys it must have (a field name, or a quoted JSON key for a reply built as a
+    /// value). THE LIST GROWS BY HAND: a new reply type that carries a place joins it, with its keys, in the sha that adds the type.
+    #[test]
+    fn every_reply_type_that_carries_a_place_also_carries_its_shown_and_leaf() {
+        const LIB: &str = include_str!("../../../crates/library/src/lib.rs");
+        const PRIVACY: &str = include_str!("privacy.rs");
+        const CMDS: &str = include_str!("library_cmds.rs");
+        const LANDING: &str = include_str!("landing.rs");
+        const INGEST: &str = include_str!("ingest_cmds.rs");
+        const HDR: &str = include_str!("commands/hdr.rs");
+        let list: &[(&str, &str, &str, &[&str])] = &[
+            ("library Collection", LIB, "pub struct Collection {", &["pub shown:", "pub leaf:"]),
+            ("PrivacyHit", PRIVACY, "pub struct PrivacyHit {", &["pub collection_shown:", "pub collection_leaf:", "pub member_path:"]),
+            ("PrivacyInfo", PRIVACY, "pub struct PrivacyInfo {", &["pub archived_from_leaf:", "pub sensitive_from_leaf:"]),
+            ("StackCard", CMDS, "pub struct StackCard {", &["pub sample_leaves:"]),
+            ("photo.added payload", LANDING, "pub fn added_payload(", &["\"leaves\":"]),
+            ("ingest://verified", INGEST, "bad_leaves", &["bad_leaves"]),
+            ("hdr.merge.get", HDR, "fn answer_of(", &["file_leaf"]),
+        ];
+        for (name, src, opens, keys) in list {
+            let at = src.find(opens).unwrap_or_else(|| panic!("{name}: \"{opens}\" is not in its source any more"));
+            let body = &src[at..src.len().min(at + 6000)];
+            for k in *keys {
+                assert!(body.contains(k), "{name} carries a place and must carry {k}");
+            }
+        }
+    }
+
     /// #1070 A3: Welcome's stack tile names each sample frame, so the page never splits a path to find the anchor.
     #[test]
     fn a_stack_card_names_its_sample_frames() {
