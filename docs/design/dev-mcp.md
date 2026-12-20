@@ -26,8 +26,7 @@ works without a lease (which has happened).
   (`immediate()`), written for several sessions on one file.
 - The repo is already found with `git rev-parse --git-common-dir` (`resolve`), so a worktree
   reaches main's store.
-- `TODO_MD` is `include_str!("../../../docs/old/TODO-2026-08-29.md")`, a one-time import on
-  the first open. The path changes when the code moves.
+- The old TODO.md was imported once, in October 2026; the import and the file are gone (JW, 2026-12-20).
 - The relay (`crates/mcp-proxy`, `storylight-mcp`) is deliberately dependency-free
   (`serde_json` only) and forwards to the app. It must stay that way, so it does not serve
   these tools; a new binary does.
@@ -41,7 +40,7 @@ works without a lease (which has happened).
 ### 3.1 `crates/devtools` (library, no Tauri, no catalog)
 
 Moved out of `devtools.rs` unchanged: `open`, the schema and upgrades, every dev tool, `call`,
-`overview`, `Args`, `parse_todo_md`, the 25 tests. The move is mechanical and its test is "the
+`overview`, `Args`, the tests. The move is mechanical and its test is "the
 same 25 tests pass in the new crate".
 
 What changes:
@@ -52,7 +51,6 @@ What changes:
 | `DevSettings` in the catalog's `meta` | `max_builds` and `worktree_root` live in the dev store's own `meta` table (keys `max_builds`, `worktree_root`), so the server and the app read one source |
 | `resolve(&DevSettings)` falls back to the exe's checkout | `resolve_repo(start: &Path)` runs `git -C start rev-parse --path-format=absolute --git-common-dir`; `start` is the process's cwd, `--repo <dir>` or `STORYLIGHT_REPO` |
 | `dev_mode` check inside `call` | no check in the crate: finding a repo is the check (4) |
-| `TODO_MD` path | `include_str!("../../../docs/old/TODO-2026-08-29.md")` from `crates/devtools/src` |
 
 The crate depends on `rusqlite`, `serde`, `serde_json`. Not on `storylight-catalog`.
 `rusqlite` is already a workspace dependency (bundled), so no new download.
