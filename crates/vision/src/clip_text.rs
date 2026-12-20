@@ -298,11 +298,14 @@ mod tests {
     }
 
     /// The real tokenizer.json (a model file, not in git): ids equal the Python `tokenizers` crate's on every phrase of the fixture. Ignored when the
-    /// file is not there (a dev machine with the model on E: runs it: `STORYLIGHT_CLIP_TOKENIZER=<path> cargo test -p storylight-vision clip_text -- --ignored`).
+    /// file is not there (a dev machine with the model runs it: `STORYLIGHT_CLIP_TOKENIZER=<path> cargo test -p storylight-vision clip_text -- --ignored`).
     #[test]
-    #[ignore = "needs the CLIP tokenizer.json (STORYLIGHT_CLIP_TOKENIZER, or E:\\research\\790\\clip32\\tokenizer.json)"]
+    #[ignore = "needs the CLIP tokenizer.json (STORYLIGHT_CLIP_TOKENIZER)"]
     fn the_tokenizer_gives_the_ids_of_the_python_tokenizers_crate() {
-        let path = std::env::var("STORYLIGHT_CLIP_TOKENIZER").unwrap_or_else(|_| r"E:\research\790\clip32\tokenizer.json".into());
+        let Ok(path) = std::env::var("STORYLIGHT_CLIP_TOKENIZER") else {
+            eprintln!("set STORYLIGHT_CLIP_TOKENIZER to the CLIP tokenizer.json; nothing to run");
+            return;
+        };
         if !Path::new(&path).is_file() {
             eprintln!("no tokenizer.json at {path}; nothing to run");
             return;
@@ -326,11 +329,14 @@ mod tests {
     /// The text tower is the one the baked word table came from: a word's three templates, embedded here and averaged, equal the baked vector to
     /// 1e-3 per number (it was made by the probe example through this same runtime), and the fixed phrases agree with the Python onnxruntime's
     /// embeddings (cosine above 0.999: the int8 text model's kernels differ a little between two ONNX Runtime builds, 0.9996 measured, so Python is
-    /// a sanity check on the tokenizer and the model's inputs, not an equality). Dev machine, model on E:.
+    /// a sanity check on the tokenizer and the model's inputs, not an equality). Dev machine with the model.
     #[test]
-    #[ignore = "needs clip_b32_text_int8.onnx and tokenizer.json (STORYLIGHT_CLIP_DIR, or E:\\research\\790\\clip32)"]
+    #[ignore = "needs clip_b32_text_int8.onnx and tokenizer.json (STORYLIGHT_CLIP_DIR)"]
     fn the_text_encoder_matches_the_baked_table_and_python() {
-        let dir = std::env::var("STORYLIGHT_CLIP_DIR").unwrap_or_else(|_| r"E:\research\790\clip32".into());
+        let Ok(dir) = std::env::var("STORYLIGHT_CLIP_DIR") else {
+            eprintln!("set STORYLIGHT_CLIP_DIR to the CLIP model folder; nothing to run");
+            return;
+        };
         let (model, tok) = (Path::new(&dir).join("onnx").join("text_model_int8.onnx"), Path::new(&dir).join("tokenizer.json"));
         if !model.is_file() || !tok.is_file() {
             eprintln!("no model at {dir}; nothing to run");

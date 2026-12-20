@@ -1181,7 +1181,10 @@ pub(crate) mod tests {
     #[ignore]
     fn real_models_find_the_person_and_a_model_change_measures_again() {
         let models = std::env::var("STORYLIGHT_TEST_MODELS").expect("set STORYLIGHT_TEST_MODELS to the models folder");
-        let src = std::env::var("STORYLIGHT_TEST_PERSON").unwrap_or_else(|_| "E:/Photography/2026/Witchy Photo Shoot with Jo/_T1A9103.CR3".into());
+        let Ok(src) = std::env::var("STORYLIGHT_TEST_PERSON") else {
+            eprintln!("set STORYLIGHT_TEST_PERSON to a raw with a person in it; nothing to run");
+            return;
+        };
         let p = frame("real-models").with_file_name(Path::new(&src).file_name().unwrap());
         fs::copy(&src, &p).unwrap();
         std::env::set_var("STORYLIGHT_MODELS", &models);
@@ -1218,7 +1221,10 @@ pub(crate) mod tests {
     #[ignore]
     fn real_face_model_alone_measures_faces_and_eyes_without_people() {
         let models = PathBuf::from(std::env::var("STORYLIGHT_TEST_MODELS").expect("set STORYLIGHT_TEST_MODELS to the models folder"));
-        let src = std::env::var("STORYLIGHT_TEST_PERSON").unwrap_or_else(|_| "E:/Photography/2026/Witchy Photo Shoot with Jo/_T1A9103.CR3".into());
+        let Ok(src) = std::env::var("STORYLIGHT_TEST_PERSON") else {
+            eprintln!("set STORYLIGHT_TEST_PERSON to a raw with a person in it; nothing to run");
+            return;
+        };
         let p = frame("real-face-alone").with_file_name(Path::new(&src).file_name().unwrap());
         fs::copy(&src, &p).unwrap();
         let only = p.parent().unwrap().join("models-face-only");

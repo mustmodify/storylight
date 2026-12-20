@@ -35,7 +35,7 @@ impl Terms {
         self.long.is_empty() && self.short.is_empty()
     }
 
-    /// `"lis" AND "sunr"`: each term as an FTS5 string, so nothing in it is query syntax.
+    /// `"lon" AND "sunr"`: each term as an FTS5 string, so nothing in it is query syntax.
     fn match_expr(&self) -> String {
         self.long.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" AND ")
     }
@@ -442,17 +442,17 @@ mod tests {
 
     #[test]
     fn terms_split_on_whitespace_drop_quotes_and_sort_by_length() {
-        let t = Terms::of("  Lis \"SUNR\"  a  \"\" ");
-        assert_eq!(t.long, vec!["lis", "sunr"]);
+        let t = Terms::of("  Lon \"SUNR\"  a  \"\" ");
+        assert_eq!(t.long, vec!["lon", "sunr"]);
         assert_eq!(t.short, vec!["a"]);
-        assert_eq!(t.match_expr(), "\"lis\" AND \"sunr\"");
+        assert_eq!(t.match_expr(), "\"lon\" AND \"sunr\"");
         assert!(Terms::of(" \" \" ").is_empty());
     }
 
     #[test]
     fn distance_counts_a_slip_as_one_and_a_swap_as_one() {
         let d = |a: &str, b: &str| distance(&a.chars().collect::<Vec<_>>(), &b.chars().collect::<Vec<_>>(), 3);
-        assert_eq!((d("lisbon", "lisbon"), d("lisbn", "lisbon"), d("lsibon", "lisbon"), d("lxsbon", "lisbon")), (0, 1, 1, 1));
+        assert_eq!((d("lisbon", "lisbon"), d("lisbn", "lisbon"), d("libson", "lisbon"), d("lxsbon", "lisbon")), (0, 1, 1, 1));
         assert!(d("paris", "lisbon") > 2);
     }
 
@@ -461,7 +461,7 @@ mod tests {
         let w: Vec<String> = ["lisbon", "sunrise", "zoo", "august"].iter().map(|s| s.to_string()).collect();
         assert_eq!(near_words(&w, "lisbn"), vec!["lisbon"]);
         assert_eq!(near_words(&w, "suunr"), vec!["sunrise"], "a slip in the first letters of a longer word");
-        assert!(near_words(&w, "lisb").is_empty(), "the start of a word is exact, not a typo");
+        assert!(near_words(&w, "lond").is_empty(), "the start of a word is exact, not a typo");
         assert!(near_words(&w, "zoa").is_empty(), "too short");
         assert!(near_words(&w, "paris").is_empty());
         assert_eq!(words_of("Caf\u{e9} au lait, 5811 e"), vec!["cafe", "lait", "5811"]);

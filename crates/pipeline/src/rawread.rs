@@ -479,7 +479,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    /// #1000: the R5's real top by band (its stated white tells the band: 14008 is ISO 100, 14888 every other ISO), from the measured linearity (E:\research\1000\step1.md);
+    /// #1000: the R5's real top by band (its stated white tells the band: 14008 is ISO 100, 14888 every other ISO), from the measured linearity (#1000, step 1);
     /// any other body, and an R5 whose stated white is neither, has none, so it is clipped exactly as before.
     #[test]
     fn the_r5_has_a_real_top_per_band_and_no_other_body_does() {

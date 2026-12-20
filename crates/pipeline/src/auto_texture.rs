@@ -866,11 +866,14 @@ mod tests {
     }
 
     /// Not run by default (it reads JW's frames, which are not in git): the Rust fit against the research's numbers on the whole-frame renders
-    /// in `$STORYLIGHT_TEX_FULL` (default E:/research/749/full)/<frame>/fit_+000.png (Texture 0, 4096 px).
+    /// in `$STORYLIGHT_TEX_FULL` (unset: nothing to run)/<frame>/fit_+000.png (Texture 0, 4096 px).
     #[test]
     #[ignore]
     fn the_rust_model_matches_the_research_on_the_real_frames() {
-        let dir = std::env::var("STORYLIGHT_TEX_FULL").unwrap_or_else(|_| "E:/research/749/full".into());
+        let Ok(dir) = std::env::var("STORYLIGHT_TEX_FULL") else {
+            eprintln!("set STORYLIGHT_TEX_FULL to the folder of whole-frame renders (#749); nothing to run");
+            return;
+        };
         // (frame, the research's sigma at the frame's median brightness, frame-wide)
         for (name, want) in [("bilt_8425", 0.65f32), ("bridalveil_7966", 1.31), ("bridalveil_8038", 1.52), ("dupond_8815", 3.42), ("fallfoliage_1250", 9.48), ("woods_5350", 4.53)] {
             let img = image::open(format!("{dir}/{name}/fit_+000.png")).expect("the render").to_rgb8();

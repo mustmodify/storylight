@@ -272,13 +272,13 @@ const CANNED = {
   dev_settings_get: {
     settings: { dev_mode: false, repo: "", worktree_root: "", max_builds: 1 },
     paths: {
-      repo: "C:/Users/jw/storylight",
-      git_dir: "C:/Users/jw/storylight/.git",
-      worktree_root: "C:/Users/jw/storylight-wt",
-      db: "C:/Users/jw/storylight/.git/storylight-dev.sqlite",
+      repo: "C:/Users/user/storylight",
+      git_dir: "C:/Users/user/storylight/.git",
+      worktree_root: "C:/Users/user/storylight-wt",
+      db: "C:/Users/user/storylight/.git/storylight-dev.sqlite",
     },
     problem: null,
-    server: { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: false, registered: true },
+    server: { path: "C:/Users/user/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: false, registered: true },
   },
 };
 
@@ -314,10 +314,10 @@ CANNED.log_events = null;
 // The Efficiency tab's Traces list (the flight recorder, #763).
 CANNED.flight_traces_list = {
   on: true,
-  dir: "C:/Users/jw/AppData/Local/Storylight/traces",
+  dir: "C:/Users/user/AppData/Local/Storylight/traces",
   traces: [
-    { name: "trace-000001783000-0002-on-demand.json", path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001783000-0002-on-demand.json", bytes: 2097152, at: 1783000.0, reason: "on demand" },
-    { name: "trace-000001782900-0001-slow-command-stack-set--7.json", path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001782900-0001-slow-command-stack-set--7.json", bytes: 4096, at: 1782900.0, reason: "slow command stack.set (712 ms)" },
+    { name: "trace-000001783000-0002-on-demand.json", path: "C:/Users/user/AppData/Local/Storylight/traces/trace-000001783000-0002-on-demand.json", bytes: 2097152, at: 1783000.0, reason: "on demand" },
+    { name: "trace-000001782900-0001-slow-command-stack-set--7.json", path: "C:/Users/user/AppData/Local/Storylight/traces/trace-000001782900-0001-slow-command-stack-set--7.json", bytes: 4096, at: 1782900.0, reason: "slow command stack.set (712 ms)" },
   ],
 };
 // The Efficiency tab's "Long frames" read (devtools timings::long_frames, #762).
@@ -352,7 +352,7 @@ CANNED.dev_inputs = {
 // The dev tab's read (devtools.rs `overview`). A check can set
 // window.__SL_DEV_OVERVIEW = (args) => value | Promise to script the replies.
 CANNED.dev_overview = {
-  store: "C:/Users/jw/storylight/.git/storylight-dev.sqlite",
+  store: "C:/Users/user/storylight/.git/storylight-dev.sqlite",
   status: [{ id: 1, agent: "Todos 1", text: "<img src=x onerror=window.__XSS=1>", at: "2026-10-09 09:00" }],
   todos: [
     { id: 7, status: "open", title: "<img src=x onerror=window.__XSS=1>", section: "S <b>", text: "full <script>window.__XSS=1<\/script>", priority: "high" },
@@ -509,7 +509,7 @@ window.__TAURI__ = {
       // template_example: the backend's destination rule, played for Windows with the made-up event
       if (cmd === "template_example") {
         const root = String((args && args.root) || "").trim() || "<library>";
-        const rel = String((args && args.template) || "").replaceAll("{name}", "Oak Chorus Prom").replaceAll("{yyyy}", "2026").replaceAll("{mm}", "08").replaceAll("{dd}", "29").replaceAll("{date}", "2026-08-29").split(/[\\/]/).filter(Boolean).join("\\");
+        const rel = String((args && args.template) || "").replaceAll("{name}", "Spring Concert").replaceAll("{yyyy}", "2026").replaceAll("{mm}", "08").replaceAll("{dd}", "29").replaceAll("{date}", "2026-08-29").split(/[\\/]/).filter(Boolean).join("\\");
         return Promise.resolve(`${root.replace(/\//g, "\\")}\\${rel}`);
       }
       if (cmd === "path_shown") return Promise.resolve(Object.fromEntries(((args && args.paths) || []).map((p) => [p, String(p).replace(/\//g, "\\")])));

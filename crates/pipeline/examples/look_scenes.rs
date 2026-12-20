@@ -188,7 +188,7 @@ fn main() -> anyhow::Result<()> {
                     let tag = format!("{}_from_{}", stem(t), stem(s));
                     let aligned_crop = t.crop.filter(|c| c[4].abs() < 0.01);
                     // The hybrid (Tech Lead's ruling): the relative match when the two neutral renders have nearly the same cast
-                    // (gap under SAME_LIGHT_CAST_GAP), else the copied numbers. Fixed on the Camille set, run unchanged on the Pisgah set.
+                    // (gap under SAME_LIGHT_CAST_GAP), else the copied numbers. Fixed on the studio set, run unchanged on the Pisgah set.
                     let gap = cast_gap(&neutrals[ti], &neutrals[si]);
                     let way = if gap < SAME_LIGHT_CAST_GAP { "relative" } else { "copy" };
                     std::fs::write(dir.join(format!("{tag}.how")), format!("{way} (cast gap {gap:.1})"))?;

@@ -2303,7 +2303,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 
-    /// #1050's measurement, not a check: `STORYLIGHT_1050_PHOTOS` names copies (a ";"-separated list of files, from E:\random), `STORYLIGHT_1050_OUT` a folder for the
+    /// #1050's measurement, not a check: `STORYLIGHT_1050_PHOTOS` names copies (a ";"-separated list of files, copies of test raws), `STORYLIGHT_1050_OUT` a folder for the
     /// CSV. Each photo is exported with its default edit at the original size, 2048 and 1024; one line per export: name, kind, width, height, bytes. Run it with
     /// `--ignored`; it needs the GPU and writes only into the temp folder and the CSV.
     #[test]

@@ -11756,7 +11756,7 @@ mod tests {
 
     /// #933 S2 (Tech Lead's check): how much the DEFAULT Color noise reduction (25) changes a picture that is already deep-denoised, in 8-bit display
     /// codes (white-balanced, sRGB encoded), and what it changes in the noisy original for reference. Two raw f32 files, 512 x 512 x 3 sensor values
-    /// (E:\research\933\color_check_data.py makes them from a tile of a high-ISO raw): STORYLIGHT_CC_NOISY and STORYLIGHT_CC_DEEP. The noise table is
+    /// (#933's research script color_check_data.py makes them from a tile of a high-ISO raw): STORYLIGHT_CC_NOISY and STORYLIGHT_CC_DEEP. The noise table is
     /// measured on the noisy tile, as the app measures it from the as-shot pixels. A measurement, not a check.
     #[test]
     #[ignore = "GPU measurement on a raw's tile"]
@@ -13005,13 +13005,15 @@ mod visible_frame_tests {
     }
 
     /// The R5 frame, by hand (the raw lives on JW's drive; set STORYLIGHT_TEST_RAW to
-    /// a CR3, default the main checkout's `_T1A8048.CR3`): the working image is the
+    /// a CR3, the R5 frame `_T1A8048.CR3`): the working image is the
     /// frame Lightroom reports for it, 8192x5464, not the 8352x5586 sensor plane.
     #[test]
     #[ignore]
     fn a_real_r5_frame_decodes_to_the_frame_lightroom_shows() {
-        let path = std::env::var("STORYLIGHT_TEST_RAW")
-            .unwrap_or_else(|_| "C:/Users/jw/storylight/crates/pipeline/live-tests/_T1A8048.CR3".into());
+        let Ok(path) = std::env::var("STORYLIGHT_TEST_RAW") else {
+            eprintln!("set STORYLIGHT_TEST_RAW to the R5 raw; nothing to run");
+            return;
+        };
         let raw = rawler::decode_file(Path::new(&path)).expect("decode the raw");
         eprintln!("sensor plane {}x{}, crop_area {:?}, active_area {:?}", raw.width, raw.height, raw.crop_area, raw.active_area);
         let d = Viewport::decode_raw(Path::new(&path), None, &CancelFlag::default(), true).expect("decode_raw");

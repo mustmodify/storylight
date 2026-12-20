@@ -113,7 +113,7 @@ Carve's ONNX export of LaMa (Apache-2.0), https://huggingface.co/Carve/LaMa-ONNX
 Models list (JW's yes, board 179) and never hosts a copy of its own. Input `image` [1,3,512,512] 0..1 and `mask` [1,1,512,512] (1 = paint),
 output 0..255. DirectML refuses 144 of its matrix multiplies (a 2-D matrix against a rank-5 tensor), so after the download
 the app makes a second file by the three node rewrites of #910, in `onnx_rewrite.rs` (the 432 nodes it touches are named in
-`lama_rewrite_table.txt`; `E:\research\909-dml\table_fix.py` made the table from the shape-inferred graph): rank-5 MatMul and rank-4 by 2-D MatMul
+`lama_rewrite_table.txt`; #909's research script `table_fix.py` made the table from the shape-inferred graph): rank-5 MatMul and rank-4 by 2-D MatMul
 become a Reshape, a 2-D MatMul and a Reshape back, and every `Einsum "ij,jk->ik"` becomes a MatMul. Same arithmetic: the rewritten file
 equals the original on the CPU to 0.0005 of 255, and on DirectML to 0.002 (130 ms a 512 fill on the RTX 2060, +703 MiB). The rewrite is
 byte for byte the same on every machine (a test makes it twice and checks the hash below). Both files' sizes and sha256 are pinned in

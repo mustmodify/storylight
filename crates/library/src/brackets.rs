@@ -258,7 +258,7 @@ mod tests {
         Shot { iso: Some(iso), ..shot(name, epoch, true, Some(ev)) }
     }
 
-    /// #748, JW's Into The Orchard 7:49pm stack: seven raws in under four seconds, auto ISO 12800/8000/10000,
+    /// #748, JW's 7:49pm garden stack: seven raws in under four seconds, auto ISO 12800/8000/10000,
     /// the exposures in pairs. Its metered EVs span two stops, so the old span test called it an HDR 7.
     #[test]
     fn an_auto_iso_stage_burst_is_not_a_bracket() {

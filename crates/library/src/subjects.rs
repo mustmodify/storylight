@@ -66,7 +66,7 @@ pub const RULES_VERSION: u32 = 10;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
-/// 0.30 to 0.45 were nearly all Em in dark clothes against dark woods; the
+/// 0.30 to 0.45 were nearly all one person in dark clothes against dark woods; the
 /// false ones seen were small boxes on a prop in her hand (a spoon 0.32, a
 /// stick 0.46), which [`SMALL_PERSON`] handles. See docs/old/decisions-2026-10.md
 /// (2026-08-29, people and faces in analysis).
@@ -76,7 +76,7 @@ pub const PERSON_THRESHOLD: f32 = 0.4;
 pub const SMALL_PERSON: f32 = 0.01;
 pub const SMALL_PERSON_THRESHOLD: f32 = 0.6;
 /// A person box that is large is kept from this lower score: on the 56 Witchy frames tagged
-/// `no-people`, Em was found at 0.10 to 0.39 (dark clothes against dark woods, hat brim, a prop in
+/// `no-people`, that person was found at 0.10 to 0.39 (dark clothes against dark woods, hat brim, a prop in
 /// her lap), 39 of them in a box of a tenth of the frame or more. On Alderbrook Beach (no people in
 /// 17 of 18 frames) the rule adds no false person (todo #640).
 pub const PERSON_LOW_THRESHOLD: f32 = 0.25;
@@ -1780,7 +1780,7 @@ mod tests {
     /// no-people), and not when it is small; the old floors stand for the rest.
     #[test]
     fn a_large_low_scoring_person_box_is_kept_a_small_one_is_not() {
-        assert!(keeps_person(0.30, 0.17), "Em at 0.30 in 17% of the frame");
+        assert!(keeps_person(0.30, 0.17), "0.30 in 17% of the frame");
         assert!(!keeps_person(0.30, 0.05), "a small low box is a prop, as before");
         assert!(!keeps_person(0.20, 0.30), "under the lower floor");
         assert!(keeps_person(0.45, 0.02) && !keeps_person(0.45, 0.005), "the old small-box rule");
@@ -1941,7 +1941,7 @@ mod tests {
     /// further up, which another account on the machine may have made.
     #[test]
     fn the_models_search_list_stops_short_of_the_drive_root() {
-        let user = PathBuf::from(r"C:\Users\jw\AppData\Roaming\Storylight\models");
+        let user = PathBuf::from(r"C:\Users\user\AppData\Roaming\Storylight\models");
         let installed = Path::new(r"C:\Program Files\Storylight\storylight.exe");
         assert_eq!(search_list(None, Some(installed), user.clone()), [PathBuf::from(r"C:\Program Files\Storylight\models"), user.clone()]);
         let dev = Path::new(r"C:\code\storylight\target\debug\deps\storylight_library-abc.exe");

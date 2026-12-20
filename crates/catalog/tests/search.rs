@@ -107,50 +107,50 @@ fn it_answers_in_under_50_ms_on_ten_thousand_photos() {
 #[test]
 fn it_matches_a_photos_caption() {
     let cat = open("caption");
-    cat.collection_add("e:/photography/2026/witchy", "Witchy", "import").unwrap();
-    cat.photo_add(&[photo("e:/photography/2026/witchy", "_T1A0001.CR3"), photo("e:/photography/2026/witchy", "_T1A0002.CR3")]).unwrap();
-    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse("e:/photography/2026/witchy/_t1a0001.cr3").unwrap(), Some("Em at the cauldron, misty morning"))).unwrap();
+    cat.collection_add("e:/photography/2026/forest", "Forest", "import").unwrap();
+    cat.photo_add(&[photo("e:/photography/2026/forest", "_T1A0001.CR3"), photo("e:/photography/2026/forest", "_T1A0002.CR3")]).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse("e:/photography/2026/forest/_t1a0001.cr3").unwrap(), Some("At the cauldron, misty morning"))).unwrap();
     let hits = cat.search("misty", 20).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!((hits[0].kind, hits[0].name.as_str()), (SearchKind::Photo, "_t1a0001.cr3"), "the hit is the photo, named by its file");
     assert!(cat.search("CAULDRON", 20).unwrap().iter().any(|h| h.path.ends_with("_t1a0001.cr3")), "case-insensitive");
     assert!(cat.search("100%", 20).unwrap().is_empty(), "a percent sign is not a wildcard");
-    assert_eq!(cat.captions_under("e:/photography/2026/witchy").unwrap().len(), 1);
+    assert_eq!(cat.captions_under("e:/photography/2026/forest").unwrap().len(), 1);
     assert_eq!(cat.captions_under("e:/photography/2026/other").unwrap().len(), 0);
 }
 
 #[test]
 fn a_collection_hit_carries_what_its_palette_tile_shows() {
     let cat = open("tile");
-    cat.collection_add("e:/p/witchy", "Witchy Vibe Test Shoot 1", "import").unwrap();
-    cat.collection_add("e:/p/never", "Witchy never opened", "import").unwrap();
-    cat.photo_add(&[photo("e:/p/witchy", "b.CR3"), photo("e:/p/witchy", "a.CR3"), photo("e:/p/witchy", "c.CR3")]).unwrap();
+    cat.collection_add("e:/p/forest", "Forest Test Shoot 1", "import").unwrap();
+    cat.collection_add("e:/p/never", "Forest never opened", "import").unwrap();
+    cat.photo_add(&[photo("e:/p/forest", "b.CR3"), photo("e:/p/forest", "a.CR3"), photo("e:/p/forest", "c.CR3")]).unwrap();
     cat.load_images(&[
-        LoadedImage { path: "e:/p/witchy/b.cr3".into(), captured_at: Some(2_000) },
-        LoadedImage { path: "e:/p/witchy/a.cr3".into(), captured_at: Some(1_000) },
-        LoadedImage { path: "e:/p/witchy/c.cr3".into(), captured_at: Some(3_000) },
+        LoadedImage { path: "e:/p/forest/b.cr3".into(), captured_at: Some(2_000) },
+        LoadedImage { path: "e:/p/forest/a.cr3".into(), captured_at: Some(1_000) },
+        LoadedImage { path: "e:/p/forest/c.cr3".into(), captured_at: Some(3_000) },
     ])
     .unwrap();
-    cat.stack_create("e:/p/witchy", &["a.cr3".to_string(), "b.cr3".to_string()], Some("pair")).unwrap();
+    cat.stack_create("e:/p/forest", &["a.cr3".to_string(), "b.cr3".to_string()], Some("pair")).unwrap();
 
-    let hits = cat.search("witchy", 20).unwrap();
-    let opened = hits.iter().find(|h| h.kind == SearchKind::Collection && h.name == "Witchy Vibe Test Shoot 1").expect("the collection is found");
+    let hits = cat.search("forest", 20).unwrap();
+    let opened = hits.iter().find(|h| h.kind == SearchKind::Collection && h.name == "Forest Test Shoot 1").expect("the collection is found");
     let f = opened.facts.as_ref().expect("a collection hit has its tile facts");
     assert_eq!((f.photos, f.stacks, f.first_at), (3, 1, Some(1_000)), "{f:?}");
-    assert_eq!(f.cover.as_deref(), Some("e:/p/witchy/a.cr3"), "with no chosen cover it is the earliest photo");
+    assert_eq!(f.cover.as_deref(), Some("e:/p/forest/a.cr3"), "with no chosen cover it is the earliest photo");
 
-    cat.collection_set_cover("e:/p/witchy", Some("e:/p/witchy/c.cr3")).unwrap();
-    let hits = cat.search("witchy", 20).unwrap();
-    let f = hits.iter().find(|h| h.name == "Witchy Vibe Test Shoot 1").unwrap().facts.clone().unwrap();
-    assert_eq!(f.cover.as_deref(), Some("e:/p/witchy/c.cr3"), "a chosen cover wins");
+    cat.collection_set_cover("e:/p/forest", Some("e:/p/forest/c.cr3")).unwrap();
+    let hits = cat.search("forest", 20).unwrap();
+    let f = hits.iter().find(|h| h.name == "Forest Test Shoot 1").unwrap().facts.clone().unwrap();
+    assert_eq!(f.cover.as_deref(), Some("e:/p/forest/c.cr3"), "a chosen cover wins");
 
-    let never = hits.iter().find(|h| h.name == "Witchy never opened").unwrap().facts.clone().unwrap();
+    let never = hits.iter().find(|h| h.name == "Forest never opened").unwrap().facts.clone().unwrap();
     assert_eq!((never.photos, never.stacks, never.first_at, never.cover), (0, 0, None, None), "a collection never opened has nothing catalogued");
     // #943: a stack and a photo hit carry tile facts too: the stack its first frame, that frame's date and its member count; the photo itself
     let stack = cat.search("pair", 20).unwrap().into_iter().find(|h| h.kind == SearchKind::Stack).expect("the stack is found");
     let f = stack.facts.expect("a stack hit has its tile facts");
-    assert_eq!((f.photos, f.stacks, f.first_at, f.cover.as_deref()), (2, 0, Some(1_000), Some("e:/p/witchy/a.cr3")), "{f:?}");
+    assert_eq!((f.photos, f.stacks, f.first_at, f.cover.as_deref()), (2, 0, Some(1_000), Some("e:/p/forest/a.cr3")), "{f:?}");
     let photo = cat.search("c.cr3", 20).unwrap().into_iter().find(|h| h.kind == SearchKind::Photo).expect("the photo is found");
     let f = photo.facts.expect("a photo hit has its tile facts");
-    assert_eq!((f.photos, f.stacks, f.first_at, f.cover.as_deref()), (1, 0, Some(3_000), Some("e:/p/witchy/c.cr3")), "{f:?}");
+    assert_eq!((f.photos, f.stacks, f.first_at, f.cover.as_deref()), (1, 0, Some(3_000), Some("e:/p/forest/c.cr3")), "{f:?}");
 }

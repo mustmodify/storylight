@@ -106,7 +106,7 @@ pub fn expression_words(e: &Eyes) -> Vec<&'static str> {
 }
 
 /// The words that are checked against faces and shipped (#788, the Tech Lead's 1849 rule: 16 of 20 right on JW's faces
-/// before a word becomes a tag). On Witchy with Jo and Into The Orchard (face_words_probe, 2026-10-24): "smiling" read
+/// before a word becomes a tag). On a forest shoot and a garden shoot (face_words_probe, 2026-10-24): "smiling" read
 /// about 17 of 20 right, and "eyes closed" is the eyes-closed issue's own rule. "laughing" and "mouth open" had too
 /// few faces to judge (3 and 11 over the threshold), and "squinting" (mostly turned or lowered faces), "brows raised"
 /// (about 3 of 20: head turns read as raised brows) and "looking at camera" (about 1 of 10 near the limit: lowered lids

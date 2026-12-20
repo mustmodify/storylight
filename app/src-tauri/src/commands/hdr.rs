@@ -1163,15 +1163,18 @@ mod tests {
     }
 
     /// The whole merge on real raws, through the task body and the lane step: three frames of
-    /// the Estatoe Falls set (E:\Photography, JW's), copied to a scratch folder; run by hand with
-    /// `cargo test -p storylight -- --ignored an_estatoe_bracket`. It is not in the default run (it
+    /// a real bracket (the folder in `STORYLIGHT_HDR_SET_DIR`), copied to a scratch folder; run by hand with
+    /// `cargo test -p storylight -- --ignored a_real_bracket`. It is not in the default run (it
     /// needs the files, about 15 s and 600 MB of disk).
     /// #723 step 6, the measure: how long a merge of the bracket takes at full size and with every `k`th Bayer quad kept
     /// in each direction (a preview-sized merge), and where the time goes. By hand: `--ignored --nocapture`.
     #[test]
-    #[ignore = "needs JW's Greenland Creek Falls bracket on E:; run by hand"]
+    #[ignore = "needs a real bracket in STORYLIGHT_HDR_PROBE_DIR; run by hand"]
     fn probe_how_long_a_preview_merge_takes() {
-        let dir = Path::new(r"E:\Photography\2026\Greenland Creek Falls");
+        let Some(dir) = std::env::var_os("STORYLIGHT_HDR_PROBE_DIR").map(PathBuf::from) else {
+            eprintln!("set STORYLIGHT_HDR_PROBE_DIR to the bracket's folder; nothing to run");
+            return;
+        };
         let files: Vec<PathBuf> = ["_T1A8101.CR3", "_T1A8102.CR3", "_T1A8103.CR3"].iter().map(|n| dir.join(n)).collect();
         if !files.iter().all(|f| f.exists()) {
             eprintln!("the bracket is not on this machine; nothing to run");
@@ -1205,9 +1208,12 @@ mod tests {
     /// thumbnail route, and the merge's own half-size picture of each (`hdr::preview`, where a soft merge shows). Writes
     /// the 100% crops beside. By hand: `SL_PROBE_OUT=<folder>`.
     #[test]
-    #[ignore = "needs JW's Greenland Creek Falls bracket on E:; run by hand"]
+    #[ignore = "needs a real bracket in STORYLIGHT_HDR_PROBE_DIR; run by hand"]
     fn probe_which_picture_of_the_merge_is_soft() {
-        let dir = Path::new(r"E:\Photography\2026\Greenland Creek Falls");
+        let Some(dir) = std::env::var_os("STORYLIGHT_HDR_PROBE_DIR").map(PathBuf::from) else {
+            eprintln!("set STORYLIGHT_HDR_PROBE_DIR to the bracket's folder; nothing to run");
+            return;
+        };
         let (dng, base) = (dir.join("_t1a8101-SL-HDR.dng"), dir.join("_T1A8101.CR3"));
         if !dng.exists() || !base.exists() {
             eprintln!("the bracket is not on this machine; nothing to run");
@@ -1283,12 +1289,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs JW's Estatoe Falls raws on E:; run by hand"]
-    fn an_estatoe_bracket_merges_registers_and_is_one_history_entry() {
-        let src = Path::new(r"E:\Photography\2026\Estatoe Falls with Meadow Wardens");
+    #[ignore = "needs real raws in STORYLIGHT_HDR_SET_DIR; run by hand"]
+    fn a_real_bracket_merges_registers_and_is_one_history_entry() {
+        let Some(src) = std::env::var_os("STORYLIGHT_HDR_SET_DIR").map(PathBuf::from) else {
+            eprintln!("set STORYLIGHT_HDR_SET_DIR to the bracket's folder; nothing to run");
+            return;
+        };
         let names = ["_T1A9034.CR3", "_T1A9035.CR3", "_T1A9036.CR3"];
         if !names.iter().all(|n| src.join(n).exists()) {
-            eprintln!("the Estatoe set is not on this machine; nothing to run");
+            eprintln!("the set is not in that folder; nothing to run");
             return;
         }
         let root = std::env::temp_dir().join(format!("sl-hdrmerge-{}", std::process::id()));

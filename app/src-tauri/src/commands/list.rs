@@ -203,7 +203,7 @@ const WB_EYEDROPPER_AGENT: Agent = Agent {
 };
 
 const CAPTION_AGENT: Agent = Agent {
-    about: "Set, or clear, the caption of photos: a line of text about the photo (for example misty morning, Em at the cauldron), kept in the catalog, found by photo_search, and written to the photo's Lightroom sidecar as its description. Pass `caption` (the text; null or an empty string clears it) and `filenames` (the photos of one collection). One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked for captions.",
+    about: "Set, or clear, the caption of photos: a line of text about the photo (for example misty morning, a witch at the cauldron), kept in the catalog, found by photo_search, and written to the photo's Lightroom sidecar as its description. Pass `caption` (the text; null or an empty string clears it) and `filenames` (the photos of one collection). One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked for captions.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"caption":{"type":["string","null"],"description":"The caption; null or an empty string clears it."}},"required":["collection_id","filenames","caption"],"additionalProperties":false}"#,
 };
 

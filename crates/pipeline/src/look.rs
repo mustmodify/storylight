@@ -395,14 +395,14 @@ pub fn tonal_spread(t: &LookTargets) -> f32 {
 }
 
 /// A vibe's result whose tonal range is under this share of the source's (it comes out flat, "dull") is not put on the
-/// photo (#685). JW rated 12 of the Camille pairs by eye: the four he called dull land at 0.30, 0.39, 0.76 and 0.79 of
+/// photo (#685). JW rated 12 of the studio pairs by eye: the four he called dull land at 0.30, 0.39, 0.76 and 0.79 of
 /// the source's range; the seven he called great or eh land at 0.93 to 1.09; one he called "somewhat interesting" lands at
 /// 0.69 (a dark frame) and is skipped too. Twelve photos: a candidate rule to be tried on more.
 ///
 /// OFF (0.0): on the Pisgah set, where one vibe sits on every frame and copying is exactly right, the rule would have
 /// skipped 6 of 22 pairs (ratios 0.56 to 0.73: scenes with a flat light against a source with a wide one). A rule that
 /// costs exact copies is not shipped; every result still reports `tonal_range_vs_source` so ratings can be collected
-/// (Pier Prom next). Raise this to turn it on.
+/// (another set next). Raise this to turn it on.
 pub const FLATTER_THAN_SOURCE: f32 = 0.0;
 
 /// How far apart the casts of two looks are: the distance between their (a*, b*) points.

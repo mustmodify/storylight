@@ -1,6 +1,6 @@
 //! Which collections Welcome draws from (#919): a mix of recent, less recent and older shoots, not the ones opened last.
 //!
-//! JW: "Too many of the images in 'Welcome' right now are Camille 1. I have many collections, should be more diverse. Let's say 50% recent,
+//! JW: "Too many of the images in 'Welcome' right now are [one shoot]. I have many collections, should be more diverse. Let's say 50% recent,
 //! 25% somewhat more recent, 25% random from the past." The ruling (Tech Lead), by the collection's CAPTURE date, the date of its newest photo:
 //!
 //! - RECENT: the N most recently shot collections, N = max(8, ceil(recent tiles / 2)) so that the 2-per-collection cap leaves room for the 50% at

@@ -1,5 +1,5 @@
 // The view-state baseline (VS0, docs/design/view-state.md section 5): how long the Library takes to respond today, on a
-// collection of the size of Witchy Photo Shoot with Jo (1,797 photos in 156 stacks), so every later step has a number to be
+// collection of the size of Forest Photo Shoot (1,797 photos in 156 stacks), so every later step has a number to be
 // compared with.
 //
 // It runs in place of checks.js (`node tools/ui-smoke/build.js <out.html> --baseline`), in real time and not in the virtual
@@ -59,7 +59,7 @@
       const key = `s${s}`;
       const frames = Array.from({ length: n }, (_, i) => {
         const f = `IMG_${String(s).padStart(3, "0")}_${String(i).padStart(2, "0")}.cr3`;
-        return { filename: f, path: `E:/Witchy/${f}`, captured: `10:${String(Math.floor(s / 3)).padStart(2, "0")}:${String((s * 7 + i) % 60).padStart(2, "0")}` };
+        return { filename: f, path: `E:/Forest/${f}`, captured: `10:${String(Math.floor(s / 3)).padStart(2, "0")}:${String((s * 7 + i) % 60).padStart(2, "0")}` };
       });
       made += n;
       list.push({ key, uuid: `u-${key}`, count: n, seed: 1, start: s * 60, end: s * 60 + n, is_stack: s % 3 === 0, frames });
@@ -87,7 +87,7 @@
     try {
       window.__SL_BUS_SILENT = { "photo.flag.set": true, "history.undo": true };
       SL.dispatch({ type: "screen.set", screen: "library" }); // the screen showing is the store's (VS3)
-      openCollection = { path: "E:/Witchy", name: "Witchy Photo Shoot with Jo", count: NPHOTOS, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 18:00:00", present: true };
+      openCollection = { path: "E:/Forest", name: "Forest Photo Shoot", count: NPHOTOS, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 18:00:00", present: true };
       groupings = build();
       scanActive = false;
       childCollections = [];

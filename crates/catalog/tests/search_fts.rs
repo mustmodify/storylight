@@ -18,7 +18,7 @@ const LISBON: &str = "e:/photography/2026/lisbon";
 
 fn with_lisbon(name: &str) -> Catalog {
     let cat = open(name);
-    cat.collection_add(LISBON, "Sunrise with Lisbon August 15,2026", "import").unwrap();
+    cat.collection_add(LISBON, "Sunrise in Lisbon August 15,2026", "import").unwrap();
     cat.collection_add("e:/photography/2026/zoo", "Zoo day", "import").unwrap();
     cat.photo_add(&[(format!("{LISBON}/_T1A5811.CR3"), 1000), (format!("{LISBON}/_T1A5812.CR3"), 1001)]).unwrap();
     cat
@@ -29,7 +29,7 @@ fn names(cat: &Catalog, text: &str) -> Vec<(SearchKind, String)> {
 }
 
 fn finds_lisbon(cat: &Catalog, text: &str) -> bool {
-    names(cat, text).contains(&(SearchKind::Collection, "Sunrise with Lisbon August 15,2026".to_string()))
+    names(cat, text).contains(&(SearchKind::Collection, "Sunrise in Lisbon August 15,2026".to_string()))
 }
 
 #[test]
@@ -59,14 +59,14 @@ fn one_and_two_characters_use_the_short_path_and_never_error() {
     let hits = names(&cat, "z");
     assert!(hits.contains(&(SearchKind::Collection, "Zoo day".to_string())), "{hits:?}");
     assert!(hits.iter().all(|(k, _)| *k != SearchKind::Photo), "a photo needs three characters: {hits:?}");
-    assert!(finds_lisbon(&cat, "lo su"), "short and short");
+    assert!(finds_lisbon(&cat, "li su"), "short and short");
     assert!(finds_lisbon(&cat, "lisbon s"), "a long term and a short one");
 }
 
 #[test]
 fn syntax_characters_are_text_not_query_syntax() {
     let cat = with_lisbon("syntax");
-    for text in ["\"", "\"lisbon", "-lisbon", "lisbon:", "lis*", "a OR b", "NEAR(", "(((", "x\"y", "^", "'", "lis AND", "%", "_", "\\"] {
+    for text in ["\"", "\"lisbon", "-lisbon", "lisbon:", "lis*", "a OR b", "NEAR(", "(((", "x\"y", "^", "'", "lon AND", "%", "_", "\\"] {
         cat.search(text, 20).unwrap_or_else(|e| panic!("{text:?} is an error: {e}"));
     }
     assert!(finds_lisbon(&cat, "\"lisbon\""), "quotes around a word are dropped, not syntax");
@@ -123,10 +123,10 @@ fn a_typo_finds_the_word_below_the_exact_hits_and_says_it_is_loose() {
     let hits = fuzzy_names(&cat, "sunrse");
     let pos = |n: &str| hits.iter().position(|(h, _)| h == n);
     assert_eq!(hits[0], ("Sunrse Beach".to_string(), false), "the exact hit first: {hits:?}");
-    let loose = pos("Sunrise with Lisbon August 15,2026").expect("sunrise is found by the typo");
+    let loose = pos("Sunrise in Lisbon August 15,2026").expect("sunrise is found by the typo");
     assert!(loose > 0 && hits[loose].1, "below the exact one, marked loose: {hits:?}");
     assert!(fuzzy_names(&cat, "lisbn").iter().any(|(n, f)| n.contains("Lisbon") && *f), "a letter missing");
-    assert!(fuzzy_names(&cat, "lsibon").iter().any(|(n, f)| n.contains("Lisbon") && *f), "two letters swapped");
+    assert!(fuzzy_names(&cat, "libson").iter().any(|(n, f)| n.contains("Lisbon") && *f), "two letters swapped");
     assert!(fuzzy_names(&cat, "suunr").iter().any(|(n, _)| n.contains("Sunrise")), "a typo in the prefix of a word");
 }
 
@@ -134,7 +134,7 @@ fn a_typo_finds_the_word_below_the_exact_hits_and_says_it_is_loose() {
 fn a_loose_match_is_not_made_for_a_short_word_or_a_word_that_is_already_there() {
     let cat = with_lisbon("noloose");
     assert!(fuzzy_names(&cat, "zoa").is_empty(), "three characters are too few to guess at");
-    assert!(fuzzy_names(&cat, "lisb").iter().all(|(_, f)| !f), "a prefix of a real word is exact, not loose");
+    assert!(fuzzy_names(&cat, "lond").iter().all(|(_, f)| !f), "a prefix of a real word is exact, not loose");
     assert!(fuzzy_names(&cat, "paris").is_empty(), "nothing is within reach of paris");
     // a loose word must still agree with the other words of the search
     assert!(fuzzy_names(&cat, "lisbn zoo").is_empty(), "lisbn finds Lisbon, but Lisbon is not in the Zoo collection");

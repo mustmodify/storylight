@@ -2,7 +2,7 @@
 
 Status: **design; step 1 is built but not merged, and its measures failed**
 (2026-09-12). TODO #164. The branch `wt/focusmap` (worktree
-`C:/Users/jw/storylight-wt/focusmap`, about 1250 lines in 21 files, unmerged)
+the `focusmap` worktree, about 1250 lines in 21 files, unmerged)
 already has the per-cell map, the `Raster` type, the cache and the S overlay on
 every screen including Develop's shader, and renames the feature "Sharpness
 map". Three hand-made edge measures were tried on JW's frames and failed:

@@ -52,8 +52,8 @@ mod tests {
     #[test]
     fn colon_becomes_a_readable_dash() {
         assert_eq!(
-            sanitize_folder_name("Asheville Oak Chorus Concert: Songs from 1985"),
-            "Asheville Oak Chorus Concert - Songs from 1985"
+            sanitize_folder_name("Spring Concert: Songs from 1985"),
+            "Spring Concert - Songs from 1985"
         );
     }
 

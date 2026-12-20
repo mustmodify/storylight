@@ -73,7 +73,7 @@ pub struct DevSettings {
     /// checkout the exe runs from.
     pub repo: String,
     /// Where worktrees must live. Empty: `<main checkout>-wt` beside it, which
-    /// on JW's machine is `C:\Users\jw\storylight-wt`.
+    /// by default is `<main checkout>-wt`.
     pub worktree_root: String,
     /// How many build leases may hold at once: 1..=3.
     pub max_builds: u32,
@@ -1714,7 +1714,7 @@ fn worktrees(repo: &Path) -> Result<Vec<(String, Option<String>)>, String> {
 fn create_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<Value, String> {
     let todo_id = args.int("todo_id").ok_or("todo_id is required (todo_list).")?;
     let agent = args.req("agent", "your session's name, as you sign chat.txt")?;
-    let wt = args.req("worktree_path", "your worktree's folder, e.g. C:\\Users\\jw\\storylight-wt\\<name>")?;
+    let wt = args.req("worktree_path", "your worktree's folder, e.g. <your worktrees folder>\\<name>")?;
     let branch = args.req("branch", "the branch checked out in that worktree, e.g. wt/<name>")?;
 
     if branch == "main" || branch == "refs/heads/main" {
@@ -4053,15 +4053,15 @@ mod tests {
         // the leaf test is the one build.ps1 uses: a folder merely containing 'green' is not it
         let greenish = jw_lease(&w, "greenish", "C:/wt/greenhouse", false, json!({}));
         assert!(!line_of(&w, greenish).contains("JW"));
-        let backslashes = jw_lease(&w, "bs", "C:\\Users\\jw\\storylight-wt\\green\\", false, json!({}));
+        let backslashes = jw_lease(&w, "bs", "C:\\Users\\user\\storylight-wt\\green\\", false, json!({}));
         assert!(line_of(&w, backslashes).contains("JW"), "backslashes and a trailing slash still end in green");
     }
 
     /// The worktree's leaf, either slash.
     #[test]
     fn the_worktree_leaf_is_read_either_way() {
-        assert_eq!(worktree_leaf("C:\\Users\\jw\\storylight-wt\\green"), "green");
-        assert_eq!(worktree_leaf("C:/Users/jw/storylight-wt/green/"), "green");
+        assert_eq!(worktree_leaf("C:\\Users\\user\\storylight-wt\\green"), "green");
+        assert_eq!(worktree_leaf("C:/Users/user/storylight-wt/green/"), "green");
         assert_eq!(worktree_leaf("green"), "green");
     }
 

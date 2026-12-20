@@ -61,12 +61,12 @@ fn a_tag_is_found_as_a_whole_word_in_one_collection_or_all() {
 #[test]
 fn captions_are_searched_in_their_own_column_and_text_over_everything() {
     let cat = two_collections("text");
-    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&format!("{A}/one.cr3")).unwrap(), Some("Em at the cauldron, misty morning"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&format!("{A}/one.cr3")).unwrap(), Some("A witch at the cauldron, misty morning"))).unwrap();
     cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&format!("{B}/three.cr3")).unwrap(), Some("Foggy harbour"))).unwrap();
     tag(&cat, &format!("{A}/two.cr3"), "misty-ish");
     let in_caption = cat.photos_matching(A, "morning misty", Some("caption"), 50).unwrap();
     assert_eq!(in_caption.len(), 1, "any order, in the caption only: {in_caption:?}");
-    assert_eq!(in_caption[0].1.as_deref(), Some("Em at the cauldron, misty morning"));
+    assert_eq!(in_caption[0].1.as_deref(), Some("A witch at the cauldron, misty morning"));
     assert_eq!(cat.photos_matching("", "misty", Some("caption"), 50).unwrap().len(), 1, "two.cr3 has misty in its tags, not its caption");
     assert_eq!(cat.photos_matching("", "misty", None, 50).unwrap().len(), 2, "text over caption and tags");
     assert_eq!(cat.photos_matching(B, "misty", None, 50).unwrap().len(), 0, "scoped to B");

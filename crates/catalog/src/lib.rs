@@ -5798,21 +5798,21 @@ mod tests {
 
     #[test]
     fn prefix_range_bounds_a_directory_subtree() {
-        let dir = pathkey::dir_prefix("E:/Photography/2026/Bridal Veil Falls");
+        let dir = pathkey::dir_prefix("E:/Photography/2026/Long Hike");
         let prefix = dir.as_str();
-        assert_eq!(prefix, "e:/photography/2026/bridal veil falls/");
+        assert_eq!(prefix, "e:/photography/2026/long hike/");
         let upper = prefix_upper(&dir).unwrap();
         // The trailing '/' (0x2F) bumps to '0' (0x30).
-        assert_eq!(upper, "e:/photography/2026/bridal veil falls0");
+        assert_eq!(upper, "e:/photography/2026/long hike0");
         // A frame in the directory is inside [prefix, upper).
-        let inside = "e:/photography/2026/bridal veil falls/_t1a7902.cr3";
+        let inside = "e:/photography/2026/long hike/_t1a7902.cr3";
         assert!(inside >= prefix && inside < upper.as_str());
         // A sibling whose name extends past the '/' ("…fallsz/") sorts at or past
         // the upper bound — the case the +1 increment exists to exclude.
-        let after = "e:/photography/2026/bridal veil fallsz/_t1a0001.cr3";
+        let after = "e:/photography/2026/long hikez/_t1a0001.cr3";
         assert!(after >= prefix && !(after < upper.as_str()));
         // A sibling that sorts before ("…falls 2/", space < '/') is below prefix.
-        let before = "e:/photography/2026/bridal veil falls 2/_t1a0001.cr3";
+        let before = "e:/photography/2026/long hike 2/_t1a0001.cr3";
         assert!(before < prefix);
     }
 
