@@ -14,6 +14,7 @@ pub mod evictlog;
 pub mod export_file;
 pub mod localdata;
 pub mod location;
+pub mod place;
 pub mod multiexp;
 pub mod password;
 pub mod pathkey;
@@ -1295,6 +1296,32 @@ mod blur_tests {
     }
 
     /// #707: the blurred copy is a picture of the same size whose edges are gone (the stripes' contrast collapses toward grey).
+    /// #1070 A3: the import destination is stored without a trailing separator (the basket sentence uses it as is); a drive root keeps its one.
+    #[test]
+    fn the_import_destination_is_stored_without_a_trailing_separator() {
+        let shown = |t: &str| location::Folder::parse(t).unwrap().to_string();
+        assert_eq!(trim_trailing_separator("D:/Shoots/Imports/"), shown("D:/Shoots/Imports"));
+        assert_eq!(trim_trailing_separator("D:\\Shoots\\Imports\\"), shown("D:/Shoots/Imports"));
+        assert_eq!(trim_trailing_separator("D:/"), shown("D:/"));
+        assert_eq!(trim_trailing_separator(""), "");
+        let s = Settings { library_root: "D:/Shoots".into(), import_destination: "D:/Shoots/Imports/".into(), ..Settings::default() }.normalized();
+        assert_eq!(s.import_destination, shown("D:/Shoots/Imports"));
+    }
+
+    /// #1070 A4b: a destination stored before (with backslashes) still imports into the same folder, by key, and Settings and the basket show it the platform's way
+    /// (what was stored is shown as it was: backslashes on Windows).
+    #[test]
+    fn a_stored_backslash_destination_imports_into_the_same_folder_and_is_shown_as_stored() {
+        let old = "D:\\Shoots\\Imports";
+        let s = Settings { library_root: "D:\\Shoots".into(), import_destination: old.into(), folder_template: "{yyyy}".into(), ..Settings::default() }.normalized();
+        let into = destination_for(&s, "Oak Chorus Prom", "2026-08-29 12:00:00");
+        assert_eq!(pathkey::canon(&into.to_string_lossy()), "d:/shoots/imports/2026", "the same folder, by key");
+        assert_eq!(pathkey::canon(&s.import_destination), pathkey::canon(old), "the stored destination is the same place by key");
+        if cfg!(windows) {
+            assert_eq!(s.import_destination, old, "shown as it was stored: backslashes on Windows");
+        }
+    }
+
     #[test]
     fn a_blurred_copy_keeps_the_size_and_loses_the_edges() {
         let plain = stripes();
@@ -3132,7 +3159,7 @@ impl Settings {
         self.library_sensitive = se;
         self.library_more = more;
         self.overflow = ro;
-        self.import_destination = dest;
+        self.import_destination = trim_trailing_separator(&dest);
         self.folders = if list.is_empty() { None } else { Some(list) };
         self
     }
@@ -3177,6 +3204,16 @@ impl Settings {
         self.folders = Some(list);
         self.normalized()
     }
+}
+
+/// A folder text as the settings keep it: the platform's way (what the person typed or picked) and no trailing separator (a drive root keeps its one), by the location
+/// module's rule. A text that is no place stays as it was.
+pub fn trim_trailing_separator(p: &str) -> String {
+    let t = p.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    location::Folder::parse(t).map(|f| f.to_string()).unwrap_or_else(|_| t.to_string())
 }
 
 /// Resolve the destination folder for a group name using the settings template.

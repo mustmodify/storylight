@@ -270,14 +270,14 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
             let now = tx.last_change(&p.key, &p.field)?;
             let want = if redo { p.msg.as_deref() } else { Some(e.msg_id.as_str()) };
             if now.as_deref() != want {
-                stale.push(p.key.clone());
+                stale.push(p.key.to_string());
             }
         }
         // A photo that is no longer there (moved, removed) cannot be flagged:
         // writing would create a row for a file that does not exist.
         for path in to_apply.photos() {
             let key = storylight_catalog::canon(path);
-            if !tx.photo_exists(path)? && !stale.contains(&key) {
+            if !crate::commands::photo_known_tx(tx, path)? && !stale.contains(&key) {
                 stale.push(key);
             }
         }
@@ -295,14 +295,14 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                     // stays on top and blocks every older step (#377).
                     Err(err) => {
                         crate::applog::warn("history", &format!("history entry {} ({}) cannot be applied: {err:#}; dropping it", e.id, e.label));
-                        dropped(to_apply.targets().into_iter().map(|(k, _)| k).collect())
+                        dropped(to_apply.targets().into_iter().map(|(k, _)| k.to_string()).collect())
                     }
                 })
             }
         };
         // The state check: what the Op replaced must be what this entry left.
         if !back.same_effect(expected) {
-            return Err(dropped(expected.targets().into_iter().map(|(k, _)| k).collect()));
+            return Err(dropped(expected.targets().into_iter().map(|(k, _)| k.to_string()).collect()));
         }
         let facts = to_apply.facts(&back, tx)?;
         for p in &e.prev {
@@ -364,7 +364,7 @@ mod tests {
     }
 
     fn flag_of(c: &Catalog, p: &str) -> i8 {
-        c.transaction(|tx| tx.flag_of(p)).unwrap()
+        c.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(p).unwrap())).unwrap()
     }
 
     const A: &str = "C:/history-test/a.cr3";
@@ -379,7 +379,7 @@ mod tests {
         c.collection_adopt_files("C:/history-test", "C:/moved", "Moved", &["a.cr3".to_string()]).unwrap();
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
-        assert!(!c.photo_exists(old).unwrap(), "undo must not recreate the old path");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(old).unwrap()).unwrap(), "undo must not recreate the old path");
         assert_eq!(flag_of(&c, new), 0, "the moved photo is the one unflagged");
     }
 
@@ -388,7 +388,7 @@ mod tests {
         let c = cat("gone");
         let path = "c:/history-test/never-a-row.cr3";
         c.transaction(|tx| {
-            tx.set_last_change(path, flag::FIELD, "m1")?;
+            tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(path), flag::FIELD, "m1")?;
             tx.history_push(&storylight_catalog::NewHistory {
                 scope: LIBRARY.into(),
                 msg_id: "m1".into(),
@@ -404,7 +404,7 @@ mod tests {
         .unwrap();
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
-        assert!(!c.photo_exists(path).unwrap(), "undo must not create a row for a photo that is not there");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(path).unwrap()).unwrap(), "undo must not create a row for a photo that is not there");
     }
 
     /// Redo writes a flag, so for a photo that is gone it would create a row (a
@@ -429,7 +429,7 @@ mod tests {
         .unwrap();
         let out = step(&c, LIBRARY, true, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
-        assert!(!c.photo_exists(path).unwrap(), "redo must not create a row for a photo that is not there");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(path).unwrap()).unwrap(), "redo must not create a row for a photo that is not there");
     }
 
     const MOVED: &str = "e:/photography/moved";
@@ -445,7 +445,7 @@ mod tests {
         move_out(&c, "a.cr3");
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
-        assert!(!c.photo_exists(&format!("{COLL}/a.cr3")).unwrap(), "no row at the old path");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(&format!("{COLL}/a.cr3")).unwrap()).unwrap(), "no row at the old path");
     }
 
     #[test]
@@ -456,7 +456,7 @@ mod tests {
         move_out(&c, "b.cr3");
         let out = step(&c, LIBRARY, true, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
-        assert!(!c.photo_exists(&format!("{COLL}/b.cr3")).unwrap(), "no row at the old path");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse(&format!("{COLL}/b.cr3")).unwrap()).unwrap(), "no row at the old path");
     }
 
     #[test]
@@ -470,7 +470,7 @@ mod tests {
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
         assert_eq!(flag_of(&c, "C:/history-test/img_1.tiff"), 0, "the tiff's own pick was undone");
-        assert!(!c.photo_exists("C:/moved/img_1.tiff").unwrap(), "the tiff was never moved");
+        assert!(!c.photo_exists(&storylight_ingest::location::File::parse("C:/moved/img_1.tiff").unwrap()).unwrap(), "the tiff was never moved");
     }
 
     /// #342: an entry that can no longer be undone is dropped, and the entry below
@@ -482,7 +482,7 @@ mod tests {
         set(&c, "m1", &[A], 1);
         set(&c, "m2", &[A], -1);
         // Changed behind the history's back, so m2's state check fails on undo.
-        c.transaction(|tx| tx.set_flag(A, 1, Actor::User, SeqId::next())).unwrap();
+        c.transaction(|tx| tx.set_flag(&storylight_ingest::location::File::parse(A).unwrap(), 1, Actor::User, SeqId::next())).unwrap();
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "m2 no longer matches the photo: {out:?}");
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
@@ -561,8 +561,8 @@ mod tests {
         set(&c, "m1", &[A], 1);
         step(&c, LIBRARY, false, Actor::User).unwrap();
         c.transaction(|tx| {
-            tx.set_flag(A, -1, Actor::Import, SeqId::next())?;
-            tx.set_last_change(A, flag::FIELD, "sidecar")
+            tx.set_flag(&storylight_ingest::location::File::parse(A).unwrap(), -1, Actor::Import, SeqId::next())?;
+            tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(A), flag::FIELD, "sidecar")
         })
         .unwrap();
         assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Conflict { .. }));
@@ -825,7 +825,7 @@ mod tests {
     }
 
     fn stored(c: &Catalog) -> serde_json::Map<String, Value> {
-        let j = c.transaction(|tx| tx.develop_params(IMG)).unwrap().unwrap_or_default();
+        let j = c.transaction(|tx| tx.develop_params(&storylight_ingest::location::File::parse(IMG).unwrap())).unwrap().unwrap_or_default();
         dev(serde_json::from_str(&j).unwrap_or(Value::Null))
     }
 
@@ -844,7 +844,7 @@ mod tests {
         // The profile changes outside the history (it is saved, not undoable).
         let mut with_profile = stored(&c); // (the first edit also stored the photo's lens choice)
         with_profile.insert("profile".into(), Value::String("Canon EOS R5".into()));
-        c.transaction(|tx| tx.develop_write(IMG, &serde_json::to_string(&with_profile).unwrap())).unwrap();
+        c.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(IMG).unwrap(), &serde_json::to_string(&with_profile).unwrap())).unwrap();
 
         // The library history knows nothing of it: Develop is its own scope.
         assert_eq!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Nothing);
@@ -891,7 +891,7 @@ mod tests {
         develop::set(&c, "d1", IMG, &s0, &s1, Actor::User).unwrap();
         // A live save wrote a newer exposure without a gesture (a lost commit).
         let s_other = dev(serde_json::json!({ "exposure": 1.3 }));
-        c.transaction(|tx| tx.develop_write(IMG, &serde_json::to_string(&s_other).unwrap())).unwrap();
+        c.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(IMG).unwrap(), &serde_json::to_string(&s_other).unwrap())).unwrap();
         assert!(matches!(undo_img(&c, false), Outcome::Conflict { .. }));
         assert_eq!(stored(&c).get("exposure"), s_other.get("exposure"), "not overwritten");
     }
@@ -949,7 +949,7 @@ mod tests {
                 c.positions_of(COLL).unwrap(),
                 c.transaction(|tx| tx.name_of(name::SCOPE, &k)).unwrap(),
                 c.transaction(|tx| tx.cover_of(COLL)).unwrap(),
-                c.transaction(|tx| tx.develop_params(IMG)).unwrap(),
+                c.transaction(|tx| tx.develop_params(&storylight_ingest::location::File::parse(IMG).unwrap())).unwrap(),
             )
         };
         let start = snapshot(&c);
@@ -1014,8 +1014,8 @@ mod tests {
         set(&c, "m1", &[A, B], 1);
         // Something outside the history (a sidecar seed) changes A.
         c.transaction(|tx| {
-            tx.set_flag(A, -1, Actor::Import, SeqId::next())?;
-            tx.set_last_change(A, flag::FIELD, "sidecar")
+            tx.set_flag(&storylight_ingest::location::File::parse(A).unwrap(), -1, Actor::Import, SeqId::next())?;
+            tx.set_last_change(&storylight_catalog::ChangeKey::photo_text(A), flag::FIELD, "sidecar")
         })
         .unwrap();
         match step(&c, LIBRARY, false, Actor::User).unwrap() {

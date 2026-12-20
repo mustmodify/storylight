@@ -29,18 +29,18 @@ fn a_write_inside_a_transaction_keeps_a_row_it_cannot_read() {
     let cat = open("tx");
     cat.develop_set(IMG, r#"{"exposure":0.5}"#).unwrap();
     // a gesture writes through the transaction
-    cat.transaction(|tx| tx.develop_write(IMG, r#"{"exposure":0.6}"#)).unwrap();
+    cat.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(IMG).unwrap(), r#"{"exposure":0.6}"#)).unwrap();
     assert_eq!(backup(&cat), None, "a row the app reads is not backed up");
 
     // a row that is not JSON at all (a crash), then a gesture
-    cat.transaction(|tx| tx.develop_write(IMG, "{not json")).unwrap();
+    cat.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(IMG).unwrap(), "{not json")).unwrap();
     assert_eq!(backup(&cat), None, "the good row it replaced was no problem");
-    cat.transaction(|tx| tx.develop_write(IMG, r#"{"exposure":0.7}"#)).unwrap();
+    cat.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(IMG).unwrap(), r#"{"exposure":0.7}"#)).unwrap();
     assert_eq!(backup(&cat).as_deref(), Some("{not json"), "an unparseable row is kept before the next write replaces it");
 
     // JSON of the wrong shape (a null for a number), then undo
-    cat.transaction(|tx| tx.develop_write(IMG, r#"{"exposure":null,"contrast":3}"#)).unwrap();
-    cat.transaction(|tx| tx.develop_write(IMG, r#"{"exposure":0.1}"#)).unwrap();
+    cat.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(IMG).unwrap(), r#"{"exposure":null,"contrast":3}"#)).unwrap();
+    cat.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(IMG).unwrap(), r#"{"exposure":0.1}"#)).unwrap();
     assert_eq!(backup(&cat).as_deref(), Some(r#"{"exposure":null,"contrast":3}"#), "a mistyped row is kept too");
 }
 

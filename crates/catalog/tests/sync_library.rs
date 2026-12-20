@@ -52,9 +52,9 @@ fn folders_with_media_become_collections_and_their_files_photo_rows() {
     assert_eq!((r.new_folders, r.new_photos), (3, 4), "{r:?}");
     assert_eq!(paths(&cat), vec![key(&root, "2026/a"), key(&root, "2026/a/b"), key(&root, "2026/c")], "a, a/b and c; not _scratch, empty or the year");
     for f in ["2026/a/1.cr3", "2026/a/2.cr3", "2026/a/b/3.cr3", "2026/c/4.cr3"] {
-        assert!(cat.photo_id_of(&root.join(f).to_string_lossy()).unwrap().is_some(), "{f}");
+        assert!(cat.photo_id_of(&storylight_ingest::location::File::parse(&root.join(f).to_string_lossy()).unwrap()).unwrap().is_some(), "{f}");
     }
-    assert!(cat.photo_id_of(&root.join("2026/c/_scratch/5.cr3").to_string_lossy()).unwrap().is_none());
+    assert!(cat.photo_id_of(&storylight_ingest::location::File::parse(&root.join("2026/c/_scratch/5.cr3").to_string_lossy()).unwrap()).unwrap().is_none());
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn again_reports_nothing_new_and_leaves_a_flag_alone() {
     let cat = catalog();
     sync(&cat, &root);
     let one = root.join("2026/a/1.cr3").to_string_lossy().to_string();
-    cat.set_flag(&one, 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_flag(&storylight_ingest::location::File::parse(&one).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
     let r = sync(&cat, &root);
     assert_eq!((r.new_folders, r.new_photos, r.missing_folders, r.missing_photos), (0, 0, 0, 0), "{r:?}");
     assert_eq!(cat.flags_under(&root.join("2026/a").to_string_lossy()).unwrap().len(), 1, "the pick is still there");
@@ -81,7 +81,7 @@ fn a_folder_that_goes_is_noted_missing_not_deleted_and_clears_when_it_returns() 
     assert_eq!((r.missing_folders, r.missing_photos), (1, 1), "{r:?}");
     assert_eq!(cat.collections_missing().unwrap().iter().map(|p| p.to_lowercase()).collect::<Vec<_>>(), vec![key(&root, "2026/c")]);
     assert!(paths(&cat).contains(&key(&root, "2026/c")), "the collection stays");
-    assert!(cat.photo_id_of(&c.join("4.cr3").to_string_lossy()).unwrap().is_some(), "and so does its photo row");
+    assert!(cat.photo_id_of(&storylight_ingest::location::File::parse(&c.join("4.cr3").to_string_lossy()).unwrap()).unwrap().is_some(), "and so does its photo row");
     std::fs::rename(&moved, &c).unwrap();
     let r = sync(&cat, &root);
     assert_eq!((r.missing_folders, r.missing_photos), (0, 0), "{r:?}");
@@ -96,7 +96,7 @@ fn a_file_that_goes_is_counted_and_its_row_stays() {
     std::fs::remove_file(root.join("2026/a/2.cr3")).unwrap();
     let r = sync(&cat, &root);
     assert_eq!((r.new_photos, r.missing_photos), (0, 1), "{r:?}");
-    assert!(cat.photo_id_of(&root.join("2026/a/2.cr3").to_string_lossy()).unwrap().is_some());
+    assert!(cat.photo_id_of(&storylight_ingest::location::File::parse(&root.join("2026/a/2.cr3").to_string_lossy()).unwrap()).unwrap().is_some());
 }
 
 #[test]

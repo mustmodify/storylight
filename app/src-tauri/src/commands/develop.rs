@@ -419,10 +419,10 @@ pub fn many(payload: &Value) -> Result<Run, String> {
             let settings: Map<String, Value> = match &from {
                 None => settings.clone(),
                 Some(src) => {
-                    if !tx.photo_exists(src)? {
+                    if !crate::commands::photo_known_tx(tx, src)? {
                         anyhow::bail!("Not applied: {src} (the photo to copy from) is not in the catalog.");
                     }
-                    let params = tx.develop_params(src)?.unwrap_or_default();
+                    let params = tx.develop_params(&storylight_ingest::location::File::parse(src)?)?.unwrap_or_default();
                     let (shown, _) = as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(src)));
                     settings.keys().filter_map(|k| shown.get(k).map(|v| (k.clone(), v.clone()))).collect()
                 }
@@ -430,7 +430,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
             // the shape of the spots' source: true landscape (or square), false portrait; `None` when none is stored
             let carries_spots = settings.contains_key("removals") || per.values().any(|m| m.contains_key("removals"));
             let source_shape: Option<Option<bool>> = match (&spots_from, carries_spots) {
-                (Some(src), true) => Some(tx.photo_dims(src)?.map(|(w, h)| w >= h)),
+                (Some(src), true) => Some(tx.photo_dims(&storylight_ingest::location::File::parse(src).map_err(|e| anyhow::anyhow!("{src}: {e}"))?)?.map(|(w, h)| w >= h)),
                 _ => None,
             };
             let mut ops = Vec::new();
@@ -440,10 +440,10 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 if !seen.insert(key.clone()) {
                     continue;
                 }
-                if !tx.photo_exists(path)? {
+                if !crate::commands::photo_known_tx(tx, path)? {
                     anyhow::bail!("Not applied: {path} is not in the catalog.");
                 }
-                let row = tx.develop_params(path)?;
+                let row = tx.develop_params(&storylight_ingest::location::File::parse(path)?)?;
                 let first = row.is_none();
                 let stored = row.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
                 let task_read = read.as_ref().and_then(|r| r.get(&key));
@@ -468,7 +468,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 // spots only onto a photo of the same shape as their source; a photo or a source with no size stored is skipped too, and listed
                 if let Some(source) = source_shape {
                     if keys.contains_key("removals") {
-                        let same = match (source, tx.photo_dims(path)?.map(|(w, h)| w >= h)) {
+                        let same = match (source, tx.photo_dims(&storylight_ingest::location::File::parse(path).map_err(|e| anyhow::anyhow!("{path}: {e}"))?)?.map(|(w, h)| w >= h)) {
                             (Some(a), Some(b)) => a == b,
                             _ => false,
                         };
@@ -731,7 +731,7 @@ pub fn set(
     }
     let after = &after;
     super::record_change(cat, TOPIC, msg_id, &scope(path), actor, |tx| {
-        tx.develop_write(path, &serde_json::to_string(after)?)?;
+        tx.develop_write(&storylight_ingest::location::File::parse(path)?, &serde_json::to_string(after)?)?;
         if keys.is_empty() {
             return Ok(((), None));
         }

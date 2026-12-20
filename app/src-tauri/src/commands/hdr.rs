@@ -636,6 +636,12 @@ pub(super) fn read_recipe(by: &str) -> Option<(Request, PathBuf)> {
 pub fn get(msg: &Message) -> Result<Run, String> {
     let by = msg.payload.get("by").and_then(Value::as_str).ok_or("by is required")?;
     let v: Value = serde_json::from_slice(&std::fs::read(recipe_path(by)).map_err(|_| "no such merge".to_string())?).map_err(|e| e.to_string())?;
+    Ok(Run::Done(answer_of(&v)))
+}
+
+/// The answer `hdr.merge.get` gives for a stored recipe: the file, its name (`file_leaf`, so the screen never splits the path to show it, #1070 A3) and the
+/// Problems picture.
+fn answer_of(v: &Value) -> Value {
     let mut problems = v.get("problems").cloned();
     // the tint layer travels as a data address: the picture address the screen uses for photos draws JPEGs, which have no
     // see-through
@@ -647,7 +653,8 @@ pub fn get(msg: &Message) -> Result<Run, String> {
             p.as_object_mut().map(|o| o.remove("layer"));
         }
     }
-    Ok(Run::Done(json!({ "file": v.get("file"), "problems": problems })))
+    let file_leaf = v.get("file").and_then(Value::as_str).and_then(storylight_ingest::place::Place::file_text).map(|p| p.leaf);
+    json!({ "file": v.get("file"), "file_leaf": file_leaf, "problems": problems })
 }
 
 /// The file the merge of history entry `by` made, if its recipe is there.
@@ -666,7 +673,7 @@ pub fn recycle_output(cat: &Catalog, by: &str) -> Option<(PathBuf, bool)> {
             return Some((file, false));
         }
     }
-    if let Err(e) = cat.photo_forget(&pathkey::from_path(&file)) {
+    if let Err(e) = storylight_ingest::location::File::parse(&pathkey::from_path(&file)).map_err(anyhow::Error::from).and_then(|f| cat.photo_forget(&f)) {
         crate::applog::warn("proc", &format!("hdr merge undo: could not forget {} ({e})", file.display()));
     }
     // its mosaic goes with it (redo makes the merge, and so the mosaic, again)
@@ -816,6 +823,18 @@ mod tests {
     fn payload(files: &[&str], base: &str) -> Value {
         json!({ "collection": "E:/shoot", "bracket": "a.cr3", "files": files, "base": base })
     }
+
+    /// #1070 A3: hdr.merge.get names the file it made, from a stored recipe (no merge needed).
+    #[test]
+    fn the_merge_answer_names_its_file() {
+        let v = json!({ "file": "D:\\Shoots\\A\\IMG_1-SL-HDR.dng", "problems": { "clipped": 0.1 } });
+        let a = answer_of(&v);
+        assert_eq!(a["file_leaf"], json!("IMG_1-SL-HDR.dng"), "{a}");
+        assert_eq!(a["file"], v["file"]);
+        assert_eq!(a["problems"]["clipped"], json!(0.1));
+        assert_eq!(answer_of(&json!({}))["file_leaf"], Value::Null, "no file, no name");
+    }
+
 
     /// #716: a merge started by hand on a frame the camera blended is refused, with the reason and the frame's name.
     #[test]
@@ -989,7 +1008,7 @@ mod tests {
         let dng = dir.join("b-SL-HDR.dng");
         std::fs::write(&dng, b"a merged picture").unwrap();
         // The row the collection scan would have made for it.
-        c.set_flag(&pathkey::from_path(&dng), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        c.set_flag(&storylight_ingest::location::File::parse(&pathkey::from_path(&dng)).unwrap(), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
         let req = Request {
             collection: coll.clone(),
             bracket: "a.cr3".into(),
@@ -1057,7 +1076,7 @@ mod tests {
         assert!(m.dng.exists(), "asking changes nothing");
         assert!(m.c.hdr_mosaic_get("m-hdr-d1").unwrap().is_some(), "asking does not take the mosaic either");
         assert!(stack(&m).iter().any(|f| f == "b-SL-HDR.dng"));
-        assert!(m.c.photo_exists(&pathkey::from_path(&m.dng)).unwrap());
+        assert!(m.c.photo_exists(&storylight_ingest::location::File::parse(&pathkey::from_path(&m.dng)).unwrap()).unwrap());
         assert_eq!(m.c.history_list("library", 10).unwrap().len(), 1);
 
         let declined = history::handle(&m.c, &undo_msg(Some(false)), false).unwrap();
@@ -1071,7 +1090,7 @@ mod tests {
         let in_bin = std::env::temp_dir().join("sl-test-bin").join(format!("{}-b-SL-HDR.dng", std::process::id()));
         assert!(in_bin.is_file(), "it went to the bin (the test's), not out of existence");
         let _ = std::fs::remove_file(&in_bin);
-        assert!(!m.c.photo_exists(&pathkey::from_path(&m.dng)).unwrap(), "its row is gone");
+        assert!(!m.c.photo_exists(&storylight_ingest::location::File::parse(&pathkey::from_path(&m.dng)).unwrap()).unwrap(), "its row is gone");
         assert!(m.c.hdr_mosaic_get("m-hdr-d1").unwrap().is_none(), "and so is its mosaic: the merge is gone, there is nothing to edit");
         assert!(!stack(&m).iter().any(|f| f == "b-SL-HDR.dng"), "and it left the stack");
         let _ = std::fs::remove_dir_all(&m.root);
@@ -1125,7 +1144,7 @@ mod tests {
 
             // What the job leaves when it succeeds: the file, its row (the scan's), maybe the scan's grouping.
             std::fs::write(&m.dng, b"a merged picture, again").unwrap();
-            m.c.set_flag(&pathkey::from_path(&m.dng), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
+            m.c.set_flag(&storylight_ingest::location::File::parse(&pathkey::from_path(&m.dng)).unwrap(), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
             if scan_grouped_it {
                 let uuid = m.c.stacks_of(&coll).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).unwrap().uuid;
                 let mut images = stack(&m);
@@ -1335,6 +1354,7 @@ mod tests {
             Run::Done(v) => v,
             _ => panic!("hdr.merge.get answers at once"),
         };
+        assert_eq!(got["file_leaf"], json!(dng.file_name().unwrap().to_string_lossy()), "the reply names the file it made");
         let problems = &got["problems"];
         let image = PathBuf::from(problems["image"].as_str().expect("a Problems picture"));
         assert!(image.exists());

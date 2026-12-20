@@ -5067,11 +5067,11 @@ mod tests {
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let a = pathkey::canon(&coll.join("a.png").to_string_lossy());
         for p in [&a, &pathkey::canon(&coll.join("b.png").to_string_lossy())] {
-            cat.set_flag(p, 0, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 0, Actor::User, SeqId::next()).unwrap();
         }
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(t.contains("frame | flag | captured | tags\n"), "no caption column while nothing has a caption: {t}");
-        cat.transaction(|tx| tx.set_caption(&a, Some("Em at the cauldron\nmisty morning"))).unwrap();
+        cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&a).unwrap(), Some("Em at the cauldron\nmisty morning"))).unwrap();
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(!e && t.contains("tags | caption\n") && t.contains("Em at the cauldron misty morning"), "{t}");
         let (t, e) = call(&ctx, "photo_search", json!({"caption": "CAULDRON"}));
@@ -5107,7 +5107,7 @@ mod tests {
             std::fs::write(dir.join("a.png"), b"x").unwrap();
             let p = pathkey::canon(&dir.join("a.png").to_string_lossy());
             if kind == "photo" {
-                cat.set_flag(&p, 0, Actor::User, SeqId::next()).unwrap();
+                cat.set_flag(&storylight_ingest::location::File::parse(&p).unwrap(), 0, Actor::User, SeqId::next()).unwrap();
             } else {
                 cat.set_decode_error(&p, "not an image").unwrap();
             }
@@ -5173,8 +5173,8 @@ mod tests {
             image::RgbImage::from_pixel(32, 32, image::Rgb([90, 90, 90])).save(dir.join("a.png")).unwrap();
             cat.collection_add(&pathkey::canon_keep_case(&dir.to_string_lossy()), name, "registered").unwrap();
             let p = pathkey::canon(&dir.join("a.png").to_string_lossy());
-            cat.set_flag(&p, 0, Actor::User, SeqId::next()).unwrap();
-            cat.transaction(|tx| tx.set_caption(&p, Some("a cauldron in the mist"))).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(&p).unwrap(), 0, Actor::User, SeqId::next()).unwrap();
+            cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&p).unwrap(), Some("a cauldron in the mist"))).unwrap();
             cat.set_photo_tags(&[(p, "daylight smiling".to_string())]).unwrap(); // the tags line the tag index searches (#530)
         }
         for (uuid, _, name) in cat.collections_with_ids().unwrap() {
@@ -5486,9 +5486,9 @@ mod tests {
     fn render_selects_by_flag_minus_exclude() {
         let (root, cat, _cid, dir) = flagged_shoot("render-select");
         let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
-        cat.set_flag(&path("_T1A9999.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
-        cat.set_flag(&path("_T1A0001.png"), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
-        cat.set_flag(&path("_T1A0002.png"), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A9999.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0001.png")).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0002.png")).unwrap(), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
 
         let names = |v: Result<Vec<String>, String>| v.unwrap();
         assert_eq!(names(select_render_frames(&cat, &dir, &[], Some(1), &[])), ["_T1A0001.png", "_T1A9999.png"]);
@@ -5675,7 +5675,7 @@ mod tests {
         // By flag, minus exclude.
         let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
         for f in ["a.png", "b.png"] {
-            cat.set_flag(&path(f), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(&path(f)).unwrap(), 1, Actor::Assistant, SeqId::or_new(None)).unwrap();
         }
         let (t, e) = run("picks", json!({"flag": "pick", "exclude": ["b.png"], "long_edge": 256}));
         assert!(!e, "{t}");
@@ -5894,8 +5894,8 @@ mod tests {
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         // Flagged the way the app does it: by the canonical key.
-        cat.set_flag(&pathkey::canon(&coll.join("A.png").to_string_lossy()), 1, Actor::User, SeqId::next()).unwrap();
-        cat.set_flag(&pathkey::canon(&coll.join("b.png").to_string_lossy()), -1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&pathkey::canon(&coll.join("A.png").to_string_lossy())).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&pathkey::canon(&coll.join("b.png").to_string_lossy())).unwrap(), -1, Actor::User, SeqId::next()).unwrap();
 
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "pick"}));
         assert!(!e, "{t}");
@@ -7076,7 +7076,7 @@ mod tests {
         // Claude undoes: the user's pick is on top, and Claude's undo refuses and says whose step it is,
         // instead of reversing the user's newest edit.
         let (pa, pb) = (coll.join("a.jpg").to_string_lossy().into_owned(), coll.join("b.jpg").to_string_lossy().into_owned());
-        let flag = |p: &str| cat.transaction(|tx| tx.flag_of(p)).unwrap();
+        let flag = |p: &str| cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(p).unwrap())).unwrap();
         let top = || cat.history_list("library", 1).unwrap().remove(0);
         bus_request("photo.flag.set", json!({"paths": [pa], "flag": "reject", "actor": "assistant"})).unwrap();
         let claude_step = top().id;

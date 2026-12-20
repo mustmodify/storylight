@@ -39,8 +39,9 @@ function scoreText(n) {
 }
 
 /// Read a folder's hand scores once (when a collection opens, or for a photo outside the open one).
+/// `dir` is a collection's folder, or `{ photo }`: the folder of that photo (the backend finds it).
 function loadScores(dir, here) {
-  return invoke("library_scores", { dir })
+  return invoke("library_scores", typeof dir === "string" ? { dir } : dir)
     .then((m) => {
       if (here && !here()) return;
       SL.dispatch({ type: "fact/scores.loaded", scores: m || {}, replace: !!here });

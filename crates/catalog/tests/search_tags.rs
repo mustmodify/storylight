@@ -61,8 +61,8 @@ fn a_tag_is_found_as_a_whole_word_in_one_collection_or_all() {
 #[test]
 fn captions_are_searched_in_their_own_column_and_text_over_everything() {
     let cat = two_collections("text");
-    cat.transaction(|tx| tx.set_caption(&format!("{A}/one.cr3"), Some("Em at the cauldron, misty morning"))).unwrap();
-    cat.transaction(|tx| tx.set_caption(&format!("{B}/three.cr3"), Some("Foggy harbour"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&format!("{A}/one.cr3")).unwrap(), Some("Em at the cauldron, misty morning"))).unwrap();
+    cat.transaction(|tx| tx.set_caption(&storylight_ingest::location::File::parse(&format!("{B}/three.cr3")).unwrap(), Some("Foggy harbour"))).unwrap();
     tag(&cat, &format!("{A}/two.cr3"), "misty-ish");
     let in_caption = cat.photos_matching(A, "morning misty", Some("caption"), 50).unwrap();
     assert_eq!(in_caption.len(), 1, "any order, in the caption only: {in_caption:?}");

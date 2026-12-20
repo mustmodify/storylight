@@ -80,7 +80,7 @@ fn first_open(cat: &Arc<Catalog>, n: usize) -> (f64, f64, f64, usize, usize) {
     let mut i = 0i8;
     while !done.load(SeqCst) {
         let t = Instant::now();
-        cat.set_flag(&path(1), i % 2, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&path(1)).unwrap(), i % 2, Actor::User, SeqId::next()).unwrap();
         waits.push(t.elapsed().as_secs_f64() * 1000.0);
         i = i.wrapping_add(1);
         std::thread::sleep(Duration::from_millis(1));

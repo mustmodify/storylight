@@ -343,11 +343,28 @@ const READS = {
 };
 window.__SL_READS = READS;
 const STUCK = new Set();
+// What the backend answers to ingest.settings.set: the stored settings after the merge, normalized (Settings::normalized: each folder named by its own
+// last part when it has no name, the library root and the other writable folders, the Read-only ones, the import folder inside the writable one that holds it).
+function storedSettings(payload) {
+  const inside = (p, r) => { const n = (x) => String(x || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); const [a, b] = [n(p), n(r)]; return b !== "" && (a === b || a.startsWith(b + "/")); };
+  const merged = { ...(window.__SL_STORED || CANNED.ingest_settings), ...((payload && payload.settings) || {}) };
+  const folders = (merged.folders || []).filter((f) => (f.path || "").trim() !== "").map((f) => ({ ...f, path: f.path.trim(), name: (f.name || "").trim() || String(f.path).trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(), read_only: !!f.read_only }));
+  const writable = folders.filter((f) => !f.read_only);
+  let dest = (merged.import_destination || "").trim();
+  const holder = writable.find((f) => inside(dest, f.path)) || writable[0] || null;
+  if (!holder) dest = "";
+  else if (!inside(dest, holder.path)) dest = holder.path;
+  const out = { ...merged, folders, import_destination: dest, library_root: holder ? holder.path : "", library_more: writable.filter((f) => f !== holder), overflow: folders.filter((f) => f.read_only) };
+  window.__SL_STORED = out;
+  return out;
+}
 // Answer every read still waiting with "nothing" (the silent develop_peek never answers on its own): a check that needs the page idle calls it first.
 window.__SL_SETTLE_STUCK = () => { for (const s of [...STUCK]) { STUCK.delete(s); window.__SL_EMIT("bus://message", { topic: `${s.topic}/done`, reply_to: s.id, payload: s.shape(null), origin: "backend" }); } };
 
 const BUS_READS = {
   "photo.caption.get": ["photo_caption_get", (p) => ({ path: p.path }), (v) => ({ caption: v })],
+  "import.template.example.get": ["template_example", (p) => ({ template: p.template, root: p.root }), (v) => ({ example: v })],
+  "photo.path.shown.get": ["path_shown", (p) => ({ paths: p.paths }), (v) => ({ shown: v })],
   "photo.tags.list": ["frames_tags", (p) => ({ paths: p.paths }), (v) => ({ tags: v })],
   "tag.vocabulary.list": ["tag_vocabulary", () => ({}), (v) => ({ words: v })],
   "crop.hints.get": ["crop_hints", (p) => ({ paths: p.paths }), (v) => ({ hints: v })],
@@ -419,7 +436,7 @@ window.__TAURI__ = {
             window.__SL_EMIT("bus://message", {
               topic: `${t}/${err ? "failed" : "done"}`,
               reply_to: args.id,
-              payload: err ? { error: err } : (window.__SL_BUS_REPLY || {})[t] ?? (window.__SL_BUS_DEFAULT || {})[t] ?? null,
+              payload: err ? { error: err } : (window.__SL_BUS_REPLY || {})[t] ?? (window.__SL_BUS_DEFAULT || {})[t] ?? (t === "ingest.settings.set" ? storedSettings(args.payload) : null),
               origin: "backend",
             })
           );
@@ -429,6 +446,14 @@ window.__TAURI__ = {
         return Promise.resolve(args.id);
       }
       // photo_caption_get (the Info card's caption field): window.__SL_CAPTION = text or null.
+      // path_shown: the backend writes each path the platform's way; this stub plays Windows
+      // template_example: the backend's destination rule, played for Windows with the made-up event
+      if (cmd === "template_example") {
+        const root = String((args && args.root) || "").trim() || "<library>";
+        const rel = String((args && args.template) || "").replaceAll("{name}", "Oak Chorus Prom").replaceAll("{yyyy}", "2026").replaceAll("{mm}", "08").replaceAll("{dd}", "29").replaceAll("{date}", "2026-08-29").split(/[\\/]/).filter(Boolean).join("\\");
+        return Promise.resolve(`${root.replace(/\//g, "\\")}\\${rel}`);
+      }
+      if (cmd === "path_shown") return Promise.resolve(Object.fromEntries(((args && args.paths) || []).map((p) => [p, String(p).replace(/\//g, "\\")])));
       if (cmd === "photo_caption_get") return Promise.resolve(window.__SL_CAPTION === undefined ? null : window.__SL_CAPTION);
       // wb_sample (the white balance eyedropper): the Warmth and Tint of the spot. A check sets
       // window.__SL_WB = { temp, tint }, or makes it reject with __SL_INVOKE_FAIL.

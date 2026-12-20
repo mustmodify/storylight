@@ -21,7 +21,7 @@ pub const RUN: &str = "develop.remove.run";
 
 /// The photo's spots as its stored edit has them now.
 pub(crate) fn spots_of(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Value>, String> {
-    let params = cat.transaction(|tx| Ok(tx.develop_params(path)?.unwrap_or_default())).map_err(|e| e.to_string())?;
+    let params = cat.transaction(|tx| Ok(tx.develop_params(&storylight_ingest::location::File::parse(path)?)?.unwrap_or_default())).map_err(|e| e.to_string())?;
     let (shown, _) = develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
     Ok(shown.get("removals").and_then(Value::as_array).cloned().unwrap_or_default())
 }
@@ -71,7 +71,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("path is required: the photo to remove spots on.")?.to_string();
     let spots = p.get("spots").and_then(Value::as_array).ok_or("spots is required: a list of circles ({kind:\"circle\", cx, cy, r}) and brush strokes ({kind:\"brush\", points:[[x,y],..], size}), as fractions of the picture.")?;
     let mode = p.get("mode").and_then(Value::as_str).unwrap_or("add");
-    if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
+    if !crate::commands::photo_known(c.cat, &path).map_err(|e| e.to_string())? {
         return Err(format!("Not changed: {path} is not in the catalog."));
     }
     if spots.is_empty() && mode == "add" {
@@ -174,7 +174,7 @@ mod tests {
         let path = "c:/remove913-test/spot-photo.cr3";
         let msg = |payload: Value| storylight_bus::Message::backend(RUN, payload);
         cat.load_images(&[storylight_catalog::LoadedImage { path: path.into(), captured_at: None }]).unwrap();
-        assert!(cat.photo_exists(path).unwrap(), "load_images made the photo's row");
+        assert!(cat.photo_exists(&storylight_ingest::location::File::parse(path).unwrap()).unwrap(), "load_images made the photo's row");
         let set = develop::handle(&cat, &storylight_bus::Message::backend(develop::TOPIC, json!({ "path": path, "after": { "exposure": 0.5 } })));
         assert!(set.is_ok(), "{set:?}");
         let run_it = |payload: Value| -> Result<Value, String> {

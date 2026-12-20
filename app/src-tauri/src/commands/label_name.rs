@@ -83,7 +83,7 @@ mod tests {
     fn a_rename_is_one_undo_step_and_the_next_sidecar_write_carries_the_name() {
         let (cat, d) = fresh("round-trip");
         let a = "c:/shoot/a.cr3";
-        cat.set_flag(a, 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(a).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         let label = Message::backend("photo.label.set", json!({"paths": [a], "label": "red"}));
         execute(find("photo.label.set").unwrap(), &cat, storylight_bus::bus(), &label).unwrap();
         let spec = find(TOPIC).expect("label.name.set is a command");

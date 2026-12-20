@@ -55,14 +55,14 @@ fn database(folder: &str) -> Option<Arc<LensDb>> {
 /// (the background EXIF pass has not reached it), or the database has no such lens.
 pub fn profile_for(cat: &Catalog, path: &str) -> Option<LensProfile> {
     let db = database(&cat.settings().lensfun_folder)?;
-    let facts: ExifFacts = serde_json::from_str(cat.photo_record(path).ok()??.exif_json.as_deref()?).ok()?;
+    let facts: ExifFacts = serde_json::from_str(cat.photo_record(&storylight_ingest::location::File::parse(path).ok()?).ok()??.exif_json.as_deref()?).ok()?;
     profile_from(&db, &facts)
 }
 
 /// The matched profile and the database's name for the lens, whatever the photo's choice is.
 pub fn matched(cat: &Catalog, path: &str) -> Option<(LensProfile, String)> {
     let db = database(&cat.settings().lensfun_folder)?;
-    let facts: ExifFacts = serde_json::from_str(cat.photo_record(path).ok()??.exif_json.as_deref()?).ok()?;
+    let facts: ExifFacts = serde_json::from_str(cat.photo_record(&storylight_ingest::location::File::parse(path).ok()?).ok()??.exif_json.as_deref()?).ok()?;
     let profile = profile_from(&db, &facts)?;
     let name = db.lens_name(facts.model.as_deref()?, facts.lens.as_deref()?)?;
     Some((profile, format!("{name}, lensfun")))

@@ -161,7 +161,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let a = "c:/shoot/a.cr3";
-        cat.set_flag(a, 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(a).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         let steps = |c: &storylight_catalog::Catalog| c.history_list("library", 20).unwrap().len();
         let before = steps(&cat);
         let m = Message::backend(TOPIC, json!({ "paths": [a], "score": 1.24, "dry_run": true }));
@@ -182,7 +182,7 @@ mod tests {
         let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let paths = ["c:/shoot/a.cr3", "c:/shoot/b.cr3", "c:/shoot/c.cr3"];
         for p in paths {
-            cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
+            cat.set_flag(&storylight_ingest::location::File::parse(p).unwrap(), 1, Actor::User, SeqId::next()).unwrap();
         }
         let steps = |c: &storylight_catalog::Catalog| c.history_list("library", 20).unwrap().len();
         let before = steps(&cat);

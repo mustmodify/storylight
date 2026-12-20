@@ -1707,7 +1707,7 @@ function renderInfoCard(ctx) {
   const frame = frames[index] || {};
   const collName = (collection && collection.name) || "Library";
   const stackName = title || "Stack";
-  const fname = (frame.path || "").split(/[\\/]/).pop() || "";
+  const fname = frame.filename || (frame.path ? Places.leaf(frame.path) : "");
   const row = (label, value, attrs = "") =>
     `<div class="info-row"><span class="info-k">${esc(label)}</span>` +
     `<span class="info-v" ${attrs}>${value}</span></div>`;

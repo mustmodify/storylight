@@ -793,23 +793,23 @@ window.addEventListener("keydown", (e) => {
   e.preventDefault();
   const path = currentDevelopPath;
   flagSet([path], flag, "flag set in Develop");
-  slog(`flag ${act} in Develop: ${path.split(/[\\/]/).pop()}`);
+  slog(`flag ${act} in Develop: ${path}`);
 });
 
 /// A photo outside the open collection (a Home filler) has no entry in flagMap
 /// yet: read its folder's flags once, so the Info card shows the real flag.
 function loadFlagFor(path) {
-  const dir = path.replace(/[\\/][^\\/]*$/, "");
-  if (openCollection && samePath(dir, openCollection.path)) return;
-  invoke("library_flags", { dir })
+  if (openCollection && SL.frameOfPath(path)) return; // the open collection holds this photo: its flags are loaded already
+  const photo = { photo: path }; // the backend reads the folder from the photo's path
+  invoke("library_flags", photo)
     .then((m) => {
       if (!m) return;
       SL.dispatch({ type: "fact/flags.merged", flags: m }); // the renderer repaints the Info card
     })
     .catch(() => {});
-  loadLabels(dir).then(() => { if (path === currentDevelopPath) paintDevelopLabel(); });
-  loadScores(dir);
-  loadShortlist(dir);
+  loadLabels(photo).then(() => { if (path === currentDevelopPath) paintDevelopLabel(); });
+  loadScores(photo);
+  loadShortlist(photo);
 }
 
 /// Redraw the Info card's Flag row for the open photo.
