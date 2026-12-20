@@ -401,6 +401,18 @@ fn hsl_band_weights(hue_deg: f32) -> array<f32, 8> {
     return w;
 }
 
+/// How much each band would move this colour (#1081): its weight by hue, times the chroma gate that keeps a grey out of every band. The same two
+/// factors `hsl_grade` multiplies a band's sliders by.
+fn hsl_band_share_weights(c: vec3<f32>) -> array<f32, 8> {
+    let lab = oklab_from_linear(c);
+    var w = hsl_band_weights(degrees(atan2(lab.z, lab.y)));
+    let gate = smoothstep(HSL_GATE_LO, HSL_GATE_HI, length(lab.yz));
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        w[i] = w[i] * gate;
+    }
+    return w;
+}
+
 fn hsl_grade(c: vec3<f32>) -> vec3<f32> {
     if (params.grade_misc.z < 0.5) {
         return c;
@@ -793,6 +805,9 @@ var<private> G_ALPHA: array<f32, 16>;
 // quarter-turns are not in it, so a gradient stays on its content when the picture is turned), for the
 // gradients; the display and the histogram set it before graded_color.
 var<private> G_POS: vec2<f32> = vec2<f32>(0.5, 0.5);
+// The colour as it enters the HSL mixer (#1081), written just before `hsl_grade` runs, wherever that is for this file: the Color Mixer's pies and
+// its hover overlay measure the colour here, so a band's own sliders cannot change what they show.
+var<private> G_HSL_IN: vec3<f32> = vec3<f32>(0.0);
 
 /// Image space -> display space: the inverse of the EXIF swizzle display.wgsl applies. Orientations
 /// 2,3,4,5,7 are their own inverse; 6 and 8 are the quarter-turns, and are each other's.
@@ -1162,7 +1177,11 @@ fn overlay_which() -> u32 {
     return u32(params.masks.y) & 255u;
 }
 fn overlay_style() -> u32 {
-    return u32(params.masks.y) >> 8u;
+    return (u32(params.masks.y) >> 8u) & 255u;
+}
+// The Color Mixer band whose colour the photo shows (#1081; 1-based, 0 = none), packed above the style in masks.y.
+fn overlay_band() -> u32 {
+    return u32(params.masks.y) >> 16u;
 }
 
 // Matplotlib's inferno at every 8th of 256 steps (the last anchor is step 255), sRGB levels: the heat map of a mask's strength (#855).
@@ -1278,6 +1297,7 @@ fn graded_color(raw_signed: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     // (A raw's HSL and colour grading run in `display_encode`, after its look, next to its Saturation and Vibrance.)
     if (!raw_look) {
         c = hue_rotate(c, G_LOCAL.hue);
+        G_HSL_IN = c;
         c = hsl_grade(c);
     }
     return max(c, vec3<f32>(0.0));
@@ -1364,6 +1384,7 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
         col = lr_lift(col, lift);
         col = lr_colour(col, params.vib_tone.x + G_LOCAL.vib, params.orient_wb_sat.w + G_LOCAL.sat);
         col = hue_rotate(col, G_LOCAL.hue);
+        G_HSL_IN = col;
         col = hsl_grade(col);
         // The parametric curve, on the tone the pixel now has (a JPEG's runs in `graded_color`, where its tone already is the displayed one) (#489)
         col = parametric_curve(col, params.blacks_curve.y, params.blacks_curve.z, params.blacks_curve.w, params.curve_vig.x);

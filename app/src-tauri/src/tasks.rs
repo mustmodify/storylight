@@ -79,6 +79,11 @@ pub fn init(app: tauri::AppHandle) {
     let _ = APP.set(app);
 }
 
+/// The app's handle, once the tasks are set up: for a row that must ask the render thread something (`develop.colormix.shares.get`).
+pub fn app_handle() -> Option<&'static tauri::AppHandle> {
+    APP.get()
+}
+
 fn now_ms() -> u64 {
     crate::coalesce::now_ms()
 }

@@ -2279,12 +2279,61 @@ function wireDevelopUtilities(card) {
 /// on the DOM; a section never toggled falls back to its own default.
 // (sectionCollapsed, section index -> collapsed, is view.prefs.sectionCollapsed)
 
-/// The colour mixer's chips: one per colour, a dot on the ones that are set; the chosen one's three sliders are drawn below (#79).
+/// How much of each colour the photo has (#1081): the eight band shares (0 to 1) of the last histogram read that asked for them, in HSL_BANDS' order;
+/// null until one has come. The pies are drawn from these.
+// loose: the last measurement of the open photo, a cache the next histogram read replaces: never saved, in no edit and no undo step
+let bandShares = null;
+/// Under this share of every colour the photo has no colour to speak of (a grey photo): every dot shows empty.
+const PIE_FLOOR = 0.005;
+
+/// A band's pie: the dot filled, from 12 o'clock clockwise, by its share over the largest share (the most present colour fills its dot); the rest is
+/// the same colour muted.
+function pieBackground(rgb, share, most) {
+  const fill = bandShares && most >= PIE_FLOOR ? Math.max(0, Math.min(1, share / most)) * 100 : 0;
+  return `conic-gradient(${rgb} 0 ${fill.toFixed(1)}%, color-mix(in srgb, ${rgb} 35%, var(--raised)) ${fill.toFixed(1)}% 100%)`;
+}
+
+/// The chip's title: the name, the true share of the photo when known, and whether it is changed.
+function mixerChipTitle(name, i, set) {
+  const s = bandShares ? bandShares[i] : null;
+  const share = s == null ? "" : s < 0.01 ? ": under 1% of the photo" : `: ${Math.round(s * 100)}% of the photo`;
+  return `${name}${share}${set ? " (changed)" : ""}`;
+}
+
+/// The colour mixer's chips: one per colour, a dot on the ones that are set; the chosen one's three sliders are drawn below (#79). Each colour's dot is
+/// a pie of how much of it the photo has (#1081).
 function mixerExtrasHtml() {
-  return `<div class="pick-chips" role="tablist" aria-label="Colour">${HSL_BANDS.map(([band, name, rgb]) => {
+  const most = bandShares ? Math.max(...bandShares) : 0;
+  return `<div class="pick-chips" role="tablist" aria-label="Colour">${HSL_BANDS.map(([band, name, rgb], i) => {
     const set = ["hue", "sat", "lum"].some((p) => developState[`hsl_${p}_${band}`] != null && developState[`hsl_${p}_${band}`] !== 0);
-    return `<button type="button" role="tab" class="pick-chip${band === mixerBand ? " on" : ""}${set ? " set" : ""}" data-mixer-band="${band}" aria-selected="${band === mixerBand}" title="${name}${set ? " (changed)" : ""}"><span class="swatch" style="background:${rgb}"></span></button>`;
+    return `<button type="button" role="tab" class="pick-chip${band === mixerBand ? " on" : ""}${set ? " set" : ""}" data-mixer-band="${band}" aria-selected="${band === mixerBand}" title="${mixerChipTitle(name, i, set)}"><span class="swatch" style="background:${pieBackground(rgb, bandShares ? bandShares[i] : 0, most)}"></span></button>`;
   }).join("")}</div>`;
+}
+
+/// Is the Color Mixer on screen (its chips are in the panel)? The shares are asked for only then.
+function mixerOpen() {
+  return onScreen("develop") && !!document.querySelector("[data-mixer-band]");
+}
+
+/// Redraw the eight pies and titles from `bandShares` without rebuilding the panel (a read came back).
+function paintMixerPies() {
+  const most = bandShares ? Math.max(...bandShares) : 0;
+  document.querySelectorAll("[data-mixer-band]").forEach((c) => {
+    const i = HSL_BANDS.findIndex((b) => b[0] === c.dataset.mixerBand);
+    if (i < 0) return;
+    const sw = c.querySelector(".swatch");
+    if (sw) sw.style.background = pieBackground(HSL_BANDS[i][2], bandShares ? bandShares[i] : 0, most);
+    c.title = mixerChipTitle(HSL_BANDS[i][1], i, c.classList.contains("set"));
+  });
+}
+
+/// Which band the photo is showing the place of (0 = none): sent to the render thread only when it changes (#1081, view state like the mask overlay).
+// loose: the cursor last set on the viewport, to skip a repeat write
+let bandOverlayShown = 0;
+function showBandOverlay(band) {
+  if (band === bandOverlayShown) return;
+  bandOverlayShown = band;
+  invoke("set_band_overlay", { band }).catch(() => {});
 }
 
 /// The colour grading's wheel chooser: Shadows, Midtones, Highlights, Global, a dot on the ones that are set (#79).
@@ -2297,12 +2346,22 @@ function gradingExtrasHtml() {
 
 /// Choosing a colour or a wheel only changes which sliders show: no edit, no undo step.
 function wireColourPickers(host) {
-  host.querySelectorAll("[data-mixer-band]").forEach((b) =>
+  // the panel was rebuilt: a chip that had the pointer may be gone, and its leave never comes
+  showBandOverlay(0);
+  host.querySelectorAll("[data-mixer-band]").forEach((b) => {
     b.addEventListener("click", () => {
       mixerBand = b.dataset.mixerBand;
       buildDevelopPanel();
-    })
-  );
+    });
+    // hovering (or focusing) a colour shows where it is in the photo (#1081)
+    const band = () => HSL_BANDS.findIndex((x) => x[0] === b.dataset.mixerBand) + 1;
+    b.addEventListener("mouseenter", () => showBandOverlay(band()));
+    b.addEventListener("mouseleave", () => showBandOverlay(0));
+    b.addEventListener("focus", () => showBandOverlay(band()));
+    b.addEventListener("blur", () => showBandOverlay(0));
+  });
+  // the panel shows the mixer: ask for the shares now (the next reads carry them while it stays)
+  if (host.querySelector("[data-mixer-band]")) refreshHistogram("mixer");
   host.querySelectorAll("[data-grade-wheel]").forEach((b) =>
     b.addEventListener("click", () => {
       gradeWheel = b.dataset.gradeWheel;
@@ -3037,7 +3096,7 @@ async function refreshHistogram(why = "other", sampled = false) {
   let refused = false;
   let superseded = false;
   try {
-    h = await invoke("histogram", { why, sampled });
+    h = await invoke("histogram", { why, sampled, bands: mixerOpen() });
   } catch (e) {
     refused = true;
     // The app dropped a read that was overtaken (the photo changed under it): not a failure, and nothing to retry on a timer: the
@@ -3059,6 +3118,10 @@ async function refreshHistogram(why = "other", sampled = false) {
     return;
   }
   drawHistogram(canvas, h);
+  if (h.bands && h.bands.length === 8) {
+    bandShares = h.bands;
+    paintMixerPies();
+  }
   if (histogramAgain) {
     histogramAgain = false;
     refreshHistogram("again");

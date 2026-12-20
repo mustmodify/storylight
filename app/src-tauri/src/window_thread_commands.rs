@@ -20,6 +20,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("set_crop_tool", "sends to the render thread in order (an open queued ahead closes the tool)"),
     ("set_zoom_panes", "sends to the render thread in order (the last zoom must win)"),
     ("set_mask_overlay", "sends to the render thread in order (the last choice must win)"),
+    ("set_band_overlay", "sends to the render thread in order (the last choice must win)"),
     ("set_spot_guides", "sends to the render thread in order (the last list must win)"),
     ("set_mask_overlay_style", "sends to the render thread in order (the last choice must win)"),
     // Trivial.

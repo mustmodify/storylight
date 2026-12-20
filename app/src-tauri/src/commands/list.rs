@@ -200,6 +200,11 @@ const PHOTO_EXPORT_ESTIMATE_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"The choice to estimate for; default the user's last choice."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 
+const COLORMIX_SHARES_AGENT: Agent = Agent {
+    about: "How much of each Color Mixer colour (red, orange, yellow, green, aqua, blue, purple, magenta) the photo open in Develop has: each a share of the whole photo, 0 to 1, measured as the colour enters the mixer, so the mixer's own sliders do not change it. Greys count nothing. The photo in front; changes nothing.",
+    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+};
+
 const COLLECTION_RENAME_AGENT: Agent = Agent {
     about: "Rename a collection (its display name; the folder keeps its name). One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"name":{"type":"string","description":"The new name."}},"required":["collection_id","name"],"additionalProperties":false}"#,
@@ -350,6 +355,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: |c| photo_export::estimate(c).map(Run::Done),
         mcp: Some(PHOTO_EXPORT_ESTIMATE_AGENT),
         effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
+        id: "develop.colormix.shares.get",
+        label: "Colours in the photo",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: |_| crate::colormix::get().map(Run::Done),
+        mcp: Some(COLORMIX_SHARES_AGENT),
+        effects: Effects { reads: &[Store::Window, Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "photo.remove.run",
@@ -1274,6 +1289,8 @@ pub const OFF_LANE: &[&str] = &[
     "ingest.event.merge.run", "ingest.event.split.run", "ingest.event.edits.reset", "ingest.event.folder.set",
     // the export: the folder and room checks read the disk (#1048 4c)
     "photo.export.run",
+    // the Color Mixer's shares are one read of the render thread, waited for here and not on the lane (#1081)
+    "develop.colormix.shares.get",
     // the Import screen's own Ctrl+Z asks which step is its card's (#1057)
     "ingest.event.step.get",
 ];
