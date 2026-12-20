@@ -488,6 +488,35 @@ fn viewport_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
+/// #1115: whether the page's WebView keeps its own browser keys (Ctrl+F's find bar, F5 and Ctrl+R reload, Ctrl+P print, the zoom keys, F12 and Ctrl+Shift+I
+/// devtools). A stranger who hits one gets a browser inside the app, so a release build turns them off; only a debug build, or a catalog whose Developer mode
+/// is on (read at start: a change takes effect at the next start), keeps them, for the devtools. Every Storylight key is the page's own handler, and Ctrl+C and
+/// Ctrl+V in a text field are editing commands, not accelerators: neither goes with them.
+fn browser_keys_wanted(debug_build: bool, dev_mode: bool) -> bool {
+    debug_build || dev_mode
+}
+
+/// Set the WebView2 setting for the main window's browser keys (on the window's own thread: `with_webview` queues it). Not blocking: the caller does not wait.
+fn set_browser_keys(window: &tauri::WebviewWindow, on: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows::core::Interface;
+    let asked = window.with_webview(move |wv| unsafe {
+        let applied = wv
+            .controller()
+            .CoreWebView2()
+            .and_then(|core| core.Settings())
+            .and_then(|settings| settings.cast::<ICoreWebView2Settings3>())
+            .and_then(|settings| settings.SetAreBrowserAcceleratorKeysEnabled(on));
+        match applied {
+            Ok(()) => applog::sys(&format!("webview: browser keys {}", if on { "on (debug build or Developer mode)" } else { "off" })),
+            Err(e) => applog::warn("webview", &format!("the browser keys could not be set: {e}")),
+        }
+    });
+    if let Err(e) = asked {
+        applog::warn("webview", &format!("the browser keys could not be set: {e}"));
+    }
+}
+
 fn create_viewport_child(parent: HWND) -> anyhow::Result<HWND> {
     unsafe {
         let hinstance = GetModuleHandleW(None)?;
@@ -3086,6 +3115,7 @@ fn main() {
                 splash::step_end("services", true);
                 splash::step_start("window"); // the wait for the window's thread, which grows when the machine is busy
                 let window = app.get_webview_window("main").expect("main window");
+                set_browser_keys(&window, browser_keys_wanted(cfg!(debug_assertions), devtools::settings(&app.state::<CatalogState>().0).map(|d| d.dev_mode).unwrap_or(false))); // #1115
                 let parent = window.hwnd()?.0 as isize;
                 let (tx, rx) = std::sync::mpsc::channel();
                 app.run_on_main_thread(move || {
@@ -3324,6 +3354,27 @@ fn main() {
                 exit_work(app);
             }
         });
+}
+
+#[cfg(test)]
+mod browser_keys_tests {
+    use super::browser_keys_wanted;
+
+    /// #1115: a release build turns the WebView's browser keys off (Ctrl+F, F5, Ctrl+P, zoom, devtools); a debug build or Developer mode keeps them
+    #[test]
+    fn a_release_build_without_developer_mode_has_no_browser_keys() {
+        assert!(!browser_keys_wanted(false, false), "release, no Developer mode: off");
+        assert!(browser_keys_wanted(false, true), "Developer mode keeps the devtools");
+        assert!(browser_keys_wanted(true, false), "a debug build keeps them");
+    }
+
+    /// #1115: the setting is made at start on the main window, from this rule and nothing else (so the test above is the whole of "off in release")
+    #[test]
+    fn the_main_window_gets_the_setting_from_that_rule_at_start() {
+        let src = include_str!("main.rs");
+        assert!(src.contains("set_browser_keys(&window, browser_keys_wanted(cfg!(debug_assertions)"), "the start-up code asks the rule");
+        assert!(src.contains("SetAreBrowserAcceleratorKeysEnabled(on)"), "and sets WebView2's own accelerator setting");
+    }
 }
 
 #[cfg(test)]
