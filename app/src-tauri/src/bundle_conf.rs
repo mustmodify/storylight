@@ -1,11 +1,12 @@
 //! The installer's contract (#1086), checked statically: nothing here builds, downloads or launches anything.
 //!
-//! The per-user installer is Tauri's NSIS bundle, switched on by a SEPARATE config (`tauri.bundle.conf.json`, merged over `tauri.conf.json` only by the build
+//! The per-machine installer (#1122, JW 456: one admin prompt, into Program Files) is Tauri's NSIS bundle, switched on by a SEPARATE config (`tauri.bundle.conf.json`, merged over `tauri.conf.json` only by the build
 //! script's `bundle` target), so an ordinary build never asks for the bundle's resources.
 //! `bundle` builds the app only: build the relay first (the build script, `build --release -p storylight-mcp`), or the bundler stops on the missing file.
 //! These tests hold what the two files and the bundle's contents must be:
-//! per-user (no admin), one version, exactly the exe, `DirectML.dll`, the MCP relay, the three licence notices and the icon; no model, no lensfun
-//! data, no photo, no catalog.
+//! per-machine, one version, exactly the exe, `DirectML.dll`, the MCP relay, the three licence notices and the icon; no model, no lensfun
+//! data, no photo, no catalog. v1 installed per user into `%LOCALAPPDATA%\Storylight`, which is also the data folder, so the installer hook
+//! (`nsis/hooks.nsh`) takes away v1's program by name and nothing else.
 
 #![cfg(test)]
 
@@ -13,6 +14,8 @@ use serde_json::Value;
 
 const BASE: &str = include_str!("../tauri.conf.json");
 const BUNDLE: &str = include_str!("../tauri.bundle.conf.json");
+/// The upgrade from v1's per-user install (#1122).
+const HOOKS: &str = include_str!("../nsis/hooks.nsh");
 
 /// What the installer puts beside the exe: the runtime library it loads, the relay "Set up Storylight for Claude Code" registers there, and the notices
 /// that travel with the binaries.
@@ -72,14 +75,15 @@ mod tests {
         }
     }
 
-    /// #1086: the installer is per-user (no admin), NSIS only, and carries exactly the files of `BESIDE_EXE` beside the exe.
+    /// #1086, #1122: the installer is per-machine (Program Files, one admin prompt), NSIS only, and carries exactly the files of `BESIDE_EXE` beside the exe.
     #[test]
-    fn the_bundle_config_is_a_per_user_nsis_installer_with_exactly_the_named_files_beside_the_exe() {
+    fn the_bundle_config_is_a_per_machine_nsis_installer_with_exactly_the_named_files_beside_the_exe() {
         let b = json(BUNDLE);
         let bundle = &b["bundle"];
         assert_eq!(bundle["active"], true);
         assert_eq!(bundle["targets"], serde_json::json!(["nsis"]), "NSIS only: MSI installs per machine");
-        assert_eq!(bundle["windows"]["nsis"]["installMode"], "currentUser", "per user: no admin, %LOCALAPPDATA%\\Programs");
+        assert_eq!(bundle["windows"]["nsis"]["installMode"], "perMachine", "Program Files: apart from the data in %LOCALAPPDATA%\\Storylight");
+        assert_eq!(bundle["windows"]["nsis"]["installerHooks"], "nsis/hooks.nsh", "the upgrade from v1");
         let res = bundle["resources"].as_object().expect("resources is a map from source to destination");
         let mut dests: Vec<&str> = res.values().filter_map(Value::as_str).collect();
         dests.sort_unstable();
@@ -104,10 +108,53 @@ mod tests {
         assert!(b.get("version").is_none() && b.get("productName").is_none() && b.get("identifier").is_none(), "the merge config adds the bundle only; the identity stays in one file");
     }
 
+    /// The hook's lines that are not blank and not comments.
+    fn hook_code() -> Vec<&'static str> {
+        HOOKS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';')).collect()
+    }
+
+    fn starting<'a>(code: &[&'a str], word: &str) -> Vec<&'a str> {
+        code.iter().copied().filter(|l| l.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case(word))).collect()
+    }
+
+    /// #1122: the upgrade from v1 removes by exact name the program files the installer carries (read from the bundle config, so a file added later is taken too), the
+    /// exe, the uninstaller and the two shortcuts, and nothing else: the folder also holds the caches, the logs and `bin\`.
+    #[test]
+    fn the_upgrade_from_v1_removes_only_what_the_installer_put_there() {
+        let code = hook_code();
+        let mut removed: Vec<&str> = code.iter().filter_map(|l| l.strip_prefix("!insertmacro StorylightRemoveOld ")).collect();
+        removed.sort_unstable();
+        let bundle = json(BUNDLE);
+        let shipped = bundle["bundle"]["resources"].as_object().expect("resources").values().filter_map(Value::as_str);
+        let mut want: Vec<String> = ["storylight.exe", "uninstall.exe"].into_iter().chain(shipped).map(|f| format!(r#""$LOCALAPPDATA\Storylight\{f}""#)).collect();
+        want.extend([r#""$SMPROGRAMS\${PRODUCTNAME}.lnk""#.to_string(), r#""$DESKTOP\${PRODUCTNAME}.lnk""#.to_string()]);
+        want.sort_unstable();
+        assert_eq!(removed, want);
+        assert!(removed.iter().all(|p| !p.contains(['*', '?'])), "exact names only");
+        assert_eq!(starting(&code, "Delete"), [r#"Delete "${path}""#], "one Delete, inside the macro, which says what it did");
+        for never in ["RMDir", "Exec", "ExecWait", "ExecShell", "ExecShellWait", "Rename", "CopyFiles", "Abort", "Quit"] {
+            assert!(starting(&code, never).is_empty(), "the hook runs elevated, after the new copy is in, in a folder of the person's data: {never}");
+        }
+    }
+
+    /// #1122: in the registry only v1's uninstall entry and an autostart value pointing at v1's exe go; a new copy put INTO the old folder is left alone; a file that
+    /// stays is named to the person and in the install log.
+    #[test]
+    fn the_upgrade_from_v1_guards_the_registry_the_new_copy_and_says_what_it_could_not_remove() {
+        let code = hook_code();
+        assert_eq!(starting(&code, "DeleteRegKey"), [r#"DeleteRegKey HKCU "${UNINSTKEY}""#]);
+        assert_eq!(starting(&code, "DeleteRegValue"), [r#"DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}""#]);
+        let text = code.join("\n");
+        assert!(text.contains(r#"${If} $INSTDIR != "$LOCALAPPDATA\Storylight""#), "installing over the old folder must not delete the new files");
+        for said in ["DetailPrint \"Removed", "DetailPrint \"Could not remove", "MessageBox"] {
+            assert!(text.contains(said), "{said}");
+        }
+    }
+
     /// #1086 (run after the bundle target has built one: `-- --ignored`): what the generated installer script really installs.
     #[test]
     #[ignore = "needs a built bundle (build.ps1 bundle); checks what it made"]
-    fn a_built_bundle_installs_every_shipped_file_and_nothing_it_must_not_and_is_per_user() {
+    fn a_built_bundle_installs_every_shipped_file_and_nothing_it_must_not_and_is_per_machine() {
         let nsi = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release/nsis/x64/installer.nsi");
         let script = std::fs::read_to_string(&nsi).unwrap_or_else(|e| panic!("run the bundle target first: {}: {e}", nsi.display()));
         // `File "${MAINBINARYSRCPATH}"` is the exe; every other payload line is `File /a "/oname=<name>" "<source>"`.
@@ -120,6 +167,7 @@ mod tests {
             }
         }
         assert!(check_listing(&files).is_empty(), "{files:?}: {:?}", check_listing(&files));
-        assert!(script.contains("!define INSTALLMODE \"currentUser\""), "the installer must not ask for admin");
+        assert!(script.contains("!define INSTALLMODE \"perMachine\""), "the installer must install for the machine");
+        assert!(script.contains("hooks.nsh"), "the upgrade from v1 is not in the installer");
     }
 }

@@ -12,7 +12,8 @@
     },
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "perMachine",
+        "installerHooks": "nsis/hooks.nsh"
       }
     }
   }

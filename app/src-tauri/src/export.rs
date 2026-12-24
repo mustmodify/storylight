@@ -2710,3 +2710,28 @@ mod decode_with_tests {
         assert_eq!(*log.borrow(), ["permit dropped"]);
     }
 }
+
+#[cfg(test)]
+mod before_after_tests {
+    /// #1142: Before sends an empty edit and After the real one; the engine draws two different pictures.
+    #[test]
+    fn the_empty_edit_of_before_draws_another_picture_than_the_edit() {
+        let _own = super::engine_test_lock();
+        if !super::gpu_or_skip("before_after") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("sl-before-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("a.jpg");
+        image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, 90])).save(&photo).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap().0;
+        let draw = |edit: serde_json::Value| {
+            super::develop_photo_settings(&cat, &photo.to_string_lossy(), None, &Default::default(), &mut |_, _| true, edit.as_object().unwrap())
+                .unwrap_or_else(|e| panic!("{}", e.message()))
+                .image
+                .rgb
+        };
+        assert_ne!(draw(serde_json::json!({})), draw(serde_json::json!({ "exposure": 1.0, "saturation": 40.0 })));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -269,6 +269,13 @@ function basketPlacesEnsure() {
     });
 }
 
+/// Ask where photos are kept (#1123), then ask for the places again, so the card shows the new one.
+async function basketChooseFolder() {
+  if (!(await chooseLibraryFolder())) return;
+  basketPlaces.places = null;
+  renderBasket();
+}
+
 /// A collection chosen (or the first one the card opens on): its subfolder and box are what the last import into it used (R18).
 function basketPlaceDefaults(p) {
   return { type: "import.basket.place.set", root: p.path, sub: p.subfolder || basketYear(), on: p.on !== false };
@@ -302,7 +309,7 @@ function basketWhereHtml() {
   const b = basketState();
   const ps = basketPlaces.places;
   if (!ps) return `<div class="basket-note" role="status">Looking for your folders…</div>`;
-  if (!ps.length) return `<div class="basket-note">Choose where imports go first (Settings, Import).</div>`;
+  if (!ps.length) return `<div class="basket-note">No folder for your photos yet. <button type="button" class="btn" data-basket-folder>Choose a folder</button></div>`;
   const tiles =
     ps.length > 1
       ? `<div class="mask-tiles basket-places" role="radiogroup" aria-label="Which collection">${ps
@@ -559,6 +566,7 @@ function renderBasket() {
     basketRenamePreview(gs, rnText.value);
   }
   // R17 to R19: a collection tile, the "Into subfolder" box and its one text box
+  aside.querySelectorAll("[data-basket-folder]").forEach((x) => (x.onclick = basketChooseFolder));
   aside.querySelectorAll("[data-basket-place]").forEach(
     (t) =>
       (t.onclick = () => {
@@ -609,10 +617,8 @@ async function basketRename(value) {
 async function importBasket() {
   const gs = basketGroups();
   if (!gs.length) return;
-  if (!importBase()) {
-    await alert("Choose where imports go first (Settings, Import).");
-    return openSettings("import");
-  }
+  // No library folder yet: the same question Welcome asks first (#1123). The card then shows where it goes, and the next press starts it.
+  if (!importBase()) return basketChooseFolder();
   if (!basketNamed(gs)) {
     await alert("Name this import first — type its name at the top of the panel. The name becomes its folder.");
     const t = $("basket-title");

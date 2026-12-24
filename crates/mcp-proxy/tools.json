@@ -133,7 +133,7 @@
           "type": "array"
         },
         "filter": {
-          "description": "The app's Filter card value, as frame_list takes it: a string of flags to show (p picks, k kept, u undecided, r rejects) with an optional s for Shortlisted ('pk', 'ps', 'pkurs'; or 'all', 'picks'), or {flags, shortlisted}. All the frames that pass it, in collection order."
+          "description": "The app's Filter card value, as frame_list takes it: a string of flags to show (p picks, k kept, u undecided, r rejects) with an optional s for Shortlisted ('pk', 'ps', 'pkurs'; or 'all', 'picks'). An optional | part narrows by the shape the photo shows after crop and rotation: p portrait, l landscape, o other (square or nearly): 'pk|l'; none is every shape. Or {flags, shortlisted, orientation:['portrait','landscape','other']}. All the frames that pass it, in collection order."
         },
         "offset": {
           "description": "Next page: pass the offset the previous sheet's key printed. (It counts frames, not sheets or tiles: for a sample it is the index of the first frame to take.)",
@@ -422,7 +422,7 @@
           "type": "boolean"
         },
         "filter": {
-          "description": "The app's Filter card value, exactly as the page keeps it: a string of the flags to show (p picks, k kept, u undecided, r rejects) with an optional s for Shortlisted, which narrows them: 'pk', 'ps' (picked AND shortlisted), 'pkurs' (every shortlisted photo); or 'all', 'picks'. Also takes {flags:'pu', shortlisted:true}. The listing opens with the card's counts (picks, kept, undecided, rejects, shortlisted) of the whole collection."
+          "description": "The app's Filter card value, exactly as the page keeps it: a string of the flags to show (p picks, k kept, u undecided, r rejects) with an optional s for Shortlisted, which narrows them: 'pk', 'ps' (picked AND shortlisted), 'pkurs' (every shortlisted photo); or 'all', 'picks'. An optional | part narrows by the shape the photo shows after crop and rotation: p portrait, l landscape, o other (square or nearly): 'pk|l'; none is every shape. Also takes {flags:'pu', shortlisted:true, orientation:['landscape']}. The listing opens with the card's counts (picks, kept, undecided, rejects, shortlisted and each shape) of the whole collection."
         },
         "flag": {
           "description": "One-flag filter: 'pick', 'keep', 'reject', 'undecided', or 'any' (default). Not with filter.",
@@ -476,7 +476,7 @@
           "type": "array"
         },
         "filter": {
-          "description": "The app's Filter card value, as frame_list takes it: a string of flags to show (p picks, k kept, u undecided, r rejects) with an optional s for Shortlisted ('pk', 'ps', 'pkurs'; or 'all', 'picks'), or {flags, shortlisted}. All the frames that pass it, in collection order."
+          "description": "The app's Filter card value, as frame_list takes it: a string of flags to show (p picks, k kept, u undecided, r rejects) with an optional s for Shortlisted ('pk', 'ps', 'pkurs'; or 'all', 'picks'). An optional | part narrows by the shape the photo shows after crop and rotation: p portrait, l landscape, o other (square or nearly): 'pk|l'; none is every shape. Or {flags, shortlisted, orientation:['portrait','landscape','other']}. All the frames that pass it, in collection order."
         },
         "flag": {
           "description": "Render every frame with this flag - 'pick', 'keep', 'reject' or 'undecided' - instead of typing the filenames (not together with filenames).",

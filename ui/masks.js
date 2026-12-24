@@ -137,7 +137,6 @@ const MASK_WORDS = {
   aiBusy: "Finding it (see Tasks)...",
   backdropTip: "Smooth the backdrop (the wall and floor behind the subject): adds a mask of it, kept clear of the subject, with Smooth on, which flattens its creases and keeps its grain and cast shadows. A few seconds, once; change Smooth, Amount or Invert on the mask afterwards",
   backdropDone: "Smoothing the backdrop: the mask appears here when it is done",
-  aiNoRegions: "not in this build",
   aiDownload: (mb) => `Download the subject model (${mb} MB)?\n\nThe subject mask needs a model that is not installed. It is checked after it downloads, and its progress shows in the Tasks panel.`,
   aiDownloading: "Downloading the subject model (see Tasks); choose Subject again when it is done",
   aiSubjectDownload: (mb) => `Subject (download ${mb} MB)`,
@@ -868,7 +867,12 @@ async function setMaskSky(m, patch) {
   const was = { mode: m.sky_mode === "whole" ? "whole" : "clear", precise: !!m.precise };
   renderMasksPanel.skyPending[m.id] = { ...was, ...patch };
   try {
-    await Bus.request("develop.mask.sky.set", { path: currentDevelopPath, mask: m.id, ...patch });
+    const r = await Bus.request("develop.mask.sky.set", { path: currentDevelopPath, mask: m.id, ...patch });
+    if (r && r.getting) {
+      // not made yet: the choice is not held as pending, in case the download fails
+      delete renderMasksPanel.skyPending[m.id];
+      showKeyHint(r.getting);
+    }
     if (renderMasksPanel.lastHost) renderMasksPanel(renderMasksPanel.lastHost);
     return true;
   } catch (err) {
@@ -1094,8 +1098,7 @@ async function loadMaskModels() {
   return maskModels;
 }
 
-/// Say in the list which choices this build cannot make: the region groups when the bundled model is missing,
-/// the subject with the size of its download when it is not installed.
+/// Say in the list what a choice would download first: the region model (fetched by itself on the first use, #1132), the subject's (asked for).
 function paintAiList(host) {
   if (!maskModels) return;
   const regions = maskModels.regions, subject = maskModels.subject;
@@ -1103,9 +1106,7 @@ function paintAiList(host) {
     const id = t.dataset.maskAi;
     const note = t.querySelector(".mask-tile-note");
     if ((MASK_REGION_GROUPS.includes(id) || id === "backdrop") && regions && !regions.installed) {
-      t.disabled = true;
-      if (note) note.textContent = MASK_WORDS.aiNoRegions;
-      t.title = "Sky masks need the bundled region model, which this build doesn't have";
+      if (note) note.textContent = MASK_WORDS.tileDownload(Math.round(regions.bytes / 1e6));
     } else if ((id === "subject" || id === "backdrop") && subject && !subject.installed) {
       if (note) note.textContent = MASK_WORDS.tileDownload(Math.round(subject.bytes / 1e6));
     }
@@ -1133,8 +1134,8 @@ async function addAiMask(group) {
   if (!currentDevelopPath) return false;
   showKeyHint(MASK_WORDS.aiBusy);
   try {
-    await Bus.request("develop.mask.add", { path: currentDevelopPath, group });
-    showKeyHint(MASK_WORDS.aiDone);
+    const r = await Bus.request("develop.mask.add", { path: currentDevelopPath, group });
+    showKeyHint((r && r.getting) || MASK_WORDS.aiDone);
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));
@@ -1148,8 +1149,8 @@ async function addBackdropMask() {
   if (!currentDevelopPath) return false;
   showKeyHint(MASK_WORDS.aiBusy);
   try {
-    await Bus.request("develop.backdrop.smooth.run", { paths: [currentDevelopPath] });
-    showKeyHint(MASK_WORDS.backdropDone);
+    const r = await Bus.request("develop.backdrop.smooth.run", { paths: [currentDevelopPath] });
+    showKeyHint((r && r.getting) || MASK_WORDS.backdropDone);
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));

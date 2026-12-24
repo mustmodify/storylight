@@ -2946,6 +2946,9 @@ pub struct Settings {
     /// The gold wash over a selected photo, as a percent (0..=60, default 32; 0 turns it off).
     #[serde(default = "select_wash")]
     pub select_wash: u8,
+    /// Settings > Appearance > Font size: Large rather than Normal (#1104).
+    #[serde(default)]
+    pub large_text: bool,
     /// Which defaults of the border widths this blob has been through (#914): 0 = before the widths became 2, 3 and 3 (a pick's green was too thin on a
     /// warm, light photo). Reading a blob below 2 moves a saved width that still equals its OLD default (1, 2, 2) to the new one, ONCE: any other saved
     /// width is JW's own choice and stays, and once the marker is 2 a deliberate `/border flagged 1` is not undone at the next start.
@@ -3076,6 +3079,7 @@ impl Default for Settings {
             border_selected: border_selected(),
             border_active: border_selected(),
             select_wash: select_wash(),
+            large_text: false,
             border_defaults_v: BORDER_DEFAULTS_V,
             allow_archiving: true,
             allow_sensitive: true,

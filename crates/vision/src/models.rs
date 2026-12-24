@@ -5,10 +5,7 @@
 //! fills a user's own models folder. The sizes and hashes are the ones MODELS.md lists: a file is only kept
 //! when its size and its sha256 are exactly those, so a half-finished or swapped download never runs.
 //!
-//! A model whose files have no `url` is not downloaded: the segmentation model ("regions") is bundled with the app
-//! (app/src-tauri/build.rs copies it next to the exe after checking the hashes below), because it is small, its licence
-//! allows it, and the Sky and plants masks should not wait on a download. It is listed so the models list can say it is
-//! there, and so a missing one is reported.
+//! The installer carries none of them (#1132): what a person has not got is downloaded when it is first needed (the region model) or asked for.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -122,13 +119,13 @@ pub const MODELS: &[Model] = &[
         files: &[
             File {
                 name: "efficientvit_seg_b1_ade20k_512x768.onnx",
-                url: None,
+                url: Some("https://github.com/mustmodify/storylight-models/releases/download/regions-v1/efficientvit_seg_b1_ade20k_512x768.onnx"),
                 bytes: 19_312_501,
                 sha256: "55e80a37036985a8573e6909a6f25c04028934fba8b764134a3d8ebd7e838030",
             },
             File {
                 name: "efficientvit_seg_b1_ade20k_768x512.onnx",
-                url: None,
+                url: Some("https://github.com/mustmodify/storylight-models/releases/download/regions-v1/efficientvit_seg_b1_ade20k_768x512.onnx"),
                 bytes: 19_312_501,
                 sha256: "f55ad3f8de6ab359111448fca0cb669147f60cac44c1ade28f1064003f81bb9d",
             },
@@ -247,7 +244,7 @@ pub fn hex(bytes: &[u8]) -> String {
 /// stops the download ([`Cancelled`]). A file already there with the right size is left alone.
 pub fn download(m: &Model, dir: &Path, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<()> {
     if let Some(f) = m.files.iter().find(|f| f.url.is_none()) {
-        bail!("{} is bundled with the app, not downloaded ({} comes with the program; see crates/vision/MODELS.md)", m.id, f.name);
+        bail!("{} has no download ({} has no source; see crates/vision/MODELS.md)", m.id, f.name);
     }
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let total = m.total_bytes();
@@ -443,9 +440,14 @@ mod tests {
     fn a_model_is_present_by_size_and_one_without_a_source_is_refused() {
         let d = dir("present");
         let seg = find("regions").unwrap();
-        assert!(!seg.present(&d) && !seg.downloadable());
-        let e = download(seg, &d, &mut |_, _| true).unwrap_err();
-        assert!(e.to_string().contains("bundled"), "{e}");
+        assert!(!seg.present(&d));
+        // the region model comes from our own release (#1132)
+        for f in seg.files {
+            assert_eq!(f.url, Some(format!("https://github.com/mustmodify/storylight-models/releases/download/regions-v1/{}", f.name).as_str()), "{}", f.name);
+        }
+        const NOWHERE: &[File] = &[File { name: "n.bin", url: None, bytes: 1, sha256: "x" }];
+        let e = download(&Model { id: "n", what: "n", files: NOWHERE, derived: &[] }, &d, &mut |_, _| true).unwrap_err();
+        assert!(e.to_string().contains("no download"), "{e}");
         for f in seg.files {
             std::fs::write(d.join(f.name), vec![0u8; f.bytes as usize]).unwrap();
         }

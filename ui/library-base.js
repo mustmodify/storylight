@@ -396,7 +396,9 @@ let flagRequests = 0;
 function flagSet(paths, flag, what) {
   const id = `flag${++flagRequests}`;
   EvLog.click("flag", { path: openCollection ? openCollection.path : undefined, n: paths.length, extra: { flag: flagForRequest(flag) } });
+  const graced = graceBeforeFlag(paths, flag); // the waits before a stack mutes or moves (#1105)
   SL.dispatch({ type: "request/photo.flag.set", id, paths, flag });
+  graced();
   Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).then(
     () => SL.dispatch({ type: "request/confirmed", id }),
     (e) => {

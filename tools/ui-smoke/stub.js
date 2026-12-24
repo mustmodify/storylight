@@ -154,6 +154,7 @@ const CANNED = {
     border_selected: 3,
     border_active: 3,
     select_wash: 32,
+    large_text: false,
     border_defaults_v: 2,
     allow_archiving: true,
     allow_sensitive: true,
@@ -391,6 +392,8 @@ const STUCK = new Set();
 function storedSettings(payload) {
   const inside = (p, r) => { const n = (x) => String(x || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); const [a, b] = [n(p), n(r)]; return b !== "" && (a === b || a.startsWith(b + "/")); };
   const merged = { ...(window.__SL_STORED || CANNED.ingest_settings), ...((payload && payload.settings) || {}) };
+  // A caller that names the library root alone edits that field, and the list is built again from it (ui_writes.rs, settings_as_sent).
+  if (Object.keys((payload && payload.settings) || {}).join() === "library_root") merged.folders = [{ path: merged.library_root }, ...(merged.library_more || []), ...(merged.overflow || []).map((f) => ({ ...f, read_only: true }))];
   const folders = (merged.folders || []).filter((f) => (f.path || "").trim() !== "").map((f) => ({ ...f, path: f.path.trim(), name: (f.name || "").trim() || String(f.path).trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(), read_only: !!f.read_only }));
   const writable = folders.filter((f) => !f.read_only);
   let dest = (merged.import_destination || "").trim();
@@ -571,6 +574,7 @@ window.__TAURI__ = {
   // confirm mirrors the real plugin's API (a Promise of a boolean). A check
   // sets __SL_CONFIRM_ANSWER (true/false, or "throw") and reads
   // __SL_CONFIRMS for what was asked.
+  path: { pictureDir: () => Promise.resolve("X:/Pictures") },
   dialog: {
     // A check sets __SL_OPEN_ANSWER (a folder, or null for cancel) and reads __SL_OPENS for what was asked.
     open: (opts) => {

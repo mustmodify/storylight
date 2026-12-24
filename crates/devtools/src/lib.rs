@@ -3044,6 +3044,69 @@ mod tests {
     /// The schema version the scratch repo's `main` ships.
     const SHIPPED: i64 = 14;
 
+    /// The body of `fn name` in this file, up to the closing brace at the margin.
+    fn body_of<'a>(src: &'a str, name: &str) -> &'a str {
+        let from = ["\nfn ", "\npub fn "].iter().find_map(|head| src.find(&format!("{head}{name}("))).unwrap_or_else(|| panic!("no fn {name}"));
+        let len = src[from..].find("\n}").unwrap_or_else(|| panic!("fn {name} has no end"));
+        &src[from..from + len]
+    }
+
+    /// The fields `fn name` reads from the arguments, and whether by `args.req`; the functions it hands `args` to are followed.
+    fn fields_read(src: &str, name: &str, into: &mut Vec<(String, bool)>) {
+        let body = body_of(src, name);
+        for (how, required) in [("args.req(\"", true), ("args.text(\"", false), ("args.int(\"", false), ("args.bool(\"", false)] {
+            into.extend(body.split(how).skip(1).map(|rest| (rest.split('"').next().unwrap_or("").to_string(), required)));
+        }
+        // a helper is a call that passes `args` (or `&args`) on
+        for (at, _) in body.match_indices('(') {
+            let call = &body[at + 1..body[at..].find(')').map_or(body.len(), |e| at + e)];
+            if !call.split(',').any(|a| matches!(a.trim(), "args" | "&args")) {
+                continue;
+            }
+            let helper = body[..at].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+            if !helper.is_empty() && helper != name {
+                fields_read(src, helper, into);
+            }
+        }
+    }
+
+    /// #1116: a session is given each tool's schema and nothing else, so a field the handler reads must be in it, one the
+    /// handler cannot do without must be listed as required, and a field nobody reads must not be offered.
+    #[test]
+    fn every_tools_schema_names_exactly_the_fields_its_handler_reads() {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        // `todo_set` needs `landed` only when it closes a todo
+        const CONDITIONAL: [(&str, &str); 1] = [("todo_set", "landed")];
+        let mut wrong = Vec::new();
+        let tools = crate::serve::tools();
+        for tool in tools.as_array().expect("a list of tools") {
+            let name = tool["name"].as_str().expect("name");
+            let arm = src.split(&format!("\n        \"{name}\" => ")).nth(1).unwrap_or_else(|| panic!("no dispatch arm for {name}"));
+            let handler = arm.split('(').next().expect("a call");
+            let mut read = Vec::new();
+            fields_read(&src, handler, &mut read);
+            // a field may also be read on the dispatch line itself
+            let line = arm.lines().next().unwrap_or("");
+            read.extend(line.split("args.text(\"").skip(1).map(|rest| (rest.split('"').next().unwrap_or("").to_string(), false)));
+            let declared = tool["inputSchema"]["properties"].as_object().expect("properties");
+            let required: Vec<&str> = tool["inputSchema"]["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            for (field, must) in &read {
+                if !declared.contains_key(field) {
+                    wrong.push(format!("{name}: reads `{field}`, which the schema does not have"));
+                } else if *must && !required.contains(&field.as_str()) && !CONDITIONAL.contains(&(name, field.as_str())) {
+                    wrong.push(format!("{name}: cannot do without `{field}`, which the schema does not require"));
+                }
+            }
+            for field in declared.keys() {
+                // `agent` is also read by `caller`, as the check-in of whoever calls
+                if field != "agent" && !read.iter().any(|(f, _)| f == field) {
+                    wrong.push(format!("{name}: the schema offers `{field}`, which nothing reads"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// Incident 4152: a test that names no repo found the checkout from its own exe and wrote the real dev store. Under a test the store resolves only inside the temp
     /// folder: no repo named, or the real checkout named, is refused.
     #[test]

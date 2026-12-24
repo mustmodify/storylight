@@ -257,6 +257,17 @@ impl std::error::Error for Dropped {}
 /// message whose state they now show — the one below on undo, the entry's own
 /// on redo — so a stack of changes to one photo unwinds step by step.
 pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Result<Outcome> {
+    // #1141: a photo's next step may be part of a library one (Auto, a look, a mask). That part becomes the photo's own first, whole or not at all,
+    // so what follows (the check, the apply, a drop) touches this photo only.
+    if scope.starts_with(storylight_catalog::PHOTO_SCOPE) {
+        cat.transaction(|tx| {
+            let next = if redo { tx.history_redo_next(scope)? } else { tx.history_undo_next(scope)? };
+            if let Some(e) = next.filter(|e| e.scope != scope) {
+                tx.history_split_photo(e.id, scope)?;
+            }
+            Ok(())
+        })?;
+    }
     let tried = cat.transaction(|tx| {
         let entry = if redo { tx.history_redo_next(scope)? } else { tx.history_undo_next(scope)? };
         let Some(e) = entry else { return Ok(Outcome::Nothing) };
@@ -1045,5 +1056,258 @@ mod tests {
         assert_eq!(flag_of(&c, A), 0);
         drop(c);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ---- #1141: Develop's undo finds a photo's newest change wherever it is recorded ----
+
+    const P: &str = "c:/undo1141/p.cr3";
+    const Q: &str = "c:/undo1141/q.cr3";
+    const R: &str = "c:/undo1141/r.cr3";
+
+    fn u_cat(name: &str) -> Catalog {
+        let c = cat(name);
+        for p in [P, Q, R] {
+            c.transaction(|tx| tx.set_exif(p, None, None, None, Some(6000), Some(4000))).unwrap(); // the photo is in the catalog
+            c.develop_set(p, "{}").unwrap();
+        }
+        c
+    }
+
+    fn send(c: &Catalog, payload: Value) -> Message {
+        let msg = Message::backend("develop.set", payload);
+        crate::commands::execute(crate::commands::find("develop.set").unwrap(), c, storylight_bus::bus(), &msg).unwrap();
+        msg
+    }
+
+    fn slider(c: &Catalog, p: &str, from: f64, to: f64) {
+        // as the page sends a gesture's end: the whole edit, before and after
+        let mut before: Value = c.develop_get(p).unwrap().map(|(j, _)| serde_json::from_str(&j).unwrap()).unwrap_or_else(|| json!({}));
+        before["exposure"] = json!(from);
+        let mut after = before.clone();
+        after["exposure"] = json!(to);
+        send(c, json!({ "path": p, "before": before, "after": after }));
+    }
+
+    /// What Auto sends: one `develop.set` with `paths`, recorded in the library history.
+    fn auto(c: &Catalog, paths: &[&str]) -> Message {
+        send(c, json!({ "paths": paths, "settings": { "contrast": 20.0 }, "auto": true }))
+    }
+
+    fn value(c: &Catalog, p: &str, key: &str) -> f64 {
+        let stored: Value = c.develop_get(p).unwrap().map(|(j, _)| serde_json::from_str(&j).unwrap()).unwrap_or(Value::Null);
+        stored.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+    }
+
+    fn look(c: &Catalog, p: &str) -> (f64, f64) {
+        (value(c, p, "exposure"), value(c, p, "contrast"))
+    }
+
+    fn u(c: &Catalog, payload: Value, redo: bool) -> String {
+        handle(c, &Message::backend(if redo { REDO } else { UNDO }, payload), redo).unwrap()["status"].as_str().unwrap().to_string()
+    }
+
+    fn photo_undo(c: &Catalog, p: &str) -> String {
+        u(c, json!({ "image": p }), false)
+    }
+
+    fn photo_redo(c: &Catalog, p: &str) -> String {
+        u(c, json!({ "image": p }), true)
+    }
+
+    fn lib(c: &Catalog) -> String {
+        u(c, json!({ "scope": "library" }), false)
+    }
+
+    #[test]
+    fn develop_undo_takes_back_auto_then_the_slider_before_it_and_redo_returns() {
+        let c = u_cat("u-slider-auto");
+        slider(&c, P, 0.0, 0.5);
+        auto(&c, &[P]);
+        assert_eq!(look(&c, P), (0.5, 20.0));
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.5, 0.0), "Auto first");
+        assert_eq!(photo_undo(&c, P), "applied", "the older slider step is still there");
+        assert_eq!(look(&c, P), (0.0, 0.0));
+        assert_eq!(photo_undo(&c, P), "nothing");
+        assert_eq!(photo_redo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.5, 0.0));
+        assert_eq!(photo_redo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.5, 20.0));
+        assert_eq!(photo_redo(&c, P), "nothing");
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.5, 0.0), "and round again");
+    }
+
+    #[test]
+    fn develop_undo_takes_back_an_added_mask_and_removed_spots() {
+        let c = u_cat("u-mask-spots");
+        let count = |key: &str| {
+            let stored: Value = serde_json::from_str(&c.develop_get(P).unwrap().unwrap().0).unwrap();
+            stored.get(key).and_then(Value::as_array).map_or(0, |a| a.len())
+        };
+        slider(&c, P, 0.0, 0.5);
+        send(&c, json!({ "paths": [P], "settings": { "masks": [{ "id": "m1", "name": "Disc", "components": [{ "op": "add", "kind": "radial", "cx": 50.0, "cy": 50.0, "rx": 25.0, "ry": 25.0 }] }] } }));
+        send(&c, json!({ "paths": [P], "settings": { "removals": [{ "kind": "circle", "cx": 0.5, "cy": 0.5, "r": 0.01, "feather": 20 }] } }));
+        assert_eq!((count("masks"), count("removals")), (1, 1));
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!((count("masks"), count("removals")), (1, 0));
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!((count("masks"), count("removals")), (0, 0));
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!(value(&c, P, "exposure"), 0.0);
+        for n in 1..=3 {
+            assert_eq!(photo_redo(&c, P), "applied", "redo {n}");
+        }
+        assert_eq!((count("masks"), count("removals")), (1, 1));
+    }
+
+    #[test]
+    fn develop_undo_of_a_run_over_three_photos_puts_back_this_one_only() {
+        let c = u_cat("u-three");
+        slider(&c, P, 0.0, 0.5);
+        auto(&c, &[P, Q, R]);
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!((look(&c, P), look(&c, Q), look(&c, R)), ((0.5, 0.0), (0.0, 20.0), (0.0, 20.0)));
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.0, 0.0));
+        // the library still holds the run for the other two, and takes them back together
+        assert_eq!(lib(&c), "applied");
+        assert_eq!((look(&c, P), look(&c, Q), look(&c, R)), ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)));
+        // and this photo's part is still its own to redo, in order
+        assert_eq!(photo_redo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.5, 0.0));
+        assert_eq!(photo_redo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.5, 20.0));
+    }
+
+    #[test]
+    fn develop_undo_of_one_photo_after_another_of_the_same_run() {
+        let c = u_cat("u-two-of-three");
+        auto(&c, &[P, Q, R]);
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!(photo_undo(&c, Q), "applied");
+        assert_eq!(photo_undo(&c, R), "applied");
+        assert_eq!((look(&c, P), look(&c, Q), look(&c, R)), ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)));
+        assert_eq!(lib(&c), "nothing");
+    }
+
+    #[test]
+    fn the_library_undo_still_takes_back_a_run_whole() {
+        let c = u_cat("u-lib-whole");
+        auto(&c, &[P, Q]);
+        assert_eq!(lib(&c), "applied");
+        assert_eq!((look(&c, P), look(&c, Q)), ((0.0, 0.0), (0.0, 0.0)));
+        // Develop's redo brings back this photo's part of it
+        assert_eq!(photo_redo(&c, P), "applied");
+        assert_eq!((look(&c, P), look(&c, Q)), ((0.0, 20.0), (0.0, 0.0)));
+    }
+
+    /// The order of steps survives a split: the split part is older than the steps already undone above it.
+    #[test]
+    fn redo_after_a_split_goes_oldest_first_and_no_step_changes_its_id() {
+        let c = u_cat("u-order");
+        auto(&c, &[P, Q]);
+        slider(&c, P, 0.0, 0.5);
+        let slider_id = c.history_list(&develop::scope(P), 10).unwrap()[0].id;
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.0, 0.0));
+        assert!(c.history_list(&develop::scope(P), 10).unwrap().iter().any(|h| h.id == slider_id && h.undone), "the slider step keeps its id");
+        assert_eq!(photo_redo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.0, 20.0), "Auto, the older, first");
+        assert_eq!(photo_redo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.5, 20.0));
+    }
+
+    /// The photo's history lists what Develop's undo would take back, the library's part of it too.
+    #[test]
+    fn a_photos_history_list_includes_the_library_steps_on_it() {
+        let c = u_cat("u-list");
+        slider(&c, P, 0.0, 0.5);
+        auto(&c, &[P, Q]);
+        let list = c.history_list(&develop::scope(P), 10).unwrap();
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert_eq!(list[0].scope, LIBRARY, "newest first: the run");
+        assert!(c.history_list(&develop::scope(R), 10).unwrap().is_empty());
+    }
+
+    /// A step made outside the history since is still refused, and only this photo's part is dropped.
+    #[test]
+    fn a_stale_part_of_a_run_is_dropped_alone() {
+        let c = u_cat("u-stale");
+        auto(&c, &[P, Q]);
+        c.develop_set(P, r#"{"contrast":55.0}"#).unwrap();
+        assert_eq!(photo_undo(&c, P), "conflict");
+        assert_eq!(value(&c, P, "contrast"), 55.0);
+        assert_eq!(lib(&c), "applied");
+        assert_eq!(look(&c, Q), (0.0, 0.0), "the other photo's part is whole");
+    }
+
+    /// A new change ends a photo's redo, a change recorded in the library as much as one of its own.
+    #[test]
+    fn a_new_auto_ends_the_photos_redo() {
+        let c = u_cat("u-ends-redo");
+        slider(&c, P, 0.0, 0.5);
+        assert_eq!(photo_undo(&c, P), "applied");
+        auto(&c, &[P, Q]);
+        assert_eq!(photo_redo(&c, P), "nothing");
+        assert_eq!(look(&c, P), (0.0, 20.0));
+    }
+
+    /// #1132's late Auto Texture pass is part of the Auto it follows: one Ctrl+Z.
+    #[test]
+    fn a_late_pass_folds_into_its_auto_step_when_nothing_came_between() {
+        let c = u_cat("u-fold");
+        let first = auto(&c, &[P, Q]);
+        let late = json!({ "paths": [P, Q], "settings": { "clarity": 15.0 }, "auto": true, "fold_into": first.id });
+        send(&c, late);
+        assert_eq!(c.history_list(LIBRARY, 10).unwrap().len(), 1, "one step");
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!((look(&c, P), value(&c, P, "clarity")), ((0.0, 0.0), 0.0));
+        assert_eq!(photo_undo(&c, P), "nothing");
+        assert_eq!(photo_redo(&c, P), "applied");
+        assert_eq!((value(&c, P, "contrast"), value(&c, P, "clarity")), (20.0, 15.0));
+        assert_eq!(lib(&c), "applied");
+        assert_eq!((value(&c, Q, "contrast"), value(&c, Q, "clarity")), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_late_pass_stays_its_own_step_when_something_came_between() {
+        let c = u_cat("u-nofold");
+        let first = auto(&c, &[P, Q]);
+        slider(&c, P, 0.0, 0.5);
+        send(&c, json!({ "paths": [P, Q], "settings": { "clarity": 15.0 }, "auto": true, "fold_into": first.id }));
+        assert_eq!(c.history_list(LIBRARY, 10).unwrap().len(), 2);
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!((look(&c, P), value(&c, P, "clarity")), ((0.5, 20.0), 0.0), "the late pass alone");
+    }
+
+    /// Rows as v1 wrote them: the library step of an Auto made from Develop, over an older slider step of the photo's own.
+    #[test]
+    fn steps_v1_stored_undo_in_develop() {
+        let c = u_cat("u-v1");
+        c.develop_set(P, r#"{"exposure":0.5,"contrast":20.0}"#).unwrap();
+        c.transaction(|tx| {
+            let key = storylight_catalog::ChangeKey::photo_text(P);
+            let row = |scope: String, msg: &str, after: &str, before: &str, prev: &str| storylight_catalog::NewHistory {
+                scope,
+                msg_id: msg.into(),
+                topic: "develop.set".into(),
+                actor: "user".into(),
+                label: "v1".into(),
+                op: format!(r#"{{"op":"batch","ops":[{{"op":"set_develop","path":"{P}","keys":{after}}}]}}"#),
+                inverse: format!(r#"{{"op":"batch","ops":[{{"op":"set_develop","path":"{P}","keys":{before}}}]}}"#),
+                prev: format!(r#"[{{"key":"{P}","field":"develop","msg":{prev}}}]"#),
+            };
+            tx.history_push(&row(develop::scope(P), "v1a", r#"{"exposure":0.5}"#, r#"{"exposure":0.0}"#, "null"))?;
+            tx.history_push(&row(LIBRARY.into(), "v1b", r#"{"contrast":20.0}"#, r#"{"contrast":0.0}"#, r#""v1a""#))?;
+            tx.set_last_change(&key, "develop", "v1b")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.5, 0.0));
+        assert_eq!(photo_undo(&c, P), "applied");
+        assert_eq!(look(&c, P), (0.0, 0.0));
     }
 }

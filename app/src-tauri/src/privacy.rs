@@ -99,12 +99,27 @@ pub fn in_set(set: &str, p: &CollectionPrivacy) -> bool {
     }
 }
 
-/// Which of `paths` a set lists at its top level: members of the set with no ancestor that is also a member (that ancestor's own page shows
-/// them). A Sensitive collection inside a Library folder is therefore a top-level row of the Sensitive set, and still inside its parent.
-pub fn top_of_set(set: &str, paths: &[String], privs: &[CollectionPrivacy]) -> Vec<bool> {
+/// The listed folders (the library folder and every folder in Settings), in the canonical spelling: never a parent in the Library's nesting (#1128).
+/// But a locked one (its own lock or an inherited one, open or not) stays a parent: it is one closed card, and what is in it, names and number,
+/// takes the password.
+pub fn listed_folders(settings: &ing::Settings, privacy: &HashMap<String, CollectionPrivacy>) -> HashSet<String> {
+    storylight_catalog::roots_in(settings).iter().map(|r| ing::pathkey::canon(&r.path)).filter(|p| !privacy.get(p).is_some_and(|p| p.locked)).collect()
+}
+
+/// Which of `paths` a set lists at its top level: members of the set whose nearest member ancestor is none, or a listed folder (`listed`: its own
+/// card holds only the photos directly in it). Any other member ancestor's own page shows them. A Sensitive collection inside a Library folder is
+/// therefore a top-level row of the Sensitive set, and still inside its parent. Privacy is not decided here: what a collection inherits is in
+/// `privs` wherever it is drawn.
+pub fn top_of_set(set: &str, paths: &[String], privs: &[CollectionPrivacy], listed: &HashSet<String>) -> Vec<bool> {
     let member: Vec<bool> = privs.iter().map(|p| in_set(set, p)).collect();
     (0..paths.len())
-        .map(|i| member[i] && !(0..paths.len()).any(|j| j != i && member[j] && ing::pathkey::is_under(&paths[i], &paths[j])))
+        .map(|i| {
+            member[i]
+                && (0..paths.len())
+                    .filter(|&j| j != i && member[j] && ing::pathkey::is_under(&paths[i], &paths[j]))
+                    .max_by_key(|&j| paths[j].len())
+                    .map_or(true, |j| listed.contains(&ing::pathkey::canon(&paths[j])))
+        })
         .collect()
 }
 
@@ -734,12 +749,12 @@ mod tests {
         let paths: Vec<String> = ["c:/a", "c:/a/b", "c:/a/c", "c:/d", "c:/e"].iter().map(|s| s.to_string()).collect();
         // a: Library; a/b: Sensitive inside it; a/c: Library; d: Archived; e: Archived with nothing inside
         let privs = vec![p(false, false), p(false, true), p(false, false), p(true, false), p(true, false)];
-        assert_eq!(top_of_set("library", &paths, &privs), vec![true, false, false, false, false], "the Library lists a; a/c is inside it");
-        assert_eq!(top_of_set("sensitive", &paths, &privs), vec![false, true, false, false, false], "a/b is a row of Sensitive though a is not");
-        assert_eq!(top_of_set("archived", &paths, &privs), vec![false, false, false, true, true]);
+        assert_eq!(top_of_set("library", &paths, &privs, &HashSet::new()), vec![true, false, false, false, false], "the Library lists a; a/c is inside it");
+        assert_eq!(top_of_set("sensitive", &paths, &privs, &HashSet::new()), vec![false, true, false, false, false], "a/b is a row of Sensitive though a is not");
+        assert_eq!(top_of_set("archived", &paths, &privs, &HashSet::new()), vec![false, false, false, true, true]);
         // a whole Archived folder lists once
         let nest: Vec<String> = ["c:/x", "c:/x/y"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(top_of_set("archived", &nest, &[p(true, false), p(true, false)]), vec![true, false]);
+        assert_eq!(top_of_set("archived", &nest, &[p(true, false), p(true, false)], &HashSet::new()), vec![true, false]);
     }
 
     #[test]
@@ -748,8 +763,8 @@ mod tests {
         let privs = vec![p(false, false), p(false, false), p(false, true), p(true, false)];
         let shown: Vec<&str> = (1..4).filter(|&i| child_listed_with(&privs[0], &privs[i])).map(|i| paths[i].as_str()).collect();
         assert_eq!(shown, vec!["c:/trip/day1"], "only the plain child shows under the Library folder");
-        assert_eq!(top_of_set("sensitive", &paths, &privs), vec![false, false, true, false], "the Sensitive set lists the child");
-        assert_eq!(top_of_set("archived", &paths, &privs), vec![false, false, false, true]);
+        assert_eq!(top_of_set("sensitive", &paths, &privs, &HashSet::new()), vec![false, false, true, false], "the Sensitive set lists the child");
+        assert_eq!(top_of_set("archived", &paths, &privs, &HashSet::new()), vec![false, false, false, true]);
         // opened from the Sensitive set, a Sensitive folder lists its (inherited-Sensitive) children
         assert!(child_listed_with(&p(false, true), &p(false, true)));
     }

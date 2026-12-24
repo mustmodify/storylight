@@ -23,7 +23,8 @@ use crate::{pathkey, write_atomic};
 /// 2: raised on 12-13 (it had stood at 1 since 09-20 through 44 shader commits and #1000 step 2's R5 highlights).
 /// 3: raised on 12-15 for #999 (the demosaic keeps the raw's signed values below black, so a full-size draw differs near black).
 /// 4: raised on 12-17 for #1079 (the Light tables are made monotonic: Highlights, Whites, Contrast, Blacks and Shadows draw a little differently).
-pub const RENDER_VERSION: u32 = 4;
+/// 5: raised on 12-23 for #1129 (the last row of an odd-height shrunk picture was drawn from a far mip level).
+pub const RENDER_VERSION: u32 = 5;
 
 /// The look fingerprint (#1038): for each synthetic frame and edit of the tests named at [`RENDER_VERSION`], a hash of the picture it draws (8-bit,
 /// as [`look_hash`] makes it). A picture that changes with no change to this table is a look change that did not raise [`RENDER_VERSION`]. Update the
@@ -71,16 +72,16 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/other-14888-highlights/defaults/full-mhc", "cda937c60031556a"),
     ("raw/other-14888-highlights/defaults/full-rcd", "5604287eb0f1009a"),
     ("table:rawwhite", "a9119e6319d1c2f8"),
-    ("app/ramp/defaults", "7169b4f45b47306d"),
-    ("app/ramp/exposure+1", "b7acb9927b92c2b4"),
-    ("app/ramp/hsl", "b5f6fed2476775c9"),
-    ("app/ramp/mask", "5eb84b7c47c3a789"),
-    ("app/ramp/crop", "9855767861b34c5d"),
-    ("app/chart/defaults", "f7ddeabaee964b36"),
-    ("app/chart/exposure+1", "b663b2fdeefb71b5"),
-    ("app/chart/hsl", "ef1125ba11c4a94d"),
-    ("app/chart/mask", "c78ac4c9e6faa9a9"),
-    ("app/chart/crop", "5ad98625964994eb"),
+    ("app/ramp/defaults", "68ea8fe78365704d"),
+    ("app/ramp/exposure+1", "16aa778441612a8e"),
+    ("app/ramp/hsl", "5b806f9889ca2198"),
+    ("app/ramp/mask", "305d7cba71e57621"),
+    ("app/ramp/crop", "7fda7892fd83ee31"),
+    ("app/chart/defaults", "67ea3f8e349e1f82"),
+    ("app/chart/exposure+1", "b24c825b785395ee"),
+    ("app/chart/hsl", "8bb64d558cd455c3"),
+    ("app/chart/mask", "4ce6ace855cd5b1e"),
+    ("app/chart/crop", "44eedfd93ba05541"),
 ];
 
 /// The hash of a drawn picture: its size and 8-bit pixels, the first 16 hex digits of a blake3.

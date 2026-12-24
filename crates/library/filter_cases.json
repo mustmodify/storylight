@@ -1,15 +1,15 @@
 {
   "doc": "The Filter card's rule, stated once for both sides (#1091). storylight_library::filter (Rust, the MCP tools) and ui/frame-flags.js filterParts/framePassesFilter/flagCounts (the page) are both run against these cases: Rust by its unit tests, the page by tools/ui-smoke (checks.js). A new filter kind goes into the Rust type, the JS, and these cases in ONE change.",
-  "fields": ["flags", "shortlisted"],
+  "fields": ["flags", "shortlisted", "orientation"],
   "frames": [
-    { "id": "a", "flag": 1, "shortlisted": true },
-    { "id": "b", "flag": 1, "shortlisted": false },
-    { "id": "c", "flag": 0, "shortlisted": true },
-    { "id": "d", "flag": -1, "shortlisted": true },
-    { "id": "e", "flag": 0, "shortlisted": true },
-    { "id": "f", "flag": 0, "shortlisted": false },
-    { "id": "g", "flag": -1, "shortlisted": false },
-    { "id": "h", "flag": 2, "shortlisted": true },
+    { "id": "a", "flag": 1, "shortlisted": true, "size": [6000, 4000] },
+    { "id": "b", "flag": 1, "shortlisted": false, "size": [4000, 6000] },
+    { "id": "c", "flag": 0, "shortlisted": true, "size": [4000, 4000] },
+    { "id": "d", "flag": -1, "shortlisted": true, "size": [6000, 4000], "crop": [0.3, 0, 0.3, 0, 0] },
+    { "id": "e", "flag": 0, "shortlisted": true, "size": [3024, 4032], "crop": [0, 0, 0, 0, 1] },
+    { "id": "f", "flag": 0, "shortlisted": false, "size": [3024, 4032] },
+    { "id": "g", "flag": -1, "shortlisted": false, "size": [1040, 1000] },
+    { "id": "h", "flag": 2, "shortlisted": true, "size": [1060, 1000] },
     { "id": "i", "flag": 2, "shortlisted": false }
   ],
   "parse": [
@@ -24,7 +24,13 @@
     { "filter": "ps", "flags": "p", "shortlisted": true },
     { "filter": "pkurs", "flags": "pkur", "shortlisted": true },
     { "filter": "s", "flags": "", "shortlisted": true },
-    { "filter": "", "flags": "", "shortlisted": false }
+    { "filter": "", "flags": "", "shortlisted": false },
+    { "filter": "pkur|p", "flags": "pkur", "shortlisted": false, "orientation": "p" },
+    { "filter": "all|l", "flags": "pkur", "shortlisted": false, "orientation": "l" },
+    { "filter": "ps|o", "flags": "p", "shortlisted": true, "orientation": "o" },
+    { "filter": "u|pl", "flags": "u", "shortlisted": false, "orientation": "pl" },
+    { "filter": "pkur|plo", "flags": "pkur", "shortlisted": false, "orientation": "plo" },
+    { "filter": "pkur|", "flags": "pkur", "shortlisted": false, "orientation": "" }
   ],
   "passing": [
     { "filter": "all", "frames": "abcdefghi" },
@@ -40,7 +46,16 @@
     { "filter": "purs", "frames": "acde" },
     { "filter": "pkurs", "frames": "acdeh" },
     { "filter": "s", "frames": "" },
-    { "filter": "", "frames": "" }
+    { "filter": "", "frames": "" },
+    { "filter": "pkur|p", "frames": "bdfi" },
+    { "filter": "pkur|l", "frames": "aehi" },
+    { "filter": "pkur|o", "frames": "cgi" },
+    { "filter": "pkur|pl", "frames": "abdefhi" },
+    { "filter": "pkur|plo", "frames": "abcdefghi" },
+    { "filter": "pkur|", "frames": "" },
+    { "filter": "ps|l", "frames": "a" },
+    { "filter": "u|p", "frames": "f" },
+    { "filter": "k|o", "frames": "i" }
   ],
-  "counts": { "picks": 2, "kept": 2, "unflagged": 3, "rejects": 2, "shortlisted": 5 }
+  "counts": { "picks": 2, "kept": 2, "unflagged": 3, "rejects": 2, "shortlisted": 5, "portrait": 3, "landscape": 3, "other": 2, "unmeasured": 1 }
 }

@@ -585,7 +585,7 @@
         height: 100vh; z-index: 2147483000; display: flex; flex-direction: column;
         background: #141417; color: #d7d7db; border-left: 1px solid #2a2a2e;
         box-shadow: -8px 0 24px rgba(0,0,0,.45);
-        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+        font: calc(12px * var(--text-scale))/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
       /* The id selector's display:flex above outranks the browser's default
          [hidden]{display:none}, so the panel would never hide — the X, Esc and
          the toggle all set .hidden but nothing happened. Restore it at matching
@@ -605,7 +605,7 @@
       #bus-log .bus-row { padding: 3px 10px; border-bottom: 1px solid #202024; }
       #bus-log .bus-head { display: flex; align-items: baseline; gap: 8px; }
       #bus-log .bus-time { color: #6a6a70; flex: 0 0 auto; }
-      #bus-log .bus-origin { flex: 0 0 auto; font-size: 10px; letter-spacing: .3px;
+      #bus-log .bus-origin { flex: 0 0 auto; font-size: calc(10px * var(--text-scale)); letter-spacing: .3px;
         border-radius: 3px; padding: 0 4px; }
       #bus-log .bus-origin-backend { color: #7fd08a; background: #16241a; }
       #bus-log .bus-origin-frontend { color: #e0b45a; background: #241f14; }

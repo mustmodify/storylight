@@ -219,6 +219,8 @@ pub enum Run {
     /// A change for [`execute`] to make: apply the Ops in one transaction,
     /// record what changed in the history, publish the facts, and reply.
     Ops(Change),
+    /// The same, folded into the step the request id names when nothing came between (#1141, `change::apply_change_into`).
+    OpsInto(Change, String),
     /// The command already made (and recorded) its own change, or changed
     /// nothing; this is its reply. `stack.set` and `stack.reset` (their reply
     /// carries the new groupings), `develop.set` (it writes the whole edit and
@@ -360,6 +362,7 @@ pub fn execute(spec: &CommandSpec, cat: &Catalog, bus: &storylight_bus::Bus, msg
     let done = (spec.run)(&ctx).and_then(|run| match run {
         Run::Done(reply) => Ok(reply),
         Run::Ops(change) => apply_change(cat, spec.id, &msg.id, change).map(|d| d.reply),
+        Run::OpsInto(change, into) => change::apply_change_into(cat, spec.id, &msg.id, change, Some(&into)).map(|d| d.reply),
     });
     for (name, at) in storylight_catalog::timing::take() {
         timing::log_event_at(name, at);

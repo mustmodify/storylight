@@ -142,7 +142,7 @@ function orientAsk() {
         const h = 1 - (c[1] || 0) - (c[3] || 0);
         if (w > 0 && h > 0) { st.crops.set(pathKey(p), { w, h, turned: (((c[4] || 0) % 2) + 2) % 2 === 1, db: true }); changed = true; }
       }
-      if (changed) { orientRepaintSoon(); orientRelay(); }
+      if (changed) { orientRepaintSoon(); orientRelay(); shapesChanged(); }
     })
     .catch(() => {})
     .then(() => { if (st.loading === dir) st.loading = null; });
@@ -321,3 +321,97 @@ function framePanelT(g) {
       <div class="frame-grid" data-grid=${g.key}>${repeat(g.frames, (f) => f.filename, (f, i) => figureT(f, i, ctx))}</div>
     </div>`;
 }
+
+// ------------------------------------------------------------------------------------------------ the grace period (#1105)
+
+/// JW's two waits (2026-12-20, items 432 and 433), one length: a stack whose last photo was just rejected keeps its full look this long before it
+/// mutes, and a grid sorted by rating keeps a stack whose rating changed in its place this long before it moves.
+const GRACE = { ms: 5000 }; // a test shortens it (the real-frame run waits in real time)
+
+/// The waits in progress: `muting` = stack key -> the timer that will mute it; `order` = the grid's stack keys as held for the stacks in `held`
+/// (null: nothing is held), of the collection `dir`. Function-held: timers, not view or data.
+function graceState() {
+  return (graceState.v ||= { muting: new Map(), order: null, held: new Set(), timer: 0, dir: null });
+}
+
+/// Is every photo of this stack rejected? Read from the whole stack, not the copy a filter made of it.
+const stackAllRejected = (g) => !!g && isStackTile(g) && g.frames.every((f) => flagOf(f.path) === -1);
+
+/// The muted look of the grid's cards (`.all-rejected`): every fully rejected stack's, but for those still in their grace. A stack that was
+/// already rejected when it was drawn has none: only a flag made here starts one.
+function paintMuted() {
+  const st = graceState();
+  const byKey = new Map(groupings.map((g) => [g.key, g]));
+  for (const n of document.querySelectorAll("#library-body .grouping")) {
+    n.classList.toggle("all-rejected", !st.muting.has(n.dataset.key) && stackAllRejected(byKey.get(n.dataset.key)));
+  }
+}
+
+/// Call BEFORE the user's flag `flag` on `paths` is applied; call what it returns after. It starts or cancels the stacks' mute waits and, with the
+/// grid sorted by rating, holds the order the grid has. All of it is set up first, from what the flags WILL be: applying them redraws the grid.
+function graceBeforeFlag(paths, flag) {
+  const st = graceState();
+  if (!openCollection) return () => {};
+  const want = new Set(paths.map((p) => pathKey(p)));
+  const touched = groupings.filter((g) => g.frames.some((f) => want.has(pathKey(f.path))));
+  if (!touched.length) return () => {};
+  const will = (p) => (want.has(pathKey(p)) ? flag : flagOf(p));
+  graceActedOn(touched.map((g) => g.key)); // another stack than the held one: it moves now, before this change
+  for (const g of touched) {
+    const now = isStackTile(g) && g.frames.every((f) => will(f.path) === -1);
+    if (now && !stackAllRejected(g)) {
+      st.muting.set(g.key, setTimeout(() => { st.muting.delete(g.key); paintMuted(); }, GRACE.ms));
+    } else if (!now && st.muting.has(g.key)) {
+      clearTimeout(st.muting.get(g.key));
+      st.muting.delete(g.key);
+    }
+  }
+  if (sortKeys.collection === "rating" && touched.some((g) => stackScore(g, will) !== stackScore(g, flagOf))) {
+    if (!st.order) {
+      st.order = visibleStacks(groupings, flagFilter).map((g) => g.key);
+      st.dir = openCollection.path;
+    }
+    for (const g of touched) st.held.add(g.key);
+    clearTimeout(st.timer);
+    st.timer = setTimeout(graceRelease, GRACE.ms);
+  }
+  return paintMuted;
+}
+
+/// The user acted on the stacks `keys` (opened, flagged or scored one): a held order of OTHER stacks is let go.
+function graceActedOn(keys) {
+  const st = graceState();
+  if (st.order && keys.some((k) => !st.held.has(k))) graceRelease();
+}
+
+/// The held stacks fly to where the sort puts them.
+function graceRelease() {
+  const st = graceState();
+  if (!st.order) return;
+  const stale = !openCollection || openCollection.path !== st.dir;
+  graceDrop();
+  if (!stale) renderCollectionLive(stackOpen());
+}
+
+/// Forget a held order (the sort changed, or it was let go).
+function graceDrop() {
+  const st = graceState();
+  clearTimeout(st.timer);
+  st.order = null;
+  st.held = new Set();
+}
+
+/// `sorted` in the held order while one is held: stacks it does not name keep their sorted place after the named ones.
+function graceOrder(sorted) {
+  const st = graceState();
+  if (!st.order || !openCollection || openCollection.path !== st.dir) return sorted;
+  const at = new Map(st.order.map((k, i) => [k, i]));
+  const rank = (g) => (at.has(g.key) ? at.get(g.key) : st.order.length);
+  return sorted.slice().sort((a, b) => rank(a) - rank(b));
+}
+
+// Opening another stack is acting on it. The move waits until the drawer's own motion has started (#1103), so the cards fly over a settled screen.
+SL.render((next, prev) => {
+  const key = next.view.library.stack;
+  if (key && key !== prev.view.library.stack && graceState().order) setTimeout(() => graceActedOn([key]), ENTRY_HOLD_MS);
+});

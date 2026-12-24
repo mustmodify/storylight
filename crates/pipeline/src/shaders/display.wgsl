@@ -394,8 +394,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (params.label.w > 0.5 && params.label.w < 1.5) {
         return label_band(in.pos.xy, bg);
     }
-    return badge_over(in.pos.xy, photo_pixel(in));
+    var c = photo_pixel(in);
+    if (G_OUTSIDE) {
+        c = G_OUTSIDE_COLOR;
+    }
+    return badge_over(in.pos.xy, c);
 }
+
+// Set by `photo_pixel` for a fragment that is off the picture but within two pixels of it: it is shaded as if on the
+// picture and coloured with this afterwards (#1129). A `textureSample` or derivative is the difference across a 2x2 block
+// of pixels, and at the edge of an odd-sized picture half of that block is off it: when those left early, the last row was
+// drawn from a far mip level (seen on the software adapter).
+var<private> G_OUTSIDE: bool = false;
+var<private> G_OUTSIDE_COLOR: vec4<f32>;
 
 // The photo (or the dark between panes) at one fragment: everything the display draws except the label bands and the badge over it.
 fn photo_pixel(in: VsOut) -> vec4<f32> {
@@ -404,9 +415,8 @@ fn photo_pixel(in: VsOut) -> vec4<f32> {
 
     // `tv` spans what this pane shows (`params.view`), letterboxed into it.
     let tv = (in.uv - vec2<f32>(0.5)) / scale + vec2<f32>(0.5);
-    if (tv.x < 0.0 || tv.x > 1.0 || tv.y < 0.0 || tv.y > 1.0) {
-        return bg;
-    }
+    let tv_off = tv.x < 0.0 || tv.x > 1.0 || tv.y < 0.0 || tv.y > 1.0;
+    let tv_near = fwidth(tv) * 2.0;
     // `t` spans the output frame: the crop rect normally, the whole image while
     // the crop tool is open (Rust picks which by how it letterboxes — see
     // Viewport::render). A zoomed pane shows only `params.view` of it, so
@@ -436,10 +446,23 @@ fn photo_pixel(in: VsOut) -> vec4<f32> {
     if ((flags & 1) != 0) { uv.x = 1.0 - uv.x; }
     if ((flags & 2) != 0) { uv.y = 1.0 - uv.y; }
 
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    // Both derivatives are taken before any return (#1129).
+    let uv_near = fwidth(uv) * 2.0;
+    if (any(tv < -tv_near) || any(tv > vec2<f32>(1.0) + tv_near)) {
+        return bg;
+    }
+    let uv_off = uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0;
+    if (tv_off) {
+        G_OUTSIDE = true;
+        G_OUTSIDE_COLOR = bg;
+    } else if (uv_off) {
         // Outside the picture — only reachable with a straighten angle, and
         // only while cropping, since effective_crop keeps the sampled rect in.
-        return select(bg, vec4<f32>(crop_guides(bg.rgb, t, crop), 1.0), cropping);
+        G_OUTSIDE = true;
+        G_OUTSIDE_COLOR = select(bg, vec4<f32>(crop_guides(bg.rgb, t, crop), 1.0), cropping);
+    }
+    if (any(uv < -uv_near) || any(uv > vec2<f32>(1.0) + uv_near)) {
+        return G_OUTSIDE_COLOR;
     }
 
     // Orientation applied here, so rotated images cost nothing to display.

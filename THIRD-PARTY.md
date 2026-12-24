@@ -20,7 +20,7 @@ Storylight is licensed GPL-3.0-or-later (see LICENSE). It includes, links, or do
 | Megrim | font |  | OFL-1.1 | in the app (ui/fonts) | yes | https://fonts.google.com/specimen/Megrim |
 | Tabler Icons (outline) | icons |  | MIT | in the app, as inline SVG paths (ui/header-menus.js, ui/masks.js) | yes | https://github.com/tabler/tabler-icons |
 | Application icon (app/src-tauri/icons) | icon |  | unknown | in the app | unknown |  |
-| EfficientViT-Seg B1 (ADE20K), two ONNX files | model |  | Apache-2.0 | bundled in the app's models folder | yes | https://huggingface.co/han-cai/efficientvit-seg |
+| EfficientViT-Seg B1 (ADE20K), two ONNX files | model |  | Apache-2.0 | downloaded by the app (the first time it is needed), sha256 checked | yes | https://huggingface.co/han-cai/efficientvit-seg |
 | YuNet face detector | model | 2023mar | MIT | downloaded by the app (Models list), sha256 checked | yes | https://huggingface.co/opencv/face_detection_yunet |
 | RT-DETRv2 r18vd (person detector) | model |  | Apache-2.0 | downloaded by the app (Models list), sha256 checked | yes | https://huggingface.co/onnx-community/rtdetr_v2_r18vd-ONNX |
 | BiRefNet lite (subject) | model |  | MIT | downloaded by the app (Models list), sha256 checked | yes | https://huggingface.co/onnx-community/BiRefNet_lite-ONNX |

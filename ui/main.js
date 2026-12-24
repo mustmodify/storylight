@@ -1657,10 +1657,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
     dest = await open({ directory: true, title: "Choose a folder for the extra copy" });
     if (!dest) return;
   } else if (!finishInto) {
-    if (!importBase()) {
-      await alert("Choose where imports go first (Settings, Import).");
-      return openSettings("import");
-    }
+    if (!importBase() && !(await chooseLibraryFolder())) return; // no library folder yet: the same question Welcome asks first (#1123)
     if (!g.name) {
       alert("Name this event first — click the date heading. The name becomes its folder.");
       return;
@@ -1975,7 +1972,27 @@ Kept ${r.unreadable.length} on the card, because they or their copies could not 
 async function loadSettings() {
   SL.dispatch({ type: "fact/settings.loaded", settings: await invoke("ingest_settings") });
   applyBorderSettings();
+  applyTextSize();
 }
+
+// --- font size (#1104) ------------------------------------------------------------------------------------------------------
+// Normal or Large: one variable on <html> that every text size of the page is multiplied by.
+const LARGE_TEXT_SCALE = 1.2;
+function applyTextSize() {
+  const large = !!(settings && settings.large_text);
+  document.documentElement.style.setProperty("--text-scale", String(large ? LARGE_TEXT_SCALE : 1));
+  document.querySelectorAll(".size-choice button").forEach((b) => {
+    const on = (b.dataset.large === "1") === large;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+}
+/// The size chosen in Settings > Appearance, as the buttons show it.
+const largeTextChosen = () => !!document.querySelector('.size-choice button[data-large="1"].on');
+document.querySelectorAll(".size-choice button").forEach((b) => (b.onclick = () => {
+  document.querySelectorAll(".size-choice button").forEach((o) => o.classList.toggle("on", o === b));
+  return saveSettings();
+}));
 
 // --- photo borders (#773) ---------------------------------------------------------------------------------------------------
 // Settings > Culling and the palette's `/border` set four numbers: the border of a flagged, a selected and the active photo (1-4 px)
@@ -2004,7 +2021,7 @@ function setBorderSetting(key, value) {
   $(BORDER_FIELDS[key][0]).value = String(value);
   return saveSettings();
 }
-const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "images", "export", "keyboard", "integrations", "advanced"];
+const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "images", "export", "appearance", "keyboard", "integrations", "advanced"];
 
 /// The sections' icons: outline, stroke 2, round caps, the family of the header menus' icons (header-menus.js).
 const SETTINGS_ICONS = {
@@ -2015,6 +2032,7 @@ const SETTINGS_ICONS = {
   quality: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/><path d="M7.5 7.5l9 9"/>',
   images: '<path d="M3 12V4h8l10 10l-8 8z"/><circle cx="7.5" cy="8.5" r="1"/>',
   export: '<path d="M12 4v11"/><path d="M8 8l4 -4l4 4"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-4"/>',
+  appearance: '<path d="M4 19l6 -14l6 14M6.5 14h7"/><path d="M16 19l2.5 -6l2.5 6M17 17h3"/>',
   keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
   integrations: '<path d="M9 7v-3M15 7v-3M7 7h10v4a5 5 0 0 1 -10 0z"/><path d="M12 16v4"/>',
   advanced: '<path d="M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5"/>',
@@ -2228,6 +2246,7 @@ $("open-model-card").onclick = () => Bus.request("app.link.open", { url: TAG_MOD
 
 /// Fill every field from the settings in force.
 function fillSettingsForm() {
+  applyTextSize();
   $("lib-root").value = importBase();
   $("tmpl").value = settings.folder_template;
   $("gap").value = settings.gap_secs;
@@ -2792,6 +2811,7 @@ function settingsFromForm() {
     border_selected: Number($("border-selected").value),
     border_active: Number($("border-active").value),
     select_wash: Number($("select-wash").value),
+    large_text: largeTextChosen(),
     export_folder: $("export-folder").value.trim(),
     lensfun_folder: $("lensfun-folder").value.trim(),
     lens_correction_default: $("lens-correction-default").checked,
@@ -2833,6 +2853,7 @@ function saveSettings() {
     }
     SL.dispatch({ type: "fact/settings.loaded", settings: stored && typeof stored === "object" ? stored : { ...settings, ...next } }); // the page's copy is the backend's reply, already normalized (its derived folder fields too) derived as before
     applyBorderSettings();
+    applyTextSize();
     if (settings.gap_secs !== prevGap) await scan();
     else render();
   });
@@ -3024,6 +3045,25 @@ function suspendViewportForOverlay(suspend, who = "overlay", el = null) {
 // runs the export as a task; the Tasks panel shows it, and when it ends a dialog says what happened.
 // (exportsRunning, task id -> the folder it writes to, is data.tasks.exports)
 
+// Ask where photos are kept and save it as the library folder (#1123): the picker starts in the user's Pictures folder. Welcome's first question
+// and an import with no library folder are this one flow. Resolves true when it was saved; false when the picker was closed or the save refused.
+async function chooseLibraryFolder() {
+  let start;
+  try { start = await window.__TAURI__.path.pictureDir(); } catch (_) {} // no Pictures folder: the picker starts where the system puts it
+  const dir = await open({ directory: true, title: "Where do you want to store your photos?", defaultPath: start });
+  if (!dir) return false;
+  let stored;
+  try {
+    stored = await Bus.request("ingest.settings.set", { settings: { library_root: dir } }); // only the field this owns (#1062)
+  } catch (e) {
+    slog(`library folder not saved: ${e}`, "error");
+    try { await window.__TAURI__.dialog.message(`The folder was not saved: ${(e && e.message) || e}`, { title: "Your photos", kind: "error" }); } catch (_) {}
+    return false;
+  }
+  SL.dispatch({ type: "fact/settings.loaded", settings: stored && typeof stored === "object" ? stored : { ...settings, library_root: dir } });
+  return true;
+}
+
 // Ask for the export folder and save it as the setting. The folder, or null when the person
 // cancelled or it could not be saved (that is said).
 async function chooseExportFolder() {
@@ -3159,6 +3199,7 @@ listen("tasks://changed", (ev) => {
   tasksList = ev.payload || [];
   renderTasksButton();
   paintSyncButton();
+  homeTasksChanged();
 });
 
 $("tasks-btn").onclick = async () => {

@@ -26,31 +26,51 @@ const FILTER_LETTERS = { all: "pkur", picks: "p" };
 /// all the shortlisted photos whatever their flag, "s" none (no flag chosen), no "s" the shortlist does not narrow anything. It narrows
 /// the flag choice (AND), it never widens it.
 const filterParts = (filter) => {
-  const l = String(FILTER_LETTERS[filter] || filter);
-  return { flags: l.replace(/s/g, ""), shortlisted: l.includes("s") };
+  const [head, shapes = "plo"] = String(filter).split("|");
+  const l = String(FILTER_LETTERS[head] || head);
+  return { flags: l.replace(/s/g, ""), shortlisted: l.includes("s"), orientation: ["p", "l", "o"].filter((c) => shapes.includes(c)).join("") };
 };
+/// An optional "|" part narrows by the shape the photo shows (#1101), after crop and rotation: p portrait, l landscape, o other (square or nearly).
+/// No "|" is every shape. A photo whose size is not stored yet passes under any choice.
+function shownShape(path) {
+  return { portrait: "p", landscape: "l", square: "o" }[orientationOf(shownAspect(path))] || null;
+}
 /// The tools (MCP) take this same filter and apply it in Rust, `storylight_library::filter`. The two copies of the rule are run against one case file,
 /// crates/library/filter_cases.json (Rust tests; tools/ui-smoke checks.js). A new filter kind goes into both and the cases in ONE change.
 /// Is no flag chosen (nothing shown)? The empty filter lasts seconds (below); with Shortlisted on it is "s".
-const emptyFlagFilter = (filter) => filter === "" || filter === "s";
+const emptyFlagFilter = (filter) => {
+  const p = filterParts(filter);
+  return !p.flags || !p.orientation;
+};
 // `flagFilter` is an accessor over view.library.flagFilter (ui/state/page.js), "all" to start
 const filterOn = () => flagFilter !== "all";
 
-/// The filter for these letters ("pkur" = everything): a button's name when one matches.
-const filterForLetters = (letters) => {
+/// The filter for these flag letters and shape letters ("pkur" and "plo" = everything): a button's name when one matches.
+const filterForLetters = (letters, shapes = "plo") => {
   const l = ["p", "k", "u", "r"].filter((c) => String(letters).replace(/n/g, "u").includes(c)).join(""); // "" = no flag chosen: nothing is shown
-  if (String(letters).includes("s")) return l + "s"; // Shortlisted narrows whatever the flags are (#839)
-  return Object.keys(FILTER_LETTERS).find((k) => FILTER_LETTERS[k] === l) || l;
+  const chosen = ["p", "l", "o"].filter((c) => String(shapes).includes(c)).join("");
+  const flags = String(letters).includes("s") ? l + "s" : l; // Shortlisted narrows whatever the flags are (#839)
+  if (chosen !== "plo") return `${flags}|${chosen}`;
+  return Object.keys(FILTER_LETTERS).find((k) => FILTER_LETTERS[k] === flags) || flags;
 };
 
-/// How many photos of the whole collection carry each flag, and how many are shortlisted `s` (the Filter card's counts: not what the filter shows).
+/// The filter a Filter card's checked boxes say.
+const filterOfCard = (card) => {
+  const checked = (attr) => [...card.querySelectorAll(`input[${attr}]:checked`)].map((i) => i.getAttribute(attr)).join("");
+  return filterForLetters(checked("data-flag"), checked("data-shape"));
+};
+
+/// How many photos of the whole collection carry each flag, how many are shortlisted `s`, and how many show each shape (`shape.p`, `.l`, `.o`, and
+/// `.none` not measured yet): the Filter card's counts, not what the filter shows.
 function flagCounts() {
-  const n = { p: 0, k: 0, u: 0, r: 0, s: 0 };
+  orientAsk(); // the crops the shapes need
+  const n = { p: 0, k: 0, u: 0, r: 0, s: 0, shape: { p: 0, l: 0, o: 0, none: 0 } };
   for (const g of groupings) {
     for (const f of g.frames || []) {
       const v = flagOf(f.path);
       n[flagLetter(v)]++;
       if (shortlistedOf(f.path)) n.s++;
+      n.shape[shownShape(f.path) || "none"]++;
     }
   }
   return n;
@@ -59,8 +79,12 @@ function flagCounts() {
 /// Does one frame survive `filter`?
 const framePassesFilter = (filter, path) => {
   if (filter === "all") return true;
-  const { flags, shortlisted } = filterParts(filter);
+  const { flags, shortlisted, orientation } = filterParts(filter);
   if (shortlisted && !shortlistedOf(path)) return false;
+  if (orientation !== "plo") {
+    const shape = shownShape(path);
+    if (shape ? !orientation.includes(shape) : !orientation) return false;
+  }
   const f = flagOf(path);
   return flags.includes(flagLetter(f));
 };
@@ -74,7 +98,7 @@ const framePassesFilter = (filter, path) => {
 /// winner of the frames that pass, so a rejected cover is never shown under a filter
 /// (display only: nothing saved changes).
 function visibleStacks(list, filter = flagFilter) {
-  return sortStacks(filterStacks(list, filter), sortKeys.collection, flagOf);
+  return graceOrder(sortStacks(filterStacks(list, filter), sortKeys.collection, flagOf)); // a rating sort waits a moment before it moves a stack (#1105)
 }
 /// The reduced copy of a stack that a filter made, remembered per stack: while the frames that pass are the same, the copy is the same object, so a
 /// card drawn from it keeps its template (cardMemo compares the stack by identity).
@@ -127,7 +151,9 @@ function startEmptyFilter() {
     if (state.left > 0) return paint();
     stopEmptyFilter();
     if (!emptyFlagFilter(flagFilter)) return;
-    const back = flagFilter === "s" ? "pkurs" : "all"; // every flag ticked again; a Shortlisted box that was ticked stays ticked
+    // the emptied group is ticked again, the rest (a Shortlisted box, the other group) stays
+    const p = filterParts(flagFilter);
+    const back = filterForLetters((p.flags || "pkur") + (p.shortlisted ? "s" : ""), p.orientation || "plo");
     if (openCollection) setFlagFilter(back);
     else flagFilter = back;
   }, 1000);
@@ -174,9 +200,20 @@ function applyFlagFilter() {
   paintCollectionViewCard();
   const slCard = document.getElementById("card-filter-grid"); // the Grid view's own Filter card follows the filter, whoever changed it
   if (slCard) {
-    const letters = FILTER_LETTERS[flagFilter] || flagFilter;
-    slCard.querySelectorAll("input[data-flag]").forEach((i) => (i.checked = String(letters).includes(i.dataset.flag)));
+    const p = filterParts(flagFilter);
+    slCard.querySelectorAll("input[data-flag]").forEach((i) => (i.checked = i.dataset.flag === "s" ? p.shortlisted : p.flags.includes(i.dataset.flag)));
+    slCard.querySelectorAll("input[data-shape]").forEach((i) => (i.checked = p.orientation.includes(i.dataset.shape)));
   }
+}
+
+/// A photo's size or crop arrived, or changed: under a shape filter the frames that pass may have, so the screen is drawn again; the card's counts
+/// follow either way.
+function shapesChanged() {
+  if (!openCollection) return;
+  if (filterParts(flagFilter).orientation === "plo") return paintFilterCounts(flagCounts());
+  renderCollectionLive(stackOpen());
+  reorderOpenDrawer();
+  applyFlagFilter();
 }
 
 /// The empty state of a filter that leaves nothing shown (#1044): says so and offers one button, "Show all N photos", which clears the

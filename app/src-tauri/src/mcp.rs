@@ -626,6 +626,11 @@ fn history_step(scope: &str, redo: bool, step: Option<i64>) -> Result<Value, Str
     Ok(text_reply(text))
 }
 
+/// The reply while the region model is being downloaded (#1132).
+fn on_its_way(getting: &str) -> String {
+    format!("{getting} It is downloaded once (see the Tasks panel; models_list says when it is in), and what you asked for goes ahead by itself when it lands.")
+}
+
 fn text_reply(body: String) -> Value {
     json!({ "content": [{ "type": "text", "text": body }] })
 }
@@ -732,6 +737,16 @@ fn grade_histogram(label: &str, scores: &[f32]) -> String {
         out.push_str(&format!("  {g} {range} | {n:>4} {bar}\n"));
     }
     out
+}
+
+/// The photos an Auto run left alone, for the agent's answer (#1143): their file names; empty when it left none.
+fn left_alone_names(reply: &Value) -> String {
+    let names: Vec<&str> = reply["not_raw"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(storylight_ingest::pathkey::file_name)).collect()).unwrap_or_default();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("\nLeft alone, not raw: {}.", names.join(", "))
+    }
 }
 
 /// A frame in a collection folder, by file name: `Some` only when `name` is a
@@ -2165,15 +2180,33 @@ fn flag_filter_arg(flag: Option<&str>) -> Result<Option<i8>, String> {
     }
 }
 
+/// What the shapes of a collection's photos come from (#1101): the stored sizes and the edits' crops. Catalog only, no decode.
+struct Shapes {
+    dims: std::collections::BTreeMap<String, (u32, u32)>,
+    crops: std::collections::BTreeMap<String, [f32; 5]>,
+}
+
+impl Shapes {
+    fn under(cat: &Catalog, dir: &str) -> Shapes {
+        Shapes { dims: cat.dims_under(dir).unwrap_or_default(), crops: cat.crops_under(dir).unwrap_or_default() }
+    }
+
+    fn of(&self, key: &str) -> Option<storylight_library::filter::Orientation> {
+        storylight_library::filter::orientation(self.dims.get(key).copied(), self.crops.get(key).copied())
+    }
+}
+
 /// The filenames of a collection's frames that pass `filter`, in collection order: the one rule (storylight_library::filter) over the stored flags and shortlist.
 fn filtered_names(cat: &Catalog, dir: &str, filter: &storylight_library::filter::Filter) -> Result<Vec<String>, String> {
     let flags = cat.flags_under(dir).unwrap_or_default();
     let shortlist = cat.shortlist_under(dir).unwrap_or_default();
+    let shapes = Shapes::under(cat, dir);
     Ok(collection_media(cat, dir)?
         .iter()
         .filter(|p| {
             let ps = p.to_string_lossy();
-            filter.matches(flag_in(&flags, &ps), shortlist.contains(&pathkey::canon(ps.as_ref())))
+            let key = pathkey::canon(ps.as_ref());
+            filter.matches(flag_in(&flags, &ps), shortlist.contains(&key), shapes.of(&key))
         })
         .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
         .collect())
@@ -2187,7 +2220,7 @@ fn filter_arg(args: Option<&Value>, flag: Option<&str>) -> Result<Option<storyli
     match (given, flag_filter_arg(flag)?) {
         (Some(_), Some(_)) => Err("Pass filter or flag, not both.".into()),
         (Some(v), None) => Filter::from_value(v).map(Some),
-        (None, Some(w)) => Ok(Some(Filter { picks: w == 1, kept: w == 2, unflagged: w == 0, rejects: w == -1, shortlisted: false })),
+        (None, Some(w)) => Ok(Some(Filter { picks: w == 1, kept: w == 2, unflagged: w == 0, rejects: w == -1, shortlisted: false, orientation: None })),
         (None, None) => Ok(None),
     }
 }
@@ -2238,14 +2271,16 @@ fn frame_list(
     let mut rows: Vec<(String, i8, String, Option<i64>, String)> = Vec::new(); // name, flag, canonical key, captured, caption
     // the Filter card's counts over the whole collection (not what the filter shows): the one rule, storylight_library::filter (#1091)
     let mut card = Vec::with_capacity(files.len());
+    let shapes = Shapes::under(cat, &dir);
     for p in &files {
         let ps = p.to_string_lossy();
         let flag = flag_in(&flags, &ps);
         let key = pathkey::canon(ps.as_ref());
         let on_list = shortlist.contains(&key);
-        card.push((flag, on_list));
+        let shape = shapes.of(&key);
+        card.push((flag, on_list, shape));
         if let Some(f) = &filter {
-            if !f.matches(flag, on_list) {
+            if !f.matches(flag, on_list, shape) {
                 continue;
             }
         }
@@ -2264,9 +2299,9 @@ fn frame_list(
     }
 
     let c = storylight_library::filter::counts(card);
-    let counts_line = format!("Filter card counts (the whole collection): {} picks, {} kept, {} undecided, {} rejects, {} shortlisted.\n", c.picks, c.kept, c.unflagged, c.rejects, c.shortlisted);
+    let counts_line = format!("Filter card counts (the whole collection): {} picks, {} kept, {} undecided, {} rejects, {} shortlisted, {} portrait, {} landscape, {} other shape{}.\n", c.picks, c.kept, c.unflagged, c.rejects, c.shortlisted, c.portrait, c.landscape, c.other, if c.unmeasured > 0 { format!(", {} not measured yet", c.unmeasured) } else { String::new() });
     let scope_owned = match &filter {
-        Some(f) => format!(" matching filter '{}{}'", f.flags(), if f.shortlisted { "s" } else { "" }),
+        Some(f) => format!(" matching filter '{}'", f.text()),
         None => String::new(),
     };
     let scope = scope_owned.as_str();
@@ -3695,6 +3730,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 crate::commands::mask::ADD,
                 json!({ "path": source.to_string_lossy(), "group": group, "name": text("name"), "face": args.and_then(|a| a.get("face")).cloned(), "actor": Actor::Assistant }),
             )?;
+            if let Some(getting) = reply.get("getting").and_then(Value::as_str) {
+                return Ok(text_reply(on_its_way(getting)));
+            }
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(format!(
                 "Started making the {group} mask of {file} (task {task}, shown in the Tasks panel; a few seconds). The model runs once and its selection is stored with the edit; when it finishes the mask is added to the photo's masks as ONE undoable step in the library history (history_undo, no scope). Check develop_get for the new mask (it adjusts nothing yet: set its local sliders with develop_set `masks`). If the photo is open in Develop it updates by itself."
@@ -3716,6 +3754,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let reply = bus_request(crate::commands::mask::SKY, payload)?;
             if reply.get("unchanged").and_then(Value::as_bool) == Some(true) {
                 return Ok(text_reply(format!("Nothing to change: the Sky mask {mask} of {file} already has those choices.")));
+            }
+            if let Some(getting) = reply.get("getting").and_then(Value::as_str) {
+                return Ok(text_reply(on_its_way(getting)));
             }
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(format!("Started changing the Sky mask {mask} of {file} (task {task}, shown in the Tasks panel). When it finishes it is ONE undo step of the photo's edit (history_undo).")))
@@ -3761,6 +3802,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 }
             }
             let reply = bus_request(crate::commands::backdrop::RUN, payload)?;
+            if let Some(getting) = reply.get("getting").and_then(Value::as_str) {
+                return Ok(text_reply(on_its_way(getting)));
+            }
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             let strength = reply.get("strength").and_then(Value::as_f64).unwrap_or(crate::commands::backdrop::DEFAULT_STRENGTH);
             Ok(text_reply(format!(
@@ -3837,20 +3881,30 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 payload["dry_run"] = json!(true);
             }
             let reply = bus_request(crate::commands::auto::RUN, payload)?;
+            let left = left_alone_names(&reply); // #1143
+            if reply.get("not_raw").is_some() && reply.get("photos").and_then(Value::as_u64) == Some(0) {
+                return Ok(text_reply(format!("Nothing changed: Auto is for raw photos.{left}")));
+            }
             if let Some(task) = reply.get("task").and_then(Value::as_u64) {
                 return Ok(text_reply(format!(
-                    "Started Auto on {} photos (task {task}, shown in the Tasks panel, cancellable). When it finishes it is ONE undoable step in the library history (history_undo, no scope). Nothing is changed until then.",
+                    "Started Auto on {} photos (task {task}, shown in the Tasks panel, cancellable). When it finishes it is ONE undoable step in the library history (history_undo, no scope). Nothing is changed until then.{left}",
                     reply.get("photos").and_then(Value::as_u64).unwrap_or(names.len() as u64)
                 )));
             }
+            let getting = reply.get("getting").and_then(Value::as_str);
+            if let (Some(getting), None) = (getting, reply.get("results")) {
+                return Ok(text_reply(on_its_way(getting)));
+            }
             let body = serde_json::to_string_pretty(reply.get("results").unwrap_or(&Value::Null)).map_err(|e| e.to_string())?;
+            let after = getting.map(|g| format!("\nThe sliders are on; Auto Texture is not yet. {}", on_its_way(g))).unwrap_or_default();
+            let done = names.len() - reply["not_raw"].as_array().map_or(0, Vec::len);
             let head = if dry_run {
-                format!("Dry run of Auto (nothing was written), {} photo(s). Per photo: the reading (mean log2 of luminance over mid-grey) and the settings it would put:", names.len())
+                format!("Dry run of Auto (nothing was written), {} photo(s). Per photo: the reading (mean log2 of luminance over mid-grey) and the settings it would put:", done)
             } else {
-                format!("Ran Auto on {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself. Per photo: the reading and the settings put:", names.len())
+                format!("Ran Auto on {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself. Per photo: the reading and the settings put:", done)
             };
             Ok(text_reply(format!("{head}
-{body}")))
+{body}{after}{left}")))
         }
         "develop.vibe.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
@@ -6027,6 +6081,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #1101: the shape filter reads the stored sizes and the edits' crops: a tall photo is portrait, a quarter turn makes it landscape, and a photo
+    /// with no size yet passes under either.
+    #[test]
+    fn a_shape_filter_follows_the_stored_size_and_the_edit() {
+        let (root, cat, _cid, dir) = flagged_shoot("filter-shape");
+        let path = |f: &str| pathkey::canon(&format!("{}/{f}", dir.trim_end_matches(['/', '\\'])));
+        let sized = |f: &str, w: u32, h: u32| storylight_catalog::ExifRow { path: path(f), model: None, exif_json: None, captured_at: None, width: Some(w), height: Some(h) };
+        cat.set_exif_rows(&[sized("_T1A9999.png", 3024, 4032), sized("_T1A0001.png", 3024, 4032)]).unwrap();
+        cat.develop_set(&path("_T1A0001.png"), r#"{"rotate_quarters":1}"#).unwrap();
+        let f = |s: &str| storylight_library::filter::Filter::parse(s).unwrap();
+        assert_eq!(filtered_names(&cat, &dir, &f("all|p")).unwrap(), ["_T1A0002.png", "_T1A9999.png"]);
+        assert_eq!(filtered_names(&cat, &dir, &f("all|l")).unwrap(), ["_T1A0001.png", "_T1A0002.png"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #639: `flag` renders exactly the frames with that flag, `exclude` takes some away, and
     /// the two ways of naming frames are not mixed.
     #[test]
@@ -6038,7 +6107,7 @@ mod tests {
         cat.set_flag(&storylight_ingest::location::File::parse(&path("_T1A0002.png")).unwrap(), -1, Actor::Assistant, SeqId::or_new(None)).unwrap();
 
         let names = |v: Result<Vec<String>, String>| v.unwrap();
-        let flagf = |w: i8| Some(storylight_library::filter::Filter { picks: w == 1, kept: w == 2, unflagged: w == 0, rejects: w == -1, shortlisted: false });
+        let flagf = |w: i8| Some(storylight_library::filter::Filter { picks: w == 1, kept: w == 2, unflagged: w == 0, rejects: w == -1, shortlisted: false, orientation: None });
         assert_eq!(names(select_render_frames(&cat, &dir, &[], flagf(1), &[])), ["_T1A0001.png", "_T1A9999.png"]);
         assert_eq!(
             names(select_render_frames(&cat, &dir, &[], flagf(1), &["_t1a0001.PNG".to_string()])),

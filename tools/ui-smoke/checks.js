@@ -1170,7 +1170,7 @@
       ok("Shortlisted with no flag ticked shows nothing, and is an empty flag filter", passing("s") === "" && emptyFlagFilter("s") && emptyFlagFilter("") && !emptyFlagFilter("ps"));
       ok("filterForLetters keeps the box: the flags then s", filterForLetters("pkur") === "all" && filterForLetters("p") === "picks" && filterForLetters("pkurs") === "pkurs" && filterForLetters("sp") === "ps" && filterForLetters("s") === "s");
       ok("a stack under it shows only its passing frames, with the rest counted as hidden", (() => { const v = visibleStacks(groupings, "ps"); return v.length === 1 && v[0].key === "k1" && v[0].frames.length === 1 && v[0].hidden === 2; })());
-      ok("the Filter card has a Shortlisted row with its count, beside the flag rows", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("ps", flagCounts()); const r = h.querySelector('input[data-flag="s"]'); return !!r && r.checked && !h.querySelector('input[data-flag="p"]:not(:checked)') === true && h.querySelector('input[data-flag="u"]').checked === false && h.querySelector('.hcount[data-count="s"]').textContent === "4" && h.querySelectorAll("input").length === 5; })());
+      ok("the Filter card has a Shortlisted row with its count, beside the flag rows", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("ps", flagCounts()); const r = h.querySelector('input[data-flag="s"]'); return !!r && r.checked && !h.querySelector('input[data-flag="p"]:not(:checked)') === true && h.querySelector('input[data-flag="u"]').checked === false && h.querySelector('.hcount[data-count="s"]').textContent === "4" && h.querySelectorAll("input[data-flag]").length === 5 && h.querySelectorAll("input[data-shape]:checked").length === 3; })());
       ok("...unticked when the filter has no s", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pkur", flagCounts()); return h.querySelector('input[data-flag="s"]').checked === false; })());
       ok("flagCounts counts the shortlisted photos of the collection, not what the filter shows", flagCounts().s === 4 && flagCounts().p === 2);
 
@@ -1182,13 +1182,25 @@
         groupings = [{ key: "kc", uuid: "u-kc", count: fc.frames.length, seed: 1, frames: fc.frames.map((f) => ({ filename: `${f.id}.cr3`, path: `E:/x/${f.id}.cr3` })) }];
         setFlags(Object.fromEntries(fc.frames.filter((f) => f.flag).map((f) => [`e:/x/${f.id}.cr3`, f.flag])));
         for (const f of fc.frames) if (f.shortlisted) shortlistMap[pathKey(`E:/x/${f.id}.cr3`)] = true;
+        const savedDims = SL.getState().data.photos, savedCrops = new Map(orientState().crops);
+        SL.dispatch({ type: "fact/dims.loaded", dims: Object.fromEntries(fc.frames.filter((f) => f.size).map((f) => [pathKey(`E:/x/${f.id}.cr3`), f.size])) });
+        orientState().crops.clear();
+        for (const f of fc.frames) if (f.crop) orientState().crops.set(pathKey(`E:/x/${f.id}.cr3`), { w: 1 - f.crop[0] - f.crop[2], h: 1 - f.crop[1] - f.crop[3], turned: f.crop[4] % 2 === 1 });
         ok("the filter's fields are the shared cases' fields", Object.keys(filterParts("all")).join() === fc.fields.join(), Object.keys(filterParts("all")).join());
-        const parseBad = fc.parse.filter((p) => { const r = filterParts(p.filter); return r.flags !== p.flags || r.shortlisted !== p.shortlisted; });
+        const parseBad = fc.parse.filter((p) => { const r = filterParts(p.filter); return r.flags !== p.flags || r.shortlisted !== p.shortlisted || r.orientation !== (p.orientation === undefined ? "plo" : p.orientation); });
         ok("filterParts agrees with every shared parse case", parseBad.length === 0, JSON.stringify(parseBad));
         const passBad = fc.passing.filter((p) => groupings[0].frames.filter((f) => framePassesFilter(p.filter, f.path)).map((f) => f.filename.replace(".cr3", "")).join("") !== p.frames);
         ok("framePassesFilter agrees with every shared passing case", passBad.length === 0, JSON.stringify(passBad));
         const n = flagCounts();
         ok("flagCounts agrees with the shared counts", n.p === fc.counts.picks && n.k === fc.counts.kept && n.u === fc.counts.unflagged && n.r === fc.counts.rejects && n.s === fc.counts.shortlisted, JSON.stringify(n));
+        ok("...and with the shared shape counts", n.shape.p === fc.counts.portrait && n.shape.l === fc.counts.landscape && n.shape.o === fc.counts.other && n.shape.none === fc.counts.unmeasured, JSON.stringify(n.shape));
+        const card = document.createElement("div");
+        card.innerHTML = filterCardHtml("pkur|l", n);
+        ok("the Filter card has the three shape rows with their counts, and says how many are not measured", card.querySelectorAll("input[data-shape]").length === 3 && card.querySelectorAll("input[data-shape]:checked").length === 1 && card.querySelector('[data-shape-count="p"]').textContent === String(fc.counts.portrait) && /1 not measured yet/.test(card.querySelector("[data-shape-note]").textContent));
+        ok("...and its checked boxes say the filter", filterOfCard(card) === "pkur|l", filterOfCard(card));
+        ok("a shape filter with nothing ticked is an empty one", emptyFlagFilter("pkur|") && !emptyFlagFilter("pkur|l"));
+        orientState().crops.clear();
+        for (const [k, v] of savedCrops) orientState().crops.set(k, v);
         groupings = savedGroupings;
         for (const k of Object.keys(flagMap)) delete flagMap[k];
         Object.assign(flagMap, savedFlags);
@@ -2942,10 +2954,10 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       const opt = (v) => host.querySelector(`.mask-tile[data-mask-ai="${v}"]`);
-      // a build with no region model and no subject model
+      // neither model downloaded yet
       maskModels = { regions: { id: "regions", installed: false, bytes: 38625002 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
       paintAiList(host);
-      ok("the region choices say this build cannot make them, and are off", opt("sky").disabled && /not in this build/.test(opt("sky").textContent) && opt("ground").disabled);
+      ok("#1132: without the region model its choices are still on, and say what the download costs", !opt("sky").disabled && !opt("ground").disabled && /download 39 MB/.test(opt("sky").textContent), opt("sky").textContent);
       { // #973 slice A: a tile's note line keeps its place, so the tiles do not grow when the model list arrives
         const sky = opt("sky");
         const nt = sky.querySelector(".mask-tile-note");
@@ -3284,15 +3296,9 @@
       closeVibeCard();
       ok("the card's group list says Color", SETTINGS_GROUPS.some((g) => g.id === "colour" && g.name === "Color") && !SETTINGS_GROUPS.some((g) => g.name === "Colour"));
 
-      // Before / After
+      // Before / After: an eye and "Before" (#681); what it does is the "bypass" section (#1142)
       setDevelopTab("light");
-      const eye = () => document.querySelector("#group-bypass svg.hicon").innerHTML;
-      const before = eye();
       ok("Before / After shows an eye and reads Before", !!document.querySelector("#group-bypass svg.hicon") && /Before/.test(document.getElementById("group-bypass").textContent));
-      document.getElementById("group-bypass").click();
-      ok("pressing it holds the group back, reads After and shows the struck-through eye", bypassTab === "light" && /After/.test(document.getElementById("group-bypass").textContent) && eye() !== before, String(bypassTab));
-      document.getElementById("group-bypass").click();
-      ok("pressing again brings it back", bypassTab === null && eye() === before);
       // #1092: the whole-photo Before, an empty edit; view state only
       ok("#1092: the keymap has the Before key (a backslash) and the palette key (a slash), read from the one table", KEYMAP.developBefore && KEYMAP.developBefore[0] === "\\" && KEYMAP.openPalette && KEYMAP.openPalette[0] === "/" && KEYMAP_LABELS.developBefore === "Show before / Show after");
       const callsBefore = window.__SL_CALLS.length;
@@ -5193,28 +5199,88 @@
     updateTabStates();
   });
 
-  // --- Before (the per-group bypass) ------------------------------------
+  // --- the panel's top keeps its size on every tab (#1147) --------------
+  section("develop panel sizes", () => {
+    const wasScreen = SL.getState().view.screen, wasTab = developTab;
+    const aside = document.querySelector("#view-develop > aside"), view = document.getElementById("view-develop"), wasStyle = view.getAttribute("style");
+    try {
+      setScreen("develop");
+      view.style.height = "700px";
+      view.style.minHeight = "0";
+      const box = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return `${Math.round(r.width)}x${Math.round(r.height)}`; };
+      const seen = DEVELOP_TABS.map((t) => { setDevelopTab(t.id); return { tab: t.id, hist: box("histogram"), tabs: box("dev-tabs"), scrolls: aside.scrollHeight > aside.clientHeight }; });
+      const words = seen.map((s) => `${s.tab} ${s.hist} ${s.tabs}${s.scrolls ? " scrolls" : ""}`).join(" | ");
+      ok("#1147: the panel is shown, and too short for some tab (or the check checks nothing)", aside.clientHeight > 300 && seen.some((s) => s.scrolls) && seen.some((s) => !s.scrolls), words);
+      ok("#1147: the histogram is 90 px tall and the same size on every tab", new Set(seen.map((s) => s.hist)).size === 1 && seen[0].hist.endsWith("x90"), words);
+      ok("#1147: ...and the group buttons are the same size on every tab", new Set(seen.map((s) => s.tabs)).size === 1, words);
+      // at the Large font size (#1104) the group buttons still fit the width the kept scrollbar leaves
+      const root = document.documentElement, wasScale = root.style.getPropertyValue("--text-scale");
+      root.style.setProperty("--text-scale", "1.2");
+      try {
+        const spill = DEVELOP_TABS.map((t) => { setDevelopTab(t.id); return [...document.querySelectorAll("#dev-tabs button, #group-actions button.btn-secondary, #group-actions .hbtn")].filter((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().right > aside.getBoundingClientRect().right + 1).map((b) => `${t.id}:${b.textContent.trim()}`); }).flat();
+        ok("#1147: at font size Large the buttons still fit the panel", spill.length === 0, spill.join(" | "));
+      } finally {
+        if (wasScale) root.style.setProperty("--text-scale", wasScale); else root.style.removeProperty("--text-scale");
+      }
+    } finally {
+      if (wasStyle === null) view.removeAttribute("style"); else view.setAttribute("style", wasStyle);
+      setDevelopTab(wasTab);
+      setScreen(wasScreen);
+    }
+  });
+
+  // --- Before / After and hiding one group (#1142) ----------------------
   section("bypass", () => {
+    const button = () => document.getElementById("group-bypass");
+    const hideRow = () => { const h = document.createElement("div"); h.innerHTML = developUtilitiesCardHtml(); return h.querySelector("#util-hide-group"); };
+    const wasReady = developPictureReady, wasScreen = SL.getState().view.screen, wasLoaded = developEditLoaded;
+    setScreen("develop");
     applyDevelop(null);
+    developPictureReady = true;
+    developEditLoaded = true;
+    setDevelopTab("light");
+    try {
+    ok("#1142: with no edit Before / After is dimmed, and says there is nothing to compare", button().disabled && /no edits/i.test(button().title) && hideRow().disabled, button().title);
+
+    // what an Auto leaves: Light, Color and a mask
     developState.exposure = 1.5;
     developState.saturation = 40;
+    developState.masks = [{ id: "auto-texture", name: "Texture", enabled: true, invert: false, amount: 100, components: [], local: { texture: 20 } }];
+    for (const tab of ["light", "color", "detail", "shape", "masks", "remove", "other"]) {
+      setDevelopTab(tab);
+      if (!button() || button().disabled) { ok(`#1142: on ${tab} Before / After can be pressed`, false, button() ? button().title : "no button"); continue; }
+      button().click();
+      const sent = effectiveEdit();
+      ok(`#1142: on ${tab} Before is the photo with none of the edits, the button reads After and the note shows`, Object.keys(sent).length === 0 && button().textContent === "After" && !$("before-note").hidden, JSON.stringify(sent).slice(0, 120));
+      button().click();
+      ok(`#1142: ...and After is the whole edit again (${tab})`, effectiveEdit() === developState && button().textContent === "Before" && $("before-note").hidden);
+    }
+    setDevelopTab("detail");
+    developBeforeToggle();
+    ok("#1142: the key and the button are one state", button().textContent === "After" && beforeAll);
     setDevelopTab("light");
-    ok("no bypass: the renderer sees the real values", effectiveEdit().exposure === 1.5);
+    ok("...which changing tab keeps", button().textContent === "After" && Object.keys(effectiveEdit()).length === 0);
+    button().click();
+    ok("...and the button ends what the key started", !beforeAll && effectiveEdit() === developState);
 
+    ok("#1142: Utilities hides one group's changes, named for the tab", hideRow().textContent === "Hide Light changes" && !hideRow().disabled, hideRow().textContent);
     toggleBypass();
     const e = effectiveEdit();
-    ok("bypassing Light zeroes Light's values", e.exposure === 0);
-    ok("...and leaves other groups alone", e.saturation === 40, `saturation=${e.saturation}`);
-    ok("the slider itself is untouched", developState.exposure === 1.5);
-    ok("the button reads After while held back", document.getElementById("group-bypass").textContent === "After");
-
+    ok("...Light's values read as their defaults", e.exposure === 0);
+    ok("...the other groups stay in the picture", e.saturation === 40 && e.masks.length === 1, `saturation=${e.saturation}`);
+    ok("...the slider itself is untouched, and the note says what is hidden", developState.exposure === 1.5 && /Light changes are hidden/.test($("before-note").textContent) && !$("before-note").hidden, $("before-note").textContent);
+    ok("...the row offers to show them", hideRow().textContent === "Show Light changes");
     toggleBypass();
-    ok("toggling back restores the value", effectiveEdit().exposure === 1.5);
-    ok("the button reads Before again", document.getElementById("group-bypass").textContent === "Before");
-
+    ok("...and showing them restores the value", effectiveEdit().exposure === 1.5 && $("before-note").hidden);
     toggleBypass();
     setDevelopTab("color");
-    ok("switching groups clears the bypass", effectiveEdit().exposure === 1.5);
+    ok("switching groups ends it", effectiveEdit().exposure === 1.5 && $("before-note").hidden);
+
+    } catch (err) { ok("THREW " + String((err && err.stack) || err).replace(/\n/g, " ").slice(0, 280), false); }
+    applyDevelop(null);
+    developEditLoaded = wasLoaded;
+    developPictureReady = wasReady;
+    setScreen(wasScreen);
   });
 
   // --- Reset (per group) -------------------------------------------------
@@ -7495,7 +7561,7 @@
       r.open("show r");
       r.key("Enter");
       ok("/show r shows rejects only", flagFilter === "r", flagFilter);
-      ok("the Filter card checks the flags shown, and disables none", /data-flag="r" checked>/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="u" checked>/.test(filterCardHtml("ur")) && !/disabled/.test(filterCardHtml("r")) && !/disabled/.test(filterCardHtml("")) && !/checked/.test(filterCardHtml("")));
+      ok("the Filter card checks the flags shown, and disables none", /data-flag="r" checked>/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="u" checked>/.test(filterCardHtml("ur")) && !/disabled/.test(filterCardHtml("r")) && !/disabled/.test(filterCardHtml("")) && !/data-flag="\w" checked/.test(filterCardHtml("")));
       r.open("show picked unflagged");
       r.key("Enter");
       ok("/show picked unflagged is the Hide rejects vibe", flagFilter === "pu", flagFilter);
@@ -8888,7 +8954,7 @@
     const hides = rules.some((r) => r.selectorText === "#health-label" && r.style.fontSize === "0px");
     ok("the narrow-window rule hides the words with a zero font size on the label", hides);
     const own = rules.find((r) => r.selectorText === "#health-pill" && r.style.fontSize);
-    ok("...so the pill sets a font size of its own, or its number would be hidden too", !!own && parseFloat(own.style.fontSize) > 0, own ? own.style.fontSize : "none");
+    ok("...so the pill sets a font size of its own, or its number would be hidden too", !!own && parseFloat((/[\d.]+px/.exec(own.style.fontSize) || [])[0]) > 0, own ? own.style.fontSize : "none");
     const num = document.getElementById("health-num");
     ok("the number takes a visible size at this window's width", parseFloat(getComputedStyle(num).fontSize) > 0, getComputedStyle(num).fontSize);
   });
@@ -8984,7 +9050,7 @@
       tabs.settings.click();
       ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && onScreen("settings"));
       const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
-      ok("it has the ten sections, in order (Image quality and Images & Analysis between Develop and Export, #711, #1064; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,images,export,keyboard,integrations,advanced", order.join());
+      ok("it has the eleven sections, in order (Image quality and Images & Analysis between Develop and Export, #711, #1064; Appearance after Export, #1104; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,images,export,appearance,keyboard,integrations,advanced", order.join());
       const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
       try { localStorage.removeItem("settingsSection"); } catch (e) {}
       showSettingsSection("import");
@@ -9316,6 +9382,94 @@
       }
     } catch (e) {
       results.push({ name: "#893 the Library's screen side (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    // --- #1105: the grace period before a fully rejected stack mutes, and before a rating-sorted grid re-sorts ---
+    try {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const body = document.getElementById("library-body");
+      const saved = { groupings, key: sortKeys.collection, filter: flagFilter, coll: openCollection, html: body.innerHTML, flags: { ...flagMap } };
+      const grace = GRACE.ms;
+      try {
+        ok("#1105: the wait is 5 s", grace === 5000, String(grace));
+        GRACE.ms = 500; // the real-frame run waits in real time
+        const mk = (key, at) => ({ key, uuid: `u-${key}`, count: 2, seed: 1, start: at, end: at, frames: [0, 1].map((i) => ({ filename: `${key}${i}.cr3`, path: `E:/g/${key}${i}.cr3`, captured: `2026:10:01 ${at}:0${i}`, epoch: 0 })) });
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        openCollection = { path: "E:/g", name: "g", count: 6, total_bytes: 0, start: "", end: "", present: true };
+        const A = mk("ga", "10:00"), B = mk("gb", "10:10"), C = mk("gc", "10:20");
+        groupings = [A, B, C];
+        flagFilter = "all";
+        sortKeys.collection = "time";
+        renderCollection();
+        const card = (k) => document.querySelector(`#library-body .grouping[data-key="${k}"]`);
+        const muted = (k) => card(k).classList.contains("all-rejected");
+        const order = () => [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key).join();
+        const flagAll = (g, v) => flagSet(g.frames.map((f) => f.path), v, "test");
+
+        flagAll(A, -1);
+        ok("#1105: a stack just rejected keeps its full look", !muted("ga"));
+        await sleep(400);
+        ok("...still just short of the wait", !muted("ga"));
+        await sleep(200);
+        ok("...and is muted after it", muted("ga"));
+        flagAll(A, 0);
+        ok("...un-rejecting a muted stack brings the look back at once", !muted("ga"));
+
+        flagAll(B, -1);
+        await sleep(300);
+        flagSet([B.frames[0].path], 0, "test");
+        await sleep(300);
+        ok("#1105: un-rejecting within the wait cancels the mute", !muted("gb"));
+        renderCollection();
+        flagAll(C, -1);
+        renderCollection();
+        ok("...and a redraw during the wait does not mute it early", !muted("gc"));
+        flagAll(C, 0);
+        groupings = [mk("gd", "10:30")];
+        setFlags(Object.fromEntries(groupings[0].frames.map((f) => [pathKey(f.path), -1])));
+        renderCollection();
+        ok("...a stack already rejected when it is drawn is muted at once", muted("gd"));
+
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        groupings = [A, B, C];
+        sortKeys.collection = "rating";
+        renderCollection();
+        ok("#1105: rating order to start (all equal: shoot order)", order() === "ga,gb,gc", order());
+        flagAll(C, 1);
+        renderCollection();
+        ok("...a stack whose rating rose keeps its place", order() === "ga,gb,gc", order());
+        await sleep(300);
+        flagSet([C.frames[0].path], 2, "test");
+        await sleep(300);
+        ok("...another change to it starts the wait again", order() === "ga,gb,gc", order());
+        await sleep(300);
+        ok("...and after a quiet wait it moves", order() === "gc,ga,gb", order());
+
+        flagAll(B, 1);
+        ok("...the next change holds again", order() === "gc,ga,gb", order());
+        flagSet([A.frames[0].path], -1, "test");
+        ok("...flagging another stack moves it at once, and holds that one", order() === "gc,gb,ga" || order() === "gb,gc,ga", order());
+        await sleep(600);
+
+        const before = order();
+        flagAll(A, 1);
+        ok("(held again before the open)", order() === before, order());
+        SL.dispatch({ type: "library.stack.set", key: "gb" });
+        await sleep(600);
+        ok("#1105: opening another stack moves it without the wait", order() !== before && order().startsWith("ga"), `${before} -> ${order()}`);
+        SL.dispatch({ type: "library.stack.set", key: null });
+      } finally {
+        GRACE.ms = grace;
+        graceDrop();
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        Object.assign(flagMap, saved.flags);
+        groupings = saved.groupings;
+        sortKeys.collection = saved.key;
+        flagFilter = saved.filter;
+        openCollection = saved.coll;
+        body.innerHTML = saved.html;
+      }
+    } catch (e) {
+      results.push({ name: "#1105 the grace period (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     // --- #922: collection statuses on the Library's tiles, its Filter, and the Settings list ---
     try {
@@ -10282,11 +10436,19 @@
       ok("the <dev> tab exists, next to the others", !!tab && !!view && tab.parentElement === document.getElementById("tab-analysis").parentElement);
       ok("it is hidden while dev mode is off", tab && tab.hidden === true);
       ok("...and nothing was fetched for it", calls("dev_overview").length === 0);
+      // #1126: the temporary Startup menu is a developer's too.
+      const startupTab = document.getElementById("tab-startup");
+      const startupMenu = () => document.getElementById("startup-menu");
+      ok("(#1126) the Startup menu is not in the header while dev mode is off", startupTab.hidden === true && getComputedStyle(startupTab).display === "none");
+      startupTab.click();
+      ok("(#1126) ...and it cannot open", !startupMenu());
+      startupMenu()?.remove();
 
       window.__SL_CANNED.dev_settings_get.settings.dev_mode = true;
       await refreshDevTab();
       ok("dev mode on shows the tab", tab.hidden === false);
       ok("...still without fetching (it is not being looked at)", calls("dev_overview").length === 0);
+      ok("(#1126) dev mode on shows the Startup menu", startupTab.hidden === false && getComputedStyle(startupTab).display !== "none");
 
       const prev = activeViewName();
       tab.click();
@@ -10517,6 +10679,18 @@
       // Turning dev mode off hides the tab, and leaves it if you were on it.
       showView("dev");
       await wait(20);
+      startupTab.click();
+      ok("(#1126) ...and it opens", !!startupMenu());
+      applyDevMode(false);
+      ok("(#1126) dev mode off closes the open Startup menu and hides it", !startupMenu() && startupTab.hidden === true);
+      applyDevMode(true);
+      startupTab.click();
+      document.querySelector('[data-startup="normal"]')?.click();
+      ok("(#1126) a preview is up", !!document.getElementById("sl-loading"));
+      applyDevMode(false);
+      ok("(#1126) ...and dev mode off ends it", !document.getElementById("sl-loading"));
+      document.getElementById("sl-loading")?.remove();
+      showView("dev");
       applyDevMode(false);
       ok("dev mode off hides the tab", tab.hidden === true);
       ok("...and moves you off the dev view", activeViewName() !== "dev");
@@ -16328,6 +16502,7 @@
       const cardOn = () => !!cardEl() && cardEl().classList.contains("on") && !cardEl().hidden;
       const modelThere = typeof StatusModel !== "undefined" && typeof StatusCard !== "undefined";
       const menuBtn = document.getElementById("tab-startup");
+      applyDevMode(true);
       ok("(#966) the top nav has a temporary Startup menu", !!menuBtn && /Startup/.test(menuBtn.textContent), menuBtn && menuBtn.outerHTML);
       const items = () => Array.from(document.querySelectorAll("[data-startup]")).map((e) => e.dataset.startup);
       if (menuBtn) menuBtn.click();
@@ -16543,6 +16718,7 @@
       results.push({ name: "the checklist (threw)", pass: false, detail: String((e && e.stack) || e) });
       const h = document.getElementById("sl-loading"); if (h) h.remove();
     }
+    applyDevMode(false);
 
     // --- Develop's R and I are commands with keys the keymap rebinds; its arrows and Esc are the keymap's (#258) ----
     try {
@@ -16927,6 +17103,21 @@
         choose("subject");
         await wait(40);
         ok("an installed subject model makes the mask at once, asking nothing", sentTo("develop.mask.add").length === m0 + 1 && (window.__SL_CONFIRMS || []).length === q1);
+        { // #1132: the backend answers that the region model is on its way: that is what the person reads, for a mask and for Smooth backdrop
+          const was = Bus.request, said = [], hint = showKeyHint;
+          Bus.request = async () => ({ getting: "Getting the region model (39 MB)…" });
+          showKeyHint = (t) => said.push(t);
+          try {
+            await addAiMask("sky");
+            const mask = said[said.length - 1];
+            await addBackdropMask();
+            ok("#1132: an AI mask and Smooth backdrop say the region model is being fetched", /Getting the region model \(39 MB\)/.test(mask) && /Getting the region model/.test(said[said.length - 1]), JSON.stringify(said));
+            ok("#1132: Auto says so too, with what it did do", autoSaid({ getting: "Getting it…", results: [] }, 2) === AUTO_WORDS.done(2) + " Getting it…" && autoSaid({ getting: "Getting it…" }, 2) === "Getting it…" && autoSaid({ getting: "Getting it…", task: 4, photos: 5 }, 5) === AUTO_WORDS.running(5) + " Getting it…" && autoSaid({}, 1) === AUTO_WORDS.done(1));
+          } finally {
+            Bus.request = was;
+            showKeyHint = hint;
+          }
+        }
       } finally {
         window.__SL_CONFIRM_ANSWER = undefined;
         maskModels = savedModels;
@@ -19758,7 +19949,7 @@
             try {
               ok("#922: the header has a status dropdown on the title's row, saying No status when it has none", !!btn() && btn().closest(".coll-title-row") === h2().closest(".coll-title-row") && /No status/.test(btn().textContent) && btn().querySelector(".coll-status-caret"), btn() && btn().textContent);
               btn().click();
-              ok("#922: it opens the statuses with their colours, then No status", !!menu() && [...menu().querySelectorAll("button")].map((b) => b.textContent.trim().replace(/\s+/g, " ")).join("|").replace(/✓/g, "") === "Unprocessed|To post|Done and posted|No status" && [...menu().querySelectorAll(".coll-status-dot")].map((d) => d.dataset.statusColor).join(",") === "orange,blue,green,", [...(menu() || document.body).querySelectorAll("button")].map((b) => b.textContent).join("|"));
+              ok("#922: it opens the statuses with their colours, then No status", !!menu() && [...menu().querySelectorAll("button")].map((b) => b.textContent.trim().replace(/\s+/g, " ")).join("|").replace(/✓/g, "") === "Unprocessed|To post|Done and posted|No status|Edit statuses…" && [...menu().querySelectorAll(".coll-status-dot")].map((d) => d.dataset.statusColor).join(",") === "orange,blue,green,", [...(menu() || document.body).querySelectorAll("button")].map((b) => b.textContent).join("|"));
               menu().querySelector('[data-status-id="2"]').click();
               await wait();
               const q = sets().slice(s0);
@@ -19781,6 +19972,21 @@
               menu().querySelector('[data-status-id="1"]').click();
               await wait();
               ok("#922: a refused change is put back", /Done and posted/.test(btn().textContent) && collStatusOf("E:/x876").id === 3, btn().textContent);
+              btn().click();
+              const last = menu().lastElementChild;
+              ok("#1106: the menu ends with a separator and Edit statuses…", last.textContent.trim() === "Edit statuses…" && last.previousElementSibling.classList.contains("ctx-sep"), last.textContent);
+              const sent = sets().length;
+              last.click();
+              await wait();
+              const shown = () => SL.getState().view.settings.section === "organize" && document.getElementById("coll-status-heading").offsetParent !== null;
+              ok("#1106: it opens Settings > Organize at Collection statuses, and sets nothing", !menu() && shown() && sets().length === sent);
+              showView("library");
+              const list = collStatus.list;
+              collStatus.list = [];
+              btn().click();
+              ok("#1106: with no statuses: No status and Edit statuses… only", [...menu().querySelectorAll("button")].map((b) => b.textContent.trim()).join("|").replace(/✓/g, "").trim() === "No status|Edit statuses…", menu().textContent);
+              hideFrameMenu();
+              collStatus.list = list;
               ok("#922: there is no hotkey for a status", !btn().accessKey && !JSON.stringify(KEYMAP).toLowerCase().includes("status") && !JSON.stringify(KEYMAP_LABELS).toLowerCase().includes("status"));
             } finally {
               if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["collection.status.set"];
@@ -20727,6 +20933,25 @@
       setDevelopTab("masks");
       ok("Masks has none (it has its own scope)", bar().hidden && !document.getElementById("dev-auto-go"));
       setDevelopTab("light");
+      {
+        // #1143: Auto is for raw photos
+        const go = () => document.getElementById("dev-auto-go");
+        currentDevelopPath = "E:/x/a.jpg";
+        resetDevelop();
+        ok("#1143: on a finished photo the Auto button is dimmed and its tip says why", go().disabled && go().title === "Auto is for raw photos. This one is already finished.", go().title);
+        ok("#1143: ...and the look browser offers no Auto pictures for it", !lookTiles().some((t) => t.kind === "auto"));
+        ok("#1143: ...and its Auto tiles are dimmed", (() => { const h = document.createElement("div"); h.innerHTML = vibeRows(); const b = [...h.querySelectorAll("[data-auto]")]; return b.length === 2 && b.every((x) => x.disabled); })());
+        currentDevelopPath = "E:/x/a.dng";
+        resetDevelop();
+        ok("#1143: a DNG is a raw: the button is on", !go().disabled && lookTiles().filter((t) => t.kind === "auto").length === 2, go().title);
+        const line = "Auto applied to 8 photos. 3 left alone: not raw.";
+        ok("#1143: a mixed run says what it left", autoSaid({ auto: true, results: [], not_raw: ["a", "b", "c"], line }, 11) === line, autoSaid({ auto: true, results: [], not_raw: ["a", "b", "c"], line }, 11));
+        const none = "Nothing changed: Auto is for raw photos.";
+        ok("#1143: a run with no raws says so", autoSaid({ auto: true, photos: 0, not_raw: ["a"], line: none }, 1) === none);
+        ok("#1143: a run that is a task says both", autoSaid({ task: 7, photos: 8, not_raw: ["a", "b", "c"] }, 11) === "Auto on 8 photos (see Tasks). 3 left alone: not raw.", autoSaid({ task: 7, photos: 8, not_raw: ["a", "b", "c"] }, 11));
+        currentDevelopPath = "E:/x/a.cr3";
+        resetDevelop();
+      }
       ok("the card is shut at first, and the arrow opens it", card().hidden && (document.getElementById("menu-develop-auto").click(), !card().hidden) && document.getElementById("menu-develop-auto").getAttribute("aria-expanded") === "true");
       ok("it has a box each for Exposure, Tone, Colour and Texture, the first three ticked, no method choice", ["exposure", "tone", "colour", "texture"].every((k) => !!box(k)) && box("exposure").checked && box("tone").checked && box("colour").checked && !box("texture").checked && !/Vibes|ML/.test(card().textContent), card().textContent);
       ok("...with what each one changes, and the Strength of the run", /Contrast, Highlights, Shadows, Whites, Blacks/.test(card().textContent) && /Vibrance, Saturation/.test(card().textContent) && /Strength/.test(card().textContent) && document.getElementById("dev-auto-card-strength").value === "100");
@@ -22250,23 +22475,124 @@
       fillSettingsForm();
     }
 
-    // --- a stranger's first start: Welcome with nothing asks for photos, two ways (#1087) -------------------
+    // --- a first start asks where photos are kept, then the two ways to bring some in (#1087, #1123) -------------------
     try {
-      const saved = { data: homeNow().data, html: $("home-body").innerHTML };
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML, settings, stored: window.__SL_STORED, screen: SL.getState().view.screen, open: window.__SL_OPEN_ANSWER };
+      const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.settings.set");
+      const buttons = () => [...$("home-body").querySelectorAll("button")].map((b) => b.textContent.trim());
+      const centred = () => {
+        const box = $("home-body").getBoundingClientRect(), els = [...$("home-body").querySelectorAll(".home-first > *")];
+        const rects = els.map((e) => e.getBoundingClientRect());
+        const top = Math.min(...rects.map((r) => r.top)), bottom = Math.max(...rects.map((r) => r.bottom));
+        const btns = [...$("home-body").querySelectorAll("button")].map((b) => b.getBoundingClientRect());
+        const left = Math.min(...btns.map((r) => r.left)), right = Math.max(...btns.map((r) => r.right));
+        const dx = (left + right) / 2 - (box.left + box.width / 2), dy = (top + bottom) / 2 - (box.top + box.height / 2);
+        return { ok: box.height > 200 && btns.length > 0 && Math.abs(dx) <= 8 && Math.abs(dy) <= 8, detail: JSON.stringify({ dx, dy, height: box.height }) };
+      };
       try {
+        showView("home");
+        SL.dispatch({ type: "fact/settings.loaded", settings: { ...settings, library_root: "", import_destination: "", folders: [], library_more: [], overflow: [] } });
+        window.__SL_STORED = settings;
         SL.dispatch({ type: "fact/home.loaded", home: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, unfinished_imports: 0, versions: {} } });
         renderHome("first-start");
         const body = $("home-body");
-        const btns = [...body.querySelectorAll("button")].map((b) => b.textContent.trim());
-        ok("first start: Welcome offers Import", btns.some((t) => /^Import/.test(t)), btns.join(" / "));
-        ok("...and adding a folder you already have", btns.some((t) => /^Add a folder/.test(t)), btns.join(" / "));
+        ok("first start: the first question is where to store photos", /Where do you want to store your photos\?/.test(body.textContent), body.textContent);
+        ok("...and nothing else is offered until it is answered", buttons().length === 1 && !buttons().some((t) => /^(Import|Add a folder)/.test(t)), buttons().join(" / "));
+        const c1 = centred();
+        ok("...centred in the page", c1.ok, c1.detail);
+        const opens = () => (window.__SL_OPENS || []).length, o0 = opens(), s0 = setCalls().length;
+        window.__SL_OPEN_ANSWER = null;
+        $("home-first-folder").click();
+        await wait(30);
+        const asked = (window.__SL_OPENS || [])[o0] || {};
+        ok("the button opens a folder picker that starts in Pictures", opens() === o0 + 1 && asked.directory === true && asked.defaultPath === "X:/Pictures", JSON.stringify(asked));
+        ok("closing the picker saves nothing and the question stays", setCalls().length === s0 && !!$("home-first-folder"), buttons().join(" / "));
+        // an import with no folder asks the same question, not Settings; closing it starts nothing
+        const imports = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "ingest.import.run").length, i0 = imports(), o1 = opens();
+        await runImport({ key: "first-start-check", name: "A day" }, document.createElement("div"), false);
+        ok("an import with no library folder asks the same question, and closing it imports nothing", opens() === o1 + 1 && imports() === i0 && onScreen("home"), JSON.stringify({ opens: opens() - o1, imports: imports() - i0 }));
+        const had = basketPlaces.places;
+        basketPlaces.places = [];
+        const note = basketWhereHtml();
+        basketPlaces.places = had;
+        ok("the import basket with no folder offers the question, not Settings", /data-basket-folder/.test(note) && !/Settings/.test(note), note);
+        window.__SL_OPEN_ANSWER = "X:/Pictures";
+        $("home-first-folder").click();
+        for (let i = 0; i < 50 && !$("home-first-add"); i++) await wait(20);
+        const sent = setCalls().slice(s0).map((c) => c.args.payload.settings);
+        ok("the choice is saved as the library folder, that field alone", sent.length === 1 && JSON.stringify(sent[0]) === JSON.stringify({ library_root: "X:/Pictures" }), JSON.stringify(sent));
+        ok("...the page holds it", settings.library_root === "X:/Pictures", settings.library_root);
+        ok("first start: Welcome then offers Import", buttons().some((t) => /^Import/.test(t)), buttons().join(" / "));
+        ok("...and adding a folder you already have", buttons().some((t) => /^Add a folder/.test(t)), buttons().join(" / "));
+        const c2 = centred();
+        ok("...both centred in the page", c2.ok, c2.detail);
         ok("...and says nothing about a drive, Lightroom or a card the stranger may not have", !/\b[A-Z]:[\\/]|Lightroom/.test(body.textContent), body.textContent);
       } finally {
+        window.__SL_OPEN_ANSWER = saved.open;
+        window.__SL_STORED = saved.stored;
+        SL.dispatch({ type: "fact/settings.loaded", settings: saved.settings });
         SL.dispatch({ type: "fact/home.loaded", home: saved.data });
         $("home-body").innerHTML = saved.html;
+        showView(saved.screen);
       }
     } catch (e) {
       results.push({ name: "first start (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- an empty plan never stands (#1127): photos arriving are asked for, and a walk says it is reading ------------------
+    try {
+      const wasRun = { ...homeRun }, saved = { data: homeNow().data, html: $("home-body").innerHTML, settings, screen: SL.getState().view.screen, home_data: window.__SL_CANNED.home_data, tasks: tasksList };
+      const asks = () => window.__SL_CALLS.filter((c) => c.cmd === "home_data").length;
+      const sample = ["X:/Pictures/Walked/a.jpg", "X:/Pictures/Walked/b.jpg"];
+      sample.forEach((p) => thumbStatus.set(p, "ok"));
+      const empty = { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, unfinished_imports: 0, versions: {} };
+      const full = { ...empty, has_any: true, recent_collections: [{ path: "X:/Pictures/Walked", name: "Walked", count: 2, start: "2026-01-01", end: "2026-01-02", sample, stacks: [], portrait: null, locked: false, closed: false, sensitive: false }] };
+      const found = () => window.__SL_EMIT("bus://message", { topic: "library/collections.found", payload: { root: "X:/Pictures", count: 11, cancelled: false }, origin: "backend" });
+      const tiles = () => document.querySelectorAll("#home-body .home-tile[data-t=coll]").length;
+      const until = async (f) => { for (let i = 0; i < 50 && !f(); i++) await wait(20); };
+      const start = async () => { Object.assign(homeRun, { plan: null }); window.__SL_CANNED.home_data = empty; await showHome(); };
+      try {
+        SL.dispatch({ type: "fact/settings.loaded", settings: { ...settings, library_root: "X:/Pictures", folders: [{ path: "X:/Pictures", name: "Pictures", exclude: [], sensitive: [] }] } });
+        await start();
+        window.__SL_EMIT("tasks://changed", [{ id: 901, kind: "library-walk", label: "Finding collections in Pictures", state: "running", done: 0, total: 0 }]);
+        ok("while the walk runs an empty Welcome says it is reading the photos", /Reading your photos in Pictures/.test($("home-body").textContent) && !/Nothing in your library/.test($("home-body").textContent), $("home-body").textContent);
+        window.__SL_EMIT("tasks://changed", []);
+        ok("...and says the library is empty when it has stopped", /Nothing in your library yet/.test($("home-body").textContent), $("home-body").textContent);
+        let n = asks();
+        window.__SL_CANNED.home_data = full;
+        found();
+        await until(tiles);
+        ok("an empty plan, then collections found: Welcome asks again and draws them", asks() > n && tiles() === 1, JSON.stringify([asks() - n, tiles()]));
+        n = asks();
+        found();
+        await wait(60);
+        ok("...and a plan with tiles stands when more are found (#1012)", asks() === n && tiles() === 1, JSON.stringify([asks() - n, tiles()]));
+        await start();
+        showView("library");
+        window.__SL_CANNED.home_data = full;
+        n = asks();
+        found();
+        await showHome();
+        await until(tiles);
+        ok("found while Welcome was not showing: the next visit asks", asks() > n && tiles() === 1, JSON.stringify([asks() - n, tiles()]));
+        await start();
+        window.__SL_CANNED.home_data = full;
+        n = asks();
+        window.__SL_EMIT("bus://message", { topic: "task/done", payload: { id: 902, label: "Synchronize", detail: "0 new folders, 2 new photos" }, origin: "backend" });
+        await until(tiles);
+        ok("a task ending (Synchronize, an import) asks an empty Welcome again", asks() > n && tiles() === 1, JSON.stringify([asks() - n, tiles()]));
+      } finally {
+        window.__SL_CANNED.home_data = saved.home_data;
+        tasksList = saved.tasks;
+        await wait(200);
+        Object.assign(homeRun, wasRun);
+        SL.dispatch({ type: "fact/settings.loaded", settings: saved.settings });
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+        showView(saved.screen);
+      }
+    } catch (e) {
+      results.push({ name: "empty plan (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- no usable graphics adapter: the app says so (#1087) ---------------------------------------
@@ -24238,7 +24564,7 @@
         bar.querySelector("#dock-menu-filter").click();
         const card = document.getElementById("card-filter");
         ok("clicking the docked Filter opens THE Filter card (the same node), under the docked button (#785)", !card.hidden && card.parentElement.classList.contains("dock-hmenu") && SL.getState().view.library.menu === "filter" && bar.querySelector("#dock-menu-filter").getAttribute("aria-expanded") === "true");
-        ok("...with the current boxes, and ticking one changes the filter", card.querySelectorAll("input:checked").length === 4 && (() => { card.querySelector('input[data-flag="r"]').click(); return flagFilter === "pku"; })(), String(flagFilter));
+        ok("...with the current boxes, and ticking one changes the filter", card.querySelectorAll("input[data-flag]:checked").length === 4 && (() => { card.querySelector('input[data-flag="r"]').click(); return flagFilter === "pku"; })(), String(flagFilter));
         // ticking redrew the header: the card is still open under the docked button of the NEW bar
         bar = document.querySelector(".coll-compact");
         ok("after the header is redrawn by a tick, the card is still open under the docked button (#785)", !bar.hidden && !!bar.querySelector(".dock-hmenu .hcard:not([hidden])") && bar.querySelector(".dock-hmenu .hcard").id === "card-filter" && bar.querySelector("#dock-menu-filter").getAttribute("aria-expanded") === "true", bar.innerHTML.slice(0, 200));
@@ -24617,7 +24943,7 @@
         key("x");
         ok("X unchecks the Rejected row, as a click does", !box("r").checked && box("p").checked && box("k").checked && box("u").checked && flagFilter === "pku", `${flagFilter}`);
         key("p"); key("k"); key("u");
-        ok("P and U toggle their rows down to none: no box is disabled, nothing is shown (#781)", flagFilter === "" && !box("p").disabled && !box("k").disabled && !box("u").disabled && !box("r").disabled && !document.querySelector("#card-filter input:checked") && /^0 of 6 photos shown/.test(shownText()), `${JSON.stringify(flagFilter)} ${shownText()}`);
+        ok("P and U toggle their rows down to none: no box is disabled, nothing is shown (#781)", flagFilter === "" && !box("p").disabled && !box("k").disabled && !box("u").disabled && !box("r").disabled && !document.querySelector("#card-filter input[data-flag]:checked") && /^0 of 6 photos shown/.test(shownText()), `${JSON.stringify(flagFilter)} ${shownText()}`);
         ok("...and the grid says why it is empty", body.classList.contains("no-flags") && body.classList.contains("all-filtered") && !body.querySelector(".grouping"));
         // Unflagged only -> Rejected only, both orders
         box("u").click();
@@ -26243,6 +26569,99 @@
       SL.dispatch({ type: "fact/library.collections.loaded", list: [] });
       loupeFrames = was;
       Places._clear();
+    }
+    // --- #1104 (JW 431: "config should have a font size option normal (current) and large") and #1130 (JW: "a little more space under these words") ------
+    {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const savedScreen = SL.getState().view.screen;
+      const savedSection = (() => { try { return localStorage.getItem("settingsSection"); } catch (e) { return null; } })();
+      const scaleNow = () => getComputedStyle(document.documentElement).getPropertyValue("--text-scale").trim();
+      const px = (el) => (el ? parseFloat(getComputedStyle(el).fontSize) : NaN);
+      // each tile, with the changed bar on: the room under the label's line box, down to the top of the bar (3 px)
+      const tiles = () => {
+        const probe = document.createElement("div");
+        probe.style.cssText = "position:absolute;left:-9999px;top:0;width:256px";
+        probe.innerHTML = `<nav class="dev-tabs">${document.getElementById("dev-tabs").innerHTML}</nav>`;
+        document.body.appendChild(probe);
+        const out = [...probe.firstElementChild.children].map((b) => {
+          b.classList.add("changed");
+          const br = b.getBoundingClientRect(), span = b.querySelector("span") || b.lastElementChild;
+          let text = span ? span.getBoundingClientRect() : null;
+          if (!text) { const range = document.createRange(); range.selectNodeContents(b.lastChild); text = range.getBoundingClientRect(); }
+          return { name: b.textContent.trim(), room: br.bottom - text.bottom, height: br.height, wide: b.scrollWidth > b.clientWidth + 1, pad: parseFloat(getComputedStyle(b).paddingBottom) };
+        });
+        probe.remove();
+        return out;
+      };
+      const roomy = (t) => t.length === 8 && t.every((b) => b.room >= 6 && b.pad >= 3 && !b.wide) && new Set(t.map((b) => Math.round(b.height))).size === 1;
+      const say = (t) => t.map((b) => `${b.name}:${b.room.toFixed(1)}/${b.height.toFixed(1)}/pad ${b.pad}${b.wide ? " cut" : ""}`).join(" ");
+      try {
+        // a size written in plain px would stay small at Large
+        const fixed = [];
+        const walk = (rules) => { for (const r of rules) { if (r.cssRules && r.cssRules.length) walk(r.cssRules); const s = r.style; if (!s) continue; for (const v of [s.getPropertyValue("font-size"), s.getPropertyValue("font")]) if (/[1-9][\d.]*px/.test(v) && !v.includes("--text-scale")) fixed.push(`${r.selectorText}: ${v}`); } };
+        for (const sheet of document.styleSheets) if (!sheet.ownerNode || sheet.ownerNode.id !== "sl-smoke-overlay-style") walk(sheet.cssRules);
+        ok("#1104: every px text size in the stylesheets is multiplied by --text-scale", fixed.length === 0, fixed.slice(0, 6).join(" | "));
+        const normal = tiles();
+        ok("#1130: at Normal every Develop tile keeps its label 2 px or more above the changed bar, with padding under it, all eight one height", roomy(normal), say(normal));
+
+        showView("settings");
+        fillSettingsForm();
+        showSettingsSection("appearance");
+        const pane = document.querySelector('.settings-pane[data-section="appearance"]');
+        const buttons = pane ? [...pane.querySelectorAll("button.choice")] : [];
+        ok("#1104: Settings > Appearance has Font size with two choice buttons, Normal and Large", !!pane && /Font size/.test(pane.textContent) && buttons.map((b) => b.textContent.trim()).join() === "Normal,Large", pane ? pane.textContent.trim().slice(0, 80) : "no pane");
+        ok("...Normal is on by default, and the text is today's", buttons.length === 2 && buttons[0].classList.contains("on") && !buttons[1].classList.contains("on") && (scaleNow() === "1" || scaleNow() === ""), `${scaleNow()}`);
+        const before = { tab: px($("tab-settings")), body: px(document.body), plain: px($("browse-export")), label: px(document.querySelector('label[for="lib-root"]')) };
+        if (buttons[1]) buttons[1].click();
+        await sleep(400);
+        const after = { tab: px($("tab-settings")), body: px(document.body), plain: px($("browse-export")), label: px(document.querySelector('label[for="lib-root"]')) };
+        const grown = Object.keys(before).filter((k) => !(Math.abs(after[k] / before[k] - 1.2) < 0.02));
+        ok("...Large sets the one variable and is saved with the settings, at once", scaleNow() === "1.2" && settingsFromForm().large_text === true && SL.getState().data.settings.large_text === true && buttons[1] && buttons[1].classList.contains("on") && !buttons[0].classList.contains("on"), `scale ${scaleNow()}, form ${settingsFromForm().large_text}`);
+        ok("...the header, the body, a plain button and a Settings label are all 20% larger", grown.length === 0, grown.map((k) => `${k}: ${before[k]} -> ${after[k]}`).join(" "));
+        const sideways = [];
+        for (const sec of SETTINGS_SECTIONS) { showSettingsSection(sec); const b = document.querySelector(".settings-panes"); if (b.scrollWidth > b.clientWidth + 1) sideways.push(`${sec}: ${b.scrollWidth} > ${b.clientWidth}`); }
+        ok("...no Settings tab runs sideways at Large", sideways.length === 0, sideways.join(" | "));
+
+        const large = tiles();
+        ok("#1130: at Large too", roomy(large), say(large));
+
+        const inside = (el) => !el || el.scrollWidth <= el.clientWidth + 1;
+        showView("develop");
+        const panel = $("develop-controls").closest("aside");
+        const spills = [];
+        for (const tab of ["info", "color", "shape", "light", "detail", "masks", "remove", "other"]) { setDevelopTab(tab); await sleep(30); if (!inside(panel)) spills.push(`${tab}: ${panel.scrollWidth} > ${panel.clientWidth}`); }
+        setDevelopTab("light");
+        ok("#1104: Develop's panel does not overflow at Large, on any group", !!panel && panel.clientWidth > 0 && spills.length === 0, spills.join(" | ") || `panel ${panel && panel.clientWidth}`);
+        // the collection view's cards: a stack with a long name, and a single photo
+        const body = document.getElementById("library-body");
+        const was = { html: body.innerHTML, coll: openCollection, groupings, filter: flagFilter };
+        try {
+          setScreen("library");
+          openCollection = { path: "E:/x", name: "x" };
+          groupings = [128, 1].map((n, i) => ({ key: `t${i}`, uuid: `u-t${i}`, name: i ? "" : "A rather long name for one stack of photos", count: n, seed: 1, start: 1756600000, end: 1756603600, frames: Array.from({ length: n }, (_, f) => ({ filename: `t${i}-${f}.cr3`, path: `E:/x/t${i}-${f}.cr3` })) }));
+          flagFilter = "all";
+          body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+          await sleep(50);
+          const parts = [...body.querySelectorAll(".grouping-cap, .grouping-title, .grouping-cap small, .flag-bar")].filter((c) => c.getBoundingClientRect().width > 0);
+          const cut = parts.filter((c) => !inside(c) && getComputedStyle(c).overflowX === "visible");
+          ok("#1104: a stack card's text does not overflow at Large", body.querySelectorAll(".grouping").length === 2 && parts.length >= 4 && cut.length === 0, `${parts.length} parts; ` + cut.map((c) => `${c.className || c.tagName} ${c.scrollWidth} > ${c.clientWidth}`).join(" | "));
+        } finally {
+          body.innerHTML = was.html;
+          openCollection = was.coll;
+          groupings = was.groupings;
+          flagFilter = was.filter;
+        }
+
+        showView("settings");
+        showSettingsSection("appearance");
+        if (buttons[0]) buttons[0].click();
+        await sleep(400);
+        ok("#1104: Normal puts it back", scaleNow() === "1" && settingsFromForm().large_text === false && Math.abs(px($("tab-settings")) - before.tab) < 0.01, `${scaleNow()} ${px($("tab-settings"))}`);
+      } finally {
+        document.documentElement.style.removeProperty("--text-scale");
+        try { if (savedSection) localStorage.setItem("settingsSection", savedSection); else localStorage.removeItem("settingsSection"); } catch (e) {}
+        if (savedScreen) setScreen(savedScreen);
+      }
     }
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks

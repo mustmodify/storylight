@@ -30,11 +30,14 @@ photos, the sidecars and Storylight's own catalog in place.
 ## Install
 
 1. Download the installer (`Storylight_<version>_x64-setup.exe`) from this repository's Releases page.
-2. Run it. It installs for your Windows user only and needs no administrator rights.
+2. Run it. It installs into Program Files for everyone on the computer, so Windows asks once for an administrator's
+   permission. Your catalog, settings and caches stay in your own Windows profile. If version 1.0 is installed, its
+   program files are removed and your data is left as it is; if you connected Storylight to Claude Code, press **Set up
+   MCP for Claude Code** again (Settings, Integrations).
 3. The installer is not code-signed yet, so Windows may show "Windows protected your PC". Click **More info**, then
    **Run anyway**. It only asks once.
-4. Start Storylight. On the first start it asks where your photos are: import from a card, or add a folder you
-   already have.
+4. Start Storylight. On the first start it asks where you want to store your photos (imports go under that
+   folder), then offers to import from a card or to add a folder you already have.
 
 Storylight checks this repository's Releases list at most once a day and tells you when a newer version is out. It
 sends nothing else and installs nothing for you; you can turn the check off in Settings.
@@ -43,7 +46,9 @@ sends nothing else and installs nothing for you; you can turn the check off in S
 
 Storylight can find faces, people and subjects, describe a photo in words, remove a distracting object, and reduce
 noise with a trained model. Each uses a model file that the app downloads only when you ask, from its Models list, and
-checks against a known fingerprint before using it. The models run on your computer; your photos are never uploaded.
+checks against a known fingerprint before using it. One is fetched without asking: the region model (39 MB), the first
+time you use Auto Texture, a sky or other region mask, or Smooth backdrop; Auto's sliders don't wait for it. The models
+run on your computer; your photos are never uploaded.
 Each model's licence and source is listed in [THIRD-PARTY.md](./THIRD-PARTY.md).
 
 ## Lens corrections

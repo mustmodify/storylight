@@ -150,7 +150,7 @@ mod tests {
         let msg = storylight_bus::Message::backend(id, payload);
         match (spec.run)(&Ctx { cat, msg: &msg, bus: storylight_bus::bus() })? {
             Run::Done(v) => Ok(v),
-            Run::Ops(_) => panic!("{id} is a question: it changes nothing"),
+            Run::Ops(_) | Run::OpsInto(..) => panic!("{id} is a question: it changes nothing"),
         }
     }
 

@@ -37,13 +37,16 @@ function showDevPage(name) {
 const DEV_CHIPS = ["active", "open", "claimed", "done", "dropped", "all"];
 const DEV_PRIO_CHIPS = ["any", "critical", "high", "med", "low", "unset"];
 
-/// Show the tab in dev mode, hide it otherwise (and leave it if you are on it).
+/// Show the developer's tabs (<dev> and the temporary Startup menu) in dev mode, hide them otherwise (and leave what is open).
 function applyDevMode(on) {
   if (window.Bus && Bus.timing) Bus.timing.on = !!on;
   devModeOn = !!on;
   refreshWindowTitle(); // the build is part of the title in developer mode
   const tab = $("tab-dev");
   if (tab) tab.hidden = !on;
+  const startup = $("tab-startup");
+  if (startup) startup.hidden = !on;
+  if (!on && window.SLStartupPreview) SLStartupPreview.off();
   if (!on && activeViewName() === "dev") showHome();
 }
 

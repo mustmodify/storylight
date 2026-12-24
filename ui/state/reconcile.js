@@ -25,7 +25,7 @@
   S.reconcile = (view, data, prev, prevView) => {
     // An EMPTY filter ("": nothing ticked) never moves the view (#784): it lasts a few seconds and then resets, and the open stack, the level
     // and the cursor are where they were when it ends.
-    const filtering = view.library.flagFilter !== "all" && view.library.flagFilter !== "" && view.library.flagFilter !== "s"; // "s": Shortlisted with no flag ticked, empty too
+    const filtering = view.library.flagFilter !== "all" && !/^s?(\||$)|\|$/.test(view.library.flagFilter); // no flag ticked ("", "s") or no shape ("…|") is empty too
     // A flag or the filter changed under a filter: the open stack's photos may have left it (#783).
     const filterMoved = filtering && !!prev && (prev.photos !== data.photos || (!!prevView && prevView.library.flagFilter !== view.library.flagFilter));
     // Nothing structural changed: nothing can have gone. (An identity test, so it is free on the many data changes that are only
@@ -95,10 +95,16 @@
     let drawerOrder = lib0.drawerOrder;
     let full = lib0.full;
     if (filtering && stack && data.stacks[stack] && level >= 2) {
-      const letters = S.filterLetters(lib0.flagFilter);
+      const [letters, shapes] = S.filterLetters(lib0.flagFilter).split("|");
       const flagOf = (p) => (data.photos[k(p)] || {}).flag || 0;
       const onList = letters.includes("s"); // the Shortlisted box narrows the flags (#839)
-      const passes = (p) => (!onList || !!(data.photos[k(p)] || {}).shortlisted) && letters.includes(flagOf(p) === 1 ? "p" : flagOf(p) === -1 ? "r" : "u");
+      // the shape (#1101) is the page's `shownShape`; a photo with no size yet passes under any choice
+      const shapeOk = (p) => {
+        if (shapes === undefined) return true;
+        const shape = root.shownShape ? root.shownShape(p) : null;
+        return shape ? shapes.includes(shape) : !!shapes;
+      };
+      const passes = (p) => (!onList || !!(data.photos[k(p)] || {}).shortlisted) && letters.includes({ 1: "p", 2: "k", "-1": "r" }[flagOf(p)] || "u") && shapeOk(p);
       const frames = (s) => (s.frames || (s.photos || []).map((p) => ({ path: p, filename: String(p).split(/[\\/]/).pop() })));
       // the open stack's photos in the order the drawer shows them (settled when it was built; a flag does not reorder it)
       const here = frames(data.stacks[stack]);

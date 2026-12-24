@@ -314,6 +314,14 @@ impl Op {
         Op::Batch { ops: ops.into_iter().filter(|o| !o.is_empty()).collect() }
     }
 
+    /// This Op in two: the edit of the photo at `path` (a canonical path), and everything else; each a Batch, empty when there is none (#1141).
+    pub fn split_develop(&self, path: &str) -> (Op, Op) {
+        let (mine, rest): (Vec<&Op>, Vec<&Op>) =
+            self.flat().into_iter().partition(|o| matches!(o, Op::SetDevelop { path: p, .. } if pathkey::canon(p) == pathkey::canon(path)));
+        let batch = |ops: Vec<&Op>| Op::batch(ops.into_iter().cloned().collect());
+        (batch(mine), batch(rest))
+    }
+
     /// Every non-Batch Op inside, in order.
     fn flat(&self) -> Vec<&Op> {
         match self {

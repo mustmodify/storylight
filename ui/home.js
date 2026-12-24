@@ -40,10 +40,11 @@ function homeCountsDerived() {
 /// photos moved, covers), so the same seed gave other tiles. A new launch plans anew.
 /// A later visit only asks what is GONE from the plan (`home_gone`: a removed collection or file, or a collection that became Archived, Sensitive or
 /// Locked): when nothing is gone nothing is redrawn; when something is, the plan is drawn again once (the easy version of JW's 247, not tile by tile).
-/// A collection or stack made during the run therefore waits for the next launch.
+/// A collection or stack made during the run therefore waits for the next launch. An EMPTY plan is the exception (#1127): it never stands. It is asked
+/// again at every visit, and at once when Welcome shows and photos may have arrived (a library walk, Synchronize, an import, a collection added).
 /// `slotSize`: the size of a slot whose tile was replaced (#1041), so the replacement fills the same box. `fillers`: the filler photos as last drawn (a
 /// path, or "" for an empty slot), so a later full draw keeps each where it was. `skip`: the plan the page patched on screen already.
-const homeRun = { seed: 0, plan: null, checking: false, again: false, slotSize: new Map(), fillers: null, skip: null, dirty: false, factTimer: 0 };
+const homeRun = { seed: 0, plan: null, checking: false, again: false, slotSize: new Map(), fillers: null, skip: null, dirty: false, factTimer: 0, asked: 0, reading: false, againTimer: 0 };
 function homeRunSeed() {
   if (!homeRun.seed) homeRun.seed = 1 + Math.floor(Math.random() * (2 ** 52 - 1));
   return homeRun.seed;
@@ -92,12 +93,28 @@ async function homeCheckGone() {
 /// The facts that can pull something out of Welcome: a collection archived, made sensitive, locked, removed or renamed; a photo moved or removed.
 /// The check runs on the FACT (it comes after the change is written), not on the visit: at 21:06:02.185 on 12-13 the visit's check ran 12 ms before the
 /// archive was written and nothing asked again. Showing: after 150 ms (one question for a burst); not showing: the next visit asks (the dirty flag).
+const homePlanEmpty = (d) => !d || !d.has_any || !((d.recent_collections || []).length || (d.random_stacks || []).length || (d.recent_photos || []).length);
+function homeArrived() {
+  clearTimeout(homeRun.againTimer);
+  homeRun.againTimer = setTimeout(() => { if (homeRun.plan && homePlanEmpty(homeRun.plan) && onScreen("home")) showHome(); }, 150);
+}
+
+/// A walk or a Synchronize is taking photos in right now: an empty Welcome says so.
+const homeReadingNow = () => (typeof tasksList !== "undefined" ? tasksList || [] : []).some((t) => t.state === "running" && (t.kind === "library-walk" || t.kind === "sync"));
+/// The task list changed: an empty Welcome is drawn again when the reading line should come or go (main.js).
+function homeTasksChanged() {
+  const d = homeNow().data;
+  if (d && !d.has_any && onScreen("home") && homeReadingNow() !== homeRun.reading) renderHome("reading");
+}
+
 function homeFact() {
+  if (homeRun.plan && homePlanEmpty(homeRun.plan)) homeArrived();
   homeRun.dirty = true;
   clearTimeout(homeRun.factTimer);
   homeRun.factTimer = setTimeout(() => { if (homeRun.plan && onScreen("home")) homeCheckGone(); }, 150);
 }
 if (window.Bus) for (const topic of ["collection.privacy.changed", "collection.changed", "photo.collection.changed", "photo.remove.changed"]) window.Bus.on(topic, homeFact);
+if (window.Bus) window.Bus.on("task/done", homeArrived);
 
 /// The plan with what is gone taken out, each gone tile's place filled from the reserve (#1041). Pure: gives { plan, changes, slotSize, fillers }, where
 /// `changes` names the tiles that differ ({ kind: "coll" | "stack", i } or { kind: "filler", from, to }) and `fillers` is the filler list after (a path, or "" for an
@@ -208,7 +225,7 @@ function homeApplyGone(goneList) {
 async function showHome() {
   showView("home");
   const host = $("home-body");
-  if (homeRun.plan) {
+  if (homeRun.plan && !homePlanEmpty(homeRun.plan)) {
     // a later visit of the run: the plan stands (#1012). It is drawn only if the page does not already hold it.
     if (homeNow().data !== homeRun.plan) SL.dispatch({ type: "fact/home.loaded", home: homeRun.plan });
     if (!host.querySelector(".home-tile") && onScreen("home")) renderHome("visit, nothing drawn yet");
@@ -218,10 +235,12 @@ async function showHome() {
   }
   const asked = performance.now();
   slog("welcome: asking for the plan (home_data)");
+  const ask = ++homeRun.asked; // only the newest answer is taken: an older, emptier one may come after it
   const fresh = invoke("home_data", { seed: homeRunSeed() });
   if (!homeNow().data) host.innerHTML = '<div class="home-empty">Loading…</div>';
   try {
     const plan = await fresh;
+    if (ask !== homeRun.asked) return;
     slog(`welcome: the plan came after ${Math.round(performance.now() - asked)} ms (${(plan.recent_collections || []).length} collections, ${(plan.random_stacks || []).length} stacks, ${(plan.recent_photos || []).length} photos)`);
     homeRun.plan = plan;
     // the answer carries the image counts and the undecodable list (#1059): they are in place before the one draw, so nothing later lays Welcome out again
@@ -647,11 +666,22 @@ function renderHome(reason = "unnamed") {
   noteThumbVersions(Object.entries(d.versions || {}).map(([path, mtime]) => ({ path, mtime })));
 
   if (!d.has_any) {
-    // A first start (#1087): nothing assumes where the photos are, so ask: from a card or camera, or a folder already on the computer.
+    // A first start: the first question is where photos are kept (#1123, JW 2026-12-23), and every later import goes under that folder. Only then
+    // the two ways to bring some in (#1087): from a card or camera, or a folder already on the computer. A closed picker leaves the question up.
+    if (!((settings && settings.library_root) || "").trim()) {
+      host.innerHTML =
+        '<div class="home-empty home-first"><p>Where do you want to store your photos?</p>' +
+        '<div><button type="button" class="btn" id="home-first-folder">Choose a folder</button></div></div>';
+      $("home-first-folder").onclick = () => chooseLibraryFolder().then((chosen) => chosen && renderHome("library folder chosen"));
+      return;
+    }
+    homeRun.reading = homeReadingNow();
+    const folder = (settings.folders || []).find((f) => f.path === settings.library_root);
+    const line = homeRun.reading ? `Reading your photos in ${esc((folder && folder.name) || settings.library_root)}…` : "Nothing in your library yet. Where are your photos?";
     host.innerHTML =
-      '<div class="home-empty">Nothing in your library yet. Where are your photos?<br>' +
-      '<button type="button" class="btn" id="home-first-import">Import from a card or camera</button> ' +
-      '<button type="button" class="btn" id="home-first-add">Add a folder you already have</button></div>';
+      `<div class="home-empty home-first"><p>${line}</p>` +
+      '<div><button type="button" class="btn" id="home-first-import">Import from a card or camera</button> ' +
+      '<button type="button" class="btn" id="home-first-add">Add a folder you already have</button></div></div>';
     $("home-first-import").onclick = () => showView("import");
     $("home-first-add").onclick = () => addCollectionFromFolder().then((added) => added && showView("library"));
     return;

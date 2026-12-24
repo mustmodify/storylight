@@ -37,6 +37,14 @@ fn record(tx: &CatalogTx, e: &Entry, forward: &Op, inverse: &Op) -> anyhow::Resu
         prev.push(PrevMsg { key: key.clone(), field: field.to_string(), msg: tx.last_change(&key, field)? });
         tx.set_last_change(&key, field, e.msg_id)?;
     }
+    // #1141: a library change to a photo's edit is that photo's newest change too, so it ends the photo's redo (history_push ends the scope's own)
+    if e.scope == "library" {
+        for (key, field) in forward.targets() {
+            if field == storylight_catalog::ops::DEVELOP {
+                tx.history_end_redo(&format!("{}{}", storylight_catalog::PHOTO_SCOPE, key.as_str()))?;
+            }
+        }
+    }
     tx.history_push(&NewHistory {
         scope: e.scope.into(),
         msg_id: e.msg_id.into(),
@@ -48,6 +56,22 @@ fn record(tx: &CatalogTx, e: &Entry, forward: &Op, inverse: &Op) -> anyhow::Resu
         prev: serde_json::to_string(&prev)?,
     })?;
     Ok(())
+}
+
+/// Add a later pass to the step it belongs to: false (and nothing written) when something else came between. The targets go on naming the step's
+/// own message, so its undo still finds them as it left them.
+fn fold(tx: &CatalogTx, scope: &str, into: &str, forward: &Op, inverse: &Op) -> anyhow::Result<bool> {
+    let Some(top) = tx.history_undo_next(scope)?.filter(|e| e.msg_id == into) else { return Ok(false) };
+    for (key, field) in forward.targets() {
+        if tx.last_change(&key, field)?.as_deref() != Some(into) {
+            return Ok(false);
+        }
+    }
+    let both = Op::batch(vec![top.op, forward.clone()]);
+    let back = Op::batch(vec![inverse.clone(), top.inverse]);
+    tx.history_rewrite(top.id, &both, &back, &top.prev)?;
+    tx.history_end_redo(scope)?;
+    Ok(true)
 }
 
 /// The tail both doors share, after the commit: the timing event, and the log line when a keystroke-rate command took more than 20 ms.
@@ -63,6 +87,12 @@ fn after_commit(topic: &str, t0: std::time::Instant) {
 /// Make a change: apply its Ops in one transaction, record only what changed (nothing, if nothing did: pressing P on a pick records no step),
 /// publish the facts after the commit, and build the reply. `topic` and `msg_id` are the command's id and the request's id.
 pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) -> Result<Done, String> {
+    apply_change_into(cat, topic, msg_id, change, None)
+}
+
+/// [`apply_change`], folding what it did into the step `into` (that step's request id) when that step is still the newest of its history and the
+/// last change of every target; else it is a step of its own (#1141: the Auto Texture pass that follows a model download is part of its Auto).
+pub fn apply_change_into(cat: &Catalog, topic: &str, msg_id: &str, change: Change, into: Option<&str>) -> Result<Done, String> {
     let t0 = std::time::Instant::now();
     let Change { build, scope, actor, seq, cause, label, reply } = change;
     let facts = cat
@@ -74,7 +104,9 @@ pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) ->
             }
             let facts = forward.facts(&inverse, tx)?;
             let label = label(&Done { facts: facts.clone(), reply: serde_json::Value::Null });
-            record(tx, &Entry { scope: &scope, msg_id, topic, actor, label }, &forward, &inverse)?;
+            if !into.map_or(Ok(false), |into| fold(tx, &scope, into, &forward, &inverse))? {
+                record(tx, &Entry { scope: &scope, msg_id, topic, actor, label }, &forward, &inverse)?;
+            }
             Ok(facts)
         })
         .map_err(|e| e.to_string())?;

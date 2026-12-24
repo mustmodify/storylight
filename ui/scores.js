@@ -68,6 +68,8 @@ function repaintForScores(keys) {
 /// Score (or clear, with null) these photos: painted at once, sent as one request, put back if it fails.
 function sendScore(paths, score, what = "score set") {
   if (!paths.length) return;
+  const scored = new Set(paths.map((p) => pathKey(p)));
+  graceActedOn(groupings.filter((g) => g.frames.some((f) => scored.has(pathKey(f.path)))).map((g) => g.key)); // scoring another stack lets a held one move (#1105)
   const was = scoreSnapshot(paths);
   for (const p of paths) {
     if (score == null) delete handScores[pathKey(p)];

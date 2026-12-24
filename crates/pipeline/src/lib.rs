@@ -9147,6 +9147,34 @@ mod tests {
         assert!(ms.is_finite() && ms >= 0.0);
     }
 
+    /// #1129: every row and column of a picture of a scan's size comes out of the full-size draw, the last ones included. Seen on
+    /// the software adapter (`STORYLIGHT_GPU=warp`), where the last row of a 994x1051 picture was drawn wrong.
+    #[test]
+    fn the_full_size_draw_keeps_the_last_row_and_column() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        for (w, h) in [(994u32, 1051u32), (1001, 1054), (1051, 994), (333, 1999)] {
+            // smooth, so a row drawn from the right place is within a few levels of what went in
+            let at = |x: u32, y: u32| [(40 + x * 150 / w) as u8, (40 + y * 150 / h) as u8, 90];
+            let px: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| { let c = at(x, y); [c[0], c[1], c[2], 255] })).collect();
+            vp.load_decoded_image(&DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 }).expect("load");
+            let out = vp.export_rgb8(2048, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+            assert_eq!((out.w, out.h), (w, h));
+            let wrong: Vec<(u32, u32, [u8; 3], [u8; 3])> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .filter_map(|(x, y)| {
+                    let i = (y as usize * w as usize + x as usize) * 3;
+                    let got = [out.rgb[i], out.rgb[i + 1], out.rgb[i + 2]];
+                    let want = at(x, y);
+                    got.iter().zip(want).any(|(g, t)| g.abs_diff(t) > 6).then_some((x, y, want, got))
+                })
+                .collect();
+            assert!(wrong.is_empty(), "{w}x{h}: {} wrong pixels, the first (x, y, want, got) {:?}, the last {:?}", wrong.len(), wrong.first(), wrong.last());
+        }
+    }
+
     /// #147: a grey picture developed after `setup` has changed the viewport (masks, sliders).
     fn develop_with(w: u32, h: u32, grey: impl Fn(u32, u32) -> u8, setup: impl FnOnce(&mut Viewport)) -> Option<ExportImage> {
         let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;

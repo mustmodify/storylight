@@ -3,6 +3,12 @@
 // collection and overrides capture order. A drop sends the whole new order of
 // the collection's stacks and loose photos as one `stack.order.set` request.
 
+/// The stored sizes of the open collection's photos arrived: the shape filter and its counts follow (#1101).
+function dimsLoaded(m) {
+  SL.dispatch({ type: "fact/dims.loaded", dims: m || {} });
+  shapesChanged();
+}
+
 /// How `stack.order.set` names a grouping: a stored stack by uuid, a loose photo by
 /// filename. A cluster the scan hasn't stored yet has neither, so it isn't sent.
 function orderElement(g) {
@@ -129,7 +135,7 @@ async function enterCollection(c, focusFrame) {
       if (n > 0 && openCollection && openCollection.path === c.path) {
         loadBrackets(c.path, () => openCollection && openCollection.path === c.path);
         return invoke("library_dims", { dir: c.path }).then((m) => {
-          if (openCollection && openCollection.path === c.path) SL.dispatch({ type: "fact/dims.loaded", dims: m || {} });
+          if (openCollection && openCollection.path === c.path) dimsLoaded(m);
         });
       }
     })
@@ -190,7 +196,7 @@ async function enterCollection(c, focusFrame) {
   loadShortlist(c.path, here);
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
-    invoke("library_dims", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })).catch(() => {});
+    invoke("library_dims", { dir: c.path }).then((m) => here() && dimsLoaded(m)).catch(() => {});
     loadStackingParams(c.path, here);
     loadBrackets(c.path, here);
     return;
@@ -257,7 +263,7 @@ async function enterCollection(c, focusFrame) {
   const t = performance.now();
   try {
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
-    invoke("library_dims", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })).catch(() => {});
+    invoke("library_dims", { dir: c.path }).then((m) => here() && dimsLoaded(m)).catch(() => {});
     loadBrackets(c.path, here);
     refreshUndecodable(c.path, gen);
     refreshVerifyFailed(c.path, gen);

@@ -111,6 +111,7 @@
   function closeMenu() { if (menu) { menu.remove(); menu = null; document.removeEventListener("pointerdown", outside, true); } }
   function outside(e) { if (menu && !menu.contains(e.target) && e.target !== btn) closeMenu(); }
   btn.addEventListener("click", () => {
+    if (btn.hidden) return; // a developer's (#1126)
     if (menu) { closeMenu(); return; }
     menu = document.createElement("div");
     menu.id = "startup-menu";
@@ -127,5 +128,7 @@
     document.addEventListener("pointerdown", outside, true);
   });
 
-  window.SLStartupPreview = { play, end, situations: SITUATIONS.map((s) => s.id), state: () => (live ? live.field.calm() : null) };
+  const off = () => { closeMenu(); end(); }; // dev mode went off
+
+  window.SLStartupPreview = { play, end, off, situations: SITUATIONS.map((s) => s.id), state: () => (live ? live.field.calm() : null) };
 })();

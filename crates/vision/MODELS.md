@@ -5,6 +5,15 @@ downloads them into `models/` at the repo root (gitignored) and refuses any
 file whose sha256 differs from the one below. Downloaded 2026-08-29 for the
 person-detection trial (@docs/design/person-detection-trial.md).
 
+**Where the app's models come from (JW, 2026-12-23).** The installer carries no model: the app downloads each one the
+first time it is needed and checks its sha256. A model someone else already hosts is downloaded from its home (the
+Hugging Face links below). A model only we have (our own conversion, such as SCUNet's DirectML file or the EfficientViT
+region pair) is a release of our models repository, https://github.com/mustmodify/storylight-models, one release per
+model (`models-v1` SCUNet, `regions-v1` EfficientViT-Seg B1), with its source, licence, conversion steps and sha256 in
+that repository's README and NOTICE. A new file there is published on JW's yes, like any public post. Look there before
+proposing a new place to host one. A file only ever gets a new release name, never a changed one, so old app versions
+keep working.
+
 **Which files the app uses.** By default `fetch-models.ps1` fetches only the analysis models the app reads, about 92 MB:
 `face_detection_yunet_2023mar.onnx`, `rtdetr_v2_r18vd.onnx` with its two json files, and `face_landmarker.task` (the bundle
 `export-face-mesh.py` turns into the two eye models). Everything else below is the TRIAL set (`yolo11n.onnx`, `birefnet_lite.onnx`,
@@ -37,12 +46,12 @@ LICENSE file or model card on 2026-08-29. Downloaded by `fetch-models.ps1`:
 | `efficientvit_seg_b1_ade20k.pt` | EfficientViT-Seg B1, ADE20K-150, PyTorch weights | https://huggingface.co/han-cai/efficientvit-seg/resolve/main/efficientvit_seg_b1_ade20k.pt | 19,339,726 | `59cca6a7ff4d1a6494b7f12072c6a68fee40ef401e971f26af01a2e0f3c8f5e7` | Apache-2.0 (the author's model repo card; code github.com/mit-han-lab/efficientvit `LICENSE`, Apache-2.0) |
 | `efficientvit_seg_l2_ade20k.pt` | EfficientViT-Seg L2, ADE20K-150, PyTorch weights | https://huggingface.co/han-cai/efficientvit-seg/resolve/main/efficientvit_seg_l2_ade20k.pt | 206,163,333 | `4f1e3606ae3b461de582a7183275854f1d839027e386046e9187d086ddc389b9` | Apache-2.0 (as above) |
 
-**The EfficientViT-Seg B1 pair (`efficientvit_seg_b1_ade20k_512x768.onnx` and `_768x512.onnx`) is bundled with the
-app** (Tech Lead's ruling on E1, 2026-09-26): `app/src-tauri/build.rs` checks each against the sha256 below and puts it in a
-`models` folder next to the exe, with the Apache-2.0 text and attribution in `crates/vision/licenses/`, and fails the
-build on a mismatch. Nothing is fetched at build or run time. Reproduce them with `export-seg-models.py` from the pinned
-`.pt` (the re-export caveat below stands); `STORYLIGHT_BUNDLE_MODELS=1` makes a missing file a build error. The other
-models are the opt-in download (`storylight_vision::models`).
+**The EfficientViT-Seg B1 pair (`efficientvit_seg_b1_ade20k_512x768.onnx` and `_768x512.onnx`) is downloaded by the
+app** (#1132), not installed with it: the first thing that needs it (Auto Texture, a region mask, Smooth backdrop)
+fetches both from the `regions-v1` release of https://github.com/mustmodify/storylight-models (which carries the
+Apache-2.0 text and attribution kept in `crates/vision/licenses/`) and checks each against the sha256 below. They were
+made with `export-seg-models.py` from the pinned `.pt` (the re-export caveat below stands). The other models are the
+opt-in download (`storylight_vision::models`).
 
 Made locally by `export-seg-models.py` (next to this file), which converts
 the PyTorch weights to ONNX and checks each file against PyTorch with ONNX

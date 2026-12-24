@@ -183,6 +183,7 @@ mod tests {
             match run(&ctx)? {
                 Run::Ops(change) => crate::commands::apply_change(&cat, RUN, &m.id, change).map(|d| d.reply),
                 Run::Done(v) => Ok(v),
+                Run::OpsInto(..) => unreachable!("only develop.set folds a change into a step"),
             }
         };
         let r1 = run_it(json!({ "path": path, "spots": [circle(0.2)] })).unwrap();

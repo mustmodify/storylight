@@ -649,6 +649,7 @@ function renderGridCards(grid, shown, only = null) {
     releaseGrid(grid);
     grid.innerHTML = shown.map(groupingCardHtml).join("");
     shown.forEach(wireGrouping);
+    paintMuted();
     return;
   }
   if (!grid.__lit) {
@@ -688,6 +689,7 @@ function renderGridCards(grid, shown, only = null) {
       n.style.display = "";
     }
   }
+  paintMuted(); // #1105
   tagGroupingFrames();
 }
 
@@ -880,8 +882,7 @@ function renderCollectionNow(keepLoupe = false) {
   wireHeaderMenus($("library-body"));
   loadPrivacyRows(c); // the Archived / Sensitive / Locked boxes of the Utilities card (#707)
   $("card-filter").onchange = () => {
-    const letters = [...$("card-filter").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
-    setFlagFilter(filterForLetters(letters));
+    setFlagFilter(filterOfCard($("card-filter")));
   };
   $("card-sort").onchange = (e) => e.target.dataset.sort && setSortKey("collection", e.target.dataset.sort);
   if (openMenu) {

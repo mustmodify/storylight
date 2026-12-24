@@ -101,13 +101,20 @@ function collStatusMenu(btn) {
   const item = (id, color, name) =>
     `<button type="button" class="menu-item" data-status-id="${id}" role="menuitemradio" aria-checked="${(now ? now.id : "") === id}">` +
     `<span class="coll-status-dot" data-status-color="${esc(color)}"></span>${esc(name)}</button>`;
-  menu.innerHTML = collStatus.list.map((s) => item(s.id, s.color, s.name)).join("") + (collStatus.list.length ? `<div class="ctx-sep"></div>` : "") + item("", "", "No status");
+  menu.innerHTML = collStatus.list.map((s) => item(s.id, s.color, s.name)).join("") + (collStatus.list.length ? `<div class="ctx-sep"></div>` : "") + item("", "", "No status") +
+    `<div class="ctx-sep"></div><button type="button" class="menu-item" data-status-edit role="menuitem">Edit statuses…</button>`;
   document.body.appendChild(menu);
   const b = btn.getBoundingClientRect();
   const r = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(b.left, window.innerWidth - r.width - 8))}px`;
   menu.style.top = `${Math.min(b.bottom + 4, window.innerHeight - r.height - 8)}px`;
   menu.onclick = (e) => {
+    if (e.target.closest("button[data-status-edit]")) {
+      hideFrameMenu();
+      openSettings("organize");
+      document.getElementById("coll-status-heading").scrollIntoView({ block: "start" });
+      return;
+    }
     const it = e.target.closest("button[data-status-id]");
     if (!it) return;
     hideFrameMenu();

@@ -181,6 +181,14 @@ pub fn write(cat: &storylight_catalog::Catalog, m: &storylight_bus::Message) -> 
 pub fn add(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
     let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("path is required: the photo to make the mask of.")?.to_string();
+    // #1132: a region group without the model is made when the model has been downloaded
+    let asked = p.get("group").and_then(Value::as_str).unwrap_or_default();
+    let by_region = asked != "subject" && !storylight_library::face_parts::is_group(asked) && storylight_library::ai_mask::check_group(asked).is_ok();
+    if by_region && crate::commands::photo_known(c.cat, &path).map_err(|e| e.to_string())? {
+        if let Some(later) = crate::region_model::defer(c, std::slice::from_ref(&path)) {
+            return later;
+        }
+    }
     let (group, face_part, face) = read_request(p, &storylight_library::subjects::model_dirs())?;
     let given = p.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let name = given.clone().unwrap_or_else(|| if face_part { storylight_library::face_parts::base_name(&group) } else { default_name(&group) });
@@ -369,6 +377,9 @@ pub fn sky(c: &Ctx) -> Result<Run, String> {
     }
     let need_make = matches!(plan, SkyPlan::Make { .. });
     if need_make {
+        if let Some(later) = crate::region_model::defer(c, std::slice::from_ref(&path)) {
+            return later;
+        }
         storylight_library::ai_mask::availability("sky")?;
     }
     let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());

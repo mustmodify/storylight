@@ -328,6 +328,64 @@ between; that is left for later tuning from his own corrections (the gap between
 Temp and `shot_k`), not a new guess now. The three wrongly gated frames (1081, 7295, 7251) are still gated: this gate is JW's eye to judge, as the
 paragraphs above say.
 
+## What has been tried for a better Auto (read this before proposing one)
+
+Written 2026-12-23 by the Tech Lead, after JW: "I want a better auto but it seems very difficult". Every route below was
+measured. The numbers and scripts are outside the repo, under `<research>` in the folder named for each todo.
+
+**On raws, better slider values have not made a better picture, six times over:**
+
+| Tried | On | Result |
+|---|---|---|
+| Refit of the Exposure line and the medians (#734, above) | 27 raws | 11.18 against 11.30 dE. Lightroom's own values on our render score 10.73, so there is half a dE to gain at most |
+| Each slider following a statistic of the photo (#734) | 27 raws | lower slider error on Shadows, Blacks, Saturation; a worse picture (11.38 against 11.25) |
+| A ridge on histogram and zone statistics, per slider (#749 stage A) | 299 raws | lower slider error on nine of ten sliders; did not beat the recipe in the picture |
+| An embedding of the photo as a feature (#749 stage A) | 299 raws | added nothing |
+| JW's first edits in a shoot predicting the rest (#749 stage B, @docs/design/auto-from-jw-edits-749b.md) | 1,125 of JW's own edits | no better than leaving Auto alone |
+| Checking Auto's own result and backing off (#1139) | 35 raws, 15 finished files | never fires on a raw; on finished files it catches crushed darks only |
+
+**What Lightroom's Auto does, on 367 of JW's raws** (the crs: tags of his Auto exports, `<research>\1139\lr-auto-367`):
+Contrast (4 to 7), Vibrance (about 20) and Saturation (3 to 6) are constants. Highlights, Shadows, Whites and Blacks move
+with the photo, typically 8 to 13 units from their medians (-65, +49, +13, -21) and up to 40. So "the sliders barely
+move except Exposure" (the header of `pipeline/src/auto.rs`) is right for three of the seven and loose for four.
+
+**What JW does after Lightroom's Auto** (his catalog, read-only; `jw_corrections.txt` in the same folder):
+- Of 874 raws he picked or rated and ran Auto on, he changed tone or white balance by hand on 432: half.
+- When he changes a slider it is by a lot (median 17 to 26 units, Exposure 0.57 EV) and in both directions.
+- His changes to one slider say nothing about another (every correlation under 0.2; six equal axes). There is no
+  "brighter or moodier" pair of versions that would cover them.
+- One lean: Highlights. The less Auto pulled them down, the more he does (r = -0.40). A fixed strong Highlights is
+  nearer his taste than Lightroom's varying one.
+- JW, 2026-12-23, looking at his own finished edits: "some of those photos are styled artistically". The half he
+  changes is choice, not correction, which is why no statistic predicts it.
+
+**Content does not predict his changes either** (2026-12-23; JW: "Can you look at those adjustments after considering
+content?"; `content.txt` in the same folder). The same 1,125 photos, joined to what Storylight's catalog holds for each:
+- Tags (person, face, no-people, sky, night, sunset, waterfall, studio, animal and more), camera facts, picture
+  statistics and Auto's own values, each alone and all together, in a ridge held out one shoot at a time (139 shoots):
+  no slider's change is predicted (share of variation explained -0.05 to +0.09), the direction of a change is called no
+  better than always guessing his usual one (Exposure 73% against 67% with everything, the rest equal), and whether he
+  touches the tone at all is not predicted (79% against 79%).
+- By eye: the Tech Lead looked at the cameras' own previews of 48 photos, 24 where he raised Exposure by half a stop
+  or more after Auto and 24 where he lowered it, unlabelled, with Auto's values shown, and called 27 of 48. A rule on
+  Auto's exposure alone calls 27 or 28. He brightened several dark bar, stage and fire pictures well past Auto, where a
+  "keep night dark" rule goes the wrong way.
+- Small leanings by content do exist across shoots, each a few units: on faces Vibrance -5 and no extra Contrast; with
+  no people Contrast +7 and Saturation +3; sunsets Saturation +5; night Shadows +12; high-contrast scenes Whites -15.
+  They are far smaller than a typical change (17 to 26 units) and did not improve the held-out prediction.
+- Limits: the eye test saw the camera's preview, not Lightroom's Auto result; 48 photos and one slider; the tags are
+  coarse. A learned image embedding on these 1,125 has not been tried (stage A's was against Lightroom's Auto, not his
+  changes).
+
+**Where Auto is wrong today:** finished files. It was worse than nothing on 12 of 15 JPEGs and scans (#1139, #1131).
+So since #1143 (JW 461f) Auto leaves a photo that isn't a raw alone, through every way in, and says so; a DNG is a raw.
+A better Auto for finished files is #1140.
+
+**So:** do not spend more on predicting the eight sliders for raws. What is left is either the files Auto was never
+fitted on, or work the eight sliders cannot do (local adjustments: 463 of JW's 2,028 hand-edited photos have masks), or
+the render itself (the 10.73 above is our picture against Lightroom's from the SAME slider values; part of it is their
+lens correction and white balance, the rest has not been split out).
+
 ## Per stack and per frame
 
 *(JW: "I want both options.")* Auto button on the stack drawer applies across

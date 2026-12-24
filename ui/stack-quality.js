@@ -212,6 +212,7 @@ Object.assign(sortKeys, SORT_DEFAULTS);
 function setSortKey(which, key) {
   if (sortKeys[which] === key) return;
   sortKeys[which] = key;
+  if (which === "collection") graceDrop();
   slog(`sort ${which}: ${key}`);
   if (which === "stack") {
     reorderOpenDrawer();

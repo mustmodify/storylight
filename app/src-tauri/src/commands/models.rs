@@ -1,17 +1,17 @@
 //! Models (#151 E1): which of the app's models are installed, and the opt-in download of the ones that are not.
 //!
-//! - [`LIST`] `models.list`: every model with its size, what it is for, whether it is installed, whether it ships
-//!   with the app (the segmentation model does; nothing is fetched for it) and the free space on the drive it
-//!   would be downloaded to. Reads only.
+//! - [`LIST`] `models.list`: every model with its size, what it is for, whether it is installed, and the free space on the drive it would be downloaded to. Reads only.
 //! - [`DOWNLOAD`] `models.download.run { id }`: fetch one model as a task (progress in the Tasks panel,
-//!   cancellable). Refused for an unknown or bundled model, and when the drive would be left with less than
+//!   cancellable). Refused for an unknown model, and when the drive would be left with less than
 //!   [`FLOOR_BYTES`] free. Each file is kept only with its exact size and sha256 (`storylight_vision::models`).
 //!   The size is in `models.list`, so the screen shows it before it asks.
 //!
 //! Downloads go to the user's own models folder (`%APPDATA%\Storylight\models`,
 //! `storylight_library::subjects::user_models_dir`), which the model lookups search last.
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde_json::{json, Value};
 use storylight_vision::models::{self, Model};
@@ -60,8 +60,6 @@ fn model_json(m: &Model) -> Value {
         "bytes": m.total_bytes(),
         "files": m.files.iter().map(|f| f.name).collect::<Vec<_>>(),
         "installed": installed(m),
-        // no download source: it ships with the app
-        "bundled": !m.downloadable(),
     })
 }
 
@@ -75,6 +73,95 @@ pub fn list(_c: &Ctx) -> Result<Run, String> {
     })))
 }
 
+/// Something to do once a model has landed.
+pub(crate) type Then = Box<dyn FnOnce() + Send>;
+
+/// The downloads under way: one per model, each with its task and what waits for it (#1132). A second request for a model joins the first.
+#[derive(Default)]
+pub(crate) struct Flights(Mutex<BTreeMap<&'static str, (u64, Vec<Then>)>>);
+
+impl Flights {
+    pub(crate) const fn new() -> Flights {
+        Flights(Mutex::new(BTreeMap::new()))
+    }
+
+    /// The task fetching `id`, started by `start` if there is none. `start` runs under the lock, so its job cannot land before it is listed.
+    pub(crate) fn join(&self, id: &'static str, then: Option<Then>, start: impl FnOnce() -> Result<u64, String>) -> Result<u64, String> {
+        let mut flights = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((task, waiting)) = flights.get_mut(id) {
+            waiting.extend(then);
+            return Ok(*task);
+        }
+        let task = start()?;
+        flights.insert(id, (task, then.into_iter().collect()));
+        Ok(task)
+    }
+
+    /// The download of `id` ended. What waited is done when it landed and dropped when it did not: the next request tries again.
+    pub(crate) fn ended(&self, id: &str, landed: bool) {
+        let waiting = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        if let Some((_, waiting)) = waiting.filter(|_| landed) {
+            waiting.into_iter().for_each(|then| then());
+        }
+    }
+}
+
+static FLIGHTS: Flights = Flights::new();
+
+/// Tells [`FLIGHTS`] how a download ended, however its job ends (a panic included).
+struct Ending(&'static str, bool);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        FLIGHTS.ended(self.0, self.1);
+    }
+}
+
+/// Start (or join) the download of model `id`, and run `then` when it has landed. Refused when the drive is too full.
+pub(crate) fn fetch(id: &str, then: Option<Then>) -> Result<u64, String> {
+    let model: &'static Model = models::find(id).ok_or_else(|| format!("There is no model called \"{id}\"."))?;
+    FLIGHTS.join(model.id, then, || {
+        // a test downloads nothing
+        if cfg!(test) {
+            return Err(format!("{} is not downloaded in a test", model.id));
+        }
+        let dir = storylight_library::subjects::user_models_dir();
+        if let Some(why) = refusal(model.disk_bytes(), free_bytes(&dir)) {
+            return Err(why);
+        }
+        let spec = tasks::Spec {
+            kind: "model-download",
+            label: format!("Download the {} model ({:.0} MB)", model.id, model.total_bytes() as f64 / 1e6),
+            resource: tasks::Resource::Io,
+            class: tasks::Class::Action,
+            total: (model.total_bytes() / 1024).max(1) as usize,
+            writes_disk: false,
+        };
+        Ok(tasks::spawn_job_task(spec, move |task| {
+            let mut ending = Ending(model.id, false);
+            let cancel = storylight_pipeline::CancelFlag::default();
+            tasks::register_cancel(task, cancel.clone());
+            let r = models::download(model, &dir, &mut |done, _| {
+                tasks::progress(task, (done / 1024) as usize);
+                !cancel.is_set()
+            });
+            match r {
+                Ok(()) => {
+                    ending.1 = true;
+                    crate::bus_bridge::publish(CHANGED, json!({ "id": model.id }));
+                    if model.id == "describe" {
+                        // the one-time embedding of every analysed photo starts on its own (#790)
+                        crate::resume::backfill_after_download();
+                    }
+                    Ok(dir.to_string_lossy().into_owned())
+                }
+                Err(e) if e.is::<models::Cancelled>() => Err(storylight_pipeline::Cancelled.into()),
+                Err(e) => Err(e),
+            }
+        }))
+    })
+}
+
 pub fn download(c: &Ctx) -> Result<Run, String> {
     let id = c.msg.payload.get("id").and_then(Value::as_str).ok_or("id is required: the model to download (see models_list).")?;
     let m = models::find(id).ok_or_else(|| {
@@ -82,51 +169,39 @@ pub fn download(c: &Ctx) -> Result<Run, String> {
         format!("There is no model called \"{id}\". The models are: {}.", known.join(", "))
     })?;
     if !m.downloadable() {
-        return Err(format!("{id} ships with the app, so there is nothing to download."));
+        return Err(format!("{id} has no download."));
     }
     if installed(m) {
         return Ok(Run::Done(json!({ "id": id, "already": true })));
     }
-    let dir = storylight_library::subjects::user_models_dir();
-    if let Some(why) = refusal(m.disk_bytes(), free_bytes(&dir)) {
-        return Err(why);
-    }
-    let model: &'static Model = m;
-    let total_kb = (model.total_bytes() / 1024).max(1) as usize;
-    let spec = tasks::Spec {
-        kind: "model-download",
-        label: format!("Download the {} model ({:.0} MB)", model.id, model.total_bytes() as f64 / 1e6),
-        resource: tasks::Resource::Io,
-        class: tasks::Class::Action,
-        total: total_kb,
-        writes_disk: false,
-    };
-    let task = tasks::spawn_job_task(spec, move |task| {
-        let cancel = storylight_pipeline::CancelFlag::default();
-        tasks::register_cancel(task, cancel.clone());
-        let r = models::download(model, &dir, &mut |done, _| {
-            tasks::progress(task, (done / 1024) as usize);
-            !cancel.is_set()
-        });
-        match r {
-            Ok(()) => {
-                crate::bus_bridge::publish(CHANGED, json!({ "id": model.id }));
-                if model.id == "describe" {
-                    // the one-time embedding of every analysed photo starts on its own (#790)
-                    crate::resume::backfill_after_download();
-                }
-                Ok(dir.to_string_lossy().into_owned())
-            }
-            Err(e) if e.is::<models::Cancelled>() => Err(storylight_pipeline::Cancelled.into()),
-            Err(e) => Err(e),
-        }
-    });
-    Ok(Run::Done(json!({ "id": id, "task": task, "bytes": model.total_bytes() })))
+    let task = fetch(m.id, None)?;
+    Ok(Run::Done(json!({ "id": id, "task": task, "bytes": m.total_bytes() })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1132: everything that needs a model while it is on its way joins the one download, and is done when it lands; a failed one is asked again.
+    #[test]
+    fn one_download_per_model_and_what_waited_runs_when_it_lands() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let (flights, starts, ran) = (Flights::new(), AtomicUsize::new(0), Arc::new(AtomicUsize::new(0)));
+        let ask = || {
+            let ran = ran.clone();
+            flights.join("regions", Some(Box::new(move || { ran.fetch_add(1, Ordering::SeqCst); })), || Ok(starts.fetch_add(1, Ordering::SeqCst) as u64 + 7))
+        };
+        assert_eq!((ask(), ask(), ask()), (Ok(7), Ok(7), Ok(7)));
+        assert_eq!((starts.load(Ordering::SeqCst), ran.load(Ordering::SeqCst)), (1, 0), "one download, nothing done before it lands");
+        flights.ended("regions", true);
+        assert_eq!(ran.load(Ordering::SeqCst), 3);
+        ask().unwrap();
+        flights.ended("regions", false);
+        assert_eq!((starts.load(Ordering::SeqCst), ran.load(Ordering::SeqCst)), (2, 3), "a failed download does nothing that waited");
+        assert!(flights.join("subject", None, || Err("full".into())).is_err());
+        assert_eq!(flights.join("subject", None, || Ok(1)), Ok(1), "a refused start is not remembered");
+    }
 
     #[test]
     fn a_download_is_refused_when_it_would_leave_the_drive_under_the_floor() {
@@ -139,14 +214,13 @@ mod tests {
     }
 
     #[test]
-    fn the_models_list_says_what_is_bundled_and_what_a_download_would_cost() {
+    fn the_models_list_says_what_each_download_would_cost() {
         let all: Vec<Value> = models::MODELS.iter().map(model_json).collect();
         let by = |id: &str| all.iter().find(|m| m["id"] == id).unwrap();
-        assert_eq!(by("regions")["bundled"], true, "the segmentation model ships with the app");
-        assert_eq!(by("subject")["bundled"], false);
+        assert_eq!(by("regions")["bytes"], 38_625_002u64, "the region model is a download (#1132)");
+        assert!(models::MODELS.iter().all(|m| m.downloadable()), "the installer carries no model, so every one has a source");
         assert_eq!(by("subject")["bytes"], 224_005_088u64, "the size is there to show before asking");
         assert_eq!(by("person")["files"].as_array().unwrap().len(), 3);
-        assert_eq!(by("describe")["bundled"], false, "the Words model is a download");
         assert_eq!(by("describe")["bytes"], 154_943_787u64);
         assert_eq!(by("describe")["files"].as_array().unwrap().len(), 3);
         assert!(by("describe")["what"].as_str().unwrap().starts_with("Words:"));

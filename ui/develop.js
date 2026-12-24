@@ -813,6 +813,7 @@ async function setCropTool(on) {
   cropToolOn = on;
   const b = $("crop-tool");
   if (b) b.classList.toggle("on", on);
+  paintBeforeButton(); // the crop tool owns the picture: no Before while it is open
   if (on) fitCropToLock(); // a remembered ratio shows as that shape at once, not on the first drag (#1082)
   updateCropReadout();
   try {
@@ -2057,6 +2058,7 @@ function setDevelopTab(id) {
   const wasBypassed = bypassTab !== null;
   bypassTab = null;
   buildDevelopPanel();
+  paintBeforeNote(); // a hidden group's note goes with the group
   removeGuides(); // the spots' outlines are on the photo while the Remove tab is open, and only then (#913)
   if (wasBypassed) pushDevelop(); // put the held-back group back in the picture
 }
@@ -2104,14 +2106,10 @@ function effectiveEdit() {
   return e;
 }
 
-/// Toggle the current group in and out of the picture.
+/// Hide the current group's changes from the picture, or show them again (Utilities' "Hide Light changes").
 function toggleBypass() {
   bypassTab = bypassTab === developTab ? null : developTab;
-  const b = $("group-bypass");
-  if (b) {
-    b.classList.toggle("on", !!bypassTab);
-    b.innerHTML = `${HEADER_ICONS[bypassTab ? "eyeOff" : "eye"]}<span>${bypassTab ? "After" : "Before"}</span>`;
-  }
+  paintBeforeNote();
   pushDevelop();
 }
 
@@ -2141,6 +2139,7 @@ function resetGroup() {
 /// the nav.
 function updateTabStates() {
   paintNeedsFirst();
+  paintBeforeButton(); // dimmed until there is an edit to compare with (#1142)
   // the colour mixer's chips and the grading's wheel tabs carry a dot while their values are set (#79)
   document.querySelectorAll("[data-mixer-band]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`hsl_${p}_${c.dataset.mixerBand}`])));
   document.querySelectorAll("[data-grade-wheel]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`grading_${c.dataset.gradeWheel}_${p}`])));
@@ -2196,7 +2195,8 @@ function renderGroupActions() {
   }, true);
   wireDevelopUtilities(card);
   new MutationObserver(() => suspendViewportForOverlay(!card.hidden, "develop-utilities", card)).observe(card, { attributes: true, attributeFilter: ["hidden"] });
-  if ($("group-bypass")) $("group-bypass").onclick = toggleBypass;
+  if ($("group-bypass")) $("group-bypass").onclick = developBeforeToggle;
+  paintBeforeButton();
   renderAutoBar();
 }
 
@@ -2264,23 +2264,39 @@ function paintAutoBar() {
   host.querySelectorAll("[data-auto-part]").forEach((box) => (box.checked = !!autoParts[box.dataset.autoPart]));
   const go = $("dev-auto-go");
   const any = autoPartsAny();
-  go.disabled = !any;
+  const finished = !!currentDevelopPath && !isRawPath(currentDevelopPath); // #1143: Auto is for raw photos
+  go.disabled = !any || finished;
   // working or failed (#1009): the wand's own slot shows it (CSS on these two attributes), so nothing on the page moves
   const busy = autoBusyHas(currentDevelopPath);
   const why = busy ? null : autoFailedWhy(currentDevelopPath);
   if (go.getAttribute("aria-busy") !== String(busy)) go.setAttribute("aria-busy", String(busy));
   if (go.getAttribute("data-failed") !== String(!!why)) go.setAttribute("data-failed", String(!!why));
-  const tip = !any ? AUTO_WORDS.nothing : busy ? AUTO_WORDS.working : why ? AUTO_WORDS.failed(why) : "Run Auto on this photo with the parts ticked in its card (the arrow)";
+  const tip = finished ? AUTO_WORDS.rawOnly : !any ? AUTO_WORDS.nothing : busy ? AUTO_WORDS.working : why ? AUTO_WORDS.failed(why) : "Run Auto on this photo with the parts ticked in its card (the arrow)";
   if (go.title !== tip) go.title = tip;
   const slider = $("dev-auto-card-strength");
   if (slider && document.activeElement !== slider) slider.value = String(autoFixStrength);
   $("dev-auto-card-out").textContent = `${autoFixStrength}%`;
 }
 
-/// The Before / After button: an eye while the group shows, a struck-through eye while it is held back.
+/// The Before / After button: the whole photo without any edit (#1142), the same state as the \ key. Painted by [`paintBeforeButton`].
 function bypassButtonHtml() {
-  return `<button type="button" class="btn-secondary${bypassTab ? " on" : ""}" id="group-bypass"
-             title="Hold this group back from the picture, so you can see what it was doing">${HEADER_ICONS[bypassTab ? "eyeOff" : "eye"]}<span>${bypassTab ? "After" : "Before"}</span></button>`;
+  return `<button type="button" class="btn-secondary" id="group-bypass"></button>`;
+}
+
+/// An eye and "Before", or a struck-through eye and "After" while the unedited photo shows. Dimmed when there is no edit to compare with, and while the
+/// crop tool owns the picture. The words are written only when they change (this runs on every drag tick).
+function paintBeforeButton() {
+  const b = $("group-bypass");
+  if (!b) return;
+  const edited = DEVELOP_TABS.some((t) => tabDirty(t.id));
+  const off = !beforeAll && (!edited || cropToolOn);
+  const title = beforeAll ? "Show your edit again" : cropToolOn ? "Close the crop tool to compare" : edited ? "See the photo without any of your edits" : "There are no edits to compare with";
+  if (b.disabled !== off) b.disabled = off;
+  if (b.title !== title) b.title = title;
+  if (b.dataset.before === String(beforeAll)) return;
+  b.dataset.before = String(beforeAll);
+  b.classList.toggle("on", beforeAll);
+  b.innerHTML = `${HEADER_ICONS[beforeAll ? "eyeOff" : "eye"]}<span>${beforeAll ? "After" : "Before"}</span>`;
 }
 
 /// The Utilities card's rows. Reset names the group it resets, and is off on Info; Paste is off until something is
@@ -2300,6 +2316,10 @@ function developUtilitiesCardHtml() {
   const anyVibe = typeof vibeList !== "undefined" && vibeList.length > 0;
   return (
     row("util-reset", "restore", `Reset ${tab.label}`, { off: developTab === "info", title: `Put every control in ${tab.label} back to its default` }) +
+    row("util-hide-group", bypassTab ? "eyeOff" : "eye", `${bypassTab ? "Show" : "Hide"} ${tab.label} changes`, {
+      off: developTab === "info" || (!bypassTab && !tabDirty(developTab)),
+      title: bypassTab ? `Put the ${tab.label} changes back in the picture` : `See the photo without the ${tab.label} changes, keeping the rest`,
+    }) +
     row("settings-copy", "copy", "Copy settings", { title: PASTE_WORDS.copyButtonTitle, kbd: key("copySettings") }) +
     row("settings-paste", "clipboard", "Paste settings", { off: !copied, title: copied ? PASTE_WORDS.pasteTitle : "Copy settings first", kbd: key("pasteSettings") }) +
     row("util-save-vibe", "bookmarkPlus", "Copy vibe\u2026", { title: "Keep this photo's settings under a name" }) +
@@ -2317,6 +2337,7 @@ function wireDevelopUtilities(card) {
     };
   };
   on("util-reset", resetGroup);
+  on("util-hide-group", toggleBypass);
   on("settings-copy", () => openCopyCard());
   on("settings-paste", () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []));
   on("util-save-vibe", () => openVibeCard("save"));
@@ -3060,6 +3081,7 @@ function resetDevelop() {
   // after open_image's own reset the stale zoom stuck — "sometimes it
   // remembers zooms and sometimes it doesn't".
   resetZoom();
+  paintAutoBar(); // the button is for raw photos (#1143)
 }
 
 // loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
@@ -3068,7 +3090,10 @@ let devRendering = false;
 let devPending = false;
 // The frame spans (#920): when and which control first moved since the last frame was sent, and the last frame's own times, which go with the next set_params.
 const devSpan = { at: 0, key: "", prev: null };
-const BEFORE_WORDS = { note: "Before: the photo without any edit. Move a slider to see your edit again." };
+const BEFORE_WORDS = {
+  note: "Before: the photo without any edit. Move a slider to see your edit again.",
+  hidden: (tab) => `${tab} changes are hidden. Utilities > Show ${tab} changes puts them back.`,
+};
 /// Show or end the whole-photo Before (#1092). View state, not an edit: nothing is saved and no history step is made.
 function setBeforeAll(on) {
   if (on === beforeAll) return;
@@ -3077,10 +3102,13 @@ function setBeforeAll(on) {
   pushDevelop({ keep: true });
 }
 function paintBeforeNote() {
+  paintBeforeButton();
   const n = $("before-note");
   if (!n) return;
-  n.hidden = !beforeAll;
-  n.textContent = beforeAll ? BEFORE_WORDS.note : "";
+  const hidden = bypassTab && DEVELOP_TABS.find((t) => t.id === bypassTab);
+  const words = beforeAll ? BEFORE_WORDS.note : hidden ? BEFORE_WORDS.hidden(hidden.label) : "";
+  n.hidden = !words;
+  n.textContent = words;
 }
 /// The key (and the palette's "Show before / Show after") flips it. The crop tool shows its own whole frame and owns the picture while it is open.
 function developBeforeToggle() {

@@ -69,6 +69,7 @@ mod work;
 mod window_thread_commands;
 mod uistate;
 mod bundle_conf; // the installer's contract, tests only (#1086)
+mod region_model;
 
 // Parallel raw decodes contend in the Windows heap (#575, docs/old/decisions-2026-10.md).
 #[global_allocator]

@@ -72,18 +72,8 @@ pub fn library_collections(
     if !crate::privacy::SETS.contains(&set.as_str()) {
         return Err(format!("unknown collection set: {set}"));
     }
-    let rows = cat.0.collections().map_err(err)?;
-    let paths: Vec<String> = rows.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
     let all = cat.0.collection_privacy_all().map_err(err)?;
-    let privs: Vec<_> = paths.iter().map(|p| all.get(p).cloned().unwrap_or_default()).collect();
-    // Top level of the set = a member that no other member is an ancestor of (with every collection in the Library, the old rule).
-    let top = crate::privacy::top_of_set(&set, &paths, &privs);
-    let entries: Vec<(String, String, Option<String>)> = rows
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| top[*i])
-        .map(|(_, (path, name, _source, cover))| (path.clone(), name.clone(), cover.clone()))
-        .collect();
+    let entries = top_entries(&cat.0, &set)?;
     let now = std::time::Instant::now();
     let reach = crate::reach::Reach::new(&cat.0);
     let tiles = dated_by_exif(&cat.0, crate::reach::collections_described(&cat.0, &entries))
@@ -99,6 +89,31 @@ pub fn library_collections(
         })
         .collect();
     Ok(tiles)
+}
+
+/// The rows of `set`'s top level, as (folder, name, cover): what `library_collections` draws.
+fn top_entries(cat: &storylight_catalog::Catalog, set: &str) -> Result<Vec<(String, String, Option<String>)>, String> {
+    let rows = cat.collections().map_err(err)?;
+    let paths: Vec<String> = rows.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+    let all = cat.collection_privacy_all().map_err(err)?;
+    let privs: Vec<_> = paths.iter().map(|p| all.get(p).cloned().unwrap_or_default()).collect();
+    // Top level of the set = a member with no other member above it, a listed folder aside (#1128).
+    let listed = crate::privacy::listed_folders(&cat.settings(), &all);
+    let top = crate::privacy::top_of_set(set, &paths, &privs, &listed);
+    Ok(rows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| top[*i])
+        .map(|(i, (path, name, _source, cover))| {
+            let name = if listed.contains(&paths[i]) { listed_folder_card_name(name) } else { name.clone() };
+            (path.clone(), name, cover.clone())
+        })
+        .collect())
+}
+
+/// What the card of a listed folder's own photos (those directly in it) is called: the folder's name. The one place to say otherwise.
+fn listed_folder_card_name(folder_name: &str) -> String {
+    folder_name.to_string()
 }
 
 /// The folders Storylight looks in (Settings > Organize) and whether each is there now (#884, #896): `[{path, online, writable}]`, in the list's order.
@@ -239,6 +254,11 @@ fn nearest_collection_above<'a>(all: &'a [String], p: &str) -> Option<&'a str> {
 fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::PrivacyState, path: &str) -> Result<Vec<CollCard>, String> {
     let prefix = ing::pathkey::dir_prefix(path);
     let me = ing::pathkey::canon(path);
+    // A listed folder is never a parent (#1128): what is under it is at the top level. (A locked one is: see `listed_folders`.)
+    let privacy = cat.collection_privacy_all().map_err(err)?;
+    if crate::privacy::listed_folders(&cat.settings(), &privacy).contains(&me) {
+        return Ok(Vec::new());
+    }
     let registered = cat.collections().map_err(err)?;
     // `path` counts as a collection above its children whether or not it is registered (the strip is asked for the open collection)
     let mut all: Vec<String> = registered.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
@@ -246,7 +266,6 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
         all.push(me.clone());
     }
     // A child that is Archived or Sensitive when its parent is not shows in its own set, not under the parent (#707).
-    let privacy = cat.collection_privacy_all().map_err(err)?;
     let parent = privacy.get(&ing::pathkey::canon(path)).cloned().unwrap_or_default();
     let now = std::time::Instant::now();
     let mut reach = crate::reach::Reach::new(cat);
@@ -4257,6 +4276,121 @@ mod tile_dates_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #1128: the library folder, and any folder listed in Settings, is never a parent: what is directly under it is at the Library's top
+    /// level, and its own loose photos are one more collection beside them. (A first start with Pictures as the library drew one card,
+    /// Pictures, with every other folder inside it.)
+    #[test]
+    fn a_listed_folder_is_never_a_parent_so_its_folders_are_the_top_level() {
+        let base = std::env::temp_dir().join(format!("sl-listed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let photo = |dir: &std::path::Path, name: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(name), b"raw").unwrap();
+        };
+        let (pictures, second, bare) = (base.join("Pictures"), base.join("Second"), base.join("Bare"));
+        photo(&pictures, "loose.cr3");
+        photo(&pictures.join("FastFoto"), "a.cr3");
+        photo(&pictures.join("Old Photos"), "b.cr3");
+        photo(&pictures.join("Old Photos/Scans"), "c.cr3");
+        photo(&second, "loose.cr3");
+        photo(&second.join("Trip"), "d.cr3");
+        photo(&bare.join("Zoo"), "e.cr3"); // a listed folder with no loose photos
+        let key = |p: &std::path::Path| ing::pathkey::canon(&p.to_string_lossy());
+        let (cat, _) = storylight_catalog::Catalog::open_at(&base.join("c.slcat"), None).unwrap();
+        let listed = |p: &std::path::Path| ing::OverflowRoot { path: key(p), ..Default::default() };
+        let settings = ing::Settings { folders: Some(vec![listed(&pictures), listed(&second), listed(&bare)]), ..Default::default() }.from_folder_list();
+        cat.save_settings(&settings).unwrap();
+        for root in [&pictures, &second, &bare] {
+            cat.walk_register(root, true, true, &|| false).unwrap();
+        }
+        let mut top: Vec<String> = top_entries(&cat, "library").unwrap().into_iter().map(|(_, n, _)| n).collect();
+        top.sort();
+        assert_eq!(top, ["FastFoto", "Old Photos", "Pictures", "Second", "Trip", "Zoo"], "every folder directly under a listed one, and the listed ones with loose photos");
+        let st = crate::privacy::PrivacyState::default();
+        let inside = |p: &std::path::Path| child_cards(&cat, &st, &key(p)).unwrap().into_iter().map(|c| c.name).collect::<Vec<_>>();
+        assert!(inside(&pictures).is_empty(), "nothing nests under Pictures: {:?}", inside(&pictures));
+        assert!(inside(&second).is_empty(), "nor under the second listed folder");
+        assert_eq!(inside(&pictures.join("Old Photos")), ["Scans"], "a deeper folder still nests under its own parent");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #1128: the rule is "the topmost folders that hold photos, never counting the listed folder", not one level deep. With the import template's
+    /// year folders (Pictures/2026/Some event): a year holding no photos is no collection, so "Some event" is at the top level; a year holding photos
+    /// of its own ("2025") is at the top level, and its event is inside it.
+    #[test]
+    fn below_a_listed_folder_the_topmost_folders_with_photos_are_the_top_level() {
+        let base = std::env::temp_dir().join(format!("sl-listed-years-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pictures = base.join("Pictures");
+        for dir in ["", "2026/Some event", "2025", "2025/Other event"] {
+            std::fs::create_dir_all(pictures.join(dir)).unwrap();
+            std::fs::write(pictures.join(dir).join("a.cr3"), b"raw").unwrap();
+        }
+        let key = |p: &std::path::Path| ing::pathkey::canon(&p.to_string_lossy());
+        let (cat, _) = storylight_catalog::Catalog::open_at(&base.join("c.slcat"), None).unwrap();
+        let listed = ing::OverflowRoot { path: key(&pictures), ..Default::default() };
+        cat.save_settings(&ing::Settings { folders: Some(vec![listed]), ..Default::default() }.from_folder_list()).unwrap();
+        cat.walk_register(&pictures, true, true, &|| false).unwrap();
+        let mut top: Vec<String> = top_entries(&cat, "library").unwrap().into_iter().map(|(_, n, _)| n).collect();
+        top.sort();
+        assert_eq!(top, ["2025", "Pictures", "Some event"]);
+        let st = crate::privacy::PrivacyState::default();
+        let inside: Vec<String> = child_cards(&cat, &st, &key(&pictures.join("2025"))).unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(inside, ["Other event"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #1128: un-nesting never un-hides. A listed folder that is Sensitive, Archived or Locked keeps that state on every collection under it: none of
+    /// them is in the Library, Welcome leaves them out, and a locked one is still locked by the listed folder's password.
+    #[test]
+    fn what_comes_out_of_a_hidden_listed_folder_stays_hidden() {
+        for kind in ["sensitive", "archived", "locked"] {
+            let base = std::env::temp_dir().join(format!("sl-listed-{kind}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let top_folder = base.join("Listed");
+            for dir in [top_folder.clone(), top_folder.join("One"), top_folder.join("One/Deeper"), top_folder.join("Two")] {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("a.cr3"), b"raw").unwrap();
+            }
+            let key = |p: &std::path::Path| ing::pathkey::canon(&p.to_string_lossy());
+            let (cat, _) = storylight_catalog::Catalog::open_at(&base.join("c.slcat"), None).unwrap();
+            let listed = ing::OverflowRoot { path: key(&top_folder), ..Default::default() };
+            cat.save_settings(&ing::Settings { folders: Some(vec![listed]), ..Default::default() }.from_folder_list()).unwrap();
+            cat.walk_register(&top_folder, true, true, &|| false).unwrap();
+            match kind {
+                "sensitive" => cat.set_collection_privacy(&key(&top_folder), false, true).unwrap(),
+                "archived" => cat.set_collection_privacy(&key(&top_folder), true, false).unwrap(),
+                _ => cat.set_collection_lock(&key(&top_folder), Some("hash")).unwrap(),
+            }
+            let all = cat.collection_privacy_all().unwrap();
+            let hidden = crate::privacy::hidden_from_home(&all);
+            let names = |set: &str| {
+                let mut v: Vec<String> = top_entries(&cat, set).unwrap().into_iter().map(|(_, n, _)| n).collect();
+                v.sort();
+                v
+            };
+            for under in ["One", "One/Deeper", "Two"] {
+                let p = key(&top_folder.join(under));
+                let mine = &all[&p];
+                assert!(match kind { "sensitive" => mine.sensitive, "archived" => mine.archived, _ => mine.locked && mine.lock_owner.is_some() }, "{kind}: {under} inherits it");
+                assert!(crate::privacy::is_hidden(&p, &hidden), "{kind}: {under} is left out of Welcome");
+            }
+            if kind == "locked" {
+                assert_eq!(names("library"), ["Listed"], "a locked folder stays one closed card: what is in it, names and number, takes the password");
+                // opened, what is in it shows as before: inside its card
+                let st = crate::privacy::PrivacyState::default();
+                st.unlock(&key(&top_folder), 10, std::time::Instant::now());
+                let mut inside: Vec<(String, bool)> = child_cards(&cat, &st, &key(&top_folder)).unwrap().into_iter().map(|c| (c.name, c.closed)).collect();
+                inside.sort();
+                assert_eq!(inside, [("One".to_string(), false), ("Two".to_string(), false)]);
+            } else {
+                assert!(names("library").is_empty(), "{kind}: nothing of it is in the Library: {:?}", names("library"));
+                assert_eq!(names(kind), ["Listed", "One", "Two"], "{kind}: they are the set's top level");
+            }
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
     /// #707: a Locked child that is not open is a name and nothing else (no frames, no count, no dates); open, it is described as any other.
     #[test]
     fn a_locked_child_tile_shows_its_name_and_nothing_of_what_is_inside_until_it_is_open() {
@@ -4480,7 +4614,7 @@ mod library_open_timing {
             let paths: Vec<String> = rows.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
             let all = cat.collection_privacy_all().unwrap();
             let privs: Vec<_> = paths.iter().map(|p| all.get(p).cloned().unwrap_or_default()).collect();
-            let top = crate::privacy::top_of_set("library", &paths, &privs);
+            let top = crate::privacy::top_of_set("library", &paths, &privs, &crate::privacy::listed_folders(&cat.settings(), &all));
             let entries: Vec<(String, String, Option<String>)> = rows.iter().enumerate().filter(|(i, _)| top[*i]).map(|(_, (path, name, _s, cover))| (path.clone(), name.clone(), cover.clone())).collect();
             let a = ms(t);
             let t2 = std::time::Instant::now();

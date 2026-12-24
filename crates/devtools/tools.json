@@ -472,6 +472,10 @@
           "type": "integer",
           "description": "The question's number (question_list)."
         },
+        "agent": {
+          "type": "string",
+          "description": "Your session's name."
+        },
         "answer": {
           "type": "string",
           "description": "JW's answer, quoted verbatim."
@@ -498,7 +502,8 @@
         }
       },
       "required": [
-        "id"
+        "id",
+        "agent"
       ],
       "additionalProperties": false
     }

@@ -916,8 +916,7 @@ fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: boo
             crate::tasks::progress(task, i);
         };
         match crate::commands::auto::apply_to_import(&name, paths, color, wb, &cancel, &mut tick) {
-            Ok((applied, skipped)) if skipped == 0 => Ok(format!("Auto color applied to {applied} photos")),
-            Ok((applied, skipped)) => Ok(format!("Auto color applied to {applied} photos; {skipped} left as they were (edited, or not readable)")),
+            Ok(done) => Ok(done.line()),
             Err(e) if e == "cancelled" => Err(anyhow::Error::new(storylight_pipeline::Cancelled)),
             Err(e) => Err(anyhow::anyhow!(e)),
         }

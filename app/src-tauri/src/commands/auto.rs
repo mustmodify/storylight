@@ -45,9 +45,33 @@ pub struct Lights {
 
 type Shots = std::collections::HashMap<String, Lights>;
 
+/// #1143: Auto is for raw photos. What a run does when it has none, and what a run that left some says.
+const RAW_ONLY: &str = "Nothing changed: Auto is for raw photos.";
+
+/// The raws of `list`, and the other photos (each once), which Auto leaves as they are: a finished file (JPEG, TIFF, PNG) has had its light and colour chosen.
+fn raws_and_rest(list: &[String]) -> (Vec<String>, Vec<String>) {
+    let (raws, mut rest): (Vec<String>, Vec<String>) = list.iter().cloned().partition(|p| storylight_ingest::is_raw_path(std::path::Path::new(p)));
+    let mut seen = std::collections::HashSet::new();
+    rest.retain(|p| seen.insert(storylight_catalog::pathkey::canon(p)));
+    (raws, rest)
+}
+
+fn and_left_alone(line: String, not_raw: usize) -> String {
+    if not_raw == 0 {
+        line
+    } else {
+        format!("{line} {not_raw} left alone: not raw.")
+    }
+}
+
 /// The reading of every distinct path, all or nothing, and with `wb` the as-shot light of each frame the gate takes (a raw of ISO 1600 or more whose
 /// reading is -1.6 stops or darker). `step` is told how many are done.
 fn read_all(cat: &storylight_catalog::Catalog, list: &[String], wb: bool, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<(Vec<(String, f32)>, Shots), String> {
+    #[cfg(test)]
+    if list.first().is_some_and(|p| p.starts_with("c:/region1132/")) {
+        // a test's read (#1132): a fixed reading per photo; no decode
+        return Ok((list.iter().map(|p| (p.clone(), 0.3)).collect(), Shots::new()));
+    }
     #[cfg(test)]
     if list.first().is_some_and(|p| p.starts_with("c:/lane1025/")) {
         // a test's slow read (#1025): two seconds, then a fixed reading per photo; no decode
@@ -99,6 +123,10 @@ impl Parts {
     /// From the request's `parts` object; a slider part not named is on. White balance is Settings' "Auto corrects white balance" (`wb`, default on), never the
     /// request's: a `parts.wb` in an old request or an old record is not read (#1069).
     fn of(p: &Value, wb: bool) -> Result<Parts, String> {
+        // the Auto Texture pass that follows a model download (#1132): no slider and no White balance, whatever the setting
+        if p.get("texture_only").and_then(Value::as_bool) == Some(true) {
+            return Ok(Parts { exposure: false, tone: false, colour: false, wb: false });
+        }
         let all = Parts { wb, ..Parts::ALL };
         let Some(o) = p.get("parts") else { return Ok(all) };
         let o = o.as_object().ok_or("parts is an object: { exposure, tone, colour } of booleans.")?;
@@ -381,11 +409,46 @@ fn without_edits(paths: Vec<String>, has_edit: impl Fn(&str) -> bool) -> Vec<Str
 /// Auto color correction for an import (#794 S4): read each photo (`tick(i)` is called before each, where the caller paces and
 /// reports), then put the sliders on all of them as ONE change in the library history, "Auto on import: <name>, N photos", so one Undo
 /// takes it off every photo and the history is not buried under one step per photo. A photo that has an edit by the time it is reached,
-/// or again just before the change, is skipped: its edit wins. Returns how many got Auto and how many were skipped. The files are never
+/// or again just before the change, is skipped: its edit wins; a photo that is not a raw is left alone (#1143). The files are never
 /// touched; Auto only sets the library's edit rows.
-pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, cancel: &CancelFlag, tick: &mut dyn FnMut(usize)) -> Result<(usize, usize), String> {
+pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, cancel: &CancelFlag, tick: &mut dyn FnMut(usize)) -> Result<Imported, String> {
     let cat = crate::CATALOG.get().ok_or("the catalog is not ready")?;
+    apply_to_import_on(cat, name, paths, sliders, wb, cancel, tick)
+}
+
+/// What Auto on an import did.
+#[derive(Debug, PartialEq)]
+pub struct Imported {
+    pub applied: usize,
+    pub skipped: usize,
+    pub not_raw: usize,
+}
+
+impl Imported {
+    pub fn line(&self) -> String {
+        let Imported { applied, skipped, not_raw } = *self;
+        if applied + skipped == 0 && not_raw > 0 {
+            return RAW_ONLY.to_string();
+        }
+        let mut line = if skipped == 0 {
+            format!("Auto color applied to {applied} photos")
+        } else {
+            format!("Auto color applied to {applied} photos; {skipped} left as they were (edited, or not readable)")
+        };
+        if not_raw > 0 {
+            line = and_left_alone(format!("{line}."), not_raw);
+        }
+        line
+    }
+}
+
+fn apply_to_import_on(cat: &storylight_catalog::Catalog, name: &str, paths: Vec<String>, sliders: bool, wb: bool, cancel: &CancelFlag, tick: &mut dyn FnMut(usize)) -> Result<Imported, String> {
     let has_edit = |p: &str| cat.develop_get(p).ok().flatten().is_some();
+    let (paths, rest) = raws_and_rest(&paths); // #1143
+    for path in &rest {
+        crate::auto_pending::skip_path(path); // nothing is coming for it (#995)
+    }
+    let not_raw = rest.len();
     let total = paths.len();
     let mut readings: Vec<(String, f32)> = Vec::new();
     let mut shots = Shots::new();
@@ -416,7 +479,7 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, 
     }
     readings.retain(|(p, _)| keep.contains(p));
     if readings.is_empty() {
-        return Ok((0, total));
+        return Ok(Imported { applied: 0, skipped: total, not_raw });
     }
     let list: Vec<String> = readings.iter().map(|(p, _)| p.clone()).collect();
     let parts = Parts { exposure: sliders, tone: sliders, colour: sliders, wb };
@@ -424,7 +487,7 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, 
     payload["import"] = json!(name);
     storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(180))?;
     record(cat, run_rows(&readings, false, 100.0, &parts, &shots, "import", false, &std::collections::HashMap::new()));
-    Ok((readings.len(), total - readings.len()))
+    Ok(Imported { applied: readings.len(), skipped: total - readings.len(), not_raw })
 }
 
 /// `develop.auto.run`.
@@ -468,12 +531,14 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         None | Some(Value::Null) => 100.0,
         Some(v) => v.as_f64().filter(|x| x.is_finite() && (0.0..=100.0).contains(x)).ok_or("strength is 0 to 100 (percent of Auto's proposal); leave it out for 100.")?,
     };
-    let distinct = list.iter().map(|x| storylight_catalog::pathkey::canon(x)).collect::<std::collections::HashSet<_>>().len();
     for path in &list {
         if !crate::commands::photo_known(c.cat, path).map_err(|e| e.to_string())? {
             return Err(format!("Not applied: {path} is not in the catalog."));
         }
     }
+    // #1143: here, once, before anything is decoded: everything below sees the raws only (a stack's shared values come from them alone)
+    let (list, not_raw) = raws_and_rest(&list);
+    let distinct = list.iter().map(|x| storylight_catalog::pathkey::canon(x)).collect::<std::collections::HashSet<_>>().len();
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
     let source = source_of(p)?;
     let parts = Parts::of(p, c.cat.settings().auto_wb)?;
@@ -482,11 +547,29 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     if !parts.any() && !texture {
         return Err("Nothing chosen in Auto: turn on Exposure, Tone, Colour or Texture.".into());
     }
+    if list.is_empty() {
+        let mut reply = json!({ "auto": true, "photos": 0, "not_raw": not_raw, "results": [], "line": RAW_ONLY });
+        if dry {
+            reply["dry_run"] = json!(true);
+        }
+        return Ok(Run::Done(reply));
+    }
+    // #1132: without the region model the sliders go on now, and Auto Texture follows when it has been downloaded
+    let texture_later = texture && !dry && crate::region_model::missing(&list);
+    let texture = texture && !texture_later;
+    if texture_later && !parts.any() {
+        texture_when_landed(c.cat, &list, strength, source, None)?; // no Auto step for it to join
+        let mut reply = json!({ "getting": crate::region_model::getting(), "photos": distinct });
+        say_left(&mut reply, &not_raw, distinct);
+        return Ok(Run::Done(reply));
+    }
     if dry && distinct > SYNC_MAX {
         return Err(format!("A dry run covers at most {SYNC_MAX} photos; run it on fewer, or apply for real, which runs as a task."));
     }
     if distinct > SYNC_MAX || (texture && !dry) {
         let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
+        let left = not_raw.len();
+        let fold_into = p.get("fold_into").and_then(Value::as_str).map(str::to_string);
         let spec = crate::tasks::Spec {
             kind: "auto",
             label: format!("Auto on {distinct} photos"),
@@ -532,7 +615,12 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
                 payload["mask_id"] = json!(super::auto_texture::MASK_ID);
             }
             let apply_began = std::time::Instant::now();
-            let reply = storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+            if let Some(into) = &fold_into {
+                payload["fold_into"] = json!(into);
+            }
+            let msg = storylight_bus::Message::backend(develop::TOPIC, payload);
+            let step = msg.id.clone(); // the Auto step a late Auto Texture pass belongs to (#1141)
+            let reply = storylight_bus::bus().call(msg, std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
             let skipped: Vec<String> = develop::skipped_of(&reply);
             for path in &skipped {
                 crate::applog::warn("auto-977", &format!("{path}: changed while Auto ran, left as it is"));
@@ -545,9 +633,21 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             let applied: Vec<(String, f32)> = readings.iter().filter(|(p, _)| !skipped_keys.contains(&storylight_catalog::pathkey::canon(p))).cloned().collect();
             record(cat, run_rows(&applied, pooled, strength, &parts, &shots, source, texture, &decided));
             let textured_now = textured.iter().filter(|p| !skipped_keys.contains(*p)).count();
-            Ok(finish_line(applied.len(), textured_now, skipped.len()))
+            let mut line = and_left_alone(finish_line(applied.len(), textured_now, skipped.len()), left);
+            if texture_later {
+                let paths: Vec<String> = applied.iter().map(|(p, _)| p.clone()).collect();
+                line = format!("{line} {}", follows(texture_when_landed(cat, &paths, strength, source, Some(step))));
+            }
+            Ok(line)
         });
-        return Ok(Run::Done(json!({ "task": task, "photos": distinct, "pooled": pooled })));
+        let mut reply = json!({ "task": task, "photos": distinct, "pooled": pooled });
+        if texture_later {
+            reply["getting"] = json!(crate::region_model::getting());
+        }
+        if !not_raw.is_empty() {
+            reply["not_raw"] = json!(not_raw); // the task's own line says the count when it ends
+        }
+        return Ok(Run::Done(reply));
     }
     // Up to SYNC_MAX photos, no Auto Texture (#1025): the row runs OFF the command lane, on its own thread, so the 1 to 3 s it takes to read the photos holds no
     // other command (a flag, a rating, an undo on another photo). It sends the lane ONE step, the same `develop.set` the task path sends, with the snapshot of what
@@ -562,17 +662,78 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             let (_, reports) = texture_all(c.cat, &readings, pooled, strength, &parts, &shots, &CancelFlag::default(), false, &mut |_| {})?;
             add_reports(&mut results, &reports);
         }
-        return Ok(Run::Done(json!({ "dry_run": true, "photos": readings.len(), "pooled": pooled, "results": results })));
+        let mut reply = json!({ "dry_run": true, "photos": readings.len(), "pooled": pooled, "results": results });
+        say_left(&mut reply, &not_raw, readings.len());
+        return Ok(Run::Done(reply));
     }
     payload["read"] = snapshot;
-    let mut reply = c.bus.call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60))?;
+    let msg = storylight_bus::Message::backend(develop::TOPIC, payload);
+    let step = msg.id.clone();
+    let mut reply = c.bus.call(msg, std::time::Duration::from_secs(60))?;
     let skipped_keys: std::collections::HashSet<String> = develop::skipped_of(&reply).iter().map(|p| storylight_catalog::pathkey::canon(p)).collect();
     let applied: Vec<(String, f32)> = readings.iter().filter(|(p, _)| !skipped_keys.contains(&storylight_catalog::pathkey::canon(p))).cloned().collect();
     record(c.cat, run_rows(&applied, pooled, strength, &parts, &shots, source, false, &std::collections::HashMap::new()));
     reply["auto"] = json!(true);
     reply["pooled"] = json!(pooled);
     reply["results"] = Value::Array(results);
+    say_left(&mut reply, &not_raw, applied.len());
+    if texture_later {
+        let paths: Vec<String> = applied.iter().map(|(p, _)| p.clone()).collect();
+        match texture_when_landed(c.cat, &paths, strength, source, Some(step)) {
+            Ok(()) => reply["getting"] = json!(crate::region_model::getting()),
+            Err(why) => reply["texture_left_out"] = json!(follows(Err(why))),
+        }
+    }
     Ok(Run::Done(reply))
+}
+
+/// The photos left alone, and the line that says so, on a run's answer (#1143).
+fn say_left(reply: &mut Value, not_raw: &[String], applied: usize) {
+    if not_raw.is_empty() {
+        return;
+    }
+    reply["not_raw"] = json!(not_raw);
+    reply["line"] = json!(and_left_alone(finish_line(applied, 0, 0), not_raw.len()));
+}
+
+/// What the run's answer says about the Auto Texture still to come.
+fn follows(queued: Result<(), String>) -> String {
+    match queued {
+        Ok(()) => format!("{} Auto Texture follows.", crate::region_model::getting()),
+        Err(why) => format!("Auto Texture was left out: {why}"),
+    }
+}
+
+/// A photo's stored edit without its masks: what says whether Auto's sliders are still as they were.
+fn sliders_as_stored(cat: &storylight_catalog::Catalog, path: &str) -> Value {
+    let mut v = stored_edit_of(cat, path).and_then(|e| serde_json::to_value(e).ok()).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("masks");
+    }
+    v
+}
+
+/// #1132: Auto Texture alone, for photos whose sliders are on, once the region model has landed. A photo changed since (an Undo too) is left as it is.
+/// `after` is the request that put the sliders on: the pass joins its undo step when nothing came between (#1141).
+fn texture_when_landed(cat: &storylight_catalog::Catalog, paths: &[String], strength: f64, source: &'static str, after: Option<String>) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let then: Vec<(String, Value)> = paths.iter().map(|p| (p.clone(), sliders_as_stored(cat, p))).collect();
+    crate::region_model::fetch_then(
+        paths,
+        Box::new(move || {
+            let Some(cat) = crate::CATALOG.get() else { return };
+            let still: Vec<String> = then.into_iter().filter(|(p, was)| sliders_as_stored(cat, p) == *was).map(|(p, _)| p).collect();
+            if still.is_empty() {
+                return;
+            }
+            let request = json!({ "paths": still, "strength": strength, "source": source, "texture_only": true, "fold_into": after });
+            if let Err(e) = storylight_bus::bus().call(storylight_bus::Message::backend("develop.auto.run", request), std::time::Duration::from_secs(60)) {
+                crate::applog::warn("auto-texture", &format!("after the region model landed: {e}"));
+            }
+        }),
+    )
 }
 
 /// Are Temp and Tint still what Auto WB put (the Temp at the strength it was applied at, and Tint 0)? Only then does the strength slider move them again.
@@ -1081,6 +1242,7 @@ mod tests {
         assert_eq!(Parts::of(&json!({}), true), Ok(Parts { wb: true, ..Parts::ALL }));
         assert_eq!(Parts::of(&json!({ "parts": { "wb": false } }), true), Ok(Parts { wb: true, ..Parts::ALL }), "the old request's wb is ignored");
         assert_eq!(Parts::of(&json!({ "parts": { "wb": true } }), false), Ok(Parts::ALL), "...in both directions");
+        assert_eq!(Parts::of(&json!({ "texture_only": true }), true), Ok(Parts { exposure: false, tone: false, colour: false, wb: false }), "#1132: the pass after the download moves nothing");
         assert!(!Parts { exposure: false, tone: false, colour: false, wb: false }.any());
         assert!(Parts { exposure: false, tone: false, colour: false, wb: true }.any(), "White balance alone is a run");
     }
@@ -1230,7 +1392,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
-        let paths: Vec<String> = ["a", "b"].iter().map(|n| format!("c:/lane1025/{n}.jpg")).collect();
+        let paths: Vec<String> = ["a", "b"].iter().map(|n| format!("c:/lane1025/{n}.cr3")).collect();
         cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = init_on(bus, cat.clone());
@@ -1258,6 +1420,118 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// #1132: without the region model Auto's sliders go on at once, the answer says what is coming, and one Auto Texture pass for all the run's
+    /// photos waits for the model (nothing is downloaded here).
+    #[test]
+    fn without_the_region_model_the_sliders_apply_at_once_and_texture_waits() {
+        use crate::commands::init_on;
+        use storylight_bus::Message;
+        let d = std::env::temp_dir().join(format!("sl-auto1132-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let paths: Vec<String> = ["a", "b"].iter().map(|n| format!("c:/region1132/{n}.cr3")).collect();
+        cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
+        let _missing = crate::region_model::pretend::missing_under("c:/region1132/");
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _lane = init_on(bus, cat.clone());
+        let reply = bus.call(Message::backend("develop.auto.run", json!({ "paths": paths })), std::time::Duration::from_secs(30)).unwrap();
+        assert_eq!(reply["getting"], json!("Getting the region model (39 MB)…"), "{reply}");
+        assert!(reply.get("task").is_none(), "no render to wait for: {reply}");
+        for p in &paths {
+            let stored: Value = serde_json::from_str(&cat.develop_get(p).unwrap().unwrap().0).unwrap();
+            assert_ne!(stored["exposure"].as_f64().unwrap_or(0.0), 0.0, "the sliders are on: {stored}");
+        }
+        assert_eq!(crate::region_model::pretend::waiting(), 1, "one Auto Texture pass waits, not one a photo");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #1143: a catalog with `names` under `dir`, on its own bus and lane. Under `c:/region1132/` a read is pretend; anywhere else a decode of these files would fail, so a
+    /// run that answers there read nothing.
+    fn raw_only_setup(tag: &str, dir: &str, names: &[&str]) -> (std::path::PathBuf, std::sync::Arc<storylight_catalog::Catalog>, &'static storylight_bus::Bus, Vec<storylight_bus::Receiver>, Vec<String>) {
+        let d = std::env::temp_dir().join(format!("sl-auto1143-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let paths: Vec<String> = names.iter().map(|n| format!("{dir}{n}")).collect();
+        cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let lane = crate::commands::init_on(bus, cat.clone());
+        (d, cat, bus, lane, paths)
+    }
+
+    fn auto_call(bus: &storylight_bus::Bus, payload: Value) -> Value {
+        bus.call(storylight_bus::Message::backend("develop.auto.run", payload), std::time::Duration::from_secs(30)).unwrap()
+    }
+
+    #[test]
+    fn auto_does_the_raws_of_a_mixed_run_and_says_what_it_left() {
+        let (d, cat, bus, _lane, p) = raw_only_setup("mixed", "c:/region1132/mixed/", &["a.cr3", "b.JPG", "c.dng", "d.tif", "e.png"]);
+        let reply = auto_call(bus, json!({ "paths": p, "texture": false }));
+        assert_eq!(reply["not_raw"], json!([p[1], p[3], p[4]]), "{reply}");
+        assert_eq!(reply["line"], json!("Auto applied to 2 photos. 3 left alone: not raw."), "{reply}");
+        for i in [1, 3, 4] {
+            assert!(cat.develop_get(&p[i]).unwrap().is_none(), "{} was changed", p[i]);
+        }
+        for i in [0, 2] {
+            assert!(cat.develop_get(&p[i]).unwrap().is_some(), "{} got Auto", p[i]);
+        }
+        assert_eq!(cat.auto_runs_count().unwrap(), 2, "no run is stored for a photo left alone");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn auto_on_finished_files_alone_changes_nothing_and_reads_nothing() {
+        let (d, cat, bus, _lane, p) = raw_only_setup("none", "c:/raw1143/", &["a.jpg", "b.tiff"]);
+        for extra in [json!({}), json!({ "texture": false }), json!({ "pooled": true }), json!({ "dry_run": true }), json!({ "source": "drawer", "strength": 50 })] {
+            let mut payload = json!({ "paths": p });
+            payload.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let reply = auto_call(bus, payload);
+            assert_eq!(reply["line"], json!("Nothing changed: Auto is for raw photos."), "{reply}");
+            assert_eq!(reply["not_raw"], json!(p), "{reply}");
+            assert_eq!(reply["photos"], json!(0), "{reply}");
+            assert!(reply.get("task").is_none(), "{reply}");
+        }
+        assert!(p.iter().all(|p| cat.develop_get(p).unwrap().is_none()));
+        assert_eq!(cat.auto_runs_count().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_stack_of_both_shares_values_among_its_raws_only() {
+        let (d, cat, bus, _lane, p) = raw_only_setup("pooled", "c:/region1132/pooled/", &["a.cr3", "b.jpg", "c.cr3"]);
+        let reply = auto_call(bus, json!({ "paths": p, "pooled": true, "texture": false }));
+        assert_eq!(reply["results"].as_array().unwrap().len(), 2, "{reply}");
+        assert_eq!(cat.develop_get(&p[0]).unwrap().unwrap().0, cat.develop_get(&p[2]).unwrap().unwrap().0);
+        assert!(cat.develop_get(&p[1]).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_auto_already_on_a_jpeg_stays_and_its_strength_still_moves() {
+        let (d, cat, bus, _lane, p) = raw_only_setup("old", "c:/raw1143/old/", &["a.jpg"]);
+        cat.develop_set(&p[0], &json!({ "exposure": 0.8, "auto": { "proposed": { "exposure": 0.8 }, "strength": 100 } }).to_string()).unwrap();
+        let before = cat.develop_get(&p[0]).unwrap().unwrap().0;
+        auto_call(bus, json!({ "paths": p }));
+        assert_eq!(cat.develop_get(&p[0]).unwrap().unwrap().0, before);
+        bus.call(storylight_bus::Message::backend("develop.auto.strength.set", json!({ "paths": p, "strength": 50 })), std::time::Duration::from_secs(30)).unwrap();
+        let now: Value = serde_json::from_str(&cat.develop_get(&p[0]).unwrap().unwrap().0).unwrap();
+        assert!((now["exposure"].as_f64().unwrap() - 0.4).abs() < 1e-6, "{now}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn auto_on_import_leaves_finished_files_alone() {
+        let (d, cat, _bus, _lane, p) = raw_only_setup("import", "c:/raw1143/import/", &["a.jpg", "b.png"]);
+        let got = apply_to_import_on(&cat, "Trip", p.clone(), true, true, &CancelFlag::default(), &mut |_| {}).unwrap();
+        assert_eq!(got, Imported { applied: 0, skipped: 0, not_raw: 2 });
+        assert_eq!(got.line(), "Nothing changed: Auto is for raw photos.");
+        assert_eq!(Imported { applied: 8, skipped: 0, not_raw: 3 }.line(), "Auto color applied to 8 photos. 3 left alone: not raw.");
+        assert_eq!(Imported { applied: 8, skipped: 0, not_raw: 0 }.line(), "Auto color applied to 8 photos");
+        assert!(p.iter().all(|p| cat.develop_get(p).unwrap().is_none()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// #1025: two Autos on the same photo, back to back, never interleave: the second starts when the first has landed (its snapshot is taken after), so
     /// neither is skipped and the replies arrive in the order sent.
     #[test]
@@ -1267,7 +1541,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
-        let path = "c:/lane1025/a.jpg".to_string();
+        let path = "c:/lane1025/a.cr3".to_string();
         cat.photo_add(&[(path.clone(), 1)]).unwrap();
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = crate::commands::init_on(bus, cat.clone());
@@ -1286,6 +1560,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// #1141: the undo held behind an Auto takes that Auto back. Develop's Ctrl+Z asks for the photo's own history; Auto records in the library's.
+    #[test]
+    fn develops_undo_after_a_real_auto_takes_it_back_and_redo_returns() {
+        use storylight_bus::Message;
+        let d = std::env::temp_dir().join(format!("sl-auto1141-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        let path = "c:/lane1025/undo.cr3".to_string();
+        cat.photo_add(&[(path.clone(), 1)]).unwrap();
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _lane = crate::commands::init_on(bus, cat.clone());
+        let wait = std::time::Duration::from_secs(30);
+        let exposure = || cat.develop_get(&path).unwrap().map_or(0.0, |(j, _)| serde_json::from_str::<Value>(&j).unwrap()["exposure"].as_f64().unwrap_or(0.0));
+        bus.call(Message::backend("develop.auto.run", json!({ "paths": [path], "texture": false })), wait).unwrap();
+        let auto = exposure();
+        assert_ne!(auto, 0.0, "Auto moved the exposure");
+        let undone = bus.call(Message::backend("history.undo", json!({ "image": path })), wait).unwrap();
+        assert_eq!(undone["status"], json!("applied"), "{undone}");
+        assert_eq!(exposure(), 0.0, "Auto is taken back");
+        let redone = bus.call(Message::backend("history.redo", json!({ "image": path })), wait).unwrap();
+        assert_eq!(redone["status"], json!("applied"), "{redone}");
+        assert_eq!(exposure(), auto);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// #1025: Auto's step on the lane is the one write, not the read: the fastest of 5 applies of a run's payload (the snapshot taken, the plan made, no photo
     /// decoded) holds the lane under 50 ms (FPA 4259: the fastest of 5, so a neighbour's build cannot fail it and a decode or a file read on the step would).
     #[test]
@@ -1294,7 +1594,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
-        let paths: Vec<String> = ["a", "b", "c"].iter().map(|n| format!("c:/shoot/{n}.jpg")).collect();
+        let paths: Vec<String> = ["a", "b", "c"].iter().map(|n| format!("c:/shoot/{n}.cr3")).collect();
         cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = crate::commands::init_on(bus, cat.clone());

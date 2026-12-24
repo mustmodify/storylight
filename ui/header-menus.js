@@ -78,14 +78,29 @@ function headerMenuHtml(id, label, icon, cardHtml, cls = "") {
 /// whole collection have that flag (`counts` = { p, u, r, s }; kept current by `paintFilterCounts`), and the key at the right toggles
 /// the row while the card is open.
 function filterCardHtml(letters, counts = {}) {
-  const on = (c) => String(letters).includes(c);
+  const parts = filterParts(letters);
+  const on = (c) => (c === "s" ? parts.shortlisted : parts.flags.includes(c));
+  const shape = ([c, name]) =>
+    `<label class="hrow"><input type="checkbox" data-shape="${c}"${parts.orientation.includes(c) ? " checked" : ""}> ${name} <span class="hcount" data-shape-count="${c}">${counts.shape?.[c] ?? ""}</span></label>`;
+  const unmeasured = counts.shape?.none || 0;
   const row = ([c, name, key]) =>
     `<label class="hrow"><input type="checkbox" data-flag="${c}"${on(c) ? " checked" : ""}> ${name} <span class="hcount" data-count="${c}">${counts[c] ?? ""}</span><kbd>${key}</kbd></label>`;
-  return [["p", "Picked", "P"], ["k", "Kept", "K"], ["u", "Undecided", "U"], ["r", "Rejected", "X"]].map(row).join("") + `<div class="hsep"></div>` + row(["s", "Shortlisted", "S"]);
+  return [["p", "Picked", "P"], ["k", "Kept", "K"], ["u", "Undecided", "U"], ["r", "Rejected", "X"]].map(row).join("") + `<div class="hsep"></div>` + row(["s", "Shortlisted", "S"])
+    + `<div class="hsep"></div>` + [["p", "Portrait"], ["l", "Landscape"], ["o", "Other"]].map(shape).join("")
+    + `<div class="hrow hnote" data-shape-note${unmeasured ? "" : " hidden"}>${unmeasuredText(unmeasured)}</div>`;
 }
+
+const unmeasuredText = (n) => (n ? `${n} not measured yet` : "");
 
 /// Keep the Filter card's counts current: the number of photos of the whole collection with each flag, not what the filter shows.
 function paintFilterCounts(counts) {
+  const cards = (sel) => document.querySelectorAll(`#card-filter ${sel}, #card-filter-grid ${sel}`);
+  for (const c of ["p", "l", "o"]) for (const el of cards(`.hcount[data-shape-count="${c}"]`)) el.textContent = String(counts.shape?.[c] ?? "");
+  const unmeasured = counts.shape?.none || 0;
+  for (const el of cards("[data-shape-note]")) {
+    el.hidden = !unmeasured;
+    el.textContent = unmeasuredText(unmeasured);
+  }
   for (const c of ["p", "k", "u", "r", "s"]) {
     // the collection header's card, and the Grid view's own copy in its drawer header (#839)
     for (const el of document.querySelectorAll(`#card-filter .hcount[data-count="${c}"], #card-filter-grid .hcount[data-count="${c}"]`)) el.textContent = String(counts[c] ?? "");

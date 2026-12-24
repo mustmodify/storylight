@@ -13,7 +13,7 @@
       el = document.createElement("div");
       el.id = "sl-shutdown";
       el.setAttribute("role", "status");
-      el.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:rgba(10,10,12,.9);color:#e8e8ea;font:500 20px system-ui,sans-serif;letter-spacing:.2px";
+      el.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:rgba(10,10,12,.9);color:#e8e8ea;font:500 calc(20px * var(--text-scale)) system-ui,sans-serif;letter-spacing:.2px";
       document.body.appendChild(el);
     }
     return el;

@@ -413,7 +413,9 @@ pub fn many(payload: &Value) -> Result<Run, String> {
     let spots_skipped_in = spots_skipped.clone();
     let vibe = payload.get("vibe").and_then(Value::as_str).map(str::to_string);
     let auto = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
-    Ok(Run::Ops(Change {
+    // #1141: the pass that follows an Auto once its model has landed names that Auto's request, to be one step with it
+    let into = payload.get("fold_into").and_then(Value::as_str).map(str::to_string);
+    let change = Change {
         build: Box::new(move |tx| {
             // the values to put: as given, or the source's as Develop shows them now
             let settings: Map<String, Value> = match &from {
@@ -518,7 +520,11 @@ pub fn many(payload: &Value) -> Result<Run, String> {
             let skipped_spots = spots_skipped.lock().unwrap_or_else(|e| e.into_inner()).clone();
             Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply, "skipped": skipped, "skipped_spots": skipped_spots }))
         }),
-    }))
+    };
+    Ok(match into {
+        Some(into) => Run::OpsInto(change, into),
+        None => Run::Ops(change),
+    })
 }
 
 /// `now` (the photo's masks as stored) with the run's own mask `ours` in place of the one with its id, or added at the end; `None` when the photo

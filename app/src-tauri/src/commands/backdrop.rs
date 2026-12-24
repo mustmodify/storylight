@@ -85,9 +85,12 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             return Err(format!("Not applied: {path} is not in the catalog."));
         }
     }
-    // both models are needed: the answer says which one is missing, now, instead of a task that fails
-    storylight_library::ai_mask::availability("ground")?;
+    // both models are needed: the answer says which one is missing, now, instead of a task that fails. The region model is fetched and the run follows (#1132).
     storylight_library::ai_mask::availability("subject")?;
+    if let Some(later) = crate::region_model::defer(c, &distinct) {
+        return later;
+    }
+    storylight_library::ai_mask::availability("ground")?;
     let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
     let n = distinct.len();
     let spec = crate::tasks::Spec {

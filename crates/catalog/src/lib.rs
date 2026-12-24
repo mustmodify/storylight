@@ -486,6 +486,20 @@ pub struct StackSnap {
     pub files: Vec<String>,
 }
 
+/// What a photo's own history scope begins with; the rest is the photo's canonical path.
+pub const PHOTO_SCOPE: &str = "image:";
+
+const HISTORY_SELECT: &str = "SELECT id, scope, msg_id, topic, actor, label, op, inverse, prev, undone, created_at FROM history";
+
+/// The library's steps that changed the edit of the photo `key` names, newest first.
+fn library_develop_steps(conn: &rusqlite::Connection, key: &ChangeKey) -> Result<Vec<HistoryEntry>> {
+    // only rows that name the photo are read out and parsed: a run over a whole shoot is a big row
+    let named = serde_json::to_string(key.as_str())?;
+    let mut st = conn.prepare(&format!("{HISTORY_SELECT} WHERE scope='library' AND instr(prev, ?1) > 0 ORDER BY created_at DESC, id DESC"))?;
+    let all = st.query_map([named], HistoryEntry::from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(all.into_iter().filter(|e| e.prev.iter().any(|p| p.key == *key && p.field == ops::DEVELOP)).collect())
+}
+
 /// A recorded history entry.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct HistoryEntry {
@@ -883,7 +897,10 @@ impl CatalogTx<'_> {
     pub fn history_push(&self, entry: &NewHistory) -> Result<i64> {
         self.tx.execute("DELETE FROM history WHERE scope=?1 AND undone=1", [&entry.scope])?;
         self.tx.execute(
-            "INSERT INTO history(scope, msg_id, topic, actor, label, op, inverse, prev) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            // Each step is later than every one before it, even two in one millisecond or with the clock set back: a photo's undo orders its own
+            // steps and the library's by this time (#1141)
+            "INSERT INTO history(scope, msg_id, topic, actor, label, op, inverse, prev, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+               max(unixepoch('subsec'), COALESCE((SELECT max(created_at) FROM (SELECT created_at FROM history ORDER BY id DESC LIMIT 32)), 0) + 0.001))",
             params![entry.scope, entry.msg_id, entry.topic, entry.actor, entry.label, entry.op, entry.inverse, entry.prev],
         )?;
         let id = self.tx.last_insert_rowid();
@@ -896,14 +913,100 @@ impl CatalogTx<'_> {
     }
 
     /// The entry Ctrl+Z would undo in `scope`: the newest one still applied.
+    /// A photo's scope answers with the newest change to the photo's edit wherever it is recorded (#1141).
     pub fn history_undo_next(&self, scope: &str) -> Result<Option<HistoryEntry>> {
+        if let Some(path) = scope.strip_prefix(PHOTO_SCOPE) {
+            return self.history_photo_next(scope, path, false);
+        }
         self.history_one("WHERE scope=?1 AND undone=0 ORDER BY id DESC LIMIT 1", scope)
     }
 
     /// The entry Ctrl+Shift+Z would redo in `scope`: the most recently undone,
     /// which is the oldest of the undone ones.
     pub fn history_redo_next(&self, scope: &str) -> Result<Option<HistoryEntry>> {
+        if let Some(path) = scope.strip_prefix(PHOTO_SCOPE) {
+            return self.history_photo_next(scope, path, true);
+        }
         self.history_one("WHERE scope=?1 AND undone=1 ORDER BY id ASC LIMIT 1", scope)
+    }
+
+    /// The next step of a photo's undo (or redo): from its own history, or a library step that changed its edit (Auto, a look, a mask, a
+    /// paste: every `develop.set` with `paths`). A library step is redo-able only while the photo is still as the undo left it.
+    fn history_photo_next(&self, scope: &str, path: &str, redo: bool) -> Result<Option<HistoryEntry>> {
+        let order = if redo { "created_at ASC, id ASC" } else { "created_at DESC, id DESC" };
+        let undone = redo as i64;
+        let own = self.history_one(&format!("WHERE scope=?1 AND undone={undone} ORDER BY {order} LIMIT 1"), scope)?;
+        let key = ChangeKey::photo_text(path);
+        let mut shared = None;
+        for e in library_develop_steps(&self.tx, &key)?.into_iter().filter(|e| e.undone == redo) {
+            if redo {
+                let now = self.last_change(&key, ops::DEVELOP)?;
+                if e.prev.iter().any(|p| p.key == key && p.field == ops::DEVELOP && p.msg != now) {
+                    continue;
+                }
+            }
+            // newest first: the first is the undo's, the last the redo's
+            shared = Some(e);
+            if !redo {
+                break;
+            }
+        }
+        Ok(match (own, shared) {
+            (Some(a), Some(b)) => {
+                let a_later = (a.created_at, a.id) > (b.created_at, b.id);
+                Some(if a_later != redo { a } else { b })
+            }
+            (a, b) => a.or(b),
+        })
+    }
+
+    /// Give a photo's history its own part of the library step `id` (#1141): the whole row moves when the step changed only this photo; else the
+    /// library's row keeps the other photos and a new row holds this one's, at the same time in the order. No other row changes, and no id.
+    pub fn history_split_photo(&self, id: i64, scope: &str) -> Result<()> {
+        let Some(path) = scope.strip_prefix(PHOTO_SCOPE) else { anyhow::bail!("{scope} is not a photo's history") };
+        let Some(e) = self.tx.query_row(&format!("{HISTORY_SELECT} WHERE id=?1"), [id], HistoryEntry::from_row).optional()? else {
+            return Ok(());
+        };
+        let key = ChangeKey::photo_text(path);
+        let (mine, rest) = e.op.split_develop(path);
+        let (mine_inverse, rest_inverse) = e.inverse.split_develop(path);
+        if rest.is_empty() && rest_inverse.is_empty() {
+            self.tx.execute("UPDATE history SET scope=?2 WHERE id=?1", params![id, scope])?;
+            return Ok(());
+        }
+        let (mine_prev, rest_prev): (Vec<PrevMsg>, Vec<PrevMsg>) = e.prev.iter().cloned().partition(|p| p.key == key && p.field == ops::DEVELOP);
+        self.history_rewrite(id, &rest, &rest_inverse, &rest_prev)?;
+        self.tx.execute(
+            "INSERT INTO history(scope, msg_id, topic, actor, label, op, inverse, prev, undone, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                scope,
+                e.msg_id,
+                e.topic,
+                e.actor,
+                format!("{} (this photo)", e.label),
+                serde_json::to_string(&mine)?,
+                serde_json::to_string(&mine_inverse)?,
+                serde_json::to_string(&mine_prev)?,
+                e.undone as i64,
+                e.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Replace what a step holds: a split (above), or a later pass folded into the step it belongs to.
+    pub fn history_rewrite(&self, id: i64, op: &Op, inverse: &Op, prev: &[PrevMsg]) -> Result<()> {
+        self.tx.execute(
+            "UPDATE history SET op=?2, inverse=?3, prev=?4 WHERE id=?1",
+            params![id, serde_json::to_string(op)?, serde_json::to_string(inverse)?, serde_json::to_string(prev)?],
+        )?;
+        Ok(())
+    }
+
+    /// End any redo in `scope`, as a new change does.
+    pub fn history_end_redo(&self, scope: &str) -> Result<()> {
+        self.tx.execute("DELETE FROM history WHERE scope=?1 AND undone=1", [scope])?;
+        Ok(())
     }
 
     fn history_one(&self, tail: &str, scope: &str) -> Result<Option<HistoryEntry>> {
@@ -3066,9 +3169,17 @@ impl Catalog {
     }
 
     /// A scope's history, newest first: what is applied (undoable) and, marked
-    /// `undone`, what could be redone.
+    /// `undone`, what could be redone. A photo's list has the library's steps on its edit too, as its undo does (#1141).
     pub fn history_list(&self, scope: &str, limit: usize) -> Result<Vec<HistoryEntry>> {
         let conn = self.reader();
+        if let Some(path) = scope.strip_prefix(PHOTO_SCOPE) {
+            let mut st = conn.prepare(&format!("{HISTORY_SELECT} WHERE scope=?1"))?;
+            let mut v = st.query_map([scope], HistoryEntry::from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            v.extend(library_develop_steps(&conn, &ChangeKey::photo_text(path))?);
+            v.sort_by(|a, b| b.created_at.total_cmp(&a.created_at).then(b.id.cmp(&a.id)));
+            v.truncate(limit);
+            return Ok(v);
+        }
         let mut st = conn.prepare(
             "SELECT id, scope, msg_id, topic, actor, label, op, inverse, prev, undone, created_at
              FROM history WHERE scope=?1 ORDER BY id DESC LIMIT ?2",
@@ -5666,6 +5777,36 @@ mod open_copy_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #1141: a photo's undo orders its own steps and the library's by time, so a clock set back between two pushes must not put the second before the first.
+    #[test]
+    fn a_step_pushed_after_the_clock_went_back_is_still_the_later_one() {
+        let dir = std::env::temp_dir().join(format!("sl-history-clock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
+        let entry = |scope: &str, msg: &str| super::NewHistory {
+            scope: scope.into(),
+            msg_id: msg.into(),
+            topic: "develop.set".into(),
+            actor: "user".into(),
+            label: msg.into(),
+            op: r#"{"op":"batch","ops":[]}"#.into(),
+            inverse: r#"{"op":"batch","ops":[]}"#.into(),
+            prev: "[]".into(),
+        };
+        cat.transaction(|tx| {
+            let first = tx.history_push(&entry("image:c:/a.cr3", "first"))?;
+            // the first was stamped by a clock an hour ahead of the one the second is pushed under
+            tx.tx.execute("UPDATE history SET created_at = created_at + 3600 WHERE id=?1", [first])?;
+            tx.history_push(&entry("library", "second"))?;
+            Ok(())
+        })
+        .unwrap();
+        let at = |scope: &str| cat.history_list(scope, 1).unwrap()[0].created_at;
+        assert!(at("library") > at("image:c:/a.cr3"), "pushed second, ordered second");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #1070 A2b-1: the relink's folder strings come out as the hand-written version made them, for the corpus the env var `SL_PATH_CORPUS` names
     /// (one path per line, CSV first column) and for the awkward shapes: a drive root, a share, trailing slashes, backslashes, mixed case.
     #[test]

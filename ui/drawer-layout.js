@@ -1112,8 +1112,7 @@ function expandStack(g0, stackEl, keep) {
   wireHeaderMenus(loupe);
   // the Filter is the collection's single flag filter, in a stack's header as in the Grid view's (#956): a Filter that hides photos says so in the header
   loupe.querySelector("#card-filter-grid").onchange = () => {
-    const letters = [...loupe.querySelector("#card-filter-grid").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
-    setFlagFilter(filterForLetters(letters));
+    setFlagFilter(filterOfCard(loupe.querySelector("#card-filter-grid")));
   };
   if (synth) {
     // the Grid view's Sort is the collection's

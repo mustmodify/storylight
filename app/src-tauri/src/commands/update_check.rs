@@ -231,6 +231,15 @@ mod tests {
         assert!(!is_newer("junk", "0.1.0") && !is_newer("0.2.0", "junk"));
     }
 
+    /// #1148: the release tags are `v1.0`, then `v1.0.1`. The first release's program called itself 0.1.0.
+    #[test]
+    fn this_version_is_newer_than_the_first_release_and_101_is_its_own_tag() {
+        assert!(is_newer(env!("CARGO_PKG_VERSION"), "v1.0"), "{}", env!("CARGO_PKG_VERSION"));
+        assert!(is_newer("v1.0.1", "1.0") && is_newer("v1.0.1", "0.1.0"), "both a v1.0 install and its 0.1.0 program are told of it");
+        assert!(!is_newer("v1.0.1", "1.0.1") && !is_newer("1.0.1", "v1.0.1"), "a 1.0.1 is not told of itself");
+        assert!(!is_newer("v1.0", "1.0.1"));
+    }
+
     #[test]
     fn the_release_is_read_only_when_it_is_a_release_of_this_repository() {
         assert_eq!(latest_from_json(&body("v0.2.0"), PREFIX), Some(Release { version: "0.2.0".into(), url: format!("{PREFIX}tag/v0.2.0") }));

@@ -51,7 +51,7 @@ pub fn availability_in(group: &str, dirs: &[std::path::PathBuf]) -> Result<(), S
             if has(LANDSCAPE_MODEL) && has(PORTRAIT_MODEL) {
                 Ok(())
             } else {
-                Err("Sky masks need the bundled region model, which this build doesn't have. (Plants, water, ground, building and person masks need it too.)".to_string())
+                Err("Sky masks need the region model, which is not downloaded yet (models_download_run with id regions). (Plants, water, ground, building and person masks need it too.)".to_string())
             }
         }
         Target::Subject => {
@@ -1248,7 +1248,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&empty);
         std::fs::create_dir_all(&empty).unwrap();
         let why = availability_in("sky", &[empty.clone()]).unwrap_err();
-        assert!(why.contains("Sky masks need the bundled region model, which this build doesn't have"), "{why}");
+        assert!(why.contains("Sky masks need the region model, which is not downloaded yet"), "{why}");
         assert!(availability_in("plants", &[empty.clone()]).is_err() && availability_in("person", &[empty.clone()]).is_err());
         assert!(availability_in("subject", &[empty.clone()]).unwrap_err().contains("subject model"));
         assert!(availability_in("cat", &[empty.clone()]).unwrap_err().contains("no group"));

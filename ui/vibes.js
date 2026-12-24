@@ -51,6 +51,8 @@ const AUTO_WORDS = {
   nothing: "Nothing chosen in Auto",
   working: "Auto is working on this photo",
   failed: (why) => `Auto did not finish: ${why}`,
+  rawOnly: "Auto is for raw photos. This one is already finished.",
+  leftAlone: (n) => `${n} left alone: not raw.`,
   strength: "Strength",
   strengthTitle: "How much of what Auto proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto strength in Develop.",
 };
@@ -127,6 +129,15 @@ const autoPartsAny = () => Object.values(autoParts).some(Boolean);
 /// The `parts` of an Auto request: the parts left out keep their sliders; White balance (#739) is off unless a request says it is on. The look browser's Auto tiles ask the same.
 const autoPartsRequest = () => ({ exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour });
 
+/// What Auto's hint says: running or done, and that the region model is on its way when it is (#1132; with nothing else to do, only that).
+function autoSaid(r, n) {
+  const getting = r && r.getting;
+  // #1143: photos that are not raws are left alone, and said
+  if (r && r.not_raw && r.not_raw.length) return [r.task ? `${AUTO_WORDS.running(r.photos)}. ${AUTO_WORDS.leftAlone(r.not_raw.length)}` : r.line, getting].filter(Boolean).join(" ");
+  const did = r && r.task ? AUTO_WORDS.running(r.photos || n) : getting && !(r && r.results) ? "" : AUTO_WORDS.done(n);
+  return [did, getting].filter(Boolean).join(" ");
+}
+
 /// Auto fix on `paths`: with `pooled` one set of values for all of them (a stack), at `autoFixStrength` percent of the
 /// proposal. The stack drawer's Auto fix buttons and the Utilities menu both end here.
 async function autoRun(paths, pooled = false, source = "button", strength = autoFixStrength) {
@@ -154,13 +165,18 @@ async function autoRun(paths, pooled = false, source = "button", strength = auto
     req.texture = !!autoParts.texture; // Auto Texture is on by default in the backend (2883): an unticked box has to say so
     const r = await Bus.request("develop.auto.run", req);
     if (r && r.task) {
+      // the photos left alone are not waiting for anything
+      const left = paths.filter((p) => (r.not_raw || []).includes(p));
+      unmarkForChange(left);
+      autoBusyDrop(left);
+      paths = paths.filter((p) => !left.includes(p));
       autoTasks.set(r.task, paths); // a task: the dots go, and the button's busy state, on its task/done or task/error
-      showKeyHint(AUTO_WORDS.running(r.photos || paths.length));
+      showKeyHint(autoSaid(r, paths.length));
       return true;
     }
     unmarkForChange(paths);
     autoBusyDrop(paths);
-    showKeyHint(AUTO_WORDS.done(paths.length));
+    showKeyHint(autoSaid(r, paths.length));
     return true;
   } catch (err) {
     unmarkForChange(paths);
@@ -376,12 +392,17 @@ const vibePreviewHtml = (key) => {
   return `<span class="vibe-prev" data-prev="${esc(key)}">${src ? `<img alt="" src="${esc(src)}">` : ""}</span>`;
 };
 
+/// Auto is for raw photos (#1143): false only when there are photos the look would go on and none of them is a raw. (The command decides; this is what is shown.)
+const autoOffered = () => {
+  const paths = vibeTargetPaths();
+  return !paths.length || paths.some(isRawPath);
+};
+
 /// The tiles the card shows, each with the key its picture goes under: [{ key, kind, name?, share? }] in the order they are drawn.
 function lookTiles() {
-  const tiles = [
-    { key: "a:50", kind: "auto", share: 50, parts: autoPartsRequest(), texture: !!autoParts.texture },
-    { key: "a:100", kind: "auto", share: 100, parts: autoPartsRequest(), texture: !!autoParts.texture },
-  ];
+  const tiles = autoOffered()
+    ? [50, 100].map((share) => ({ key: `a:${share}`, kind: "auto", share, parts: autoPartsRequest(), texture: !!autoParts.texture }))
+    : [];
   for (const n of availableProfiles || []) tiles.push({ key: `p:${n}`, kind: "profile", name: n });
   for (const p of vibeList) tiles.push({ key: `${p.built_in ? "b" : "v"}:${p.name}`, kind: p.built_in ? "builtin" : "vibe", name: p.name });
   return tiles;
@@ -450,7 +471,7 @@ function vibeRows() {
   const own = vibeList.map((p, i) => [p, i]).filter(([p]) => !p.built_in);
   let html = `<h4 class="vibe-head">${esc(AUTO_WORDS.name)}</h4><div class="vibe-tiles">`;
   for (const share of [50, 100]) {
-    html += `<div class="vibe-row vibe-tile">${vibePreviewHtml(`a:${share}`)}<span class="vibe-name">${esc(AUTO_WORDS.name)} ${share}%</span><button type="button" class="btn" data-auto="${share}">${esc(VIBE_WORDS.apply)}</button></div>`;
+    html += `<div class="vibe-row vibe-tile">${vibePreviewHtml(`a:${share}`)}<span class="vibe-name">${esc(AUTO_WORDS.name)} ${share}%</span><button type="button" class="btn" data-auto="${share}"${autoOffered() ? "" : ` disabled title="${esc(AUTO_WORDS.rawOnly)}"`}>${esc(VIBE_WORDS.apply)}</button></div>`;
   }
   html += `</div>`;
   if ((availableProfiles || []).length) {
