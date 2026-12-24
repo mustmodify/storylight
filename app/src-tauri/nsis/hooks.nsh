@@ -62,6 +62,8 @@
     !insertmacro StorylightRemoveOld "$LOCALAPPDATA\Storylight\storylight.exe"
     !insertmacro StorylightRemoveOld "$LOCALAPPDATA\Storylight\storylight-mcp.exe"
     !insertmacro StorylightRemoveOld "$LOCALAPPDATA\Storylight\DirectML.dll"
+    !insertmacro StorylightRemoveOld "$LOCALAPPDATA\Storylight\dxcompiler.dll"
+    !insertmacro StorylightRemoveOld "$LOCALAPPDATA\Storylight\dxil.dll"
     !insertmacro StorylightRemoveOld "$LOCALAPPDATA\Storylight\LICENSE"
     !insertmacro StorylightRemoveOld "$LOCALAPPDATA\Storylight\NOTICE"
     !insertmacro StorylightRemoveOld "$LOCALAPPDATA\Storylight\THIRD-PARTY.md"

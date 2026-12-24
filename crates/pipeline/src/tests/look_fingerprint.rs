@@ -132,7 +132,7 @@ fn rows() -> Option<Vec<(String, String)>> {
 
 /// The look changed: a row differs from `LOOK_TABLE`. Says which, and prints the new table to paste.
 fn check(rows: &[(String, String)], what: &str) {
-    if let Some(why) = storylight_ingest::rendered::look_mismatch(rows, what) {
+    if let Some(why) = storylight_ingest::rendered::look_mismatch(crate::dxc::choice().id, rows, what) {
         panic!("{why}");
     }
 }

@@ -15,12 +15,13 @@ Storylight is licensed GPL-3.0-or-later (see LICENSE). It includes, links, or do
 
 | Item | Kind | Version | Licence | How it reaches the user | Redistribution | Source |
 |---|---|---|---|---|---|---|
+| DirectX Shader Compiler (dxcompiler.dll, dxil.dll) | library | 1.10.2611.19 | NCSA | shipped beside the exe by the installer, unmodified | yes | https://www.nuget.org/packages/Microsoft.Direct3D.DXC/1.10.2611.19 |
 | lit-html | JavaScript library | 3.3.3 | BSD-3-Clause | in the app (ui/vendor/lit-html, unmodified) | yes | https://registry.npmjs.org/lit-html/-/lit-html-3.3.3.tgz |
 | DM Sans | font |  | OFL-1.1 | in the app (ui/fonts) | yes | https://fonts.google.com/specimen/DM+Sans |
 | Megrim | font |  | OFL-1.1 | in the app (ui/fonts) | yes | https://fonts.google.com/specimen/Megrim |
 | Tabler Icons (outline) | icons |  | MIT | in the app, as inline SVG paths (ui/header-menus.js, ui/masks.js) | yes | https://github.com/tabler/tabler-icons |
 | Application icon (app/src-tauri/icons) | icon |  | unknown | in the app | unknown |  |
-| EfficientViT-Seg B1 (ADE20K), two ONNX files | model |  | Apache-2.0 | downloaded by the app (the first time it is needed), sha256 checked | yes | https://huggingface.co/han-cai/efficientvit-seg |
+| EfficientViT-Seg B1 (ADE20K), two ONNX files | model |  | Apache-2.0 | bundled in the app's models folder | yes | https://huggingface.co/han-cai/efficientvit-seg |
 | YuNet face detector | model | 2023mar | MIT | downloaded by the app (Models list), sha256 checked | yes | https://huggingface.co/opencv/face_detection_yunet |
 | RT-DETRv2 r18vd (person detector) | model |  | Apache-2.0 | downloaded by the app (Models list), sha256 checked | yes | https://huggingface.co/onnx-community/rtdetr_v2_r18vd-ONNX |
 | BiRefNet lite (subject) | model |  | MIT | downloaded by the app (Models list), sha256 checked | yes | https://huggingface.co/onnx-community/BiRefNet_lite-ONNX |
@@ -33,6 +34,7 @@ Storylight is licensed GPL-3.0-or-later (see LICENSE). It includes, links, or do
 
 Notes:
 
+- DirectX Shader Compiler (dxcompiler.dll, dxil.dll): by Microsoft, built on LLVM; the licence text (the package's LICENSE-LLVM.txt) is in NOTICE
 - DM Sans: the licence text is ui/fonts/DMSans-OFL.txt
 - Megrim: the licence text is ui/fonts/Megrim-OFL.txt
 - Tabler Icons (outline): a few icons are copied as paths and a few are drawn in the same style; the MIT text (copyright Pawel Kuna) is ui/vendor/tabler-icons/LICENSE

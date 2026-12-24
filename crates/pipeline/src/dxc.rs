@@ -18,12 +18,19 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The SDK 10.0.26100.0 pair measured on JW's machine (#969): `dxcompiler.dll` then `dxil.dll`. A copy beside the exe is used only if
-/// it is one of these (a version that ships with the app is added here when it is chosen).
-pub const KNOWN_DXC: &[(&str, &str)] = &[(
-    "78b5e21a91707b4a567ef281a519c52a45b709561202f54c5ad79c5a315847ed",
-    "77e039c905030a641e53658a008b74e90635a5ea9b6b79eabd0f2003bdfca59a",
-)];
+/// The pair the installer puts beside the exe (#1129): Microsoft.Direct3D.DXC 1.10.2611.19, `dxcompiler.dll` then `dxil.dll`.
+/// `tools/dxc/stage.js` holds the same two hashes.
+pub const SHIPPED_DXC: (&str, &str) = (
+    "518cca724267f5d89e1ab5610b70cdcb29311ed65bb9f20ce956f451e7245238",
+    "5f85c590a2580c261c8969d1667b8ffeb9bd4bb4e983e067ec880ae4e7039b85",
+);
+
+/// A copy beside the exe is used only if it is one of these pairs: the shipped one, or the SDK 10.0.26100.0 pair measured on JW's
+/// machine (#969).
+pub const KNOWN_DXC: &[(&str, &str)] = &[
+    SHIPPED_DXC,
+    ("78b5e21a91707b4a567ef281a519c52a45b709561202f54c5ad79c5a315847ed", "77e039c905030a641e53658a008b74e90635a5ea9b6b79eabd0f2003bdfca59a"),
+];
 
 /// Where a pair was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +44,8 @@ pub enum Source {
 pub struct Choice {
     pub dxc: Option<(Source, PathBuf, PathBuf)>,
     pub note: String,
+    /// Which compiler it is, for what depends on the exact pixels (the look fingerprint): "dxc-1.10" (the shipped pair), "dxc-sdk", or "fxc".
+    pub id: &'static str,
     /// What the checks cost (hashing and signature verification), in ms.
     pub check_ms: f64,
 }
@@ -59,10 +68,12 @@ pub trait Env {
     fn file_version(&self, path: &Path) -> Option<(u32, u32)>;
 }
 
-fn verified(env: &dyn Env, dir: &Path) -> Option<(PathBuf, PathBuf)> {
+/// The pair beside the exe when it is one we measured, with its id.
+fn verified(env: &dyn Env, dir: &Path) -> Option<(PathBuf, PathBuf, &'static str)> {
     let (c, i) = (dir.join("dxcompiler.dll"), dir.join("dxil.dll"));
     let (hc, hi) = (env.sha256(&c)?, env.sha256(&i)?);
-    KNOWN_DXC.iter().any(|(kc, ki)| *kc == hc && *ki == hi).then_some((c, i))
+    let pair = KNOWN_DXC.iter().find(|(kc, ki)| *kc == hc && *ki == hi)?;
+    Some((c, i, if *pair == SHIPPED_DXC { "dxc-1.10" } else { "dxc-sdk" }))
 }
 
 /// The SDK pair is trusted when both files are Microsoft-signed and at least [`MIN_DXC_VERSION`]; the error says which check failed.
@@ -92,22 +103,22 @@ fn choose_inner(env: &dyn Env) -> Choice {
     let mut skipped = Vec::new();
     if let Some(dir) = env.exe_dir() {
         match verified(env, &dir) {
-            Some((c, i)) => return Choice { note: format!("shader compiler: DXC from beside the exe ({})", dir.display()), dxc: Some((Source::BesideExe, c, i)), check_ms: 0.0 },
+            Some((c, i, id)) => return Choice { id, note: format!("shader compiler: DXC from beside the exe ({})", dir.display()), dxc: Some((Source::BesideExe, c, i)), check_ms: 0.0 },
             None if env.sha256(&dir.join("dxcompiler.dll")).is_some() => skipped.push("a dxcompiler.dll beside the exe is not a version we measured".to_string()),
-            None => {}
+            None => skipped.push("no dxcompiler.dll and dxil.dll pair beside the exe".to_string()),
         }
     }
     let sdk = env.sdk_dirs();
     for dir in &sdk {
         match trusted_sdk(env, dir) {
-            Ok((c, i)) => return Choice { note: format!("shader compiler: DXC from the Windows SDK ({})", dir.display()), dxc: Some((Source::Sdk, c, i)), check_ms: 0.0 },
+            Ok((c, i)) => return Choice { id: "dxc-sdk", note: format!("shader compiler: DXC from the Windows SDK ({})", dir.display()), dxc: Some((Source::Sdk, c, i)), check_ms: 0.0 },
             Err(why) => skipped.push(why),
         }
     }
     if sdk.is_empty() {
         skipped.push("no Windows SDK found".to_string());
     }
-    Choice { dxc: None, note: format!("shader compiler: FXC (slower start-up): {}", skipped.join("; ")), check_ms: 0.0 }
+    Choice { dxc: None, id: "fxc", note: format!("shader compiler: FXC (slower start-up): {}", skipped.join("; ")), check_ms: 0.0 }
 }
 
 /// The real environment: the running exe's folder, `%ProgramFiles(x86)%\Windows Kits\10\bin\<version>\x64`, and a SHA-256 of the file.
@@ -336,9 +347,45 @@ mod tests {
 
     /// A pair of files in `dir`; for the exe's folder the hash is the one we measured (`good`) or another.
     fn pair(h: &mut HashMap<PathBuf, String>, dir: &str, good: bool) {
-        let (c, i) = KNOWN_DXC[0];
+        let (c, i) = KNOWN_DXC[1]; // the SDK-measured pair
         h.insert(PathBuf::from(dir).join("dxcompiler.dll"), if good { c.into() } else { "00".repeat(32) });
         h.insert(PathBuf::from(dir).join("dxil.dll"), i.into());
+    }
+
+    /// #1129: the pair the installer carries is taken beside the exe, and the script that stages it checks the same two hashes.
+    #[test]
+    fn the_shipped_pair_is_known_and_the_staging_script_pins_the_same_files() {
+        let mut hashes = HashMap::new();
+        hashes.insert(PathBuf::from("exe").join("dxcompiler.dll"), SHIPPED_DXC.0.to_string());
+        hashes.insert(PathBuf::from("exe").join("dxil.dll"), SHIPPED_DXC.1.to_string());
+        let c = choose(&stub(Some("exe"), &[], hashes));
+        assert_eq!(c.dxc.as_ref().map(|d| d.0), Some(Source::BesideExe), "{}", c.note);
+        let script = include_str!("../../../tools/dxc/stage.js");
+        for (name, hash) in [("dxcompiler.dll", SHIPPED_DXC.0), ("dxil.dll", SHIPPED_DXC.1)] {
+            assert!(script.contains(&format!(r#""{name}": "{hash}""#)), "stage.js does not pin {name}");
+        }
+    }
+
+    /// #1129: an installed app that lost or changed a DLL says so in its one line, never silently.
+    #[test]
+    fn with_a_file_missing_beside_the_exe_and_no_sdk_the_line_says_so() {
+        let mut hashes = HashMap::new();
+        hashes.insert(PathBuf::from("exe").join("dxil.dll"), SHIPPED_DXC.1.to_string()); // dxcompiler.dll is gone
+        let c = choose(&stub(Some("exe"), &[], hashes));
+        assert!(c.dxc.is_none() && c.note.contains("FXC") && c.note.contains("beside the exe"), "{}", c.note);
+    }
+
+    /// #1129: the choice says which compiler it is, so the look fingerprint checks that compiler's rows.
+    #[test]
+    fn the_choice_names_its_compiler() {
+        let mut shipped = HashMap::new();
+        shipped.insert(PathBuf::from("exe").join("dxcompiler.dll"), SHIPPED_DXC.0.to_string());
+        shipped.insert(PathBuf::from("exe").join("dxil.dll"), SHIPPED_DXC.1.to_string());
+        assert_eq!(choose(&stub(Some("exe"), &[], shipped)).id, "dxc-1.10");
+        let mut sdk = HashMap::new();
+        pair(&mut sdk, "sdk", false);
+        assert_eq!(choose(&stub(None, &["sdk"], sdk)).id, "dxc-sdk");
+        assert_eq!(choose(&stub(None, &[], HashMap::new())).id, "fxc");
     }
 
     #[test]

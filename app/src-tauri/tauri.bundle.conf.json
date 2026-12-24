@@ -5,6 +5,8 @@
     "icon": ["icons/icon.ico"],
     "resources": {
       "../../target/release/DirectML.dll": "DirectML.dll",
+      "../../target/release/dxcompiler.dll": "dxcompiler.dll",
+      "../../target/release/dxil.dll": "dxil.dll",
       "../../target/release/storylight-mcp.exe": "storylight-mcp.exe",
       "../../LICENSE": "LICENSE",
       "../../NOTICE": "NOTICE",

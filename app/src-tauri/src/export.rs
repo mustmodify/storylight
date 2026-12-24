@@ -2271,7 +2271,7 @@ mod tests {
             unique.dedup();
             assert_eq!(unique.len(), mine.len(), "{frame}: two edits drew the same picture, so one of them does nothing here");
         }
-        if let Some(why) = storylight_ingest::rendered::look_mismatch(&rows, "cache path") {
+        if let Some(why) = storylight_ingest::rendered::look_mismatch(storylight_pipeline::dxc::choice().id, &rows, "cache path") {
             panic!("{why}");
         }
     }

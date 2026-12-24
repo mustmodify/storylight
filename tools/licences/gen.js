@@ -136,6 +136,10 @@ function renderNotice() {
     "- EfficientViT-Seg, Apache License 2.0: the two segmentation models are ONNX conversions of its weights (crates/vision/licenses/).",
     "- lensfun lens database, CC BY-SA 3.0, by the lensfun project (https://lensfun.github.io/): not shipped; the app downloads it unchanged when",
     "  lens corrections first need it, with its licence text (COPYING.CC_BY-SA_3.0) beside it.",
+    "- DirectX Shader Compiler (dxcompiler.dll and dxil.dll, version 1.10.2611.19, by Microsoft, from the NuGet package Microsoft.Direct3D.DXC),",
+    "  shipped unmodified beside the app. Its licence text follows.",
+    "",
+    fs.readFileSync(path.join(__dirname, "dxc-LICENSE-LLVM.txt"), "utf8").replace(/\r\n/g, "\n").trimEnd(),
     "",
   ].join("\n");
 }

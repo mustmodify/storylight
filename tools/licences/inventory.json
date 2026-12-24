@@ -1,5 +1,6 @@
 {
  "items": [
+  {"name": "DirectX Shader Compiler (dxcompiler.dll, dxil.dll)", "kind": "library", "version": "1.10.2611.19", "license": "NCSA", "reaches": "shipped beside the exe by the installer, unmodified", "redistribute": "yes", "source": "https://www.nuget.org/packages/Microsoft.Direct3D.DXC/1.10.2611.19", "note": "by Microsoft, built on LLVM; the licence text (the package's LICENSE-LLVM.txt) is in NOTICE"},
   {"name": "lit-html", "kind": "JavaScript library", "version": "3.3.3", "license": "BSD-3-Clause", "reaches": "in the app (ui/vendor/lit-html, unmodified)", "redistribute": "yes", "source": "https://registry.npmjs.org/lit-html/-/lit-html-3.3.3.tgz"},
   {"name": "DM Sans", "kind": "font", "version": "", "license": "OFL-1.1", "reaches": "in the app (ui/fonts)", "redistribute": "yes", "source": "https://fonts.google.com/specimen/DM+Sans", "note": "the licence text is ui/fonts/DMSans-OFL.txt"},
   {"name": "Megrim", "kind": "font", "version": "", "license": "OFL-1.1", "reaches": "in the app (ui/fonts)", "redistribute": "yes", "source": "https://fonts.google.com/specimen/Megrim", "note": "the licence text is ui/fonts/Megrim-OFL.txt"},

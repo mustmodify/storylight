@@ -238,6 +238,8 @@ mod tests {
         assert!(is_newer("v1.0.1", "1.0") && is_newer("v1.0.1", "0.1.0"), "both a v1.0 install and its 0.1.0 program are told of it");
         assert!(!is_newer("v1.0.1", "1.0.1") && !is_newer("1.0.1", "v1.0.1"), "a 1.0.1 is not told of itself");
         assert!(!is_newer("v1.0", "1.0.1"));
+        assert!(is_newer("v1.0.2", "1.0.1") && is_newer(env!("CARGO_PKG_VERSION"), "v1.0.1"), "1.0.1 is told of this one: {}", env!("CARGO_PKG_VERSION"));
+        assert!(!is_newer("v1.0.2", env!("CARGO_PKG_VERSION")), "and this one is not told of itself");
     }
 
     #[test]

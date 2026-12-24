@@ -24,7 +24,8 @@ use crate::{pathkey, write_atomic};
 /// 3: raised on 12-15 for #999 (the demosaic keeps the raw's signed values below black, so a full-size draw differs near black).
 /// 4: raised on 12-17 for #1079 (the Light tables are made monotonic: Highlights, Whites, Contrast, Blacks and Shadows draw a little differently).
 /// 5: raised on 12-23 for #1129 (the last row of an odd-height shrunk picture was drawn from a far mip level).
-pub const RENDER_VERSION: u32 = 5;
+/// 6: raised on 12-23 for #1129 (the installer carries DXC: covers and previews drawn with FXC, which may have the film-scan dots, are drawn once more).
+pub const RENDER_VERSION: u32 = 6;
 
 /// The look fingerprint (#1038): for each synthetic frame and edit of the tests named at [`RENDER_VERSION`], a hash of the picture it draws (8-bit,
 /// as [`look_hash`] makes it). A picture that changes with no change to this table is a look change that did not raise [`RENDER_VERSION`]. Update the
@@ -84,6 +85,41 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("app/chart/crop", "44eedfd93ba05541"),
 ];
 
+/// The shader compilers that have rows (#1129), by the id `storylight_pipeline::dxc::Choice::id` gives, each with the rows where it draws
+/// differently from [`LOOK_TABLE`] (the Windows SDK's DXC). Every difference measured is one 8-bit step.
+pub const LOOK_COMPILERS: &[(&str, &[(&str, &str)])] = &[
+    ("dxc-sdk", &[]),
+    // Microsoft.Direct3D.DXC 1.10.2611.19, what the installer carries
+    ("dxc-1.10", &[
+        ("raw/chart/defaults/full-mhc", "accf518b79694dc1"),
+        ("raw/ramp/crop25-rcd/fit", "09980ee4054befb3"),
+        ("raw/ramp/defaults/full-rcd", "4fb3bb0d6c6cce6c"),
+        ("raw/r5-14888-highlights/defaults/full-rcd", "4a67b81ea982728d"),
+        ("raw/r5-14008-highlights/defaults/full-rcd", "2fd366587b89d498"),
+        ("raw/other-14888-highlights/defaults/full-rcd", "d327d88402fc793f"),
+    ]),
+    // the fallback with neither
+    ("fxc", &[
+        ("raw/chart/defaults/full-mhc", "77aa252e60c27e07"),
+        ("raw/chart/defaults/full-rcd", "1832f6d495d3ef24"),
+        ("raw/ramp/hsl/fit", "b530900cc40f9207"),
+        ("raw/ramp/crop25-rcd/fit", "1c90a9cb46d308fb"),
+        ("raw/ramp/defaults/full-mhc", "1ae16b28d7daad9c"),
+        ("raw/ramp/defaults/full-rcd", "638887f31b4b8776"),
+        ("raw/r5-14888-highlights/hsl/fit", "406d6bb6209f2fbc"),
+        ("raw/r5-14888-highlights/crop25-rcd/fit", "03b572215cc4adca"),
+        ("raw/r5-14888-highlights/defaults/full-rcd", "c6ea38364546d892"),
+        ("raw/r5-14008-highlights/hsl/fit", "5f5ea61fd5cbee31"),
+        ("raw/r5-14008-highlights/crop25-rcd/fit", "9894b067587ef027"),
+        ("raw/r5-14008-highlights/defaults/full-mhc", "1b15d2e4cb9e2dfa"),
+        ("raw/r5-14008-highlights/defaults/full-rcd", "afc7a63a91222f49"),
+        ("raw/other-14888-highlights/hsl/fit", "d912de2415181429"),
+        ("raw/other-14888-highlights/crop25-rcd/fit", "03b572215cc4adca"),
+        ("raw/other-14888-highlights/defaults/full-rcd", "1d925529b9b56f2a"),
+        ("app/ramp/hsl", "3c31033ec850132c"),
+    ]),
+];
+
 /// The hash of a drawn picture: its size and 8-bit pixels, the first 16 hex digits of a blake3.
 pub fn look_hash(w: u32, h: u32, rgb: &[u8]) -> String {
     let mut hasher = blake3::Hasher::new();
@@ -93,24 +129,28 @@ pub fn look_hash(w: u32, h: u32, rgb: &[u8]) -> String {
     hasher.finalize().to_hex().to_string()[..16].to_string()
 }
 
-/// The look fingerprint's verdict on `rows` (`(name, hash)` as a test drew them): None when each is the table's, else the message that fails the test,
-/// with every differing row and the rows to paste. `what` names the test.
-pub fn look_mismatch(rows: &[(String, String)], what: &str) -> Option<String> {
+/// The look fingerprint's verdict on `rows` (`(name, hash)` as a test drew them with `compiler`): None when each is that compiler's, else the message
+/// that fails the test, with every differing row and the rows to paste. `what` names the test.
+pub fn look_mismatch(compiler: &str, rows: &[(String, String)], what: &str) -> Option<String> {
+    if !LOOK_COMPILERS.iter().any(|(c, _)| *c == compiler) {
+        return Some(format!("no look rows for the shader compiler \"{compiler}\" ({what}): add it to LOOK_COMPILERS"));
+    }
     let wrong: Vec<String> = rows
         .iter()
-        .filter(|(n, h)| look_expected(n) != Some(h.as_str()))
-        .map(|(n, h)| format!("{n}: table has {:?}, drawn {h}", look_expected(n)))
+        .filter(|(n, h)| look_expected(compiler, n) != Some(h.as_str()))
+        .map(|(n, h)| format!("{n}: table has {:?}, drawn {h}", look_expected(compiler, n)))
         .collect();
     if wrong.is_empty() {
         return None;
     }
     let table: String = rows.iter().map(|(n, h)| format!("    (\"{n}\", \"{h}\"),\n")).collect();
-    Some(format!("the look changed: raise RENDER_VERSION and update the table ({what}). Differing rows:\n  {}\nThe rows for LOOK_TABLE (replace this test's):\n{table}", wrong.join("\n  ")))
+    Some(format!("the look changed: raise RENDER_VERSION and update the table ({what}, compiler {compiler}). Differing rows:\n  {}\nThe rows for LOOK_TABLE (replace this test's):\n{table}", wrong.join("\n  ")))
 }
 
-/// The expected hash of the row `name` in [`LOOK_TABLE`].
-pub fn look_expected(name: &str) -> Option<&'static str> {
-    LOOK_TABLE.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
+/// The hash `compiler` should draw for the row `name`: its own where it differs, else [`LOOK_TABLE`]'s.
+pub fn look_expected(compiler: &str, name: &str) -> Option<&'static str> {
+    let own = LOOK_COMPILERS.iter().find(|(c, _)| *c == compiler)?.1;
+    own.iter().chain(LOOK_TABLE).find(|(n, _)| *n == name).map(|(_, h)| *h)
 }
 
 /// How large the folder may grow before a sweep trims it: a 2560 px picture of a 45 MP R5 frame is
@@ -228,6 +268,22 @@ mod tests {
         let (old, now) = (rendered_key_at(RENDER_VERSION - 1, &p, "{}", 2560).unwrap(), rendered_key(&p, "{}", 2560).unwrap());
         assert_ne!(old, now, "raising the version is a new key for every photo");
         assert_eq!(now, rendered_key_at(RENDER_VERSION, &p, "{}", 2560).unwrap(), "the same version finds its own");
+    }
+
+    /// #1129: a compiler is checked against its own rows, and one with none is named rather than checked against another's.
+    #[test]
+    fn each_shader_compiler_has_its_own_look_rows() {
+        let row = "raw/ramp/defaults/full-rcd";
+        let (sdk, shipped) = (look_expected("dxc-sdk", row), look_expected("dxc-1.10", row));
+        assert!(sdk.is_some() && shipped.is_some() && sdk != shipped, "{sdk:?} {shipped:?}");
+        assert_eq!(look_expected("dxc-1.10", "raw/chart/defaults/fit"), look_expected("dxc-sdk", "raw/chart/defaults/fit"), "a row it draws the same");
+        let rows = vec![(row.to_string(), sdk.unwrap().to_string())];
+        assert!(look_mismatch("dxc-sdk", &rows, "t").is_none());
+        assert!(look_mismatch("dxc-1.10", &rows, "t").is_some_and(|m| m.contains("dxc-1.10")));
+        assert!(look_mismatch("dxc-9", &rows, "t").is_some_and(|m| m.contains("no look rows") && m.contains("dxc-9")));
+        for (c, own) in LOOK_COMPILERS {
+            assert!(own.iter().all(|(n, h)| LOOK_TABLE.iter().any(|(t, th)| t == n && th != h)), "{c}: each own row names a table row and differs from it");
+        }
     }
 
     /// #1038: the look table has each row once, and the version is the one the table was made under or later (it was 1 until 12-13).

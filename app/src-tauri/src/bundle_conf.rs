@@ -2,9 +2,9 @@
 //!
 //! The per-machine installer (#1122, JW 456: one admin prompt, into Program Files) is Tauri's NSIS bundle, switched on by a SEPARATE config (`tauri.bundle.conf.json`, merged over `tauri.conf.json` only by the build
 //! script's `bundle` target), so an ordinary build never asks for the bundle's resources.
-//! `bundle` builds the app only: build the relay first (the build script, `build --release -p storylight-mcp`), or the bundler stops on the missing file.
+//! `bundle` builds the app only: build the relay first (the build script, `build --release -p storylight-mcp`), or the bundler stops on the missing file. DXC's two DLLs are staged the same way, by `node tools/dxc/stage.js <folder>` (#1129).
 //! These tests hold what the two files and the bundle's contents must be:
-//! per-machine, one version, exactly the exe, `DirectML.dll`, the MCP relay, the three licence notices and the icon; no model, no lensfun
+//! per-machine, one version, exactly the exe, `DirectML.dll`, DXC's two DLLs, the MCP relay, the three licence notices and the icon; no model, no lensfun
 //! data, no photo, no catalog. v1 installed per user into `%LOCALAPPDATA%\Storylight`, which is also the data folder, so the installer hook
 //! (`nsis/hooks.nsh`) takes away v1's program by name and nothing else.
 
@@ -12,14 +12,17 @@
 
 use serde_json::Value;
 
+#[path = "bundle_needs.rs"]
+mod bundle_needs;
+
 const BASE: &str = include_str!("../tauri.conf.json");
 const BUNDLE: &str = include_str!("../tauri.bundle.conf.json");
 /// The upgrade from v1's per-user install (#1122).
 const HOOKS: &str = include_str!("../nsis/hooks.nsh");
 
-/// What the installer puts beside the exe: the runtime library it loads, the relay "Set up Storylight for Claude Code" registers there, and the notices
+/// What the installer puts beside the exe: the libraries it loads (DirectML; Microsoft's shader compiler, #1129, staged by `tools/dxc/stage.js`), the relay "Set up Storylight for Claude Code" registers there, and the notices
 /// that travel with the binaries.
-const BESIDE_EXE: [&str; 5] = ["DirectML.dll", "storylight-mcp.exe", "LICENSE", "NOTICE", "THIRD-PARTY.md"];
+const BESIDE_EXE: [&str; 7] = ["DirectML.dll", "dxcompiler.dll", "dxil.dll", "storylight-mcp.exe", "LICENSE", "NOTICE", "THIRD-PARTY.md"];
 
 /// What a file list (the bundler's staging folder, or a listing of the setup exe) must and must not hold. Returns what is wrong, empty when it is right.
 pub(crate) fn check_listing(files: &[String]) -> Vec<String> {
@@ -67,12 +70,24 @@ mod tests {
         let ok: Vec<String> = ["Storylight.exe", "icon.ico", "uninstall.exe"].iter().chain(BESIDE_EXE.iter()).map(|s| s.to_string()).collect();
         assert!(check_listing(&ok).is_empty(), "{:?}", check_listing(&ok));
         let without = vec!["storylight.exe".to_string()];
-        assert_eq!(check_listing(&without), ["missing directml.dll", "missing storylight-mcp.exe", "missing license", "missing notice", "missing third-party.md"]);
+        assert_eq!(check_listing(&without), ["missing directml.dll", "missing dxcompiler.dll", "missing dxil.dll", "missing storylight-mcp.exe", "missing license", "missing notice", "missing third-party.md"]);
         for bad in ["models/clip.onnx", "lensfun/db/canon.xml", "x/IMG_0001.CR3", "catalog.slcat", "a/catalog-backups/c.slcat", "w.safetensors"] {
             let mut list = ok.clone();
             list.push(bad.to_string());
             assert!(!check_listing(&list).is_empty(), "{bad} was let through");
         }
+    }
+
+    /// #1129: `bundle` without DXC staged fails with a line naming stage.js; an ordinary build asks for nothing.
+    #[test]
+    fn a_bundle_without_the_staged_compiler_is_refused_and_says_what_to_run() {
+        use super::bundle_needs::{bundle_cannot_be_built as cannot, STAGED_DXC};
+        let why = cannot(Some(BUNDLE), &|_| false).expect("refused");
+        assert!(why.contains("tools/dxc/stage.js") && why.contains("dxcompiler.dll") && why.contains("dxil.dll"), "{why}");
+        assert!(cannot(Some(BUNDLE), &|f| f.ends_with("dxil.dll")).is_some_and(|w| w.contains("dxcompiler.dll")), "one missing is enough");
+        assert_eq!(cannot(Some(BUNDLE), &|_| true), None);
+        assert_eq!(cannot(None, &|_| false), None, "an ordinary build");
+        assert!(STAGED_DXC.iter().all(|f| BUNDLE.contains(f)), "the files asked for are the ones the installer carries");
     }
 
     /// #1086, #1122: the installer is per-machine (Program Files, one admin prompt), NSIS only, and carries exactly the files of `BESIDE_EXE` beside the exe.

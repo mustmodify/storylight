@@ -272,6 +272,15 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    Rule and decision docs still go to the Code Reviewer as a diff first (@AGENTS.md, "Roles").
 
 
+### Building the installer
+
+In the release worktree, on the green commit, each step through the build script (section 0):
+
+1. `build --release -p storylight-mcp`: the relay the installer carries.
+2. `node tools/dxc/stage.js <folder>`: Microsoft's shader compiler (#1129), which is not in git. `<folder>` is `build\native\bin\x64` of the unpacked NuGet
+   package `Microsoft.Direct3D.DXC` 1.10.2611.19; the script refuses any other file. Without it `bundle` stops with a line naming this script.
+3. `bundle`: the setup exe, under `target\release\bundle\nsis`.
+
 ## 2. Coordinate through the dev tools
 
 The dev tools come from **`storylight-dev-mcp`**, a small separate program

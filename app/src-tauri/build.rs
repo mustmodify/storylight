@@ -1,3 +1,6 @@
+#[path = "src/bundle_needs.rs"]
+mod bundle_needs;
+
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,6 +46,18 @@ fn main() {
         if let Some(path) = git(&["rev-parse", "--git-path", &w]) {
             println!("cargo:rerun-if-changed={path}");
         }
+    }
+
+    // the installer must never be made without DXC by accident: stop here, saying what to run (#1129)
+    println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+    let config = std::env::var("TAURI_CONFIG").ok();
+    if config.is_some() {
+        for f in bundle_needs::STAGED_DXC {
+            println!("cargo:rerun-if-changed={f}");
+        }
+    }
+    if let Some(why) = bundle_needs::bundle_cannot_be_built(config.as_deref(), &|f| std::path::Path::new(f).is_file()) {
+        panic!("{why}");
     }
 
     tauri_build::build()
