@@ -26,7 +26,8 @@ use crate::{pathkey, write_atomic};
 /// 5: raised on 12-23 for #1129 (the last row of an odd-height shrunk picture was drawn from a far mip level).
 /// 6: raised on 12-23 for #1129 (the installer carries DXC: covers and previews drawn with FXC, which may have the film-scan dots, are drawn once more).
 /// 7: raised on 12-24 for #1146 (Saturation -100 is grey in the darkest pixels of a raw too, which kept their colour).
-pub const RENDER_VERSION: u32 = 7;
+/// 8: raised on 12-24 for #1158 (pictures drawn on an Intel UHD 630 could be saved speckled; no look change, they are drawn once more).
+pub const RENDER_VERSION: u32 = 8;
 
 /// The look fingerprint (#1038): for each synthetic frame and edit of the tests named at [`RENDER_VERSION`], a hash of the picture it draws (8-bit,
 /// as [`look_hash`] makes it). A picture that changes with no change to this table is a look change that did not raise [`RENDER_VERSION`]. Update the
@@ -213,14 +214,26 @@ pub fn rendered_has(key: &str) -> bool {
 /// Note that `key` is the newest picture drawn for `path`, so a tile can keep showing it while an
 /// edit's new picture is drawn (#645).
 pub fn rendered_last_set(path: &str, key: &str) {
+    rendered_last_set_as(path, key, RENDER_VERSION);
+}
+
+/// [`rendered_last_set`] naming the render version the picture was drawn with (a test's way to make an older one).
+#[doc(hidden)]
+pub fn rendered_last_set_as(path: &str, key: &str, version: u32) {
     let _ = fs::create_dir_all(rendered_dir());
-    let _ = write_atomic(&last_file(&rendered_dir(), path), key.as_bytes());
+    let _ = write_atomic(&last_file(&rendered_dir(), path), format!("{key}\n{version}").as_bytes());
+}
+
+/// Whether the newest picture drawn for `path` was drawn by this [`RENDER_VERSION`]. A note with no version is an older one (#1157).
+pub fn rendered_last_current(path: &str) -> bool {
+    let text = fs::read_to_string(last_file(&rendered_dir(), path)).unwrap_or_default();
+    text.lines().nth(1).and_then(|v| v.trim().parse::<u32>().ok()) == Some(RENDER_VERSION)
 }
 
 /// The key of the newest picture drawn for `path`, if one was noted.
 pub fn rendered_last_get(path: &str) -> Option<String> {
     let text = fs::read_to_string(last_file(&rendered_dir(), path)).ok()?;
-    let key = text.trim();
+    let key = text.lines().next().unwrap_or_default().trim();
     (!key.is_empty()).then(|| key.to_string())
 }
 

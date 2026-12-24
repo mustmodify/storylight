@@ -69,6 +69,8 @@ const PALETTE_WORDS = [
   { words: ["border"], view: "border", label: "Photo border widths and the selection wash", takes: "none", value: "text" },
   // Save a problem report (#1089): opens the card that shows what the report holds before it is saved (ui/problem-report.js). The row is `problem.report.run`.
   { words: ["problemreport", "report", "bug"], view: "problemReport", label: "Save a problem report…", takes: "none" },
+  // #1158: the repeat load check of the current photo (ui/load-check.js), for the PC that speckles. The row is `photo.load.check.run`.
+  { words: ["checkload", "loadcheck"], view: "loadCheck", label: "Check how this photo loads…", takes: "none" },
   { words: ["gantt"], view: "gantt", label: "Live timeline of what Storylight is doing: on / off", takes: "none" },
   { words: ["freeze", "stuck"], command: "diag.freeze.add", params: {}, label: "Mark a freeze in the log", takes: "none", generic: true, devOnly: true },
   { words: ["trace", "traces"], command: "trace.run", params: {}, label: "Write a trace now", takes: "none", generic: true },

@@ -131,6 +131,20 @@ pub fn export_clashes_get(c: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "clashes": crate::export::name_clashes(std::path::Path::new(text(c, "dir")?.trim()), &paths) })))
 }
 
+/// `photo.export.items.get { lists: { name: [paths] } }` -> `{ lists: { name: { paths, unmerged, line } } }`: each of the Export screen's lists as the
+/// photos it writes (#1156): a bracket is one, our merge of it or else its middle exposure, and `line` says so for the unmerged ones. Reads the catalog
+/// and looks for each merge's file.
+pub fn export_items_get(c: &Ctx) -> Result<Run, String> {
+    let lists = c.msg.payload.get("lists").and_then(Value::as_object).ok_or("lists is required")?;
+    let mut out = serde_json::Map::new();
+    for (name, paths) in lists {
+        let paths: Vec<String> = paths.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let folded = crate::export_items::fold(c.cat, &paths, crate::export_items::Asked::Photos);
+        out.insert(name.clone(), json!({ "line": crate::export_items::unmerged_line(folded.unmerged), "paths": folded.paths, "unmerged": folded.unmerged }));
+    }
+    Ok(Run::Done(json!({ "lists": out })))
+}
+
 /// `develop.wb.eyedropper.get { path, x, y }` -> `{ temp, tint }`: the Temp and Tint that make the spot neutral. Reads only (the page sets the two sliders as
 /// one gesture of its own); `develop.wb.eyedropper.run` is the same computation that also stores them, for the agent.
 pub fn wb_eyedropper_get(c: &Ctx) -> Result<Run, String> {
@@ -177,7 +191,7 @@ mod tests {
     fn the_page_reads_are_rows_off_the_lane() {
         for id in [
             "photo.caption.get", "photo.tags.list", "photo.path.shown.get", "import.template.example.get", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
-            "photo.export.clashes.get", "develop.wb.eyedropper.get",
+            "photo.export.clashes.get", "photo.export.items.get", "develop.wb.eyedropper.get",
         ] {
             let spec = find(id).unwrap_or_else(|| panic!("{id} is a row"));
             assert!(spec.effects.writes.is_empty() && spec.mcp.is_none(), "{id} only reads and is the page's");

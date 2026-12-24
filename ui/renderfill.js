@@ -222,6 +222,7 @@ function renderPicAsk(pic, src, force = false) {
   pic.dataset.asked = src;
   delete pic.dataset.loaded;
   delete pic.dataset.failed;
+  delete pic.dataset.gone; // it may be back since it was last asked for (#1157)
   pic.src = src;
   return true;
 }

@@ -99,7 +99,7 @@ fn is_derived_name(filename: &str) -> bool {
 }
 
 /// A merge Storylight wrote: `<base>-SL-HDR.dng`, `-SL-HDR-2.dng` and up (`pipeline::unique_dng_path`).
-fn is_our_merge(filename: &str) -> bool {
+pub fn is_our_merge(filename: &str) -> bool {
     let name = filename.to_ascii_lowercase();
     let Some(stem) = name.strip_suffix(".dng") else { return false };
     let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());

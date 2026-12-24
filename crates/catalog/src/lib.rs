@@ -25,6 +25,7 @@ pub mod statuses;
 pub mod receipts;
 use statuses::NEW_IMPORT_STATUS;
 pub use statuses::{CollectionStatus, StatusEdit, STATUS_COLORS, STATUS_NAME_MAX};
+mod missing;
 mod sync;
 mod media_resources;
 pub use media_resources::{is_read_only_in, media_resource_of, media_resources, refuse_read_only_write, validate_folders, library_walk_rules, walk_rules_for, WalkRules};
@@ -1644,6 +1645,8 @@ pub struct Catalog {
     /// lane the task design calls for). Reads must NOT use this — they use
     /// [`Catalog::reader`], or they serialize against every other read (#42).
     conn: Mutex<Connection>,
+    /// Who let the write connection go last (#1014): what a slow wait for it names.
+    last_held: timing::LastHolder,
     /// A small pool of read-only connections. One shared connection would
     /// discard WAL's many-readers property by serializing reads against reads —
     /// the measured top risk. These are opened `READ_ONLY`, so a write that
@@ -1667,6 +1670,7 @@ pub struct Catalog {
 struct WriterGuard<'a> {
     guard: std::sync::MutexGuard<'a, Connection>,
     checkpointer: &'a checkpoint::Checkpointer,
+    last_held: &'a timing::LastHolder,
     /// The flight recorder's span (#763): how long the write connection was held.
     _held: storylight_flight::Guard,
     /// Who took the writer and where (#1014); the last holder to let go is what a slow wait names.
@@ -1691,7 +1695,7 @@ impl std::ops::DerefMut for WriterGuard<'_> {
 impl Drop for WriterGuard<'_> {
     fn drop(&mut self) {
         self.checkpointer.note_write();
-        self.report = self.hold.release();
+        self.report = self.hold.release(self.last_held);
     }
 }
 
@@ -1959,6 +1963,7 @@ impl Catalog {
         };
         let cat = Self {
             conn: Mutex::new(conn),
+            last_held: Default::default(),
             readers,
             db_path: db_path.to_path_buf(),
             committed: Default::default(),
@@ -2275,6 +2280,11 @@ impl Catalog {
         }
     }
 
+    #[cfg(test)]
+    fn last_holder(&self) -> Option<timing::Holder> {
+        self.last_held.get()
+    }
+
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
     /// goes through here; the mutex serializes writers (WAL permits only one).
     #[track_caller]
@@ -2285,11 +2295,12 @@ impl Catalog {
         let waiting_since = std::time::Instant::now();
         let guard = self.lock_conn();
         drop(line);
-        timing::note_wait(waiting_since.elapsed()); // #1005
+        timing::note_wait(waiting_since.elapsed(), &self.last_held); // #1005
         timing::acquired(asked);
         WriterGuard {
             guard,
             checkpointer: &self.checkpointer,
+            last_held: &self.last_held,
             _held: storylight_flight::span("catalog.write", "catalog"),
             hold: timing::Hold::begin(site),
             report: timing::HoldReport::none(site),
@@ -6745,6 +6756,21 @@ mod slow_write_tests {
         assert!(held.iter().all(|h| h.thread != "waiter-1014"), "the waiter's own hold was short: {held:?}");
         drop(cat);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1155: the last holder is each catalog's own, so another catalog's writer (a test running beside this one) is never named in its wait.
+    #[test]
+    fn the_last_holder_is_each_catalogs_own() {
+        let (a, a_dir) = open_tmp("own-a");
+        let (b, b_dir) = open_tmp("own-b");
+        for (cat, name) in [(a.clone(), "holder-of-a"), (b.clone(), "holder-of-b")] {
+            std::thread::Builder::new().name(name.into()).spawn(move || drop(cat.writer())).unwrap().join().unwrap();
+        }
+        assert_eq!(a.last_holder().expect("a was held").thread, "holder-of-a");
+        assert_eq!(b.last_holder().expect("b was held").thread, "holder-of-b");
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&a_dir);
+        let _ = std::fs::remove_dir_all(&b_dir);
     }
 
     /// #1051: a transaction names where its time went: the wait at BEGIN IMMEDIATE for another connection's lock, the closure, and the commit; and a bare

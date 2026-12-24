@@ -69,6 +69,8 @@ const EXEMPT_CATALOG: &[CatalogEx] = &[
     ("library_cmds.rs", "update_stack", "", 1, "scan", "grow_stacks_made_mid_scan, the ONE named case that touches a stack the person made (Tech Lead): a stack made while the scan ran takes in the photos the scan clustered with it; per the code comment of JW 2026-10-04, stacking from the partial results is a head start, not a final say. Any other pass that touches a stack the person made becomes a row"),
     ("library_cmds.rs", "transaction", "", 1, "scan", "the same function: re-reads and writes in one transaction"),
     ("library_cmds.rs", "meta_set", "", 1, "analysis", "the mark that the subject-merge pass ran"),
+    ("missing.rs", "note_listing", "", 1, "analysis", "what a listing of a folder did not find: nothing of the person's, remade by the next listing (#1157, Tech Lead)"),
+    ("missing.rs", "forget_missing", "", 1, "analysis", "drops that record when the folder cannot be listed; remade by the next listing (#1157, Tech Lead)"),
     ("library_cmds.rs", "restore_exif_capture_times", "", 1, "scan", "puts back the capture times the grouping scan overwrote"),
     ("mcp.rs", "transaction", "", 1, "read", "reads the next history entry to name it: no write"),
     // the scan's own writes (a folder read into the catalog: photos, capture times, the draft grouping)
@@ -533,7 +535,7 @@ fn a_file_write_outside_commands_is_a_named_exemption() {
 }
 
 /// The real exemptions (not the things outside the rule), counted in all three tables. A new one changes this number: that is the moment to look at it.
-const REAL_EXEMPTIONS: usize = 42; // 43 until the import became a row (#1074 S2): the list only gets shorter
+const REAL_EXEMPTIONS: usize = 44; // 43 until the import became a row (#1074 S2); 42 + the folder's missing-file record (#1157, Tech Lead)
 
 #[test]
 fn the_real_exemptions_are_counted() {

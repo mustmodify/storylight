@@ -109,6 +109,9 @@ function applyBodyClasses() {
   cl.toggle("grid-view", v.stack === SLState.GRID_KEY); // (not the const of ui/shortlist.js: this runs while library.js loads) the Grid view (#839): the drawer is the page, there is no stack column
   cl.toggle("bento-view", v.stack === SLState.GRID_KEY && v.view === "bento"); // the Bento layout of the Grid view (#900)
   cl.toggle("preview-view-open", v.level === 3);
+  // the photo pane is on screen (#1159): the frame column's drag handle, fixed on the body, shows only then, not over Settings, Develop or Home
+  // with the photo still open behind them
+  cl.toggle("pv-onscreen", v.level === 3 && SL.getState().view.screen === "library" && !(v.winnow && v.winnow.on));
   // the stack's head button is ✕ (close the stack) and, in preview-view, » (close the photo; the stack stays), #881
   for (const b of document.querySelectorAll('.stack-loupe [data-act="back"]')) b.title = v.level === 3 ? "Expand: close the photo (Esc)" : "Close the stack (Esc)";
   cl.toggle("fullview-open", !!v.full);

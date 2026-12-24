@@ -293,6 +293,20 @@ pub fn update_named(
     update_named_with_kinds(cat, msg_id, path, uuid, images, actor, naming).map(|(u, _)| u)
 }
 
+/// The sender lists the frames it is shown: a member of the edited stack whose file has gone from the folder is not among them, and
+/// stays in the stack (#1157).
+fn with_hidden(cat: &Catalog, path: &str, uuid: Option<&str>, images: Option<&[String]>) -> anyhow::Result<Option<Vec<String>>> {
+    let Some(images) = images else { return Ok(None) };
+    let mut out = images.to_vec();
+    let gone = crate::missing::in_dir(cat, path);
+    if let (Some(uuid), false, false) = (uuid, images.is_empty(), gone.is_empty()) {
+        for stack in cat.stacks_of(path)?.into_iter().filter(|s| s.uuid == uuid) {
+            out.extend(stack.files.into_iter().filter(|f| gone.contains(&f.to_lowercase()) && !images.iter().any(|i| i.eq_ignore_ascii_case(f))));
+        }
+    }
+    Ok(Some(out))
+}
+
 fn update_named_with_kinds(
     cat: &Catalog,
     msg_id: &str,
@@ -303,6 +317,8 @@ fn update_named_with_kinds(
     naming: Option<(&str, Option<&str>)>,
 ) -> anyhow::Result<(Option<String>, StackKinds)> {
     let collection = pathkey::canon_keep_case(path);
+    let images = with_hidden(cat, path, uuid, images)?;
+    let images = images.as_deref();
     super::record_change(cat, TOPIC, msg_id, history::LIBRARY, actor, |tx| {
         let coll = tx.collection_row(&collection)?;
         let mut touched: Vec<String> = uuid.map(|u| vec![u.to_string()]).unwrap_or_default();

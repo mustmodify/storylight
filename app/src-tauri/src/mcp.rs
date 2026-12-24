@@ -471,7 +471,7 @@ fn bus_request(topic: &str, payload: Value) -> Result<Value, String> {
 /// the grouping key the UI shows the stack under, so it is looked up rather
 /// than built here.
 fn name_stack(cat: &Catalog, dir: &str, uuid: &str, name: &str) -> Result<(), String> {
-    let groupings = crate::library_cmds::read_stacks(cat, dir)?;
+    let groupings = crate::library_cmds::shown_stacks(cat, dir)?;
     let key = groupings
         .iter()
         .find(|g| g.uuid.as_deref() == Some(uuid))
@@ -482,6 +482,17 @@ fn name_stack(cat: &Catalog, dir: &str, uuid: &str, name: &str) -> Result<(), St
         json!({ "key": key, "name": name, "actor": Actor::Assistant }),
     )?;
     Ok(())
+}
+
+/// The stored stack `uuid` without the frames whose files have gone from its folder (#1157): what an agent is shown and edits.
+fn shown_stack(cat: &Catalog, uuid: &str) -> Result<Option<storylight_catalog::StackDetail>, String> {
+    let mut stack = cat.stack_by_uuid(uuid).map_err(|e| e.to_string())?;
+    if let Some(s) = stack.as_mut() {
+        let mut gone = crate::missing::Gone::new(cat);
+        s.paths.retain(|p| !gone.has(p));
+        s.files.retain(|f| s.paths.iter().any(|p| pathkey::file_name(p).eq_ignore_ascii_case(f)));
+    }
+    Ok(stack)
 }
 
 /// A stack's collection folder, from its first member.
@@ -541,7 +552,7 @@ fn update_stack(
     merge_stacks: &[String],
     name: Option<&str>,
 ) -> Result<Value, String> {
-    let Some(stack) = cat.stack_by_uuid(stack_id).map_err(|e| e.to_string())? else {
+    let Some(stack) = shown_stack(cat, stack_id)? else {
         return Err(format!("No stack with id {stack_id}. Use sheet_list."));
     };
     let dir = stack_dir(&stack)?;
@@ -559,7 +570,7 @@ fn update_stack(
             if other == stack_id {
                 continue;
             }
-            let Some(o) = cat.stack_by_uuid(other).map_err(|e| e.to_string())? else {
+            let Some(o) = shown_stack(cat, other)? else {
                 return Err(format!("No stack with id {other} to merge. Use sheet_list."));
             };
             if stack_dir(&o)? != dir {
@@ -596,7 +607,7 @@ fn update_stack(
 }
 
 fn delete_stack(cat: &Catalog, stack_id: &str) -> Result<Value, String> {
-    let Some(stack) = cat.stack_by_uuid(stack_id).map_err(|e| e.to_string())? else {
+    let Some(stack) = shown_stack(cat, stack_id)? else {
         return Err(format!("No stack with id {stack_id}. Use sheet_list."));
     };
     let dir = stack_dir(&stack)?;
@@ -871,8 +882,15 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
             out.push_str(&format!("{uuid} | {name} | - | - | - | - | - | {access} | -\n"));
             continue;
         };
-        let (stacks, singles) = cat.stack_counts(uuid).map_err(|e| e.to_string())?;
-        let photos = s.photos.saturating_sub(crate::library_cmds::folded_in(cat, path)); // a bracket is one photo (#1113)
+        let (mut stacks, mut singles) = cat.stack_counts(uuid).map_err(|e| e.to_string())?;
+        if !crate::missing::in_dir(cat, path).is_empty() {
+            // as the grid shows them: what has gone from the folder is not counted (#1157)
+            let shown = crate::library_cmds::shown_stacks(cat, path)?;
+            let frames: Vec<usize> = shown.iter().filter(|g| g.uuid.is_some()).map(|g| g.frames.len()).collect();
+            stacks = frames.iter().filter(|n| **n > 1).count();
+            singles = frames.iter().filter(|n| **n == 1).count();
+        }
+        let photos = crate::missing::photos_shown(cat, path, s.photos); // a bracket is one photo (#1113)
         out.push_str(&format!(
             "{uuid} | {name} | {} | {} | {} | {} | {}\n",
             if s.photos == 0 { "-".to_string() } else { photos.to_string() },
@@ -945,7 +963,12 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
     let Some(row) = cat.collection_row_for_uuid(collection_id).map_err(|e| e.to_string())? else {
         return Err(format!("No collection with id {collection_id}. Use collection_list."));
     };
-    let stacks = cat.stacks_with_ids(row).map_err(|e| e.to_string())?;
+    let mut stacks = cat.stacks_with_ids(row).map_err(|e| e.to_string())?;
+    let gone = crate::missing::in_dir(cat, &collection_dir(cat, collection_id)?);
+    for s in &mut stacks {
+        s.2.retain(|f| !gone.contains(&f.to_lowercase()));
+    }
+    stacks.retain(|s| !s.2.is_empty());
     // Frames in no stack: a dissolved stack leaves its frames loose, and grouping
     // does not take them back. They have no stack_id, so list the filenames;
     // stack_set with collection_id + filenames stacks them again.
@@ -954,6 +977,7 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
         .unwrap_or_default()
         .into_iter()
         .map(|i| i.filename)
+        .filter(|f| !gone.contains(&f.to_lowercase()))
         .collect();
     if stacks.is_empty() && loose.is_empty() {
         return Ok(text_reply(
@@ -1230,7 +1254,8 @@ fn photo_search(
         _ => ("", ""),
     };
     let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else {
-        let found: std::collections::BTreeMap<String, String> = by_caption.ok_or("tag, caption or text is required.")?.into_iter().filter(|(p, _)| !skipped(p)).collect();
+        let mut gone = crate::missing::Gone::new(cat);
+        let found: std::collections::BTreeMap<String, String> = by_caption.ok_or("tag, caption or text is required.")?.into_iter().filter(|(p, _)| !skipped(p) && !gone.has(p)).collect();
         let where_ = collection_id.map(|_| pathkey::display(&scope)).unwrap_or_else(|| "the catalog".into());
         let mut out = format!("{} photo(s) in {where_} {} '{}'.\n", found.len(), described.0, described.1);
         if !found.is_empty() {
@@ -1245,6 +1270,7 @@ fn photo_search(
         return Ok(text_reply(out));
     };
     let want = tag.to_ascii_lowercase();
+    let mut gone = crate::missing::Gone::new(cat);
     // The tags are read from the index's tags line (#697), not from every photo's analysis record.
     let mut matches: Vec<(String, Vec<String>)> = cat
         .photos_with_tag(&scope, &want)
@@ -1252,7 +1278,7 @@ fn photo_search(
         .into_iter()
         // With a caption or text too, both must hold.
         .filter(|(p, _)| by_caption.as_ref().map_or(true, |m| m.contains_key(&pathkey::canon(p))))
-        .filter(|(p, _)| !skipped(p))
+        .filter(|(p, _)| !skipped(p) && !gone.has(p))
         .collect();
     if matches.is_empty() {
         let indexing = cat.collections_with_untagged().map(|c| !c.is_empty()).unwrap_or(false);
@@ -1353,7 +1379,7 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     // sample — the index of the first sampled frame.
     let (paths, title, total, more): (Vec<String>, String, usize, Option<usize>) = match source {
         SheetSource::Stack(id) => {
-            let Some(stack) = cat.stack_by_uuid(&id).map_err(|e| e.to_string())? else {
+            let Some(stack) = shown_stack(cat, &id)? else {
                 return Err(format!("No stack with id {id}. Use sheet_list."));
             };
             if stack.paths.is_empty() {
@@ -1528,7 +1554,7 @@ fn ordinal(n: usize) -> String {
 /// drawer's trophy/auto-order use); the sharpness read is disk-cached, so a warm
 /// collection is fast and a cold one costs one preview decode per frame.
 fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, String> {
-    let Some(stack) = cat.stack_by_uuid(stack_id).map_err(|e| e.to_string())? else {
+    let Some(stack) = shown_stack(cat, stack_id)? else {
         return Err(format!("No stack with id {stack_id}. Use sheet_list."));
     };
     if stack.paths.is_empty() {
@@ -3384,7 +3410,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         "stack.name.set" => {
             let id = text("stack_id").ok_or("stack_id is required (see sheet_list).")?;
             let name = text("name").ok_or("name is required (an empty string clears it).")?;
-            let Some(stack) = ctx.catalog.stack_by_uuid(id).map_err(|e| e.to_string())? else {
+            let Some(stack) = shown_stack(&ctx.catalog, id)? else {
                 return Err(format!("No stack with id {id}. Use sheet_list."));
             };
             name_stack(&ctx.catalog, &stack_dir(&stack)?, id, name)?;
@@ -3681,8 +3707,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         "photo.export.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let mut names = strings("filenames");
+            // #1156: by filter the list is of photos (a bracket is its picture even when one member passes); named, one member is itself
+            let mut asked = crate::export_items::Asked::Files;
             if let (true, Some(f)) = (names.is_empty(), filter_arg(args, None)?) {
                 names = filtered_names(&ctx.catalog, &dir, &f)?;
+                asked = crate::export_items::Asked::Photos;
             }
             if names.is_empty() {
                 return Err("filenames (or a filter that matches some frames) is required: the photos to export (see frame_list).".into());
@@ -3692,15 +3721,17 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 return Err(format!("Not exported: not found in this collection: {}. Use frame_list.", missing.join(", ")));
             }
             let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
-            let mut payload = json!({ "paths": paths, "actor": Actor::Assistant });
+            let folded = crate::export_items::fold(&ctx.catalog, &paths, asked);
+            let count = folded.paths.len();
+            let mut payload = json!({ "paths": folded.paths, "actor": Actor::Assistant });
             if let Some(d) = text("out_dir") {
                 payload["out_dir"] = json!(d);
             }
             let reply = bus_request(crate::commands::photo_export::TOPIC, payload)?;
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(format!(
-                "Exporting {} file(s) as task {task} (task_cancel stops it). The JPEGs are written as the task goes, to new names only. When the files are written they are ONE undoable step in the library history (history_undo sends them to the Recycle Bin).",
-                names.len()
+                "Exporting {count} photo(s) as task {task} (task_cancel stops it). The JPEGs are written as the task goes, to new names only. When the files are written they are ONE undoable step in the library history (history_undo sends them to the Recycle Bin).{}",
+                crate::export_items::unmerged_line(folded.unmerged).map(|l| format!(" {l}")).unwrap_or_default()
             )))
         }
         "photo.collection.set" => {
@@ -6399,6 +6430,38 @@ mod tests {
         let mut all = names(&p1);
         all.extend(names(&p2));
         assert_eq!(all, ["_T1A0001.png", "_T1A0002.png", "_T1A9999.png"], "{p1} {p2}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1157: with a file gone from the folder, Claude's tools count what the tiles show.
+    #[test]
+    fn with_a_file_gone_the_agents_counts_are_the_tiles() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for (i, n) in ["a.jpg", "b.jpg", "c.jpg"].iter().enumerate() {
+            image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * (i as u32 + 1)) as u8, (y * 3) as u8, 40 * i as u8])).save(coll.join(n)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        let path = pathkey::canon_keep_case(&coll.to_string_lossy());
+        cat.collection_add(&path, "Shoot", "registered").unwrap();
+        crate::library_cmds::scan_now(&cat, &path, None).unwrap();
+        let all: Vec<String> = ["a.jpg", "b.jpg", "c.jpg"].map(String::from).to_vec();
+        crate::commands::stack::update_named(&cat, "m1", &path, None, Some(&all), Actor::User, None).unwrap();
+        std::fs::rename(coll.join("b.jpg"), root.join("b.jpg")).unwrap();
+        // the collection is opened, as the page does it
+        crate::library_cmds::completed_stacking(&cat, &path).expect("nothing new to group");
+        let tiles: usize = crate::library_cmds::open_stacks(&cat, &path).unwrap().iter().map(|g| g.frames.len()).sum();
+        assert_eq!(tiles, 2);
+        let (cid, _, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "counts_only": true}));
+        assert!(!e && t.contains("2 media files") && t.contains("2 match") && t.contains("2 undecided"), "{t}");
+        let (t, e) = call(&ctx, "sheet_list", json!({"collection_id": cid}));
+        assert!(!e && t.contains("| 2 | a.jpg - c.jpg") && !t.contains("b.jpg"), "{t}");
+        let (t, e) = call(&ctx, "collection_list", json!({}));
+        assert!(!e && t.contains(&format!("{cid} | Shoot | 2 |")), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

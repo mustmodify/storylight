@@ -119,12 +119,18 @@ pub fn describe_from_catalog(cat: &Catalog, path: &str, name: &str, cover: Optio
         shown: place.as_ref().map(|p| p.shown.clone()).unwrap_or_else(|| path.to_string()),
         leaf: place.map(|p| p.leaf).unwrap_or_else(|| path.to_string()),
         name: name.to_string(),
-        count: s.photos.saturating_sub(crate::library_cmds::folded_in(cat, path)), // a bracket is one photo (#1113)
+        count: crate::missing::photos_shown(cat, path, s.photos), // a bracket is one photo (#1113); what has gone is not counted (#1157)
         unread: s.photos == 0,
         total_bytes: 0,
         start,
         end,
-        cover: cover.map(String::from).or_else(|| cat.first_photo_in(path).ok().flatten()),
+        cover: cover.map(String::from).or_else(|| {
+            if crate::missing::in_dir(cat, path).is_empty() {
+                cat.first_photo_in(path).ok().flatten()
+            } else {
+                crate::library_cmds::collection_photos(cat, path).into_iter().next().map(|p| p.0)
+            }
+        }),
     }
 }
 

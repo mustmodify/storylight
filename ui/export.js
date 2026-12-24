@@ -36,6 +36,10 @@ const exportScreen = {
   custom: 4096,
   dir: "",
   lists: { selected: [], shortlist: [], picks: [], unrejected: [] },
+  folding: false, // true until the lists have been folded into photos (#1156)
+  foldToken: 0,
+  picked: false, // the person has chosen a tile since the screen opened
+  lines: {}, // per list: what to say about its brackets with no merge
   clashes: 0,
   clashToken: 0,
   room: null, // { need, avail, fits, line } for the chosen photos, folder and size (the backend's export_room); null until answered or when it has nothing to say (#1050)
@@ -72,6 +76,27 @@ function exportDefaultSource(lists) {
   if (lists.shortlist.length) return "shortlist";
   if (lists.picks.length) return "picks";
   return lists.selected.length ? "selected" : "shortlist";
+}
+
+/// Each list as the photos it writes (#1156): a bracket is one, so the tiles, the strip, the names, the room and the run all see the same files. Until the
+/// backend answers nothing can be run. `wanted` is the tile the screen was opened on.
+async function exportFold(wanted) {
+  const st = exportScreen, token = ++st.foldToken;
+  try {
+    const { lists } = await Bus.request("photo.export.items.get", { lists: st.lists });
+    if (token !== st.foldToken || st.run) return;
+    st.lists = Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, v.paths]));
+    st.lines = Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, v.line || ""]));
+    st.folding = false;
+    if (!st.picked) st.source = wanted && st.lists[wanted] && st.lists[wanted].length ? wanted : exportDefaultSource(st.lists);
+  } catch (e) {
+    if (token !== st.foldToken) return;
+    st.error = `The photos to export could not be listed: ${(e && e.message) || e}`;
+    slog(`export: ${st.error}`, "error");
+  }
+  renderExport();
+  exportCheckNames();
+  exportCheckRoom();
 }
 
 /// The long edge to ask for: null (the original), 1024, 2048, or the custom number clamped to the range; NaN custom -> null edge with `bad`.
@@ -111,7 +136,7 @@ function exportHtml(st, recent) {
   const paths = st.lists[st.source] || [];
   const tile = (t) => {
     const n = st.lists[t.id].length;
-    return `<button type="button" class="mask-tile export-tile${st.source === t.id ? " on" : ""}" data-export-source="${t.id}" role="radio" aria-checked="${st.source === t.id}"${n ? "" : " disabled"}><span class="mask-tile-word">${t.label}</span><span class="mask-tile-note">${n} ${fileWord()}${n === 1 ? "" : "s"}</span></button>`;
+    return `<button type="button" class="mask-tile export-tile${st.source === t.id ? " on" : ""}" data-export-source="${t.id}" role="radio" aria-checked="${st.source === t.id}"${n ? "" : " disabled"}><span class="mask-tile-word">${t.label}</span><span class="mask-tile-note">${n} photo${n === 1 ? "" : "s"}</span></button>`;
   };
   const sizeTile = (s) =>
     `<button type="button" class="mask-tile export-tile${st.size === s.id ? " on" : ""}" data-export-size="${s.id}" role="radio" aria-checked="${st.size === s.id}"><span class="mask-tile-word">${s.label}</span><span class="mask-tile-note">${s.id === "custom" ? "" : s.note}</span>${
@@ -127,6 +152,7 @@ function exportHtml(st, recent) {
     <h3 class="export-h">Which photos</h3>
     <div class="mask-tiles export-tiles export-sources" role="radiogroup" aria-label="Which photos">${EXPORT_SOURCES.map(tile).join("")}</div>
     <div class="export-strip" id="export-strip" style="max-height:${exportStripMaxPx()}px">${thumbs || '<span class="export-none">No photos to export</span>'}</div>
+    <p class="export-line" id="export-unmerged"${st.lines && st.lines[st.source] ? "" : " hidden"}>${esc((st.lines && st.lines[st.source]) || "")}</p>
     <h3 class="export-h">Where</h3>
     <div class="export-where"><input type="text" id="export-dir" class="export-dir" list="export-recent" value="${esc(st.dir)}" placeholder="A folder outside your library" spellcheck="false" aria-label="Export folder"><datalist id="export-recent">${options}</datalist><button type="button" class="btn" id="export-choose">Choose…</button></div>
     <h3 class="export-h">Size</h3>
@@ -137,7 +163,7 @@ function exportHtml(st, recent) {
     ${exportRoomHtml(st.room)}
     <p class="export-line" id="export-names">Each file keeps its original name with .jpg. ${esc(names)}</p>
     <p class="export-warn" id="export-error"${st.error ? "" : " hidden"}>${esc(st.error)}</p>
-    <div class="export-go"><button type="button" class="btn primary" id="export-run"${can ? "" : " disabled"}>Export ${n} ${fileWord()}${n === 1 ? "" : "s"}</button></div>
+    <div class="export-go"><button type="button" class="btn primary" id="export-run"${can ? "" : " disabled"}>Export ${n} photo${n === 1 ? "" : "s"}</button></div>
   </div>`;
 }
 
@@ -146,7 +172,7 @@ function exportProgressHtml(s) {
   const name = (p) => esc(Places.leaf(p));
   if (!s.done) {
     const pct = s.total ? Math.round(((Math.max(s.index, 1) - 1) / s.total) * 100) : 0;
-    return `<div class="export-wrap export-progress"><h3 class="export-h">Exporting ${fileWord()} ${Math.max(s.index, 1)} of ${s.total}</h3>
+    return `<div class="export-wrap export-progress"><h3 class="export-h">Exporting photo ${Math.max(s.index, 1)} of ${s.total}</h3>
       ${s.current ? `<img class="export-now" alt="" src="${esc(thumbSrc(s.current, 320))}"><div class="export-nowname">${name(s.current)}</div>` : ""}
       <div class="export-bar"><div class="export-fill" style="width:${pct}%"></div></div>
       <div class="export-go"><button type="button" class="btn" id="export-cancel">Cancel</button></div></div>`;
@@ -189,6 +215,7 @@ function exportWire(host) {
   host.querySelectorAll("[data-export-source]").forEach((b) => (b.onclick = () => {
     if (b.disabled) return;
     st.source = b.dataset.exportSource;
+    st.picked = true;
     st.error = "";
     renderExport();
     exportCheckNames();
@@ -293,7 +320,7 @@ function exportCheckEstimate() {
 
 /// Whether Export is enabled: photos, a folder, a size that is a number, and room (when the backend has said there is none, it stays off; no answer yet or an unreadable disk does not stop it).
 function exportCanRun(st, n, bad) {
-  return n > 0 && !!st.dir.trim() && !bad && !(st.room && st.room.fits === false);
+  return n > 0 && !st.folding && !!st.dir.trim() && !bad && !(st.room && st.room.fits === false);
 }
 
 /// The line under the folder: quiet when it fits ("About 1.4 GB · 62 GB free on E:"), a warning when it does not; nothing when the backend has none.
@@ -387,12 +414,14 @@ function openExportScreen(source) {
   st.status = null;
   st.error = "";
   st.clashes = 0;
+  st.picked = false;
+  st.folding = true; // before the first draw, so nothing can be run on the files as listed
+  st.lines = {};
   showView("export");
   setWindowTitle("Export photos");
   st.room = null;
   renderExport();
-  exportCheckNames();
-  exportCheckRoom();
+  exportFold(source);
 }
 
 // Esc leaves the screen like Back (a typing field keeps its Esc)

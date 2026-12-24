@@ -8,7 +8,7 @@
 
 use storylight_catalog::Catalog;
 use storylight_ingest::export_file::{encode_jpeg, ExportMeta};
-use storylight_ingest::rendered::{rendered_has, rendered_key, rendered_last_get, rendered_last_set, rendered_put, rendered_try};
+use storylight_ingest::rendered::{rendered_has, rendered_key, rendered_last_current, rendered_last_get, rendered_last_set, rendered_put, rendered_try};
 use storylight_pipeline::CancelFlag;
 
 /// The long edge full-view and the preview-view ask for (to be checked against the screen).
@@ -82,6 +82,9 @@ pub fn has_current(cat: &Catalog, path: &str) -> bool {
 /// it, so a tile never goes back to the camera's picture while an edit's render is drawn. None
 /// when no render exists yet (the caller shows the camera's picture as a stand-in).
 pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
+    if crate::missing::is_gone_file(cat, path) {
+        return None; // no old picture stands in for a file that has gone (#1157)
+    }
     let from = |key: &str| -> Option<Vec<u8>> {
         if let Some(bytes) = rendered_try(&thumb_key(key, px)) {
             return Some(bytes);
@@ -101,7 +104,25 @@ pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
     if let Some(bytes) = key_for(cat, path, LONG_EDGE).and_then(|k| from(&k)) {
         return Some(bytes);
     }
+    // An older render version's picture stands in while the new one is on its way, not once it has failed to draw (#1157).
+    if failed_draws().contains(&storylight_ingest::pathkey::canon(path)) && !rendered_last_current(path) {
+        return None;
+    }
     from(&rendered_last_get(path)?)
+}
+
+/// The photos whose newest draw failed, since launch.
+fn failed_draws() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static FAILED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+    FAILED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a photo's picture says when its file has gone from a folder that is there.
+pub(crate) fn gone_words(path: &str) -> String {
+    let path = storylight_ingest::pathkey::canon_keep_case(path);
+    let dir = storylight_ingest::pathkey::parent(&path).unwrap_or(&path);
+    let folder = storylight_ingest::pathkey::file_name(dir);
+    format!("This file isn't in {folder} any more.")
 }
 
 /// The tile picture of `path` at `px` as the photo IS NOW, for a tool that hands pictures to an agent (#1091): the current render's tile, and when the render is
@@ -251,7 +272,17 @@ pub fn cached_rgba8(cat: &Catalog, path: &str, long_edge: u32) -> Option<(Vec<u8
 /// kept when it is not there. An unreadable photo, or one that cannot be drawn, is an error with
 /// the plain reason, and nothing is kept.
 pub fn render(cat: &Catalog, path: &str, long_edge: u32) -> Result<(Vec<u8>, bool), String> {
-    let key = key_for(cat, path, long_edge).ok_or_else(|| format!("could not read {path}"))?;
+    let drawn = draw(cat, path, long_edge);
+    let key = storylight_ingest::pathkey::canon(path);
+    match &drawn {
+        Ok(_) => failed_draws().remove(&key),
+        Err(_) => failed_draws().insert(key),
+    };
+    drawn
+}
+
+fn draw(cat: &Catalog, path: &str, long_edge: u32) -> Result<(Vec<u8>, bool), String> {
+    let key = key_for(cat, path, long_edge).ok_or_else(|| if crate::missing::is_gone_file(cat, path) { gone_words(path) } else { format!("could not read {path}") })?;
     if let Some(bytes) = rendered_try(&key) {
         if long_edge == LONG_EDGE {
             rendered_last_set(path, &key);
@@ -290,6 +321,41 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         (root, cat, coll)
+    }
+
+    /// #1157: an older render version's picture stands in while a new one is on its way, not after the draw has failed.
+    #[test]
+    fn a_picture_from_an_older_render_version_is_not_served_once_a_new_draw_has_failed() {
+        let _own = crate::export::engine_test_lock();
+        let (root, cat, coll) = fixture("oldlook");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        render(&cat, &a, LONG_EDGE).unwrap();
+        let old = rendered_last_get(&a).unwrap();
+        std::fs::write(coll.join("a.png"), b"no longer a picture").unwrap();
+        storylight_ingest::rendered::rendered_last_set_as(&a, &old, 1);
+        assert!(thumb(&cat, &a, 256).is_some(), "while the new one is pending");
+        assert!(render(&cat, &a, LONG_EDGE).is_err());
+        assert!(thumb(&cat, &a, 256).is_none(), "it failed: the old look does not pass as the photo");
+        rendered_last_set(&a, &old);
+        assert!(thumb(&cat, &a, 256).is_some(), "a picture of this version still stands in");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1157: a file that has gone from its folder says so, and no old picture stands in.
+    #[test]
+    fn a_file_gone_from_its_folder_says_so() {
+        let _own = crate::export::engine_test_lock();
+        let (root, cat, coll) = fixture("gone");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        render(&cat, &a, LONG_EDGE).unwrap();
+        std::fs::rename(coll.join("a.png"), root.join("a.png")).unwrap();
+        assert_eq!(render(&cat, &a, LONG_EDGE).unwrap_err(), "This file isn't in Shoot any more.");
+        assert!(thumb(&cat, &a, 256).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn picture(path: &std::path::Path, w: u32, h: u32) {

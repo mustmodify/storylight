@@ -126,7 +126,8 @@ pub fn folder_states(cat: tauri::State<'_, CatalogState>) -> Result<Vec<crate::r
 /// then path). Read from the catalog alone, so a root of hundreds of collections costs one query each, asked for as they scroll into view.
 pub fn collection_photos(cat: &storylight_catalog::Catalog, path: &str) -> Vec<(String, String)> {
     let mut photos = cat.images_of(path).unwrap_or_default();
-    photos.retain(|i| lib::is_media_path(Path::new(&i.path)));
+    let gone = crate::missing::in_dir(cat, path);
+    photos.retain(|i| lib::is_media_path(Path::new(&i.path)) && !gone.contains(&i.filename.to_lowercase()));
     photos.sort_by(|a, b| (a.captured_at, &a.path).cmp(&(b.captured_at, &b.path)));
     photos.into_iter().map(|i| (i.path, i.filename)).collect()
 }
@@ -158,6 +159,8 @@ const PRINT_PHOTOS: usize = 5;
 /// hundreds of collections costs a few queries each. A collection that is Locked and not open, or not in the paths given, answers nothing.
 pub fn print_photos(cat: &storylight_catalog::Catalog, path: &str) -> Vec<String> {
     let mut photos = cat.images_of(path).unwrap_or_default();
+    let gone = crate::missing::in_dir(cat, path);
+    photos.retain(|i| !gone.contains(&i.filename.to_lowercase()));
     // A DNG is never a sample while the folder has another kind of photo (#792).
     if photos.iter().any(|i| !lib::is_dng(Path::new(&i.path))) {
         photos.retain(|i| !lib::is_dng(Path::new(&i.path)));
@@ -666,7 +669,7 @@ fn persist_and_read(
         applog::warn("proc", &format!("persist mtimes failed: {e}"));
     }
     let stored = persist_draft_stacks(cat, path, &decorated, attempted, incremental);
-    let groupings = match read_stacks(cat, path) {
+    let groupings = match shown_stacks(cat, path) {
         Ok(g) if !g.is_empty() => g,
         _ => decorated,
     };
@@ -745,6 +748,15 @@ fn arrange(
 /// rename made since the last scan shows. Shared by `library_open` (the fast
 /// open path) and the scan (which returns this so its result carries uuids).
 pub(crate) fn read_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+    stacks_without(cat, path, &Default::default())
+}
+
+/// [`read_stacks`] as it is shown: without the photos whose files have gone from the folder (#1157). The stored stacks keep them.
+pub(crate) fn shown_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+    stacks_without(cat, path, &crate::missing::in_dir(cat, path))
+}
+
+fn stacks_without(cat: &storylight_catalog::Catalog, path: &str, gone: &std::collections::HashSet<String>) -> Result<Vec<lib::Grouping>, String> {
     let stacks = cat.stacks_of(path).map_err(err)?;
     if stacks.is_empty() && cat.entered_files(path).map_err(err)?.is_empty() {
         return Ok(vec![]);
@@ -763,6 +775,7 @@ pub(crate) fn read_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Resu
         let frames: Vec<lib::Frame> = p
             .files
             .iter()
+            .filter(|fname| !gone.contains(&fname.to_lowercase()))
             .map(|fname| {
                 let lower = fname.to_ascii_lowercase();
                 stacked.insert(lower.clone());
@@ -770,6 +783,9 @@ pub(crate) fn read_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Resu
                 frame_of(path, fname, captured_at, mtime)
             })
             .collect();
+        if frames.is_empty() {
+            continue;
+        }
         if let Some(g) =
             lib::grouping_from_stored(path, frames, p.name.clone(), !p.draft, Some(p.uuid.clone()))
         {
@@ -779,7 +795,7 @@ pub(crate) fn read_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Resu
     // An image in no stack is unstacked — still in the collection, shown as a
     // singleton stack rather than dropped.
     for img in &imgs {
-        if !stacked.contains(&img.filename.to_ascii_lowercase()) {
+        if !stacked.contains(&img.filename.to_ascii_lowercase()) && !gone.contains(&img.filename.to_lowercase()) {
             if let Some(g) = lib::grouping_from_stored(
                 path,
                 vec![frame_of(path, &img.filename, img.captured_at, img.mtime)],
@@ -813,7 +829,7 @@ pub fn library_open(
 /// recycle or a stack fact must not wait for every `.xmp` of the folder (#256). The first open of a collection asks
 /// for the seed itself, after the stacks are painted (`library_seed_sidecars`).
 pub(crate) fn open_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
-    let stacks = read_stacks(cat, path)?;
+    let stacks = shown_stacks(cat, path)?;
     // The photos of a collection that is opened get their content keys in the background, so most exist before anyone asks (#50).
     for g in &stacks {
         for f in &g.frames {
@@ -882,7 +898,7 @@ pub(crate) fn scan_now(
     crate::bus_bridge::publish("scan/start", serde_json::json!({ "path": path, "name": name }));
     let deco = fetch_decoration(cat, &path)?;
     // Listed before the scan, as in scan_job.
-    let attempted = media_files(&path, &deco.excluded);
+    let attempted = media_files(cat, &path, &deco.excluded);
     let groupings = match lib::scan_collection(&path, params.unwrap_or_default()) {
         Ok(g) => g,
         Err(e) => {
@@ -946,7 +962,7 @@ pub(crate) async fn scan_job(
     // What this scan will handle, listed now: see persist_draft_stacks.
     let mut skip = stacked.clone();
     skip.extend(deco.excluded.iter().cloned()); // removed from Storylight (#859): not a file this scan handles
-    let attempted = media_files(&path, &skip);
+    let attempted = media_files(&cat, &path, &skip);
 
     let cat_for_ticker = cat.clone();
     // The bar, the estimate and the per-frame cost are measured against the frames this scan fingerprints, not the whole
@@ -1268,7 +1284,7 @@ pub(crate) fn late_subject_merge(cat: &storylight_catalog::Catalog, path: &str) 
     };
     applog::proc(&format!("subject merge (later): {}: {} of {} joins written in {:.1} ms", applog::base(path), made, plan.len(), t.elapsed().as_secs_f64() * 1000.0));
     if made > 0 {
-        if let Ok(now) = read_stacks(cat, path) {
+        if let Ok(now) = shown_stacks(cat, path) {
             crate::bus_bridge::publish("stacking/merged", serde_json::json!({ "path": path, "merged": made, "groupings": now }));
         }
     }
@@ -1358,25 +1374,26 @@ pub(crate) fn completed_stacking(cat: &storylight_catalog::Catalog, path: &str) 
     let stacks = read_stacks(cat, path).ok().filter(|g| !g.is_empty())?;
     let placed = cat.entered_files(path).ok()?;
     let removed = cat.excluded_files(path).ok()?; // removed from Storylight (#859): still files, never placed, never waited for
-    let all_placed = std::fs::read_dir(path).ok()?.filter_map(|e| e.ok()).all(|e| {
-        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-        !is_media_file(&e.path()) || placed.contains(&name) || removed.contains(&name)
+    let all_placed = crate::missing::list_media(cat, path)?.iter().all(|f| {
+        let name = f.to_ascii_lowercase();
+        placed.contains(&name) || removed.contains(&name)
     });
-    all_placed.then_some(stacks)
+    // read again after the listing: what has gone from the folder is left out (#1157)
+    if !all_placed {
+        None
+    } else if crate::missing::in_dir(cat, path).is_empty() {
+        Some(stacks)
+    } else {
+        shown_stacks(cat, path).ok()
+    }
 }
 
 /// The media files directly under `dir`, by filename, leaving out those in
 /// `skip` (lowercased names).
-fn media_files(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<String> {
-    std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter(|e| is_media_file(&e.path()))
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|f| !skip.contains(&f.to_ascii_lowercase()))
-                .collect()
-        })
-        .unwrap_or_default()
+fn media_files(cat: &storylight_catalog::Catalog, dir: &str, skip: &std::collections::HashSet<String>) -> Vec<String> {
+    // the listing the pass makes anyway also says which of the folder's photos have gone (#1157)
+    let names = crate::missing::list_media(cat, dir).unwrap_or_default();
+    names.into_iter().filter(|f| !skip.contains(&f.to_ascii_lowercase())).collect()
 }
 
 /// Cheap count of media files directly under a folder, for the progress total.
@@ -1562,8 +1579,12 @@ fn tags_of(
     let prefix = ing::pathkey::dir_prefix(dir);
     let mut by_name = std::collections::HashMap::new();
     let mut shots = Vec::new();
+    let gone = crate::missing::in_dir(cat, dir);
     for (path, exif) in cat.exif_under(dir)? {
         let Some(rest) = path.strip_prefix(prefix.as_str()) else { continue };
+        if gone.contains(&rest.to_lowercase()) {
+            continue;
+        }
         let Ok(facts) = serde_json::from_str::<ing::capture::ExifFacts>(&exif) else {
             continue;
         };
@@ -1614,7 +1635,7 @@ pub async fn library_search(
         },
         move || {
             // What a hit may show depends on its collection (#707): nothing from inside a shut lock, Sensitive hits marked for the page
-            let hits = catalog.search(&text, limit.min(50))?;
+            let hits = crate::missing::search_hits(&catalog, catalog.search(&text, limit.min(50))?);
             let privs = catalog.collection_privacy_all()?;
             Ok(crate::privacy::filter_hits(hits, &privs, &state, std::time::Instant::now()))
         },
@@ -1666,12 +1687,14 @@ pub fn words_hits(cat: &storylight_catalog::Catalog, state: &crate::privacy::Pri
     }
     let now = std::time::Instant::now();
     let shut = crate::privacy::shut_collections(cat, state, now)?;
+    let mut gone = crate::missing::Gone::new(cat);
     let paths: Vec<String> = cat
         .analysis_under(scope)
         .map_err(err)?
         .into_iter()
         .map(|(p, ..)| p)
         .filter(|p| !shut.iter().any(|(c, _)| ing::pathkey::is_under(p, c)))
+        .filter(|p| !gone.has(p))
         .collect();
     let ranked = match lib::describe_words::search_words(text, &paths, limit) {
         Some(Ok(r)) => r,
@@ -3087,7 +3110,8 @@ mod media_file_tests {
         assert!(!is_media_file(&dir.join("IMG_1.xmp")) && !is_media_file(&dir.join("notes.txt")));
         assert!(!is_media_file(&dir.join("folder.cr3")), "a folder with a photo's name is not a photo");
         assert!(!is_media_file(&dir.join("missing.CR3")));
-        assert_eq!(media_files(&dir.to_string_lossy(), &Default::default()), ["IMG_1.CR3"]);
+        let cat = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap().0;
+        assert_eq!(media_files(&cat, &dir.to_string_lossy(), &Default::default()), ["IMG_1.CR3"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -3244,7 +3268,7 @@ mod stacking_marker_tests {
     /// A scan of the whole folder.
     fn scan_all(cat: &storylight_catalog::Catalog, path: &str, incremental: bool) {
         let skip = if incremental { cat.entered_files(path).unwrap() } else { Default::default() };
-        let attempted = media_files(path, &skip);
+        let attempted = media_files(cat, path, &skip);
         let mut groupings = lib::scan_collection(path, lib::StackingParams::default()).unwrap();
         for g in &mut groupings {
             g.frames.retain(|f| !skip.contains(&f.filename.to_ascii_lowercase()));
@@ -3305,7 +3329,7 @@ mod stacking_marker_tests {
     #[test]
     fn a_photo_arriving_mid_scan_is_left_for_the_next_scan() {
         let (_root, cat, dir, path) = setup("midscan");
-        let attempted = media_files(&path, &Default::default());
+        let attempted = media_files(&cat, &path, &Default::default());
         let groupings = lib::scan_collection(&path, lib::StackingParams::default()).unwrap();
         // c.jpg lands after the listing, before the scan's stacks are saved.
         image::RgbImage::from_pixel(64, 48, image::Rgb([200, 10, 10])).save(dir.join("c.jpg")).unwrap();
@@ -4545,13 +4569,13 @@ mod stack_name_tests {
 }
 
 #[cfg(test)]
-mod brackets_tests {
+pub(crate) mod brackets_tests {
     use super::*;
     use storylight_catalog::{Catalog, ExifRow};
 
     /// A catalog in a scratch folder (named after the test plus the process id,
     /// CONTRIBUTING 7) with `frames` stored as `(name, shutter, captured_at)` at f/8, ISO 100.
-    fn catalog_with(name: &str, frames: &[(&str, &str, i64)]) -> (std::path::PathBuf, Catalog, String) {
+    pub(crate) fn catalog_with(name: &str, frames: &[(&str, &str, i64)]) -> (std::path::PathBuf, Catalog, String) {
         let root = std::env::temp_dir().join(format!("sl-brackets-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();

@@ -446,6 +446,7 @@ const BUS_READS = {
   "camera.profiles.list": ["list_profiles", (p) => ({ model: p.model }), (v) => ({ profiles: v })],
   "photo.export.run": ["photo_export_run", (p) => ({ paths: p.paths, outDir: p.out_dir, longEdge: p.long_edge, highQuality: p.high_quality }), (v) => ({ task: v })],
   "photo.export.estimate.get": ["photo_export_estimate_get", (p) => ({ paths: p.paths, longEdge: p.long_edge, highQuality: p.high_quality }), (v) => v],
+  "photo.export.items.get": ["export_items", (p) => ({ lists: p.lists }), (v) => v],
   "photo.export.clashes.get": ["export_name_clashes", (p) => ({ dir: p.dir, paths: p.paths }), (v) => ({ clashes: v })],
   "ingest.import.run": ["ingest_import", (p) => ({ key: p.key, name: p.name, start: p.start, contentHash: p.content_hash, shots: p.shots, overrideDest: p.dest, extraCopy: p.extra_copy, forceVerify: p.force_verify, rename: p.rename, autoColor: p.auto_color, autoWb: p.auto_wb }), (v) => v],
   "ingest.card.delete.run": ["ingest_delete_from_card", (p) => ({ key: p.key, shots: p.shots, partial: p.partial }), (v) => v],
@@ -583,6 +584,8 @@ window.__TAURI__ = {
         const dest = `${sub}/${String(args.name || "Untitled").replace(/[\\/:*?"<>|]/g, "-")}`;
         return Promise.resolve({ dest, root_exists: true, sub_exists: parts.length === 0 || has(sub), dest_exists: has(dest) });
       }
+      // #1156: each list as the photos it writes; a check sets __SL_READS.export_items(lists), else every file is its own photo
+      if (cmd === "export_items") return Promise.resolve(READS.export_items ? READS.export_items(args.lists) : { lists: Object.fromEntries(Object.entries(args.lists).map(([k, paths]) => [k, { paths, unmerged: 0, line: null }])) });
       if (Object.prototype.hasOwnProperty.call(READS, cmd)) return Promise.resolve(READS[cmd]);
       return Promise.resolve(
         Object.prototype.hasOwnProperty.call(CANNED, cmd) ? CANNED[cmd] : null

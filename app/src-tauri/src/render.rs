@@ -147,7 +147,8 @@ pub trait Target {
     fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit>;
     fn clear(&mut self);
     fn showing_preview(&self) -> bool;
-    fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32);
+    /// Err: the picture was not taken (why, naming no file); nothing of it is on screen.
+    fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32) -> Result<(), String>;
     fn load(&mut self, decoded: &Self::Decoded, path: &str) -> anyhow::Result<Self::Stats>;
     /// The lens correction for the photo just loaded (a load clears the last one).
     fn set_lens(&mut self, lens: Option<LensProfile>);
@@ -225,7 +226,7 @@ impl Target for Viewport {
     fn showing_preview(&self) -> bool {
         Viewport::showing_preview(self)
     }
-    fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32) {
+    fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
         Viewport::load_preview(self, rgba, w, h)
     }
     fn load(&mut self, decoded: &Decoded, _path: &str) -> anyhow::Result<LoadStats> {
@@ -1050,7 +1051,10 @@ fn apply_batch<T, P>(
                 }
                 if let Some(t) = target.as_mut() {
                     t.clear(); // drop the previous photo + its edits first
-                    t.load_preview(&rgba, w, h);
+                    if let Err(why) = t.load_preview(&rgba, w, h) {
+                        // one line, and no path: the screen stays empty until the working image arrives (#1158)
+                        applog::warn("render", &format!("the first picture ({w}x{h}) was not shown: {}", why.split_whitespace().collect::<Vec<_>>().join(" ")));
+                    }
                     p.dirty = true;
                 }
             }
@@ -1402,8 +1406,9 @@ mod tests {
         fn showing_preview(&self) -> bool {
             false
         }
-        fn load_preview(&mut self, _: &[u8], w: u32, h: u32) {
+        fn load_preview(&mut self, _: &[u8], w: u32, h: u32) -> Result<(), String> {
             self.log.push(format!("preview {w}x{h}"));
+            Ok(())
         }
         fn set_lens(&mut self, _: Option<LensProfile>) {}
         fn load(&mut self, _: &(), path: &str) -> anyhow::Result<u32> {

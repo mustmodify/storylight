@@ -138,7 +138,7 @@ function paletteWelcomeRows() {
 // ------------------------------------------------------------------ reading the line
 
 function paletteParse(text) {
-  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath").replace(/^(remove|forget)\s+collection\b/i, "removecollection").replace(/^problem\s+report\b/i, "problemreport").replace(/^clear\s+spots?\b/i, "clearspots").replace(/^remove\s+spots?\b/i, "removespots"); // "copy path" is one word (#916), and so are "remove collection" and "clear spots" (#1049)
+  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath").replace(/^(remove|forget)\s+collection\b/i, "removecollection").replace(/^problem\s+report\b/i, "problemreport").replace(/^check\s+load\b/i, "checkload").replace(/^clear\s+spots?\b/i, "clearspots").replace(/^remove\s+spots?\b/i, "removespots"); // "copy path" is one word (#916), and so are "remove collection" and "clear spots" (#1049)
   const m = /^(\S*)(\s+)?([\s\S]*)$/.exec(t);
   return { cmdTok: m[1], spaced: !!m[2], rest: m[3] || "" };
 }
@@ -536,6 +536,19 @@ function paletteStageB(entry, rest, p, spaced = false) {
       p,
       rows: [{ kind: "note", label: "show what a problem report would hold, then save it as a file you attach to an issue (nothing is sent)" }],
       plan: extra ? need("problem report takes nothing after it") : { run: () => problemReport.open(), what: "problem report", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.view === "loadCheck") {
+    // /check load (#1158): the repeat load check of the open photo, else the selected or focused one
+    const extra = rest.trim();
+    const path = onScreen("develop") && currentDevelopPath ? currentDevelopPath : copyPathTargets()[0];
+    return {
+      p,
+      rows: [{ kind: "note", label: path ? "load this photo many times and count wrong pixels" : "open or select a photo first" }],
+      plan: extra ? need("check load takes nothing after it") : !path ? need("open or select a photo first") : { run: () => loadCheck.open(path), what: "load check", word },
       entry,
       stage: "target",
       marks: [],

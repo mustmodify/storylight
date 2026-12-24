@@ -3872,6 +3872,59 @@
     }
   });
 
+  // #1159 (JW on 1.1: "Frame resizing tool where it should not be"): the frame column's drag handle (#932) lives on the body, so every way of closing the
+  // photo or leaving the Library has to take it away.
+  section("#1159 the resize handle shows only beside an open photo", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap } };
+    const wasLib = onScreen("library");
+    const head = document.getElementById("library-root-head") ? null : document.body.appendChild(Object.assign(document.createElement("div"), { id: "library-root-head", hidden: true }));
+    try {
+      setScreen("library");
+      openCollection = { name: "c", path: "E:/x" };
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "h1159", uuid: "u-h1159", is_stack: true, count: 3, start: 0, end: 0, frames, name: "H" };
+      for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+      const handle = () => document.getElementById("fc-handle");
+      const shown = () => !!handle() && getComputedStyle(handle()).display !== "none";
+      const openPhoto = () => {
+        removeLoupe();
+        setScreen("library");
+        openCollection = { name: "c", path: "E:/x" };
+        expandStack(g, null);
+        const l = document.querySelector(".stack-loupe:not(.leaving)");
+        l.classList.remove("entering");
+        previewViewOpen(frames[1].path, g);
+        placePreviewView();
+      };
+      openPhoto();
+      ok("#1159: a photo open beside the frames has the handle", shown());
+      closeLoupeByUser();
+      ok("#1159: closing the stack straight out of the photo takes the handle away", !shown());
+      openPhoto();
+      openCollection = null; // (the tab then has no list to draw again: the check stays in one task)
+      tabs.library.onclick();
+      ok("#1159: the Library tab takes it away", !shown());
+      openPhoto();
+      removeLoupe();
+      ok("#1159: opening another collection takes it away", !shown());
+      for (const screen of ["settings", "develop", "home"]) {
+        openPhoto();
+        const at = handle().style.left;
+        showView(screen);
+        ok(`#1159: no handle on ${screen}, the photo still open behind it`, previewViewIsOpen() && !shown());
+        showView("library");
+        ok(`#1159: ...and back from ${screen} it is where it was`, shown() && handle().style.left === at, `${handle().style.left} vs ${at}`);
+      }
+    } finally {
+      removeLoupe();
+      if (head) head.remove();
+      toggleScreen("library", wasLib);
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+      Object.assign(dimsMap, saved.dims);
+    }
+  });
+
   section("preview-view", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, dims: { ...dimsMap } };
     const mark = window.__SL_CALLS.length;
@@ -16797,6 +16850,38 @@
       results.push({ name: "the detail chip (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- full view on a file that has gone from its folder (#1157): the words, no Retry ------------------
+    try {
+      const savedFetch = window.fetch;
+      const pth = "E:/x/gone-1157.cr3";
+      const g = { key: "gn", uuid: "u-gn", is_stack: true, count: 1, start: 0, end: 0, frames: [{ filename: "gone-1157.cr3", path: pth, captured: "10:00" }], name: "GN" };
+      const chip = () => document.querySelector("#fullview .fv-chip");
+      const words = "This file isn't in x any more.";
+      const failWith = async (status) => {
+        window.fetch = async () => ({ status, text: async () => words });
+        fullViewOpen(pth, g);
+        const el = document.getElementById("fullview");
+        const pic = el.querySelector(".fv-pic"), thumb = el.querySelector(".fv-thumb");
+        thumb.src = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
+        await thumb.decode();
+        pic.dispatchEvent(new Event("error"));
+        await wait(50);
+      };
+      try {
+        await failWith(410);
+        ok("(#1157) a gone file: full view says so", !chip().hidden && chip().textContent === words && chip().dataset.visible === "1", chip().outerHTML);
+        ok("(#1157) ...and offers no Retry", !chip().querySelector(".fv-retry") && !chip().querySelector(".fv-working"), chip().innerHTML);
+        fullViewClose(false);
+        await failWith(500);
+        ok("(#1157) any other failed picture still offers Retry", !!chip().querySelector(".fv-retry") && !chip().textContent.includes(words), chip().innerHTML);
+      } finally {
+        window.fetch = savedFetch;
+        if (fullView) fullViewClose(false);
+      }
+    } catch (e) {
+      results.push({ name: "full view on a gone file (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- when the detail chip shows (#958, JW 215): 10 s after a photo is first shown, while a better level loads and 10 s after, and while the mouse moves (+2 s) ---
     try {
       const savedMs = FV_DEEP_MS;
@@ -25930,6 +26015,41 @@
       }
     });
 
+    // --- #1156 (JW 375): the Export screen shows and sends photos, so a bracket is one; nothing can be run until its lists are folded
+    {
+      const was = { screen: SL.getState().view.screen, lists: exportScreen.lists, source: exportScreen.source, run: exportScreen.run, status: exportScreen.status, settings: SL.getState().data.settings, fold: window.__SL_READS.export_items };
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await wait(20); };
+      try {
+        const two = ["E:/x/a-SL-HDR.dng", "E:/x/d.jpg"], line = "1 bracket isn't merged in Storylight: its middle exposure is exported.";
+        window.__SL_READS.export_items = () => ({ lists: { selected: { paths: [two[0]], unmerged: 0, line: null }, shortlist: { paths: two, unmerged: 1, line }, picks: { paths: [], unmerged: 0, line: null }, unrejected: { paths: two, unmerged: 0, line: null } } });
+        SL.dispatch({ type: "fact/settings.loaded", settings: { ...was.settings, export_folder: "E:/out/c" } });
+        const mark = window.__SL_CALLS.length;
+        openExportScreen("selected");
+        ok("#1156: until the lists are folded into photos, Export cannot be pressed", $("export-run").disabled);
+        await until(() => !exportScreen.folding);
+        const asked = window.__SL_CALLS.slice(mark).find((c) => c.cmd === "export_items");
+        ok("#1156: all four lists are asked about, once", !!asked && Object.keys(asked.args.lists).sort().join() === "picks,selected,shortlist,unrejected");
+        const note = (id) => $("export-body").querySelector(`[data-export-source="${id}"] .mask-tile-note`).textContent;
+        ok("#1156: the tiles count photos", note("selected") === "1 photo" && note("shortlist") === "2 photos" && note("picks") === "0 photos", [note("selected"), note("shortlist"), note("picks")].join("|"));
+        ok("#1156: a tile the screen was opened on stays chosen; the strip and the button say what will be written", exportScreen.source === "selected" && $("export-strip").querySelectorAll("img.export-thumb").length === 1 && /Export 1 photo$/.test($("export-run").textContent) && !$("export-run").disabled && $("export-unmerged").hidden);
+        $("export-body").querySelector('[data-export-source="shortlist"]').click();
+        ok("#1156: a list with an unmerged bracket says its middle exposure is exported", !$("export-unmerged").hidden && $("export-unmerged").textContent === line);
+        const m2 = window.__SL_CALLS.length;
+        $("export-run").click();
+        await until(() => exportScreen.run);
+        const sent = window.__SL_CALLS.slice(m2).find((c) => c.cmd === "photo_export_run");
+        ok("#1156: the folded list is what is exported", !!sent && sent.args.paths.join() === two.join(), sent && sent.args.paths.join());
+      } finally {
+        clearInterval(exportScreen.poll);
+        exportScreen.poll = 0;
+        window.__SL_READS.export_items = was.fold;
+        Object.assign(exportScreen, { lists: was.lists, source: was.source, run: was.run, status: was.status, folding: false, lines: {} });
+        SL.dispatch({ type: "fact/settings.loaded", settings: was.settings });
+        showView(was.screen);
+      }
+    }
+
     // --- the exit overlay (#965 C): the backend brings the window back and says which line; the ordinary quit shows nothing ---
     section("the exit overlay (#965 C)", () => {
       const was = document.getElementById("sl-shutdown");
@@ -27120,6 +27240,30 @@
         window.__SL_BUS_REPLY = wasReply;
         delete window.__SL_SAVE_ANSWER;
         const c = document.getElementById("problem-report");
+        if (c && c.open) c.close();
+      }
+    }
+    // #1158 the load check: the palette word opens a card on the current photo, asks the row once with its path, and shows the lines it answers as text.
+    {
+      const wasReply = window.__SL_BUS_REPLY;
+      const n0 = window.__SL_CALLS.length;
+      const asked = () => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.load.check.run").map((c) => c.args.payload || {});
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "photo.load.check.run": { lines: ["picture, old way: bad 2 of 10 (loads 1, 4); worst 212.00 codes", "<b>x</b>"] } };
+      try {
+        ok("'check load' is a palette word", paletteEntries().some((e) => e.words.includes("checkload")) && paletteParse("check load").cmdTok === "checkload");
+        loadCheck.open("C:/made/up.jpg");
+        await wait(150);
+        const card = document.getElementById("load-check");
+        ok("the card asks the check once, with the photo's path", !!card && card.open && asked().length === 1 && asked()[0].path === "C:/made/up.jpg", JSON.stringify(asked()));
+        ok("it shows the lines as text", !!card && /bad 2 of 10 \(loads 1, 4\)/.test(card.textContent) && !card.querySelector("b"), card && card.textContent);
+        window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "photo.load.check.run": "A load check is already running." };
+        loadCheck.open("C:/made/up.jpg");
+        await wait(150);
+        ok("a refusal is shown with its reason", /Not checked: A load check is already running\./.test(card.textContent), card.textContent);
+      } finally {
+        if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["photo.load.check.run"];
+        window.__SL_BUS_REPLY = wasReply;
+        const c = document.getElementById("load-check");
         if (c && c.open) c.close();
       }
     }

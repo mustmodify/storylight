@@ -720,6 +720,7 @@ function previewViewClose(quiet) {
   pvShown = null;
   if (openGrouping) SL.dispatch({ type: "library.level.set", level: 2 }); // back to the stack's own level (no stack: openGrouping = null made it 1); preview-view is no longer open
   pvUnwatch();
+  frameColumnHandlePlace(null); // #1159: here, since a quiet close lays nothing out
   const el = document.getElementById("preview-view");
   if (el) {
     el.hidden = true;

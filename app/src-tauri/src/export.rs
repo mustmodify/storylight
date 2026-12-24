@@ -1915,6 +1915,8 @@ pub fn start_export_with(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<
     if paths.is_empty() {
         return Err("Choose at least one photo to export.".into());
     }
+    // #1156: a bracket is one picture. Idempotent, so a list the screen or the tool already folded passes through.
+    let paths = crate::export_items::fold(&cat, &paths, crate::export_items::Asked::Files).paths;
     // Is there room? Asked before the folder is made or a task started, by the user's Export and Claude's alike (#1050): the same sentence both ways.
     crate::export_room::refuse_if_no_room(&cat, &paths, &export_dest_path(&cat, out_dir)?, long_edge)?;
     let dest_dir = export_dest(&cat, out_dir)?;

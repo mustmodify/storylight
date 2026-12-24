@@ -248,6 +248,18 @@ mod tests {
         assert_eq!(flags(&cat, &dir), [0, 0, 0, 0, 0], "one undo");
     }
 
+    /// #1157: flagging a whole stack or bracket flags the members that are shown (the page sends those), never one whose file has gone from the folder.
+    #[test]
+    fn a_flag_leaves_out_a_bracket_member_whose_file_has_gone() {
+        let (cat, dir) = shoot();
+        let present: Vec<String> = cat.images_of(&dir).unwrap().into_iter().map(|i| i.filename).filter(|f| !f.eq_ignore_ascii_case("a.cr3")).collect();
+        cat.note_listing(&dir, present.iter().map(String::as_str)).unwrap();
+        let msg = Message::backend(TOPIC, json!({ "paths": [format!("{dir}/b.cr3"), format!("{dir}/c.cr3")], "flag": "reject" }));
+        let Ok(Run::Ops(change)) = run(&cat, &msg) else { panic!("a change") };
+        apply_change(&cat, TOPIC, "m-gone", change).unwrap();
+        assert_eq!(flags(&cat, &dir), [0, -1, -1, 0, 0], "a.cr3 is not there, so it is not flagged");
+    }
+
     /// #1113: what a flag costs in a large folder, now that it reads the folder's brackets. `--ignored --nocapture`.
     #[test]
     #[ignore]

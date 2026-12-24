@@ -24,6 +24,7 @@ mod devtools;
 mod colormix;
 mod diag;
 mod export;
+mod export_items;
 mod export_quality;
 mod export_room;
 mod health;
@@ -55,6 +56,7 @@ mod page_events;
 mod rollup;
 mod lens;
 mod lens_fetch;
+mod missing;
 mod home_mix;
 mod library_cmds;
 mod render;
@@ -2720,8 +2722,11 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     }
     let px = px.clamp(256, 4096);
     let (p, c) = (path.clone(), cat.clone());
-    if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::cached(&c, &p, px)).await {
-        return thumb_ok(bytes);
+    // a file that has gone from its folder is answered before anything is drawn (#1157)
+    match tauri::async_runtime::spawn_blocking(move || if missing::is_gone_file(&c, &p) { Err(rendered::gone_words(&p)) } else { Ok(rendered::cached(&c, &p, px)) }).await {
+        Ok(Err(words)) => return rendered_gone(words),
+        Ok(Ok(Some(bytes))) => return thumb_ok(bytes),
+        _ => {}
     }
     let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
     let c = cat.clone();
@@ -2735,6 +2740,17 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         }
         Err(_) => thumb_not_found(),
     }
+}
+
+/// The file has gone from its folder (#1157): the words travel with the answer, so full view can say them instead of offering Retry.
+fn rendered_gone(words: String) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(410)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Access-Control-Allow-Origin", "*") // the page reads them with fetch, from another origin
+        .header("Cache-Control", "no-store")
+        .body(words.into_bytes())
+        .unwrap_or_else(|_| thumb_not_found())
 }
 
 /// A picture of a locked collection that is not open (#707): refused, and not cached, so it works the moment the lock is opened.

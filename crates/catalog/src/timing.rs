@@ -122,12 +122,14 @@ struct Released {
 
 #[cfg(test)]
 thread_local! {
-    /// The site of the last hold THIS thread let go: tests run in parallel and share [`LAST`], so a test reads its own thread's.
+    /// The site of the last hold THIS thread let go: for a test that wants its own thread's and not whoever let go after it.
     pub(crate) static MY_LAST_SITE: Cell<Option<&'static std::panic::Location<'static>>> = const { Cell::new(None) };
 }
 
-/// Written by a holder as it lets go, WHILE it still holds the writer, so the next thread to get the lock reads it after the hand-over.
-static LAST: std::sync::Mutex<Option<Released>> = std::sync::Mutex::new(None);
+/// One per catalog (one per writer, #1155). Written by a holder as it lets go, WHILE it still holds the writer, so the next thread to get the lock
+/// reads it after the hand-over.
+#[derive(Default)]
+pub(crate) struct LastHolder(std::sync::Mutex<Option<Released>>);
 
 fn format_site(site: &std::panic::Location<'_>) -> String {
     // (a Rust source file name, not a photo's path: the platform's own path type reads either separator)
@@ -139,10 +141,12 @@ fn thread_name(t: &std::thread::Thread) -> String {
     t.name().unwrap_or("?").to_string()
 }
 
-/// The last holder to let go, as a line would name it.
-pub(crate) fn last_holder() -> Option<Holder> {
-    let last = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    last.as_ref().map(|r| Holder { thread: thread_name(&r.thread), site: format_site(r.site), held_ms: r.held.as_secs_f64() * 1000.0 })
+impl LastHolder {
+    /// The last holder to let go, as a line would name it.
+    pub(crate) fn get(&self) -> Option<Holder> {
+        let last = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        last.as_ref().map(|r| Holder { thread: thread_name(&r.thread), site: format_site(r.site), held_ms: r.held.as_secs_f64() * 1000.0 })
+    }
 }
 
 /// The writer's guard keeps one of these: who took it, where, and when. [`Hold::release`] is called as the guard lets go.
@@ -158,11 +162,11 @@ impl Hold {
     }
 
     /// Record this as the last holder (the writer is still held) and return what to report once it is let go.
-    pub(crate) fn release(&self) -> HoldReport {
+    pub(crate) fn release(&self, last: &LastHolder) -> HoldReport {
         let held = self.since.elapsed();
         #[cfg(test)]
         MY_LAST_SITE.with(|c| c.set(Some(self.site)));
-        *LAST.lock().unwrap_or_else(|p| p.into_inner()) = Some(Released { thread: self.thread.clone(), site: self.site, held });
+        *last.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(Released { thread: self.thread.clone(), site: self.site, held });
         let phases = PHASES.with(|c| c.take()).unwrap_or_default();
         #[cfg(test)]
         MY_LAST_PHASES.with(|c| c.set(Some(phases)));
@@ -207,8 +211,8 @@ pub(crate) fn slow_write(waited: std::time::Duration, thread: Option<&str>, last
 }
 
 /// `Catalog::writer` calls this, with the lock held, with how long it waited: one comparison unless the wait was slow.
-pub(crate) fn note_wait(waited: std::time::Duration) {
-    if let Some(s) = slow_write(waited, std::thread::current().name(), last_holder) {
+pub(crate) fn note_wait(waited: std::time::Duration, last: &LastHolder) {
+    if let Some(s) = slow_write(waited, std::thread::current().name(), || last.get()) {
         if let Some(h) = SLOW_WRITE_HOOK.get() {
             h(&s);
         }

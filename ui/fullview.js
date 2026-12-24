@@ -213,6 +213,7 @@ function fullViewEl() {
     pic.classList.remove("shown");
     pic.dataset.failed = pic.getAttribute("src");
     slog(`full-view: the rendered picture did not load (${(fvShown || "")}); the camera's stays`, "warn");
+    fullViewAskGone(pic);
     renderPillSyncViews();
     fullViewChipPaint();
   });
@@ -400,6 +401,7 @@ function fullViewChipState() {
   if (!fullView) return null;
   const el = fullViewEl();
   const pic = el.querySelector(".fv-pic"), thumb = el.querySelector(".fv-thumb");
+  if (pic.dataset.gone && pic.dataset.gone === pic.dataset.asked) return { cur: null, target: null, failed: false, gone: pic.dataset.goneWords };
   const picLoaded = !!pic.dataset.asked && pic.dataset.loaded === pic.dataset.asked;
   const picFailed = !!pic.dataset.asked && pic.dataset.failed === pic.dataset.asked;
   const thumbLoaded = !!thumb.getAttribute("src") && thumb.complete && thumb.naturalWidth > 0;
@@ -420,7 +422,20 @@ function fullViewChipState() {
   return null;
 }
 
+/// A picture that did not load may be a file that has gone from its folder (#1157): the answer says so, and there is nothing to retry.
+async function fullViewAskGone(pic) {
+  const src = pic.getAttribute("src");
+  try {
+    const r = await fetch(src);
+    if (r.status !== 410) return;
+    pic.dataset.goneWords = await r.text();
+    pic.dataset.gone = src;
+    fullViewChipPaint();
+  } catch (_) { /* no answer: the Retry stays */ }
+}
+
 function fullViewChipHtml(s) {
+  if (s.gone) return `<span class="fv-gone">${esc(s.gone)}</span>`;
   const one = (lvl, grey) => `<span class="fv-lvl${grey ? " grey" : ""}">${FV_EYES[lvl]}<span class="fv-word">${FV_CHIP_WORDS[lvl]}</span></span>`;
   let h = one(s.cur, false);
   if (s.target) {
@@ -458,19 +473,19 @@ function fullViewChipPaint() {
   const s = fullViewChipState();
   chip.hidden = !s;
   if (!s) return;
-  const key = `${s.cur}|${s.target}|${s.failed}`;
+  const key = `${s.cur}|${s.target}|${s.failed}|${s.gone || ""}`;
   if (chip.dataset.state !== key) {
     chip.dataset.state = key;
     chip.innerHTML = fullViewChipHtml(s);
-    chip.dataset.cur = s.cur;
+    chip.dataset.cur = s.cur || "";
     chip.dataset.target = s.target || "";
-    chip.title = fullViewChipTitle(s);
+    chip.title = s.gone || fullViewChipTitle(s);
   }
   if (fullView.chipPhoto !== fvShown) { // a photo is first shown
     fullView.chipPhoto = fvShown;
     fullViewChipHold(FV_CHIP_FIRST_MS);
   }
-  const busy = !!s.target; // a better level is on its way (or its ask failed: Retry stays up)
+  const busy = !!s.target || !!s.gone; // a better level is on its way (or its ask failed: Retry stays up)
   if (fullView.chipBusy && !busy) fullViewChipHold(FV_CHIP_AFTER_MS); // it arrived
   fullView.chipBusy = busy;
   chip.dataset.visible = busy || Date.now() < (fullView.chipUntil || 0) ? "1" : "0";

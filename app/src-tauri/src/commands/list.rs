@@ -240,7 +240,7 @@ const PHOTO_COLLECTION_AGENT: Agent = Agent {
 };
 
 const PHOTO_EXPORT_AGENT: Agent = Agent {
-    about: "Export photos as full-size JPEGs, each developed with its own edit, as a task (replies with its id at once; the files appear as it works). Writes new files only: a name already taken gets the next free one, so nothing is overwritten, and a folder inside the photo library is refused. One undoable step in the library history (history_undo sends the files to the Recycle Bin, if they are still as written). Writes files on the user's disk - use it only when they asked for it.",
+    about: "Export photos as full-size JPEGs, each developed with its own edit, as a task (replies with its id at once; the files appear as it works). An HDR bracket goes out as ONE picture: its merge in Storylight, or else its middle exposure (the reply says so); naming exactly one of its files in filenames exports that file. Writes new files only: a name already taken gets the next free one, so nothing is overwritten, and a folder inside the photo library is refused. One undoable step in the library history (history_undo sends the files to the Recycle Bin, if they are still as written). Writes files on the user's disk - use it only when they asked for it.",
     params: r#"{"type":"object","properties":{"filter":{"description":"The app's Filter card value, as frame_list takes it: a string of flags to show (p picks, k kept, u undecided, r rejects) with an optional s for Shortlisted ('pk', 'ps', 'pkurs'; or 'all', 'picks'). An optional | part narrows by the shape the photo shows after crop and rotation: p portrait, l landscape, o other (square or nearly): 'pk|l'; none is every shape. Or {flags, shortlisted, orientation:['portrait','landscape','other']}. All the frames that pass it, in collection order."},"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"out_dir":{"type":"string","description":"Absolute folder to write into (made if missing), outside the photo library. Default: the user's Export folder setting."},"long_edge":{"type":"integer","description":"The long edge in pixels; leave out for the original size."},"high_quality":{"type":"boolean","description":"Take the slower, better draw where it applies to a photo (photo_export_estimate says whether, and what it costs). Default false."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 
@@ -693,6 +693,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: super::problem_report::save,
         mcp: Some(PROBLEM_REPORT_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::Logs], writes: &[Store::Outside], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "photo.load.check.run",
+        label: "Check how a photo loads",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"A JPEG, TIFF or PNG photo."}},"required":["path"]}"#,
+        enabled: always,
+        // OFF the lane: it decodes the photo and waits for graphics devices of its own. Writes log lines only (#1158).
+        run: super::load_check::run,
+        mcp: None,
+        effects: Effects { reads: &[Store::PhotoFiles], writes: &[Store::Logs], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "update.notice.get",
@@ -1315,6 +1326,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
+        id: "photo.export.items.get",
+        label: "What an export writes",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"lists":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}}},"required":["lists"]}"#,
+        enabled: always,
+        run: queries::export_items_get,
+        mcp: None,
+        effects: Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
         id: "develop.wb.eyedropper.get",
         label: "White balance of a spot",
         bindings: &[],
@@ -1439,7 +1460,7 @@ pub const OFF_LANE: &[&str] = &[
     super::card_delete::ID,
     "stack.reset", crate::ui_writes::INGEST_SETTINGS_SET, "dev.settings.set", "describe.words.set", "app.link.open", "develop.mask.flatten.run", "photo.pending.list",    // the page's reads (#1048 4a): each on its own thread, so a read never waits behind a write and a slow one (a raw's header, the white-balance spot) holds nothing
     "photo.caption.get", "photo.tags.list", "photo.path.shown.get", "import.template.example.get", "tag.vocabulary.list", "crop.hints.get", "develop.edit.get", "photo.shot.get", "camera.profiles.list",
-    "photo.export.clashes.get", "develop.wb.eyedropper.get", "collection.statuses.list",
+    "photo.export.clashes.get", "photo.export.items.get", "develop.wb.eyedropper.get", "collection.statuses.list",
     // #1025: Auto on up to 3 photos reads them (a second or more) on its own thread and sends the lane one apply step
     "develop.auto.run", "develop.look.run", "develop.vibe.run", "develop.wb.match.run",
     // the Import screen's choices (#1048 4d): they scan the card or check a folder, so they run off the lane and send it the write as one step
@@ -1450,6 +1471,7 @@ pub const OFF_LANE: &[&str] = &[
     "develop.colormix.shares.get",
     // the problem report reads the logs and writes one file (#1089)
     "problem.report.run",
+    "photo.load.check.run",
     // the Import screen's own Ctrl+Z asks which step is its card's (#1057)
     "ingest.event.step.get",
     // the import (#1074): the room on the volume and the folder are disk work; it sends the lane its writes as one step (IMPORT_BEGIN)

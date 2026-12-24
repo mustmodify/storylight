@@ -21,6 +21,7 @@ pub mod hdr;
 pub mod hdr_regions;
 pub mod hsl_grade;
 pub mod lens;
+pub mod load_check;
 pub mod lensfun;
 pub mod look;
 pub mod masks;
@@ -615,6 +616,35 @@ fn allocate_texture(
             view_formats: &[],
         })
     })
+}
+
+/// How the file's pixels go to the GPU: the largest code (0: half floats of linear light, #545), the bytes a pixel, and the bytes.
+fn source_codes(d: &DecodedImage) -> Result<(u32, u32, &[u8])> {
+    let (top, pixel, bytes): (u32, u32, &[u8]) = match &d.samples {
+        Samples::Rgba8(px) => (255, 4, px.as_slice()),
+        Samples::Rgba16(px) => (65535, 8, bytemuck::cast_slice::<u16, u8>(px)),
+        Samples::LinearF16(px) => (0, 8, bytemuck::cast_slice::<u16, u8>(px)),
+    };
+    let want = d.w as usize * pixel as usize * d.h as usize;
+    anyhow::ensure!(bytes.len() == want, "a {}x{} image takes {want} bytes of pixels, not {}", d.w, d.h, bytes.len());
+    Ok((top, pixel, bytes))
+}
+
+/// Rows of `row_bytes` that one upload band holds, of `h`.
+fn band_rows(row_bytes: usize, h: u32) -> u32 {
+    (CONVERT_BAND_BYTES / row_bytes).clamp(1, h as usize) as u32
+}
+
+/// A storage buffer to put a band of source rows in, or the GPU's reason for refusing it.
+fn upload_buffer(device: &wgpu::Device, label: &str, size: u64) -> Result<wgpu::Buffer, String> {
+    guarded(device, || {
+        device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+    })
+}
+
+/// Storage-texture bindings need a single-mip view.
+fn mip0_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: 0, mip_level_count: Some(1), ..Default::default() })
 }
 
 /// Whether the current full-resolution window `have` can serve `need`: it
@@ -2005,10 +2035,12 @@ fn build_smooth(device: &wgpu::Device, queue: &wgpu::Queue, pass: &SmoothPass, p
 
 /// Compute pass that turns a non-raw image's pixels into the working image's
 /// linear light (convert.wgsl), a band of rows at a time: the sRGB curve is
-/// applied on the GPU, not by a table on the render thread. The source is an
-/// integer texture, 8 or 16 bits a channel.
+/// applied on the GPU, not by a table on the render thread. The source is a
+/// storage buffer of integers, 8 or 16 bits a channel.
 struct ConvertPass {
     pipeline: wgpu::ComputePipeline,
+    /// The first picture's copy into its texture (preview.wgsl, #1158).
+    preview: wgpu::ComputePipeline,
     /// Which rows of the working image the band being converted lands on, and
     /// the largest code of the source (`Band` in convert.wgsl).
     band_buf: wgpu::Buffer,
@@ -2034,12 +2066,26 @@ impl ConvertPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, band_buf }
+        let preview = compute_pipeline(device, "preview-upload", include_str!("shaders/preview.wgsl"), "preview");
+        Self { pipeline, preview, band_buf }
     }
 }
 
+/// A compute pipeline with the layout its shader implies.
+fn compute_pipeline(device: &wgpu::Device, label: &str, wgsl: &'static str, entry: &str) -> wgpu::ComputePipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: None,
+        module: &module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
 /// The most source bytes one band of a non-raw upload holds (256 rows of a
-/// 45 MP JPEG): what `write_texture` copies at a time, whatever the size of
+/// 45 MP JPEG): what one upload holds at a time, whatever the size of
 /// the image.
 const CONVERT_BAND_BYTES: usize = 8 * 1024 * 1024;
 
@@ -3836,41 +3882,21 @@ impl Viewport {
 
     /// Show the camera's embedded preview (oriented RGBA8, `w`×`h`) instantly,
     /// while a full raw decode runs behind it — the fast half of a progressive
-    /// open (#128). Uploaded as a plain (non-sRGB) texture so the display shader
-    /// blits its already-encoded bytes straight through, bypassing the grading
+    /// open (#128). The texture holds the bytes' own values (no sRGB decode) so
+    /// the display shader blits them straight through, bypassing the grading
     /// math (the preview is the camera's own render, not a linear working
     /// image). `load_image_with` clears `show_preview` when the real render is
-    /// ready, so the preview is only ever visible until then.
-    pub fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32) {
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("preview-image"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 4),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
+    /// ready, so the preview is only ever visible until then. The bind group is
+    /// the texture's one holder: dropping it there frees the texture.
+    /// A picture the GPU will not take is not shown, and the reason comes back for the app to log. The viewport stays
+    /// usable: the screen is its background until the working image arrives.
+    pub fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
+        let texture = self.upload_preview(rgba, w, h)?;
         let view = texture.create_view(&Default::default());
         self.preview_bind_group = Some(self.display_bind(&view, &view, &self.no_detail, &self.no_base));
         self.preview_dims = Some((w, h));
         self.show_preview = true;
+        Ok(())
     }
 
     /// The display shader's bind group: the image (whose mips are the
@@ -4831,53 +4857,25 @@ impl Viewport {
 
     /// Write `d`'s pixels into `texture`'s mip 0 as linear light. Submitted, not
     /// waited on: the queue runs it before whatever is submitted next. The
-    /// pixels go up as stored, as integers (8 bits a channel as Rgba8Uint, 16 as
-    /// Rgba16Uint: formats every wgpu device has, where 16-bit normalised
-    /// textures are an optional feature), a band of rows at a time through one
-    /// small texture, and the convert pass writes each band into place before
-    /// the next goes up, so neither a copy of the image in another format nor a
-    /// staging copy of all of it is ever held.
+    /// pixels go up as stored, as integers, a band of rows at a time through one
+    /// small storage buffer, and the convert pass writes each band into place
+    /// before the next goes up, so neither a copy of the image in another format
+    /// nor a staging copy of all of it is ever held. A buffer and not a texture:
+    /// see convert.wgsl (#1158).
     fn convert_into(&self, texture: &wgpu::Texture, d: &DecodedImage) -> Result<()> {
         let (w, h) = (d.w, d.h);
-        let (format, top, pixel, bytes): (_, u32, u32, &[u8]) = match &d.samples {
-            Samples::Rgba8(px) => (wgpu::TextureFormat::Rgba8Uint, 255, 4, px.as_slice()),
-            Samples::Rgba16(px) => {
-                (wgpu::TextureFormat::Rgba16Uint, 65535, 8, bytemuck::cast_slice::<u16, u8>(px))
-            }
-            // The bits of half floats; a `top` of 0 tells the shader so.
-            Samples::LinearF16(px) => (wgpu::TextureFormat::Rgba16Uint, 0, 8, bytemuck::cast_slice::<u16, u8>(px)),
-        };
+        let (top, pixel, bytes) = source_codes(d)?;
         let row_bytes = (w * pixel) as usize;
-        anyhow::ensure!(
-            bytes.len() == row_bytes * h as usize,
-            "a {w}x{h} image takes {} bytes of pixels, not {}",
-            row_bytes * h as usize,
-            bytes.len()
-        );
-        let rows = (CONVERT_BAND_BYTES / row_bytes).clamp(1, h as usize) as u32;
+        let rows = band_rows(row_bytes, h);
         let refused = |e: String| anyhow!("the GPU refused the {w}x{h} image: {e}");
-        let band = allocate_texture(
-            &self.device,
-            "convert-source-band",
-            w,
-            rows,
-            1,
-            format,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        )
-        .map_err(refused)?;
-        let band_view = band.create_view(&Default::default());
-        let dst_view = texture.create_view(&wgpu::TextureViewDescriptor {
-            base_mip_level: 0,
-            mip_level_count: Some(1),
-            ..Default::default()
-        });
+        let band = upload_buffer(&self.device, "convert-source-band", rows as u64 * row_bytes as u64).map_err(refused)?;
+        let dst_view = mip0_view(texture);
         guarded(&self.device, || {
             let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("convert-bind"),
                 layout: &self.convert.pipeline.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&band_view) },
+                    wgpu::BindGroupEntry { binding: 0, resource: band.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&dst_view) },
                     wgpu::BindGroupEntry { binding: 2, resource: self.convert.band_buf.as_entire_binding() },
                 ],
@@ -4887,29 +4885,66 @@ impl Viewport {
             // next band's after it.
             for first in (0..h).step_by(rows as usize) {
                 let n = rows.min(h - first);
-                let chunk = &bytes[first as usize * row_bytes..(first + n) as usize * row_bytes];
-                self.queue.write_texture(
-                    band.as_image_copy(),
-                    chunk,
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * pixel), rows_per_image: Some(n) },
-                    wgpu::Extent3d { width: w, height: n, depth_or_array_layers: 1 },
-                );
+                self.queue.write_buffer(&band, 0, &bytes[first as usize * row_bytes..(first + n) as usize * row_bytes]);
                 self.queue.write_buffer(&self.convert.band_buf, 0, bytemuck::bytes_of(&[first, n, top]));
-                let mut encoder = self
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("convert") });
-                {
-                    let mut pass = encoder
-                        .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("convert"), timestamp_writes: None });
-                    pass.set_pipeline(&self.convert.pipeline);
-                    pass.set_bind_group(0, &bind, &[]);
-                    pass.dispatch_workgroups(w.div_ceil(16), n.div_ceil(16), 1);
-                }
-                self.queue.submit([encoder.finish()]);
+                self.run_band(&self.convert.pipeline, &bind, w, n);
             }
         })
         .map_err(refused)?;
         Ok(())
+    }
+
+    /// One compute pass over a band `w` wide and `n` rows tall, in its own submit. Nothing waits for it.
+    fn run_band(&self, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup, w: u32, n: u32) {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("band") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("band"), timestamp_writes: None });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), n.div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// A texture holding the RGBA8 picture `rgba` (`w`x`h`), for the display shader to blit: put up through a storage buffer and
+    /// a compute pass, because a 4-byte-a-pixel texture filled by a copy speckled on an Intel UHD 630 (#1158). Half float holds
+    /// every 8-bit code closely enough that the screen gets the same 8 bits. This runs on the render thread: it records and
+    /// submits, and MUST NOT wait for the GPU (no poll here; the error scopes answer at once).
+    fn upload_preview(&self, rgba: &[u8], w: u32, h: u32) -> Result<wgpu::Texture, String> {
+        let row_bytes = w as usize * 4;
+        if w == 0 || h == 0 || rgba.len() != row_bytes * h as usize {
+            return Err(format!("a {w}x{h} picture does not take {} bytes", rgba.len()));
+        }
+        let rows = band_rows(row_bytes, h);
+        let texture = allocate_texture(
+            &self.device,
+            "preview-image",
+            w,
+            h,
+            1,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        )?;
+        let band = upload_buffer(&self.device, "preview-source-band", rows as u64 * row_bytes as u64)?;
+        let dst_view = mip0_view(&texture);
+        guarded(&self.device, || {
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("preview-upload-bind"),
+                layout: &self.convert.preview.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: band.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&dst_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.convert.band_buf.as_entire_binding() },
+                ],
+            });
+            for first in (0..h).step_by(rows as usize) {
+                let n = rows.min(h - first);
+                self.queue.write_buffer(&band, 0, &rgba[first as usize * row_bytes..(first + n) as usize * row_bytes]);
+                self.queue.write_buffer(&self.convert.band_buf, 0, bytemuck::bytes_of(&[first, n, 0u32]));
+                self.run_band(&self.convert.preview, &bind, w, n);
+            }
+        })?;
+        Ok(texture)
     }
 
     /// Wait until the GPU has finished everything submitted so far. A frame's `render()` returns once its work is
@@ -6537,6 +6572,7 @@ mod tests {
     mod lens_correction;
     mod color_mixer_shares;
     mod float_raw;
+    mod load_check;
     mod look_fingerprint;
     mod non_raw_open;
     mod raw_reads;

@@ -32,6 +32,8 @@ pub struct SyncReport {
 struct Folder {
     dir: PathBuf,
     files: Vec<String>,
+    /// Every entry was read, so what is not in `files` is not there.
+    whole: bool,
 }
 
 /// Is `p` a junction or symlink (anything the walk must not follow)?
@@ -50,7 +52,7 @@ fn is_reparse_point(p: &Path) -> bool {
     false
 }
 
-/// Every folder under `root` (not `root` itself) that directly holds media, in path order. Reparse points are not
+/// Every folder under `root` (not `root` itself) that was listed, in path order, each with the media it directly holds (maybe none). Reparse points are not
 /// followed, excluded folders ([`Catalog::is_excluded_dir`]) are not entered, and the walk stops at [`MAX_DEPTH`].
 fn media_folders(root: &Path, rules: &WalkRules, cancel: &AtomicBool) -> Vec<Folder> {
     let mut found = Vec::new();
@@ -61,9 +63,17 @@ fn media_folders(root: &Path, rules: &WalkRules, cancel: &AtomicBool) -> Vec<Fol
         }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         let mut files = Vec::new();
-        for e in rd.filter_map(|e| e.ok()) {
+        let mut whole = true;
+        for e in rd {
+            let Ok(e) = e else {
+                whole = false;
+                continue;
+            };
             let p = e.path();
-            let Ok(ft) = e.file_type() else { continue };
+            let Ok(ft) = e.file_type() else {
+                whole = false;
+                continue;
+            };
             if ft.is_dir() {
                 let skip = p.file_name().map(|n| Catalog::is_excluded_dir(&n.to_string_lossy())).unwrap_or(true) || rules.excludes(&p);
                 if !skip && depth < MAX_DEPTH && !is_reparse_point(&p) {
@@ -73,9 +83,9 @@ fn media_folders(root: &Path, rules: &WalkRules, cancel: &AtomicBool) -> Vec<Fol
                 files.push(e.file_name().to_string_lossy().into_owned());
             }
         }
-        if depth > 0 && !files.is_empty() {
+        if depth > 0 {
             files.sort();
-            found.push(Folder { dir, files });
+            found.push(Folder { dir, files, whole });
         }
     }
     found.sort_by(|a, b| a.dir.cmp(&b.dir));
@@ -104,7 +114,8 @@ impl Catalog {
     pub fn sync_library_with(&self, root: &str, rules: &WalkRules, cancel: &AtomicBool, progress: &mut dyn FnMut(usize, usize)) -> Result<SyncReport> {
         let root_dir = PathBuf::from(root.trim());
         anyhow::ensure!(root_dir.is_dir(), "the library folder {} is not there", root_dir.display());
-        let folders = media_folders(&root_dir, rules, cancel);
+        let listed = media_folders(&root_dir, rules, cancel);
+        let folders: Vec<&Folder> = listed.iter().filter(|f| !f.files.is_empty()).collect();
         let mut report = SyncReport { folders: folders.len() as u32, ..Default::default() };
         progress(0, folders.len());
         for (i, f) in folders.iter().enumerate() {
@@ -121,7 +132,11 @@ impl Catalog {
             report.cancelled = true;
             return Ok(report);
         }
-        self.note_missing(&root_dir, &folders, &mut report)?;
+        self.note_missing(&root_dir, &listed, &mut report)?;
+        // #1157: the photos whose files have left a folder this walk listed stop being shown
+        for f in listed.iter().filter(|f| f.whole) {
+            self.note_listing(&pathkey::from_path(&f.dir), f.files.iter().map(String::as_str))?;
+        }
         Ok(report)
     }
 
@@ -130,7 +145,8 @@ impl Catalog {
     pub fn add_new_folders(&self, root: &str, rules: &WalkRules, cancel: &AtomicBool) -> Result<(usize, usize)> {
         let root_dir = PathBuf::from(root.trim());
         anyhow::ensure!(root_dir.is_dir(), "the folder is not there");
-        let folders = media_folders(&root_dir, rules, cancel);
+        let mut folders = media_folders(&root_dir, rules, cancel);
+        folders.retain(|f| !f.files.is_empty());
         let mut added = 0;
         for f in &folders {
             if cancel.load(Ordering::Relaxed) {

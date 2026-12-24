@@ -52,6 +52,7 @@ pub mod photo_delete;
 pub mod photo_remove;
 pub mod photo_export;
 pub mod problem_report;
+pub mod load_check;
 pub mod update_check;
 pub mod handlers;
 pub mod saves;
@@ -429,7 +430,7 @@ pub(crate) fn describe(cat: &Catalog, path: &str, cover: Option<&str>) -> Result
 /// A collection's stack state as the UI renders it (the shell decorates stacks
 /// with stored names), for replies that hand the sender the new state.
 pub(crate) fn read_stacks(cat: &Catalog, path: &str) -> Result<serde_json::Value, String> {
-    let g = crate::library_cmds::read_stacks(cat, path)?;
+    let g = crate::library_cmds::shown_stacks(cat, path)?;
     serde_json::to_value(g).map_err(|e| e.to_string())
 }
 
