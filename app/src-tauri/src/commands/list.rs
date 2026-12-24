@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, Receiver};
 use storylight_catalog::{Actor, Catalog};
 
-use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, wb_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
-use super::{event_edits, listing, collection, collection_privacy, collection_status, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
+use super::{art_filter, auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, wb_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
+use super::{event_edits, listing, collection, collection_privacy, collection_status, label_name, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
 use super::{Agent, Binding, CommandSpec, Ctx, Effects, Kept, Run, Store, Undo, execute};
 
 /// The MCP tool name for a command id: noun first, dots as underscores.
@@ -38,8 +38,26 @@ const HISTORY_PARAMS: &str = r#"{"type":"object","properties":{"scope":{"type":"
 
 const HDR_MERGE_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection the bracket is in."},"bracket":{"type":"string","description":"The bracket's id (its first frame by name)."},"files":{"type":"array","items":{"type":"string"},"description":"The bracket's mergeable raws (paths)."},"base":{"type":"string","description":"The Base among them (path)."},"actor":{"type":"string"}},"required":["collection","bracket","files","base"]}"#;
 const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."}},"required":["merge"]}"#;
+const HDR_FIND_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"path":{"type":"string","description":"Instead of merge: the merged -SL-HDR file, or one of the raws it was made from."}}}"#;
 const HDR_REGION_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"region":{"description":"The region's id; for a choice, a bias or a reset a list of ids too (one history step for all of them).","oneOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"},"minItems":1}]},"source":{"type":"integer","description":"The exposure's index (with choice or bias)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"bias":{"type":"number","description":"With source: the factor that exposure's computed weight is scaled by in the region (1 = as computed, kept between 1/8 and 8)."},"reset":{"type":"boolean","description":"Put the region's biases back to 1 (every region's when region is left out)."},"actor":{"type":"string"}},"required":["merge"]}"#;
 const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
+
+const HDR_OPEN_AGENT: Agent = Agent {
+    about: "Get an HDR merge's regions ready to read and edit (the Eligibility tab's data), by the merge id hdr_merge_run replied with, or by the path of the merged file or a raw of it (give one of merge, path). Replies { ready: true } or the id of a task that makes them (it takes about as long as the merge; task_cancel stops it). Then hdr_mosaic_get reads them.",
+    params: r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id, from hdr_merge_run's reply."},"path":{"type":"string","description":"Instead of merge, for a merge made earlier (by anyone): the merged -SL-HDR file, or one of the raws it was made from. The reply gives its merge id."}},"additionalProperties":false}"#,
+};
+const HDR_MOSAIC_AGENT: Agent = Agent {
+    about: "An HDR merge's regions: for each its id, share of the picture, which exposures it may use (index 0 is the first), what was chosen, and how much of each exposure is clipped, crushed or moved there; with a coarse map of which region every part of the picture is in (rows from the top). Numbers only, no picture. Open the merge first with hdr_mosaic_open.",
+    params: r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id, from hdr_merge_run's reply."},"path":{"type":"string","description":"Instead of merge, for a merge made earlier (by anyone): the merged -SL-HDR file, or one of the raws it was made from. The reply gives its merge id."}},"additionalProperties":false}"#,
+};
+const HDR_REGION_AGENT: Agent = Agent {
+    about: "Change which exposures a region of an HDR merge uses, as the Eligibility tab does: give one of source with choice (auto, include, exclude), source with bias, reset, refine or recombine. One undoable step in the library history. This changes the regions only: the saved merge file updates when it is remade with hdr_output_render, and undoing the step needs a remake too.",
+    params: r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id, from hdr_merge_run's reply."},"region":{"description":"The region's id (hdr_mosaic_get); for a choice, a bias or a reset a list of ids too (one history step for all of them).","oneOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"},"minItems":1}]},"source":{"type":"integer","description":"The exposure's index (with choice or bias)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"bias":{"type":"number","description":"With source: the factor that exposure's computed weight is scaled by in the region (1 = as computed, kept between 1/8 and 8)."},"reset":{"type":"boolean","description":"Put the region's biases back to 1 (every region's when region is left out)."}},"required":["merge"],"additionalProperties":false}"#,
+};
+const HDR_RENDER_AGENT: Agent = Agent {
+    about: "Remake an HDR merge's saved file under the regions' current choices (after hdr_region_set, or after undoing one). The file is written over the old one. Runs as a task (progress in the Tasks panel; task_cancel stops it).",
+    params: r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id, from hdr_merge_run's reply."}},"required":["merge"],"additionalProperties":false}"#,
+};
 
 const HDR_MERGE_AGENT: Agent = Agent {
     about: "Merge an exposure bracket into one HDR DNG, written next to the raws, as a task (replies with its id at once; it takes a minute or more). Name the bracket's raw frames (two or more, as grouped in a stack); the middle exposure is the Base. Refused unless the Base is in a stack. The new DNG joins that stack, and the merge is ONE undoable step in the library history (history_undo sends the DNG to the Recycle Bin and takes it out of the stack). One merge at a time. Writes a new file into the user's collection - use it only when they asked for it.",
@@ -72,8 +90,8 @@ const UPDATE_CLOSE_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"version":{"type":"string","description":"The version the notice names."}},"required":["version"],"additionalProperties":false}"#,
 };
 const SYNC_AGENT: Agent = Agent {
-    about: "Synchronize the catalog with the library folder: every folder under it that holds photos becomes a collection, and each photo file a catalog row (nothing is decoded, so it takes seconds, not hours). Run it when photos were put on the drive outside Storylight. It runs as a task (progress in the Tasks panel, cancellable) and is safe to run again: existing photos, flags, edits and stacks are never touched, and nothing is deleted or moved; folders and photos that are gone from the disk are only counted (a collection is marked Not found on disk). The reply to the task's end says what was new.",
-    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+    about: "Synchronize the catalog with the folders listed in Settings > Organize > Folders: every folder under them that holds photos becomes a collection, and each photo file a catalog row (nothing is decoded, so it takes seconds, not hours). Run it when photos were put on a drive outside Storylight. Give `path` to synchronize one listed folder (a path that is not listed is refused, and the reply lists the ones that are), or none for all of them. It runs as a task (progress in the Tasks panel, cancellable) and is safe to run again: existing photos, flags, edits and stacks are never touched, and nothing is deleted or moved; folders and photos that are gone from the disk are only counted (a collection is marked Not found on disk). A folder whose drive is not there is skipped and reported as offline. Folders marked Sensitive are registered as Sensitive and are never described. The reply to the task's end says what was new.",
+    params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to synchronize; none: every listed folder."}},"additionalProperties":false}"#,
 };
 const MODELS_DOWNLOAD_PARAMS: &str = r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"]}"#;
 
@@ -102,11 +120,6 @@ const MASK_SKY_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"mask":{"type":"string","description":"The id of the Sky mask in the photo's edit (develop_get)."},"mode":{"type":"string","enum":["clear","whole"],"description":"clear: the sky with the clouds weaker; whole: everything above the land, clouds and haze at full strength."},"precise":{"type":"boolean","description":"true: closed-form matting edges (slow the first time, a stored swap after); false: the ordinary ones."}},"required":["collection_id","filename","mask"],"additionalProperties":false}"#,
 };
 
-const OVERFLOW_AGENT: Agent = Agent {
-    about: "Read the folders listed in Settings > Organize > Folders (the read-in-place ones and the other writable ones, not the folder imports go into: library_sync_run reads that one) into the catalog: each folder under them that holds photos becomes a collection (its photos are read when it is opened; nothing is decoded). The same command as the Read now button. Give `path` to read one listed folder (a path that is not listed is refused, and the reply lists the ones that are), or none to read every listed folder. It runs as a task (progress in the Tasks panel, cancellable with task_cancel) and says what was new when it ends; a folder whose drive is not there is skipped and reported as offline. Run it again and it adds only what is new. Folders marked Sensitive are registered as Sensitive and are never described.",
-    params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read; none: every listed folder."}},"additionalProperties":false}"#,
-};
-
 const REMOVE_AGENT: Agent = Agent {
     about: "Remove spots from a photo: dust, a blemish, a wire, a stray object. Give circles and brush strokes; each is filled by the removal model from the picture around it (a model on this computer; it is a download, models_download_run with id remove). The spots are stored in the photo's edit (one undo step per call, history_undo takes them off) and the fill is drawn when the photo is open in the app, a few seconds after it opens or the list changes; it is made once at the working picture's resolution and matched to the photo's own noise, so it looks like the rest at 100 % and in an export. Positions are long-edge proportions of the picture as it is shown upright and uncropped (the photo's long side is 1.0; 0,0 top left); a circle's r and a brush's size are in the same unit (0.01 is one hundredth of the long side). Nothing is written to Lightroom: the spots live in Storylight's edit only. Changes the user's edit - use it only when they asked. Weak case: a spot inside a clipped highlight is filled from the flat plateau around it, so it cannot bring back detail that is not there.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"spots":{"type":"array","items":{"type":"object"},"description":"Circles {kind:'circle', cx, cy, r, feather?} and brush strokes {kind:'brush', points:[[x,y],..], size, feather?} (at most 64 spots, 512 points a stroke, r or size at most 0.5). feather 0 to 100 softens the paste edge (default 20)."},"mode":{"type":"string","enum":["add","set"],"description":"add (default): the spots go last in the list; set: they are the whole list (an empty list takes every spot away)."}},"required":["collection_id","filename","spots"]}"#,
@@ -117,13 +130,22 @@ const MASK_ADD_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject","lips","teeth","eyes","irises","face_skin"],"description":"What to select: a region of the picture, the subject, or a part of a face (lips, teeth, eyes, irises, face_skin)."},"face":{"type":"integer","minimum":1,"description":"Only for a face part: which face, 1 being the biggest (default: every face, one mask each)."},"name":{"type":"string","description":"What to call the mask (default: the group)."}},"required":["collection_id","filename","group"],"additionalProperties":false}"#,
 };
 
-const VIBE_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the vibe (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"look_from":{"type":"string","description":"With settings: the photo whose look (measured on its developed picture) the vibe matches when it carries Light or Colour. Default none: the values are copied."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep. Default light, colour, detail, effects."},"actor":{"type":"string"}},"required":["name"]}"#;
+const VIBE_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the vibe (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"look_from":{"type":"string","description":"With settings: the photo whose look (measured on its developed picture) the vibe matches when it carries Light or Colour. Default none: the values are copied."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","art_filter","geometry"]},"description":"Which groups to keep. Default all but geometry."},"actor":{"type":"string"}},"required":["name"]}"#;
 const VIBE_APPLY_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe."},"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"pooled":{"type":"boolean","description":"A matched look: give every photo the same values (the median of their solves)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["name","paths"]}"#;
+const ART_FILTER_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"id":{"type":["string","null"],"description":"A filter's id from develop.artfilter.list; null takes the filter off."},"strength":{"type":"number","description":"0 to 100, default 100."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","id"]}"#;
+const ART_FILTER_LIST_AGENT: Agent = Agent {
+    about: "The art filters: fixed looks that go on top of a photo's own corrections. Each one's id, name and what it does.",
+    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+};
+const ART_FILTER_AGENT: Agent = Agent {
+    about: "Put an art filter (see develop_artfilter_list) on photos of one collection, or with `id` null take theirs off, as ONE undoable step in the library history. The filter is laid over each photo's own settings, which it leaves as they are; a second filter replaces the first. Changes the user's edits - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos."},"id":{"type":["string","null"],"description":"The filter's id from develop_artfilter_list; null takes the filter off."},"strength":{"type":"number","description":"0 to 100, default 100."}},"required":["collection_id","filenames","id"],"additionalProperties":false}"#,
+};
 const VIBE_NAME_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe."}},"required":["name"]}"#;
 
 const VIBE_SAVE_AGENT: Agent = Agent {
-    about: "Save a photo's Develop settings as a named vibe, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to the first four. An existing name is replaced. The user's vibes are listed in Develop and by develop_vibe_list; apply one with develop_vibe_run. A vibe that carries Light or Colour also stores the photo's look (colour cast, brightness spread, colour strength), so applying it brings each photo to that look instead of copying slider positions. This saves a look, it changes no photo.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo whose settings to save."},"name":{"type":"string","description":"What to call the vibe."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep (default light, colour, detail, effects)."}},"required":["collection_id","filename","name"],"additionalProperties":false}"#,
+    about: "Save a photo's Develop settings as a named vibe, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette), art_filter (the art filter on the photo) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to all but geometry. An existing name is replaced. The user's vibes are listed in Develop and by develop_vibe_list; apply one with develop_vibe_run. A vibe that carries Light or Colour also stores the photo's look (colour cast, brightness spread, colour strength), so applying it brings each photo to that look instead of copying slider positions. This saves a look, it changes no photo.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo whose settings to save."},"name":{"type":"string","description":"What to call the vibe."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","art_filter","geometry"]},"description":"Which groups to keep (default all but geometry)."}},"required":["collection_id","filename","name"],"additionalProperties":false}"#,
 };
 const VIBE_APPLY_AGENT: Agent = Agent {
     about: "Apply a saved vibe (see develop_vibe_list) to photos of one collection: the vibe's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A vibe that carries a look decides per photo from its neutral colour cast: a photo in the source's light has its Light and Colour sliders solved to what the source's edit changed (about a second a photo), a photo in other light gets the saved values; a photo whose result would come out flat (a good deal narrower in tone than the source) is left unchanged and named (`how`: skipped); the answer says which (`how`: matched or copied), with the values, the residual of a matched one and a line like \"matched 18, copied the values on 6 (different light)\"; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
@@ -193,8 +215,8 @@ const RESET_AGENT: Agent = Agent {
 };
 
 const DEVELOP_AGENT: Agent = Agent {
-    about: "Set Develop settings on one photo or several, e.g. {\"exposure\": 0.5, \"contrast\": 10}: the settings you give are merged into each photo's current edit and everything else stays. Unknown settings are refused by name, and a refused call changes nothing. To COPY AND PASTE settings pass `copy_from` (a photo) instead of `settings`, with `filenames` (the photos to paste onto) and optionally `groups` (light, colour, hsl, grading, detail, effects, geometry, masks; all but geometry and masks by default; hsl is the colour mixer's 24 sliders and grading the colour grading's 14): the photo's values of those groups replace each target's own, as ONE undoable step. MASKS (local adjustments, #147) are the `masks` setting: a list of at most 16 (a mask may have at most 16 components; an edit over either limit is REFUSED by name, nothing is stored or dropped; to combine a mask's components into one stored raster, pass flatten: that mask's id), each {id (short unique text: what another mask's reference names), name, invert, amount (0-100, default 100), enabled (true unless you say false: a mask with enabled false applies none of its local sliders but is still selected, so a mask that reads it and the red overlay still see it; the user's eye on the Masks list), components: [{op: add|subtract|intersect, invert, kind: \"luminance\" with lo, lo_feather, hi, hi_feather (percent of the brightness range, as the screen shows it after the global Exposure), or kind: \"hue\" with hue (degrees: 0 red, 60 yellow, 120 green, 210 sky blue, 300 magenta), width and feather (degrees either side of it: full, then easing off), min_sat (percent: colours less saturated than this are left out), or kind: \"linear\" with x0, y0, x1, y1 (long-edge proportions, as below; full at the start, nothing at the end), or kind: \"radial\" with cx, cy (centre) and rx, ry (radii), all LONG-EDGE PROPORTIONS of the full-size photo (the photo's LONG side is 1.0 and the short side its fraction: on a 3:2 landscape x runs 0 to 1 and y 0 to 0.666667, on a portrait the other way; from the top-left of the upright, uncropped photo; give 6 or more decimals for pixel-exact work); a size is in the same unit, so a circle is rx = ry; the reply says where each shape landed in both proportions and pixels; develop_get returns the same proportions; units_convert turns pixels, percent or the pixels of a returned image into them), and radial_feather (percent), or kind: \"polygon\" with points (a list of [x, y] long-edge proportions, 3 to 256, closed from the last to the first; all a photo's polygons together at most 2048 points) and polygon_feather (a fraction, 0 to 1, of the photo's shorter side: the edge eases in over that width, full beyond it), or a radial's angle (degrees, clockwise, about its centre; 0 is rx across and ry down), or kind: \"raster\" with raster (the id of a stored AI selection; make one with develop_mask_add, do not invent ids), or kind: \"mask\" with mask (the id of ANOTHER mask in the same list: the range is that mask's selection as the user sees it, after its own invert and amount, then this range's invert and op; its local sliders are not carried; a missing mask, the mask itself or a cycle is refused by name, and so is removing a mask another still uses)}], local: {exposure (EV), contrast, highlights, shadows, whites, blacks, temp, tint, saturation, vibrance, texture, clarity (-100..100)}}; the local sliders are added to the global ones, weighted by how much each pixel is selected. `masks` replaces the photo's whole list, so read it with develop_get first to change one; it is its own copy-and-paste group (`masks`, off unless named). CROP: `crop_box` [x1, y1, x2, y2] sets the crop in long-edge proportions of the full-size photo (the long side is 1.0), the same unit as masks; develop_get shows the crop the same way, as crop_box (the crop_left, crop_top, crop_right and crop_bottom insets are not agent settings). Pixel i covers [i, i+1) and its centre is i+0.5, everywhere; pixel-exact work needs 6 or more decimals (one pixel of a 50,000 px side is 0.00002); the crop is rounded to whole pixels (half up), or with crop_exact: true refused unless its edges are whole pixels (to a ten-thousandth of a pixel). Pass `filename` for one photo (one undoable step in that photo's own Develop history: history_undo with collection_id + filename), or `filenames` for several (the same settings on each, ONE undoable step in the library history: history_undo with no scope; a photo that is missing refuses the whole call). `mode`: \"set\" (default) puts the values on each photo; \"add\" adds each number to the photo's own value, kept inside the slider's range, for 'brighten each by 0.3 EV' (sliders only; read the current values with develop_get). The photo's file is not touched; the edit is the catalog's, and goes to the Lightroom sidecar like any other. If a photo is open in Develop it repaints by itself. Changes the user's edit - use it only when they asked. A mask's `group`, `precise`, `sky_mode` and `rasters` fields are READ-ONLY for you: develop_mask_add makes them (the model's selection and the Precise edges and sky choices the user makes in the Masks panel), so keep each as develop_get shows it when you send the list back, and never invent or change them. LENS CORRECTION (#604): the setting `lens_correction` (true or false) is the photo's own choice of whether its lens profile corrects distortion, dark corners and colour fringes (develop_get shows the effective value and the profile); null makes it follow the user's default again. It is in the geometry group.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"One photo within the collection (or use filenames)."},"filenames":{"type":"array","items":{"type":"string"},"description":"Several photos within the collection: the same settings on each, as one undoable step (or use filename)."},"settings":{"type":"object","description":"Develop settings by name (the list is filled in when tools are listed)."},"flatten":{"type":"string","description":"The id of one of the photo's masks to FLATTEN: its components are baked into ONE stored raster component (its selection at the picture's shape, 1024 px on the long side), as one undoable step, so a mask over the limit of 16 components fits. Use it with filename, instead of settings. A mask that reads the photo's colours (a brightness or colour range) cannot be flattened."},"copy_from":{"type":"string","description":"COPY AND PASTE: a photo whose settings go onto `filenames` (instead of settings). Which settings: `groups`."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","hsl","grading","detail","effects","geometry","masks"]},"description":"With copy_from: the setting groups to carry. Default light, colour, hsl, grading, detail, effects; geometry (the crop, straighten, turns, flips) and masks only when named."},"mode":{"type":"string","enum":["set","add"],"description":"\"set\" (default): put these values on each photo. \"add\": add these numbers to each photo's own values, clamped to each slider's range."}},"required":["collection_id"],"additionalProperties":false}"#,
+    about: "Set Develop settings on one photo or several, e.g. {\"exposure\": 0.5, \"contrast\": 10}: the settings you give are merged into each photo's current edit and everything else stays. Unknown settings are refused by name, and a refused call changes nothing. To COPY AND PASTE settings pass `copy_from` (a photo) instead of `settings`, with `filenames` (the photos to paste onto) and optionally `groups` (light, colour, hsl, grading, detail, effects, art_filter, geometry, masks; all but geometry and masks by default; hsl is the colour mixer's 24 sliders and grading the colour grading's 14): the photo's values of those groups replace each target's own, as ONE undoable step. MASKS (local adjustments, #147) are the `masks` setting: a list of at most 16 (a mask may have at most 16 components; an edit over either limit is REFUSED by name, nothing is stored or dropped; to combine a mask's components into one stored raster, pass flatten: that mask's id), each {id (short unique text: what another mask's reference names), name, invert, amount (0-100, default 100), enabled (true unless you say false: a mask with enabled false applies none of its local sliders but is still selected, so a mask that reads it and the red overlay still see it; the user's eye on the Masks list), components: [{op: add|subtract|intersect, invert, kind: \"luminance\" with lo, lo_feather, hi, hi_feather (percent of the brightness range, as the screen shows it after the global Exposure), or kind: \"hue\" with hue (degrees: 0 red, 60 yellow, 120 green, 210 sky blue, 300 magenta), width and feather (degrees either side of it: full, then easing off), min_sat (percent: colours less saturated than this are left out), or kind: \"linear\" with x0, y0, x1, y1 (long-edge proportions, as below; full at the start, nothing at the end), or kind: \"radial\" with cx, cy (centre) and rx, ry (radii), all LONG-EDGE PROPORTIONS of the full-size photo (the photo's LONG side is 1.0 and the short side its fraction: on a 3:2 landscape x runs 0 to 1 and y 0 to 0.666667, on a portrait the other way; from the top-left of the upright, uncropped photo; give 6 or more decimals for pixel-exact work); a size is in the same unit, so a circle is rx = ry; the reply says where each shape landed in both proportions and pixels; develop_get returns the same proportions; units_convert turns pixels, percent or the pixels of a returned image into them), and radial_feather (percent), or kind: \"polygon\" with points (a list of [x, y] long-edge proportions, 3 to 256, closed from the last to the first; all a photo's polygons together at most 2048 points) and polygon_feather (a fraction, 0 to 1, of the photo's shorter side: the edge eases in over that width, full beyond it), or a radial's angle (degrees, clockwise, about its centre; 0 is rx across and ry down), or kind: \"raster\" with raster (the id of a stored AI selection; make one with develop_mask_add, do not invent ids), or kind: \"mask\" with mask (the id of ANOTHER mask in the same list: the range is that mask's selection as the user sees it, after its own invert and amount, then this range's invert and op; its local sliders are not carried; a missing mask, the mask itself or a cycle is refused by name, and so is removing a mask another still uses)}], local: {exposure (EV), contrast, highlights, shadows, whites, blacks, temp, tint, saturation, vibrance, texture, clarity (-100..100)}}; the local sliders are added to the global ones, weighted by how much each pixel is selected. `masks` replaces the photo's whole list, so read it with develop_get first to change one; it is its own copy-and-paste group (`masks`, off unless named). CROP: `crop_box` [x1, y1, x2, y2] sets the crop in long-edge proportions of the full-size photo (the long side is 1.0), the same unit as masks; develop_get shows the crop the same way, as crop_box (the crop_left, crop_top, crop_right and crop_bottom insets are not agent settings). Pixel i covers [i, i+1) and its centre is i+0.5, everywhere; pixel-exact work needs 6 or more decimals (one pixel of a 50,000 px side is 0.00002); the crop is rounded to whole pixels (half up), or with crop_exact: true refused unless its edges are whole pixels (to a ten-thousandth of a pixel). Pass `filename` for one photo (one undoable step in that photo's own Develop history: history_undo with collection_id + filename), or `filenames` for several (the same settings on each, ONE undoable step in the library history: history_undo with no scope; a photo that is missing refuses the whole call). `mode`: \"set\" (default) puts the values on each photo; \"add\" adds each number to the photo's own value, kept inside the slider's range, for 'brighten each by 0.3 EV' (sliders only; read the current values with develop_get). The photo's file is not touched; the edit is the catalog's, and goes to the Lightroom sidecar like any other. If a photo is open in Develop it repaints by itself. Changes the user's edit - use it only when they asked. A mask's `group`, `precise`, `sky_mode` and `rasters` fields are READ-ONLY for you: develop_mask_add makes them (the model's selection and the Precise edges and sky choices the user makes in the Masks panel), so keep each as develop_get shows it when you send the list back, and never invent or change them. LENS CORRECTION (#604): the setting `lens_correction` (true or false) is the photo's own choice of whether its lens profile corrects distortion, dark corners and colour fringes (develop_get shows the effective value and the profile); null makes it follow the user's default again. It is in the geometry group.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"One photo within the collection (or use filenames)."},"filenames":{"type":"array","items":{"type":"string"},"description":"Several photos within the collection: the same settings on each, as one undoable step (or use filename)."},"settings":{"type":"object","description":"Develop settings by name (the list is filled in when tools are listed)."},"flatten":{"type":"string","description":"The id of one of the photo's masks to FLATTEN: its components are baked into ONE stored raster component (its selection at the picture's shape, 1024 px on the long side), as one undoable step, so a mask over the limit of 16 components fits. Use it with filename, instead of settings. A mask that reads the photo's colours (a brightness or colour range) cannot be flattened."},"copy_from":{"type":"string","description":"COPY AND PASTE: a photo whose settings go onto `filenames` (instead of settings). Which settings: `groups`."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","hsl","grading","detail","effects","art_filter","geometry","masks"]},"description":"With copy_from: the setting groups to carry. Default light, colour, hsl, grading, detail, effects, art_filter; geometry (the crop, straighten, turns, flips) and masks only when named."},"mode":{"type":"string","enum":["set","add"],"description":"\"set\" (default): put these values on each photo. \"add\": add these numbers to each photo's own values, clamped to each slider's range."}},"required":["collection_id"],"additionalProperties":false}"#,
 };
 
 const WB_EYEDROPPER_AGENT: Agent = Agent {
@@ -280,7 +302,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         ],
         params: FLAG_PARAMS,
         enabled: always,
-        run: |c| flag::run(c.msg),
+        run: |c| flag::run(c.cat, c.msg),
         mcp: Some(FLAG_AGENT),
         effects: Effects::EDIT_STEP,
     },
@@ -764,6 +786,26 @@ pub static COMMANDS: &[CommandSpec] = &[
         effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
+        id: "develop.artfilter.run",
+        label: "Apply art filter",
+        bindings: &[],
+        params: ART_FILTER_PARAMS,
+        enabled: always,
+        run: art_filter::run,
+        mcp: Some(ART_FILTER_AGENT),
+        effects: Effects::EDIT_STEP,
+    },
+    CommandSpec {
+        id: "develop.artfilter.list",
+        label: "List art filters",
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: art_filter::list,
+        mcp: Some(ART_FILTER_LIST_AGENT),
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
         id: "develop.vibe.run",
         label: "Apply vibe",
         bindings: &[],
@@ -826,6 +868,20 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
         mcp: None,
         effects: Effects::WINDOW_ONLY,
+    },
+    CommandSpec {
+        id: "diag.freeze.add",
+        label: "Mark a freeze in the log",
+        bindings: &[Binding { action: "markFreeze", label: "Mark a freeze in the log", keys: &["ctrl+shift+f12"], params: "{}" }],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        // what is on screen is the page's to say (#1099): the command asks it to write the mark; it does so in developer mode only
+        run: |_| {
+            crate::bus_bridge::publish("diag.freeze.requested", json!({}));
+            Ok(Run::Done(json!({ "requested": true })))
+        },
+        mcp: None,
+        effects: Effects { reads: &[], writes: &[Store::Logs], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "trace.run",
@@ -1056,21 +1112,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "library.sync.run",
         label: "Synchronize",
         bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to synchronize; none: every listed folder."}}}"#,
         enabled: sync::enabled,
         run: sync::run,
         mcp: Some(SYNC_AGENT),
-        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
-    },
-    // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. An agent starts it with library_overflow_run (#1078), the same row.
-    CommandSpec {
-        id: "library.overflow.run",
-        label: "Read a folder",
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read (a read-in-place one); none: every one."}}}"#,
-        enabled: overflow::enabled,
-        run: overflow::run,
-        mcp: Some(OVERFLOW_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
@@ -1110,27 +1155,27 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: HDR_MOSAIC_PARAMS,
         enabled: always,
         run: hdr::render,
-        mcp: None,
+        mcp: Some(HDR_RENDER_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Cache], writes: &[Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "hdr.mosaic.open",
         label: "Open an HDR merge's Draft",
         bindings: &[],
-        params: HDR_MOSAIC_PARAMS,
+        params: HDR_FIND_PARAMS,
         enabled: always,
         run: hdr_mosaic::open,
-        mcp: None,
+        mcp: Some(HDR_OPEN_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Cache], writes: &[Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "hdr.mosaic.get",
         label: "HDR merge's regions",
         bindings: &[],
-        params: HDR_MOSAIC_PARAMS,
+        params: HDR_FIND_PARAMS,
         enabled: always,
         run: hdr_mosaic::get,
-        mcp: None,
+        mcp: Some(HDR_MOSAIC_AGENT),
         effects: Effects { reads: &[Store::Catalog, Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
@@ -1150,7 +1195,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: HDR_REGION_PARAMS,
         enabled: always,
         run: |c| hdr_region::run(c.msg),
-        mcp: None,
+        mcp: Some(HDR_REGION_AGENT),
         effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
@@ -1431,7 +1476,6 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
     sync::init(cat.clone());
-    overflow::init(cat.clone());
     crate::exif_queue::init(cat.clone());
     crate::exif_queue::seed_from_catalog(); // #724: collections nobody opens still get their camera info
     crate::tag_index::init(cat.clone());

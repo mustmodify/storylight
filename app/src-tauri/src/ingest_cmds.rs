@@ -231,9 +231,9 @@ pub struct ImportPlaces {
 }
 
 fn import_places_of(settings: &ing::Settings) -> ImportPlaces {
-    let places = storylight_catalog::roots_in(settings)
+    let places = storylight_catalog::media_resources(settings)
         .into_iter()
-        .filter(|r| r.kind == storylight_catalog::RootKind::Library)
+        .filter(|r| !r.read_only)
         .map(|r| {
             let last = ing::dest::last_for(settings, &r.path);
             ImportPlace { subfolder: last.map(|l| l.subfolder.clone()).unwrap_or_default(), on: last.map(|l| l.on).unwrap_or(true), path: r.path, name: r.name }
@@ -322,6 +322,11 @@ impl Drop for ImportingKey {
     fn drop(&mut self) {
         IMPORTING.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x != &self.0);
     }
+}
+
+/// Is any import or extra copy running?
+pub(crate) fn any_import() -> bool {
+    !importing_keys().is_empty()
 }
 
 /// The events whose copy is running now (#252): a page that was reloaded mid-import asks, instead of finding
@@ -754,7 +759,7 @@ pub(crate) fn import_prepare_within(c: &crate::commands::Ctx, disk: &dyn ImportD
         return Err(ALREADY_IMPORTING.into());
     };
     let settings = c.cat.settings();
-    if settings.library_root.trim().is_empty() && override_dest.is_none() {
+    if settings.default_import().is_none() && override_dest.is_none() {
         return Err("No library folder set — choose one with the settings cog first.".into());
     }
     let dest: PathBuf = match &override_dest {
@@ -2159,8 +2164,8 @@ mod import_places_tests {
     use super::import_places_of;
     use storylight_ingest as ing;
 
-    fn folder(path: &str, read_only: bool) -> ing::OverflowRoot {
-        ing::OverflowRoot { path: path.into(), read_only, ..Default::default() }
+    fn folder(path: &str, read_only: bool) -> ing::MediaResource {
+        ing::MediaResource { path: path.into(), read_only, ..Default::default() }
     }
 
     /// #1096 R17/R18: a tile per folder an import may land in (never a Read-only one), each with what the last import into it used, and the
@@ -2183,7 +2188,7 @@ mod import_places_tests {
             import_last_root: "E:/Plinth".into(),
             ..Default::default()
         }
-        .from_folder_list();
+        .normalized();
         let got = import_places_of(&s);
         let names: Vec<_> = got.places.iter().map(|p| (p.path.as_str(), p.subfolder.as_str(), p.on)).collect();
         assert_eq!(names, vec![("D:/Zorbland", "", true), ("E:/Plinth", "2025/Tarn", false)], "no Read-only folder, each with its own last subfolder");

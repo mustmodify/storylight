@@ -125,6 +125,26 @@ impl Catalog {
         Ok(report)
     }
 
+    /// The folders under `root` that are not collections yet, added as Synchronize adds them (the same rules), and nothing else (#1138): a known
+    /// collection is not read, a removed one stays removed (its row stays), nothing is marked missing. Returns (folders checked, folders added).
+    pub fn add_new_folders(&self, root: &str, rules: &WalkRules, cancel: &AtomicBool) -> Result<(usize, usize)> {
+        let root_dir = PathBuf::from(root.trim());
+        anyhow::ensure!(root_dir.is_dir(), "the folder is not there");
+        let folders = media_folders(&root_dir, rules, cancel);
+        let mut added = 0;
+        for f in &folders {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let path = pathkey::canon_keep_case(&pathkey::from_path(&f.dir));
+            let known: i64 = self.reader().query_row("SELECT count(*) FROM collections WHERE path=?1 COLLATE NOCASE", [&path], |r| r.get(0))?;
+            if known == 0 {
+                added += self.sync_folder(f, rules)?.0 as usize;
+            }
+        }
+        Ok((folders.len(), added))
+    }
+
     /// One folder in one transaction: its collection, then a row for each file that has none.
     fn sync_folder(&self, f: &Folder, rules: &WalkRules) -> Result<(bool, u32)> {
         let path = pathkey::canon_keep_case(&pathkey::from_path(&f.dir));

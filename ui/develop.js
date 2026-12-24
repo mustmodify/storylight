@@ -286,6 +286,8 @@ developState.trained_denoise = false;
 // the edit, replaced by the stored edit on open and on every change to the photo, and cleared by a Reset of a section or
 // group that holds one of Auto's sliders.
 developState.auto = null;
+// The art filter the photo has on (#1144): laid over the sliders where they are drawn; carried back unchanged by every save.
+developState.art_filter = null;
 
 // Aspect presets for the crop. `null` = free (drag whatever shape you like);
 // "orig" = whatever the photo's own aspect is.
@@ -2146,6 +2148,13 @@ function updateTabStates() {
   const nav = $("dev-tabs");
   if (!nav) return;
   nav.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("changed", tabDirty(b.dataset.tab)));
+  const art = $("art-filters-open");
+  if (art) art.classList.toggle("changed", !!developState.art_filter);
+}
+
+/// The ninth button, with the groups but not one of them (#1145): it opens a screen, and the group shown stays.
+function artFiltersButtonHtml() {
+  return `<button type="button" class="nav-tab choice" id="art-filters-open" title="Finished looks for this photo: pick one, set its strength, apply it">${HEADER_ICONS.tabArt}<span>Art filters</span></button>`;
 }
 
 function renderDevelopTabs() {
@@ -2156,8 +2165,9 @@ function renderDevelopTabs() {
     (t) =>
       `<button type="button" class="nav-tab choice${t.id === developTab ? " on" : ""}" role="tab" data-tab="${t.id}" title="${esc(t.tip)}"
                aria-selected="${t.id === developTab}">${HEADER_ICONS[t.icon]}<span>${esc(t.label)}</span></button>`
-  ).join("");
+  ).join("") + artFiltersButtonHtml();
   nav.onclick = (e) => {
+    if (e.target.closest("#art-filters-open")) return openArtFilters();
     const b = e.target.closest("[data-tab]");
     if (b) setDevelopTab(b.dataset.tab);
   };
@@ -2914,6 +2924,7 @@ function applyDevelop(edit) {
   developState.trained_denoise = !!(edit && edit.trained_denoise === true);
   syncTrained(); // an undo, a redo or a paste may have switched it
   developState.auto = edit && edit.auto && typeof edit.auto === "object" ? edit.auto : null;
+  developState.art_filter = edit && edit.art_filter ? { ...edit.art_filter } : null;
   syncLens();
   developState.masks = edit && Array.isArray(edit.masks) ? edit.masks.map((m) => JSON.parse(JSON.stringify(m))) : [];
   developState.removals = edit && Array.isArray(edit.removals) ? edit.removals.map((m) => JSON.parse(JSON.stringify(m))) : [];
@@ -2986,6 +2997,7 @@ function sendGesture() {
 /// gesture is sent first, then new gestures belong to the new photo.
 function switchDevelopHistory(newPath) {
   sendGesture();
+  if (newPath !== historyPath && typeof closeArtFilters === "function") closeArtFilters(); // its squares are of the other photo
   historyPath = newPath;
   dragUndoSnapshot = null;
 }

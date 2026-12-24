@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use storylight_catalog::{Actor, Catalog, SeqId};
-use storylight_ingest::{OverflowRoot, Settings};
+use storylight_ingest::{MediaResource, Settings};
 
 fn setup(name: &str) -> (std::path::PathBuf, Catalog, std::path::PathBuf, std::path::PathBuf) {
     let base = std::env::temp_dir().join(format!("sl-overflow-{name}-{}", std::process::id()));
@@ -42,14 +42,15 @@ fn the_walk_skips_the_excluded_and_duplicate_years_and_is_born_sensitive_under_a
     put(&m.join("Private"), "n.cr3");
     put(&m.join("Private").join("sub"), "n2.cr3");
     put(&m.join(".storylight-deleted").join("1000"), "held.cr3"); // the holding folder: a dot folder, never walked
-    let o = OverflowRoot {
+    let o = MediaResource {
         path: m.to_string_lossy().into_owned(),
         name: "Overflow".into(),
         read_only: true,
         exclude: vec![m.join("2026").to_string_lossy().into_owned()],
         sensitive: vec![m.join("Private").to_string_lossy().into_owned()],
+        ..Default::default()
     };
-    let s = Settings { library_root: lib.to_string_lossy().into_owned(), overflow: vec![o.clone()], ..Settings::default() };
+    let s = Settings { folders: Some(vec![MediaResource::at(lib.to_string_lossy()), o.clone()]), ..Settings::default() };
     cat.save_settings(&s).unwrap();
     let rules = storylight_catalog::walk_rules_for(&s, &o);
     let added = cat.walk_register_with(&m, true, true, &|| false, &rules).unwrap();
@@ -72,8 +73,7 @@ fn the_walk_skips_the_excluded_and_duplicate_years_and_is_born_sensitive_under_a
 fn an_overflow_photos_flags_never_write_a_sidecar_and_stay_dirty_while_the_librarys_do() {
     let (base, cat, lib, m) = setup("sidecar");
     let s = Settings {
-        library_root: lib.to_string_lossy().into_owned(),
-        overflow: vec![OverflowRoot { path: m.to_string_lossy().into_owned(), name: "Overflow".into(), read_only: true, ..Default::default() }],
+        folders: Some(vec![MediaResource::at(lib.to_string_lossy()), MediaResource::read_only_at(m.to_string_lossy())]),
         ..Settings::default()
     };
     cat.save_settings(&s).unwrap();
@@ -90,25 +90,49 @@ fn an_overflow_photos_flags_never_write_a_sidecar_and_stay_dirty_while_the_libra
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// #1137: one file beside the catalog holds the whole list, for a rebuild. It is written when the list is empty too, so an old list cannot come back.
 #[test]
-fn the_breadcrumb_keeps_the_overflow_places_and_the_librarys_file_is_unchanged() {
+fn the_breadcrumb_holds_the_whole_list_and_is_written_when_it_is_empty() {
     let (base, cat, lib, m) = setup("crumb");
-    let o = OverflowRoot {
-        path: m.to_string_lossy().into_owned(),
-        name: "Overflow".into(),
-        read_only: true,
-        exclude: vec![m.join("2026").to_string_lossy().into_owned()],
-        sensitive: vec![m.join("Private").to_string_lossy().into_owned()],
-    };
-    cat.save_settings(&Settings { library_root: lib.to_string_lossy().into_owned(), overflow: vec![o.clone()], ..Settings::default() }).unwrap();
-    let file = base.join("overflow-roots.json");
-    assert!(file.is_file(), "written beside the catalog");
-    let back: Vec<OverflowRoot> = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(back, vec![OverflowRoot { name: "media".into(), ..o }], "the place is named by its folder (#896), the folder's own name");
-    assert_eq!(std::fs::read_to_string(base.join("library-root.txt")).unwrap().trim(), lib.to_string_lossy(), "the library's file is unchanged: one line");
-    cat.save_settings(&Settings { library_root: lib.to_string_lossy().into_owned(), ..Settings::default() }).unwrap();
-    assert!(!file.exists(), "with no Overflow place the file goes");
+    let o = MediaResource { exclude: vec![m.join("2026").to_string_lossy().into_owned()], ..MediaResource::read_only_at(m.to_string_lossy()) };
+    cat.save_settings(&Settings { folders: Some(vec![MediaResource::at(lib.to_string_lossy()), o]), ..Settings::default() }).unwrap();
+    let read = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(base.join("media-resources.json")).unwrap()).unwrap();
+    assert_eq!(read()["folders"].as_array().unwrap().len(), 2);
+    assert_eq!(read()["import_destination"], serde_json::json!(lib.to_string_lossy()));
+    assert!(!base.join("media-resources.json.tmp").exists(), "no temp file is left behind");
+    cat.save_settings(&Settings::default()).unwrap();
+    assert_eq!(read()["folders"], serde_json::json!([]));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A damaged catalog gets the whole list back: from the new file; from the two files of an older build only when the new one is not there; and an
+/// EMPTY new file beats a stale old one.
+#[test]
+fn a_rebuild_takes_the_new_breadcrumb_and_only_without_it_the_old_two() {
+    let damaged = |tag: &str, new: Option<&str>| {
+        let (base, cat, lib, m) = setup(tag);
+        drop(cat);
+        std::fs::write(base.join("library-root.txt"), lib.to_string_lossy().as_bytes()).unwrap();
+        std::fs::write(base.join("overflow-roots.json"), serde_json::to_string(&[MediaResource::read_only_at(m.to_string_lossy())]).unwrap()).unwrap();
+        let _ = std::fs::remove_file(base.join("media-resources.json"));
+        if let Some(n) = new {
+            std::fs::write(base.join("media-resources.json"), n.replace("LIB", &lib.to_string_lossy().replace('\\', "/"))).unwrap();
+        }
+        for ext in ["slcat-wal", "slcat-shm"] {
+            let _ = std::fs::remove_file(base.join(format!("c.{ext}")));
+        }
+        std::fs::write(base.join("c.slcat"), b"not a database, at all").unwrap();
+        let (cat, _) = Catalog::open_at(&base.join("c.slcat"), None).unwrap();
+        let folders = cat.settings().list().iter().map(|f| (f.name.clone(), f.read_only)).collect::<Vec<_>>();
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&base);
+        folders
+    };
+    let f = |n: &str, ro: bool| (n.to_string(), ro);
+    let new = r#"{"folders":[{"path":"LIB","name":"Kept"},{"path":"F:/more","name":"More"}],"import_destination":"LIB"}"#;
+    assert_eq!(damaged("rebuild-new", Some(new)), [f("Kept", false), f("More", false)]);
+    assert_eq!(damaged("rebuild-old", None), [f("E", false), f("media", true)]);
+    assert_eq!(damaged("rebuild-empty", Some(r#"{"folders":[]}"#)), [] as [(String, bool); 0]);
 }
 
 #[test]
@@ -119,8 +143,7 @@ fn the_startup_prune_tests_a_folder_below_the_root_it_is_in() {
     std::fs::create_dir_all(&o).unwrap();
     let canon = |p: std::path::PathBuf| p.to_string_lossy().replace('\\', "/");
     cat.save_settings(&Settings {
-        library_root: lib.to_string_lossy().into_owned(),
-        overflow: vec![OverflowRoot { path: o.to_string_lossy().into_owned(), name: "Overflow".into(), read_only: true, ..Default::default() }],
+        folders: Some(vec![MediaResource::at(lib.to_string_lossy()), MediaResource::read_only_at(o.to_string_lossy())]),
         ..Settings::default()
     })
     .unwrap();

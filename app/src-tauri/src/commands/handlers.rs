@@ -32,6 +32,9 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("mask_thumbs", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("look_previews_start", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Window, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),
     ("look_previews_stop", Effects::WINDOW_ONLY),
+    // #1144: the squares are drawn by Develop's engine from the photo it has open, and only sent to the page
+    ("art_filter_previews_start", Effects::WINDOW_ONLY),
+    ("art_filter_previews_stop", Effects::WINDOW_ONLY),
     ("mask_thumb", Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("set_zoom_panes", Effects::WINDOW_ONLY),
     ("set_window_title", Effects::WINDOW_ONLY),

@@ -103,7 +103,7 @@ pub fn in_set(set: &str, p: &CollectionPrivacy) -> bool {
 /// But a locked one (its own lock or an inherited one, open or not) stays a parent: it is one closed card, and what is in it, names and number,
 /// takes the password.
 pub fn listed_folders(settings: &ing::Settings, privacy: &HashMap<String, CollectionPrivacy>) -> HashSet<String> {
-    storylight_catalog::roots_in(settings).iter().map(|r| ing::pathkey::canon(&r.path)).filter(|p| !privacy.get(p).is_some_and(|p| p.locked)).collect()
+    storylight_catalog::media_resources(settings).iter().map(|r| ing::pathkey::canon(&r.path)).filter(|p| !privacy.get(p).is_some_and(|p| p.locked)).collect()
 }
 
 /// Which of `paths` a set lists at its top level: members of the set whose nearest member ancestor is none, or a listed folder (`listed`: its own

@@ -273,7 +273,7 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
 
 The Library page's **View** button (#871) shows the collections as Covers (one cover each, the default), Prints (each collection as a fanned stack of up to five of its photos, from `library_prints`: its picks, then each stack's first frame, then photos spread across the shoot; read from the catalog alone) or Photos (every photo under a header per collection: a disabled row until it is built). The choice is kept per collection set in the webview's storage (`sl.libraryView.<set>`).
 
-**Folders in the page (#896, was Overflow, #884).** Settings > Organize > Folders is ONE list of the folders Storylight looks in (JW: "a list of all folders where it looks for images"): each with its folder name, its path, an Online or Offline word (`folder_states`, one `is_dir` per folder), "imports go here" on the one that holds the import folder, **Read now**, Remove and "+ Add a folder"; the folders a folder skips and the ones it marks Sensitive are shown and not edited there. Settings > Import has **Import into**: the default import folder, a folder inside one of the listed ones (the folder pattern applies below it). The settings keep `library_root` (the listed folder that holds the import folder: imports go there, the app writes sidecars there) and `overflow` (every other listed folder, read in place, #870) as before: the list is a view of them (`Settings::normalized`), so nothing was migrated, and the screen's list (`folders` + `import_destination`) is turned into them by `Settings::from_folder_list` in the settings write; a caller that still sends `library_root` edits those two directly. A refusal (two folders overlapping, an import folder outside the listed ones: `import_destination:`) is said under the field; a folder on a drive that is not there saves. The folder imports go into cannot be removed while the import folder is inside it. **Read now** on a read-in-place folder sends `library.overflow.run` with its `path` (on the import folder's row it is Synchronize, `library.sync.run`): while it runs the row's button is Cancel with the folders read so far, and the task's report is one line beside the list. On the Library page a collection whose drive is not there says **Offline** (tile, Photos header and the collection's own header; a collection whose folder is gone from a drive that is there still says "Not found on disk"). With more than one folder listed a button for each folder, named by the folder (Photography, media), splits the list on the tile's `place` (the listed folder that holds it; one in none shows with the import folder's), in every collection set; the choice is kept per set (`sl.libraryPlace.<set>`, the folder). A Sensitive collection of a read-in-place folder is blurred like any Sensitive one.
+**Folders in the page (#896, was Overflow, #884).** Settings > Organize > Folders is ONE list of the folders Storylight looks in (JW: "a list of all folders where it looks for images"): each with its folder name, its path, an Online or Offline word (`folder_states`, one `is_dir` per folder), "imports go here" on the one that holds the import folder, **Read now**, Remove and "+ Add a folder"; the folders a folder skips and the ones it marks Sensitive are shown and not edited there. Settings > Import has **Import into**: the default import folder, a folder inside one of the listed ones (the folder pattern applies below it). The list (`folders`) with `import_destination` is the only thing the program reads (#1137): the default folder is the writable one that holds the import destination (`Settings::default_import`). The stored blob also carries `library_root`, `library_more`, `overflow`, `library_exclude` and `library_sensitive`, spelled from the list, for v1 and 1.0.1; they are read only from a blob with no list, and a caller that sends one to `ingest.settings.set` is refused. Beside the catalog `media-resources.json` holds the list for a rebuild after corruption (the older `library-root.txt` and `overflow-roots.json` are read only when it is not there). A refusal (two folders overlapping, an import folder outside the listed ones: `import_destination:`) is said under the field; a folder on a drive that is not there saves. The folder imports go into cannot be removed while the import folder is inside it. **Read now** sends `library.sync.run` with that folder's `path` (Synchronize of it alone, with its own skipped and Sensitive folders): while it runs the row's button is Cancel with the folders read so far, and the task's report is one line beside the list. **Add new folders automatically** (#1138, ticked unless unticked): one low-priority thread looks at each such folder once the splash has gone, when the window comes to the front (at most every 15 minutes a folder) and when a folder that was not there comes back, and adds only the folders that are not collections yet (`Catalog::add_new_folders`: a removed one stays removed, nothing is marked missing). It waits while an import, a move or a Synchronize runs and while the disk is full or red, and says "3 new folders in Pictures" only when it added something. On the Library page a collection whose drive is not there says **Offline** (tile, Photos header and the collection's own header; a collection whose folder is gone from a drive that is there still says "Not found on disk"). With more than one folder listed a button for each folder, named by the folder (Photography, media), splits the list on the tile's `place` (the listed folder that holds it; one in none shows with the import folder's), in every collection set; the choice is kept per set (`sl.libraryPlace.<set>`, the folder). A Sensitive collection of a read-in-place folder is blurred like any Sensitive one.
 
 **Words for photos (#790 step 2).** Where the image-text model's TEXT side is installed (`clip_b32_text_int8.onnx` and `clip_b32_tokenizer.json` beside the image model; `describe_words::words_available`), two things switch on, and only there: (1) an editable list of tag words (Settings > Organize > Words for photos; a file `describe-words.json` in the local data folder, edited as `word | cut | other phrasing; another`): each word is encoded by the text tower and a photo gets the tag when its margin over the neutral prompt reaches the word's cut, a word with no cut being kept for the search only; saving writes the tags again in the background. The default list is the baked table's eight words with the cuts of the 16-of-20 eye check, so the default tags are the shipped ones. (2) Search by words: the palette's search shows, under "photos that look like ...", the photos whose stored image embeddings are closest to the typed phrase (`library_words_search`; Sensitive and shut Locked collections left out), and Claude's `photo_search` takes `words` (any phrase). The text side is a CLIP BPE tokenizer read from `tokenizer.json` (`crates/vision/src/clip_text.rs`, ids equal the Python tokenizers' on 53 phrases) and the text tower on the CPU (2.5 ms a phrase); no photo is decoded or measured again. Without the files nothing of this shows, runs or logs, and the baked words make the tags as before.
 
@@ -331,6 +331,11 @@ placed. (Merges and splits of *import events*, applied splits-before-merges sinc
 split can create the anchor a merge refers to, are the Import screen's; the
 grouping merges and splits an older build stored are read-only migrated data.)
 
+**The stack card** (#1107, JW 427-434): under the fan, a flag bar (picked, kept, rejected, undecided) and ONE line: the orientation icons, the stack's name, "(N photos)".
+A muted stack mutes its pictures, bar and count, never its name. Pointing at the bar dims the pictures and lays the numbers over them (shortlisted, picked, kept,
+rejected, undecided, hidden, orientation, time range; a 0 is left out; the "N photos" heading and the orientation go first when they do not fit). The fan is turned
+0.6 as far as it was; Settings > Culling, "Stack fan: Wide" puts it back.
+
 **Photo borders and the line under the photo** (#719, JW 2026-10-04, approved on a mockup): one rule for every photo tile (the stack
 drawer, Winnow, preview-view, the grid's stack cards). The only colours come from the flag (JW 2026-10-18, #782): red (a rejected photo) and green (a picked photo), and gold
 (`--accent`) only for the ACTIVE photo when it is unflagged; a plain photo has no border. The trophy has no colour of its own (its
@@ -344,7 +349,7 @@ widest border), so nothing moves when a flag or the focus changes. A flagged pho
 flag borders and #669's thick current-frame borders. Under each photo in the drawer, Winnow and preview-view is ONE line: the
 file name on the left (ellipsized, red when rejected), then on the right the trophy and the pick or reject icon (14px; nothing for
 an unflagged photo), so the names line up down a column. The overlay badges and the hover caption are gone; the quality badge
-and the colour-label edge (#111) stay on the photo, and the grid's stack cards keep their own name and count line.
+and the colour-label edge (#111) stay on the photo, and the grid's stack cards keep their own line.
 
 **Selecting cards in the grid** (#717) follows the drawer's rules: a plain click selects one card and sets the anchor; Ctrl-click
 toggles a card and moves the anchor; Shift-click adds every card from the anchor to the one clicked, in the order the grid shows
@@ -352,9 +357,10 @@ them (the flag filter and the sort count), either way round; Shift-click with no
 menu has "Move N photos to a new collection…", N counting the photos inside the selected stacks (the drawer's frame menu has the
 same action, one name prompt, one task); it runs `library_new_collection` with the file names.
 
-**Reordering the grid** (#131/#140): dragging a stack to the outer quarter of
+**Reordering the grid** (#131/#140): dragging a stack to the outer fifth of
 another card, or into the gap beside it, shows an insertion bar and moves it
-there; its middle still merges (`dropZoneAt`). A drop sends the collection's
+there; its middle still merges (`dropZoneAt`). Held over the middle of a stack of the other shape (all portrait onto all landscape, or the
+reverse; a dragged photo counts too), a small tall-box-and-wide-box warning follows the pointer; the drop still works (#1097). A drop sends the collection's
 whole new order as one undoable `stack.order.set` request, and the order persists
 per collection. The grid shows placed elements by position, then never-placed
 ones by capture time (new stacks are appended; JW), then photos grouping
@@ -464,6 +470,11 @@ naming it ends `timed_out`). The data is a separate SQLite file,
 The app's `devtools.rs` keeps the dev-mode setting (catalog `meta`) and the
 tab's read; changing them in Settings also writes the builds-at-once and worktree-folder
 settings into the store, where the program reads them.
+
+With developer mode on, the event log also records what a "it locked up" report needs (#1099): each click, key and wheel and what it
+hit, each screen change and, after 3 s, what it is still waiting for. **Ctrl+Shift+F12** (rebindable), or "Mark a freeze in the log" in
+the palette, writes a marked snapshot. The log also names the three busiest other programs when they take most of the processor, and notes
+a page that has been silent for 5 s. No photo, collection or file name, no on-screen text and nothing typed goes into these lines.
 
 Its tables: `todos`, `sections` (a note per todo section), `claims` (they
 give each todo its status), `status` updates, `leases` (build leases; none holds past its 20 min warm or
@@ -608,7 +619,11 @@ with aspect locks and composition guides, quarter-turns and flips; the crop
 rect lives in display space and Rust shrinks it so a straightened frame stays
 inside the image (`PipelineParams::effective_crop`). The panel (`ui/develop.js`)
 is data-driven, and since 2026-08-23 it is grouped behind a **nav directly under
-the histogram — Info · Color · Shape · Light · Detail · Other** (JW's order),
+the histogram — Info · Color · Shape · Light · Detail · Masks · Remove · Other** (JW's order),
+plus a ninth button, **Art filters** (#1145, three rows of three), which is not a group: it opens a screen over the
+whole window (`ui/art-filters.js`) with a square per filter, the open photo with that filter on it, drawn by
+Develop's own engine one render message at a time (#1144); a picked square gets a bottom-centre panel with Strength
+and Apply (one `develop.artfilter.run`, one undo step); the photo is not touched before Apply,
 one group at a time, with the choice remembered in `localStorage`. A group holds
 one or more of the old collapsible sections, which keep their per-section and
 double-click-per-slider reset; `DEVELOP_TABS` and each section's `tab` decide
@@ -944,7 +959,7 @@ program).
 | Thumbnail cache (capped at 2 GiB, trimmed oldest first down to 80% once per launch, with the analysis records and the rendered pictures, by three background chores in the Tasks panel: #91, #499) | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
 | Per-frame analysis (sharpness, the tone measurement `stats` that the develop-state tags and the rank read, blown area in the preview and the raw, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
 | Catalog backups | `%APPDATA%\Storylight\catalog-backups\catalog-<yyyy-mm-dd-hhmmss>-<exit|startup|pre-vN>.slcat` (see below) |
-| Breadcrumb / label defaults | `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
+| Breadcrumb / label defaults | `media-resources.json`, `label-defaults.json` in `%APPDATA%\Storylight` |
 
 
 **Catalog backups (#88).** A backup is a plain copy of the whole catalog (`VACUUM INTO`, with the write-ahead log folded in), checked

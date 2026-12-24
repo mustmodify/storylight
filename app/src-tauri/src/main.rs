@@ -5,6 +5,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod applog;
+mod art_filter_tiles;
+mod art_filters;
 mod auto_pending;
 mod bus_bridge;
 mod cache_keys;
@@ -20,6 +22,7 @@ mod cutout;
 mod decodes;
 mod devtools;
 mod colormix;
+mod diag;
 mod export;
 mod export_quality;
 mod export_room;
@@ -55,6 +58,7 @@ mod lens_fetch;
 mod home_mix;
 mod library_cmds;
 mod render;
+mod autoadd;
 mod splash;
 mod page_storage;
 mod spawn;
@@ -1144,6 +1148,10 @@ pub(crate) struct DevelopEdit {
     /// cleared by Reset. Not a slider: `apply_edit` ignores it, a copy, a paste and a vibe leave it out, and the
     /// sidecar has no key for it.
     auto: Option<AutoEdit>,
+    /// The art filter the photo has on (#1144), laid over the settings above where they are drawn (`art_filters::composed`)
+    /// and never written into them. A JSON field with a default, so no schema change.
+    #[serde(deserialize_with = "art_filters::read")]
+    art_filter: Option<art_filters::ArtFilterEdit>,
 }
 
 /// Auto's proposal for one photo (#71). `proposed` is `{ setting: value }` in Develop's units at full strength;
@@ -1617,6 +1625,9 @@ fn apply_colour_edit(p: &mut storylight_pipeline::PipelineParams, edit: &Develop
 /// Map a UI-unit edit onto the viewport's pipeline params. Shared by the
 /// per-slider `set_params` and the stored-edit path in `open_image`.
 fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
+    // the photo's art filter goes on here, so Develop, exports and tiles draw the same picture (#1144)
+    let composed = art_filters::composed(edit);
+    let edit = &*composed;
     let n = |x: f32| x / 100.0; // -100..100 slider -> -1..1
     v.params.exposure_ev = edit.exposure;
     v.params.contrast = n(edit.contrast);
@@ -1918,11 +1929,6 @@ fn tiles_of(cat: &storylight_catalog::Catalog, reqs: &[TileReq]) -> Vec<export::
     reqs.iter()
         .filter_map(|r| {
             let look = match r.kind.as_str() {
-                "builtin" => {
-                    let built = storylight_pipeline::builtin_vibes::find(&r.name)?;
-                    let (neutral, developed) = built.looks();
-                    export::TileLook::Solve(neutral, developed, commands::vibe::colour_values(&commands::vibe::Vibe::from_builtin(built)))
-                }
                 "vibe" => commands::vibe::find(cat, &r.name)?.tile_look(),
                 "auto" => export::TileLook::Auto { share: r.share.unwrap_or(100.0), parts: r.parts.clone().unwrap_or_else(|| serde_json::json!({})), texture: r.texture },
                 "profile" => export::TileLook::Profile(r.name.clone()),
@@ -1935,7 +1941,7 @@ fn tiles_of(cat: &storylight_catalog::Catalog, reqs: &[TileReq]) -> Vec<export::
 
 /// The look browser's pictures of a photo, made lazily for the Vibes card (#791, from #828 1b): one run per card, one picture per tile, each sent as the
 /// event `look://preview` `{ id, key, src }` (`src` a data URL, 256 px) as soon as it is made, the instant ones first (Auto, a vibe's values), then
-/// the solved ones (built-ins, vibes with a look), then each profile (a decode apiece). The run is stopped by [`look_previews_stop`] (the card closed,
+/// the solved ones (vibes with a look), then each profile (a decode apiece). The run is stopped by [`look_previews_stop`] (the card closed,
 /// the photo changed) between two pictures. Returns the run's id.
 #[tauri::command]
 async fn look_previews_start(app: tauri::AppHandle, path: String, tiles: Vec<TileReq>) -> Result<u64, String> {
@@ -3176,6 +3182,7 @@ fn main() {
                 commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
                 commands::update_check::spawn(catalog.clone()); // #1090: nothing starts while the repository is not named
+                autoadd::start(catalog.clone()); // #1138: new folders are added by themselves, on a thread of its own, once the splash has gone
                 render::note_settings(&catalog.settings());
                 storylight_library::describe_words::set_auto_tag(catalog.settings().auto_tag_images); // #1064
                 commands::saves::describe_words_load(&catalog); // the tag words in force: the catalog's row, the old file once, or the defaults (#1064)
@@ -3235,6 +3242,8 @@ fn main() {
             mask_thumbs,
             look_previews_start,
             look_previews_stop,
+            art_filter_tiles::art_filter_previews_start,
+            art_filter_tiles::art_filter_previews_stop,
             mask_thumb,
             set_zoom_panes,
             set_window_title,
@@ -3343,6 +3352,9 @@ fn main() {
             // The embedding of every photo (a background chore) runs on one thread while the window is in front.
             if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(front), .. } = &event {
                 storylight_library::describe::set_in_foreground(*front);
+                if *front {
+                    autoadd::front();
+                }
             }
             if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
                 let moves = library_cmds::moves_in_progress();

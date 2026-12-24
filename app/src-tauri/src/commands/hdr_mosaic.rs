@@ -14,6 +14,7 @@
 //!   selected region outlined. About 90 ms for a bracket of three at 2048 wide.
 
 use std::collections::HashSet;
+use storylight_catalog::Catalog;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,6 +47,14 @@ fn merge_of(payload: &Value) -> Result<String, String> {
     payload.get("merge").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| "merge is required (the merge's id)".into())
 }
 
+/// `open` and `get` also take `{ path }`, the merged file or one of its raws, instead of the id (#1075).
+fn merge_or_path(cat: &Catalog, payload: &Value) -> Result<String, String> {
+    match payload.get("path").and_then(Value::as_str).filter(|_| payload.get("merge").is_none()) {
+        Some(path) => super::hdr::merge_for_path(cat, path).ok_or_else(|| "no HDR merge with regions made that file, or was made from it".into()),
+        None => merge_of(payload),
+    }
+}
+
 fn draft_of(merge: &str) -> Option<Arc<Draft>> {
     DRAFT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(m, _)| m == merge).map(|(_, d)| d.clone())
 }
@@ -62,9 +71,9 @@ fn mosaic_of(cat: &storylight_catalog::Catalog, merge: &str) -> Result<Mosaic, S
 // ------------------------------------------------------------------------------------------ open
 
 pub fn open(ctx: &Ctx) -> Result<Run, String> {
-    let merge = merge_of(&ctx.msg.payload)?;
+    let merge = merge_or_path(ctx.cat, &ctx.msg.payload)?;
     if draft_of(&merge).is_some() {
-        return Ok(Run::Done(json!({ "ready": true })));
+        return Ok(Run::Done(json!({ "ready": true, "merge": merge })));
     }
     mosaic_of(ctx.cat, &merge)?;
     let recipe = super::hdr::recipe_json(&merge).ok_or("this merge's recipe is gone, so its Draft cannot be rebuilt")?;
@@ -88,6 +97,7 @@ pub fn open(ctx: &Ctx) -> Result<Run, String> {
         total: req.files.len() + 9,
         writes_disk: false,
     };
+    let opened = merge.clone();
     let id = tasks::spawn_job_task(spec, move |task| {
         struct Done;
         impl Drop for Done {
@@ -116,7 +126,7 @@ pub fn open(ctx: &Ctx) -> Result<Run, String> {
         *DRAFT.lock().unwrap_or_else(|e| e.into_inner()) = Some((merge.clone(), Arc::new(draft)));
         Ok(merge.clone())
     });
-    Ok(Run::Done(json!({ "task": id })))
+    Ok(Run::Done(json!({ "task": id, "merge": opened })))
 }
 
 // -------------------------------------------------------------------------------------------- get
@@ -170,7 +180,7 @@ pub fn summary_in(mosaic: &Mosaic, o: u32) -> Value {
 }
 
 pub fn get(ctx: &Ctx) -> Result<Run, String> {
-    let merge = merge_of(&ctx.msg.payload)?;
+    let merge = merge_or_path(ctx.cat, &ctx.msg.payload)?;
     let mosaic = mosaic_of(ctx.cat, &merge)?;
     let mut v = summary_in(&mosaic, super::hdr_orient::of_merge(&merge));
     v["merge"] = json!(merge);

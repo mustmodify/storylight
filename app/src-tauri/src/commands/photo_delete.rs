@@ -158,11 +158,11 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     // The photo's OWN root (#870): the library, or the Overflow place it is read in. Its holding folder is inside that root, so the move never
     // leaves the drive: an Overflow photo is held in `M:\.storylight-deleted`, the one sanctioned write to M.
     let settings = c.cat.settings();
-    if settings.library_root.trim().is_empty() && settings.overflow.is_empty() && settings.library_more.is_empty() {
+    if settings.list().is_empty() {
         return Err("Delete from disk needs a library folder (Settings): it only works inside it.".into());
     }
-    let Some(root) = storylight_catalog::root_of_in(&settings, collection).map(|r| r.path) else {
-        return Err(format!("Delete from disk only works inside the library folder ({}) or one of the other listed folders; {collection} is outside them.", pathkey::display(&settings.library_root)));
+    let Some(root) = storylight_catalog::media_resource_of(&settings, collection).map(|r| r.path) else {
+        return Err(format!("Delete from disk only works inside the library folder ({}) or one of the other listed folders; {collection} is outside them.", pathkey::display(settings.default_import_path())));
     };
     let expect: Vec<(String, u64)> = p
         .get("expect")
@@ -282,7 +282,7 @@ fn remove_empty_dirs(dir: &Path) {
 /// The roots whose holding folders can be purged now: the library and each Overflow place, but only the ones that are THERE. A root on a drive that
 /// is not plugged in (#870) keeps what it holds, and is purged when the drive comes back.
 fn purgeable_roots(cat: &Catalog) -> Vec<PathBuf> {
-    storylight_catalog::roots_in(&cat.settings()).into_iter().map(|r| PathBuf::from(r.path)).filter(|p| p.is_dir()).collect()
+    storylight_catalog::media_resources(&cat.settings()).into_iter().map(|r| PathBuf::from(r.path)).filter(|p| p.is_dir()).collect()
 }
 
 /// The holding folder entries that are due, in every root: at the next start and once a minute while Storylight runs (thirty minutes after the delete).
@@ -338,7 +338,7 @@ mod tests {
         std::fs::create_dir_all(&shoot).unwrap();
         let cat = Catalog::open_at(&root.join("c.slcat"), None).unwrap().0;
         let mut s = cat.settings();
-        s.library_root = pathkey::canon_keep_case(&lib.to_string_lossy());
+        s.folders = Some(vec![storylight_ingest::MediaResource::at(pathkey::canon_keep_case(&lib.to_string_lossy()))]);
         cat.save_settings(&s).unwrap();
         cat.collection_add(&pathkey::canon_keep_case(&shoot.to_string_lossy()), "Shoot", "registered").unwrap();
         (lib, shoot, cat)
@@ -526,7 +526,7 @@ mod tests {
         let year = m.join("1999").join("Trip");
         std::fs::create_dir_all(&year).unwrap();
         let mut s = cat.settings();
-        s.overflow = vec![storylight_ingest::OverflowRoot { path: pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), read_only: true, ..Default::default() }];
+        s.folders.get_or_insert_with(Vec::new).push(storylight_ingest::MediaResource::read_only_at(pathkey::canon_keep_case(&m.to_string_lossy())));
         cat.save_settings(&s).unwrap();
         cat.collection_add(&pathkey::canon_keep_case(&year.to_string_lossy()), "Trip", "registered").unwrap();
         put(&cat, &year, "o.CR3", b"overflow raw");

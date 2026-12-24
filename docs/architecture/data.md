@@ -29,7 +29,7 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 | The catalog | `%APPDATA%\Storylight\catalog.slcat` | WAL, `synchronous=NORMAL`, foreign keys on |
 | Catalog backups | `%APPDATA%\Storylight\catalog-backups\catalog-<time>-<exit\|startup\|pre-vN>.slcat` | `VACUUM INTO`, checked before it is kept; one writer, `crates/catalog/src/backup.rs`. Kept: newest 3 exit/startup copies, the newest of each of the last 7 days, the last 3 pre-migration copies. How to restore one: @docs/app.md |
 | Pre-migration copy | the same folder, `...-pre-vN.slcat` | N = the target version; one copy taken before any schema migration |
-| Library-root breadcrumb | `%APPDATA%\Storylight\library-root.txt` | written on every settings save — the DB must never be the only place that knows where the library is |
+| Folder-list breadcrumb | `%APPDATA%\Storylight\media-resources.json` | written on every settings save (an empty list too): the DB must never be the only place that knows where the photos are, and it is what a corruption rebuild starts from |
 | Label-name defaults | `%APPDATA%\Storylight\label-defaults.json` | app-level defaults copied into each new catalog |
 | XMP sidecars | `IMG_1234.xmp` next to each raw | flags + develop edits, LR-compatible; written by a 2 s debounce thread |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` | keyed by the file's content key (its size and a hash of its first and last 256 KB, @crates/ingest/src/contentkey.rs, #50), the size asked for and the multi-exposure and DNG markers; an entry made under the older path+mtime+size key is linked under the new one the first time it is asked for, and the older entry ages out in the size-capped sweep; written atomically |

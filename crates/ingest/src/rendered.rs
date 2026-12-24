@@ -25,7 +25,8 @@ use crate::{pathkey, write_atomic};
 /// 4: raised on 12-17 for #1079 (the Light tables are made monotonic: Highlights, Whites, Contrast, Blacks and Shadows draw a little differently).
 /// 5: raised on 12-23 for #1129 (the last row of an odd-height shrunk picture was drawn from a far mip level).
 /// 6: raised on 12-23 for #1129 (the installer carries DXC: covers and previews drawn with FXC, which may have the film-scan dots, are drawn once more).
-pub const RENDER_VERSION: u32 = 6;
+/// 7: raised on 12-24 for #1146 (Saturation -100 is grey in the darkest pixels of a raw too, which kept their colour).
+pub const RENDER_VERSION: u32 = 7;
 
 /// The look fingerprint (#1038): for each synthetic frame and edit of the tests named at [`RENDER_VERSION`], a hash of the picture it draws (8-bit,
 /// as [`look_hash`] makes it). A picture that changes with no change to this table is a look change that did not raise [`RENDER_VERSION`]. Update the
@@ -33,6 +34,7 @@ pub const RENDER_VERSION: u32 = 6;
 /// The `table:` rows hash the DATA of the camera-keyed tables the render path reads (what they answer), not their source text.
 pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/chart/defaults/fit", "0cc9b652f960b2cb"),
+    ("raw/chart/grey-dark/fit", "ba8abdf9c3018d48"),
     ("raw/chart/exposure+1/fit", "ca67fb63f732dd2b"),
     ("raw/chart/hsl/fit", "eff0dc65c1f0dcec"),
     ("raw/chart/tone/fit", "f5e042157cb077cd"),
@@ -41,6 +43,7 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/chart/defaults/full-mhc", "fc098d05cfc53abb"),
     ("raw/chart/defaults/full-rcd", "630320db37366c05"),
     ("raw/ramp/defaults/fit", "c6e8ffc33028121f"),
+    ("raw/ramp/grey-dark/fit", "dac41ac19ac7127b"),
     ("raw/ramp/exposure+1/fit", "051a893ba0e9cc69"),
     ("raw/ramp/hsl/fit", "935c739bc257257d"),
     ("raw/ramp/tone/fit", "288b50db81b00f9c"),
@@ -49,6 +52,7 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/ramp/defaults/full-mhc", "93716111501194e7"),
     ("raw/ramp/defaults/full-rcd", "d218640798534a47"),
     ("raw/r5-14888-highlights/defaults/fit", "f875b8a71f4261aa"),
+    ("raw/r5-14888-highlights/grey-dark/fit", "758628e0cfb77860"),
     ("raw/r5-14888-highlights/exposure+1/fit", "9bfda82c5d93ecd6"),
     ("raw/r5-14888-highlights/hsl/fit", "7c11726b8b7a4ef5"),
     ("raw/r5-14888-highlights/tone/fit", "6d12dc78b835474c"),
@@ -57,6 +61,7 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/r5-14888-highlights/defaults/full-mhc", "5a8ca5823cbcc327"),
     ("raw/r5-14888-highlights/defaults/full-rcd", "19f4fe7179b0f2c5"),
     ("raw/r5-14008-highlights/defaults/fit", "71f25348c9b5eb1f"),
+    ("raw/r5-14008-highlights/grey-dark/fit", "cce07a849944a007"),
     ("raw/r5-14008-highlights/exposure+1/fit", "9b994c4696220678"),
     ("raw/r5-14008-highlights/hsl/fit", "4ee1d9839940b138"),
     ("raw/r5-14008-highlights/tone/fit", "1c07e453d4b4507d"),
@@ -65,6 +70,7 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/r5-14008-highlights/defaults/full-mhc", "39fa1ab21ad8a438"),
     ("raw/r5-14008-highlights/defaults/full-rcd", "a4e9a6d3406bfbf2"),
     ("raw/other-14888-highlights/defaults/fit", "b9148a0b71444c40"),
+    ("raw/other-14888-highlights/grey-dark/fit", "3fd4de4859a22bff"),
     ("raw/other-14888-highlights/exposure+1/fit", "15068047f46a18aa"),
     ("raw/other-14888-highlights/hsl/fit", "1251369e920bd373"),
     ("raw/other-14888-highlights/tone/fit", "76af705435cf2e05"),

@@ -312,7 +312,7 @@ function basketWhereHtml() {
   if (!ps.length) return `<div class="basket-note">No folder for your photos yet. <button type="button" class="btn" data-basket-folder>Choose a folder</button></div>`;
   const tiles =
     ps.length > 1
-      ? `<div class="mask-tiles basket-places" role="radiogroup" aria-label="Which collection">${ps
+      ? `<div class="mask-tiles basket-places" role="radiogroup" aria-label="Which folder">${ps
           .map(
             (p) =>
               `<button type="button" class="mask-tile choice${p.path === b.root ? " on" : ""}" data-basket-place="${esc(p.path)}" role="radio" aria-checked="${p.path === b.root}" title="${esc(p.path)}">${HEADER_ICONS.folder}<span class="mask-tile-word">${esc(p.name)}</span><span class="mask-tile-note">${esc(p.path)}</span></button>`
@@ -606,7 +606,7 @@ async function basketRename(value) {
     await Bus.request("ingest.name.set", { key: gs[0].key, name });
     gs[0].name = name || null;
   } catch (e) {
-    alert(`Could not rename this import: ${e}`);
+    importNotice(`Could not rename this import: ${e}`);
   }
   render();
 }
@@ -660,14 +660,14 @@ async function importBasket() {
       groups = reply.groups;
       mergeStep = reply.step == null ? null : reply.step;
     } catch (e) {
-      alert(`Could not merge these events: ${e}`);
+      importNotice(`Could not merge these events: ${e}`);
       return;
     }
     merged = true;
     // The merged event keeps the earliest member's key.
     target = groups.find((g) => keys.includes(g.key));
     if (!target) {
-      alert("Could not find the merged event on the card.");
+      importNotice("Could not find the merged event on the card.");
       return;
     }
   }
@@ -676,7 +676,7 @@ async function importBasket() {
     await Bus.request("ingest.name.set", { key: target.key, name });
     target.name = name;
   } catch (e) {
-    alert(`Could not name this import: ${e}`);
+    importNotice(`Could not name this import: ${e}`);
     if (merged) await basketUndoMerge(target.key, ownName, snap, mergeStep);
     return;
   }
@@ -701,7 +701,7 @@ async function importBasket() {
     if (merged) await basketUndoMerge(target.key, ownName, snap, mergeStep);
     else if (!snap.stay) basketRestore(snap);
     render();
-    alert(`The import could not start: ${r.failed}`);
+    importNotice(`The import could not start: ${r.failed}`);
   }
 }
 
@@ -729,13 +729,13 @@ listen("ingest://verified", async (e) => {
   if (!shots) return;
   deleteAfter.delete(ev.key);
   if (!ev.ok || !ev.checked || (ev.bad || []).length) {
-    alert("The copies were not all verified, so nothing was deleted from the card.");
+    importNotice("The copies were not all verified, so nothing was deleted from the card.");
     return;
   }
   try {
-    alert(deleteSummary(await Bus.request("ingest.card.delete.run", { key: ev.key, shots }, { giveUpMs: CARD_DELETE_WAIT_MS })));
+    sayDeleted(await Bus.request("ingest.card.delete.run", { key: ev.key, shots }, { giveUpMs: CARD_DELETE_WAIT_MS }));
     await loadDevices();
   } catch (err) {
-    alert(cardDeleteNotDone(err));
+    importNotice(cardDeleteNotDone(err));
   }
 });

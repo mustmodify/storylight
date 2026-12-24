@@ -17,6 +17,7 @@
 
 #[cfg(test)]
 mod agent_parity;
+pub mod art_filter;
 pub mod auto;
 pub mod card_delete;
 pub mod auto_texture;
@@ -34,7 +35,6 @@ pub mod flag;
 pub mod hdr;
 pub mod sync;
 pub mod listing;
-pub mod overflow;
 pub mod hdr_mosaic;
 pub mod hdr_orient;
 pub mod hdr_region;
@@ -613,11 +613,13 @@ mod tests {
         ];
         // each command module that reaches one, and the rows that run from it and do
         const REACHING: &[(&str, &[&str])] = &[
+            ("art_filter", &["develop.artfilter.run"]),
             ("auto", &["develop.auto.run", "develop.auto.strength.set"]),
             ("backdrop", &["develop.backdrop.smooth.run"]),
             ("caption", &["photo.caption.set"]),
             ("develop", &["develop.set", "develop.wb.eyedropper.run"]),
             ("flag", &["photo.flag.set"]),
+            ("hdr", &["hdr.merge.run"]),
             ("history", &["history.undo", "history.redo"]),
             ("label", &["photo.label.set"]),
             ("label_name", &["label.name.set"]),
@@ -695,7 +697,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 23, "pick, reject, unflag, keep (#1073), the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper, show before (#1092) and open Settings are the bound actions");
+        assert_eq!(seen, 24, "the freeze mark (#1099), pick, reject, unflag, keep (#1073), the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper, show before (#1092) and open Settings are the bound actions");
     }
 
     /// #1048 step 2: no file but `change.rs` can record a history step. Every catalog change goes through `apply_change` (an Op list) or

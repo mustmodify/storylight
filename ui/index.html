@@ -208,6 +208,27 @@
     #viewport { background: #101012; min-width: 0; }
     #viewport-still { position: fixed; z-index: 30; object-fit: contain; background: #101012; pointer-events: none; }
     #viewport-still[hidden] { display: none; }
+    /* Art filters (#1145): a screen of squares over the whole window, and the picked one's Strength and Apply in a panel at the bottom centre (the notice
+       bar's place and width, in the plain raised colour); a notice then stacks above the panel. */
+    .art-filters { position: fixed; inset: 0; z-index: calc(var(--z-popover) + 1); background: #101012; display: flex; flex-direction: column; }
+    .art-grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(150px, 15.5vw, 420px), 1fr)); gap: 10px; grid-auto-rows: max-content; align-content: start; padding: 48px 16px 96px; }
+    .art-tile { position: relative; aspect-ratio: 1; padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: var(--raised); color: #fff; font: inherit; cursor: pointer; }
+    .art-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .art-tile img:not([src]) { visibility: hidden; }
+    .art-tile img.art-wait { opacity: .4; }
+    .art-tile.on { outline: 3px solid var(--accent); outline-offset: 2px; }
+    .art-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 8px 6px; background: linear-gradient(transparent, #000d); text-shadow: 0 1px 2px #000; font-size: calc(12.5px * var(--text-scale)); }
+    .art-close { position: absolute; top: 8px; right: 16px; font-size: calc(18px * var(--text-scale)); line-height: 1; padding: 5px 11px; }
+    .art-panel { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); width: clamp(360px, 40vw, 640px); box-sizing: border-box; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; box-shadow: 0 10px 30px #000b; text-align: center; animation: art-panel-up .2s ease-out; }
+    .art-panel[hidden], .art-panel [hidden] { display: none; }
+    .art-controls { display: flex; align-items: center; gap: 12px; }
+    .art-controls label { flex: 1; display: flex; align-items: center; gap: 8px; }
+    .art-controls input { flex: 1; min-width: 0; }
+    #art-strength-val { width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
+    body.art-open .notice-bar { left: 50%; width: clamp(360px, 40vw, 640px); }
+    body.art-panel-up .notice-bar { bottom: 84px; }
+    @keyframes art-panel-up { from { transform: translate(-50%, 16px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .art-panel { animation: none; } }
     aside {
       background: var(--panel); border-left: 1px solid var(--line);
       padding: 14px; display: flex; flex-direction: column; gap: 16px;
@@ -567,8 +588,8 @@
     /* A 3x2 grid, not flex-wrap: six items wrapping by content orphan "Other"
        alone on a stretched second row, which reads as a mistake. Equal columns
        make it a deliberate block, and at 300 px each cell still fits "Detail". */
-    /* Develop's groups: four across, two rows (the block is no taller than the old 3x3 was: 89 px), an icon above each label (#1083). */
-    .dev-tabs { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: minmax(42.5px, auto); gap: 4px; }
+    /* Develop's groups and Art filters: three across, three rows (#1145), an icon above each label (#1083). */
+    .dev-tabs { display: grid; grid-template-columns: repeat(3, 1fr); grid-auto-rows: minmax(42.5px, auto); gap: 4px; }
     .dev-tabs button {
       padding: 1px 2px 5px; font: inherit; font-size: calc(12px * var(--text-scale)); line-height: 1.25; white-space: nowrap;
       display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
@@ -907,7 +928,12 @@
     .child-colls .home-coll { grid-column: auto; width: auto; }
     .child-colls-head { color: var(--dim); margin: 4px 0 12px; }
 
-    .collections { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px; }
+    /* #1136: the cards are in blocks of whole rows, each its own grid: adding a block lays out that block, not the thousands above it */
+    /* a block off screen is not painted either; --coll-block-h is the first block's real height (library-places.js); the clip margin is for a Print's
+       fanned sheets */
+    .coll-block { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px; }
+    /* the first block is on screen and is drawn like any other; a library small enough for one block has nothing to skip */
+    .coll-block + .coll-block { margin-top: 18px; content-visibility: auto; contain-intrinsic-size: auto var(--coll-block-h, 2000px); overflow-clip-margin: 20px; }
     /* a thumbnail whose crop window is not placed yet (#758): hidden for at most 150 ms, so a face never slides into place */
     img.crop-wait { visibility: hidden; }
     .coll-card { cursor: pointer; }
@@ -1006,6 +1032,8 @@
     /* A cover still showing the camera's picture, not Storylight's render (#645): the same dot. */
     .tile-spin { position: absolute; left: 8px; top: 8px; z-index: 60; width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; box-shadow: 0 0 0 2px rgba(0,0,0,.45); animation: palette-spin .8s linear infinite; pointer-events: none; }
     .stack.standin::after { content: ""; position: absolute; right: 8px; bottom: 8px; z-index: 50; width: 9px; height: 9px; border-radius: 50%; background: #e0a43a; box-shadow: 0 0 0 2px rgba(0,0,0,.55); pointer-events: none; }
+    .orient-warning { position: fixed; z-index: var(--z-drag); pointer-events: none; color: var(--accent); filter: drop-shadow(0 2px 4px #000); }
+    .orient-warning svg { display: block; fill: rgba(19,19,21,.8); stroke: currentColor; stroke-width: 2; }
     .drag-ghost {
       position: fixed; z-index: var(--z-drag); pointer-events: none; opacity: .9;
       filter: drop-shadow(0 10px 22px rgba(0,0,0,.65)); transform: scale(.9) rotate(-2deg);
@@ -1041,7 +1069,23 @@
        an all-rejected stack's cross. The top left is the change dot (#747). */
     /* The stack tile's flag bar (#557): picks green, rejects red, unflagged photos
        grey, as wide as their share of the stack. */
-    .flag-bar { display: flex; height: 6px; margin-top: 10px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.06); }
+    .flag-bar { display: flex; height: 6px; margin-top: 13px; border-radius: 3px; background: rgba(255,255,255,.06); position: relative; }
+    .flag-bar i:first-child { border-radius: 3px 0 0 3px; }
+    .flag-bar i:last-child { border-radius: 0 3px 3px 0; }
+    .flag-bar i:only-child { border-radius: 3px; }
+    /* #1107: a 6px bar is hard to point at, so the pointer counts a little above and below it */
+    .grouping > .flag-bar::after { content: ""; position: absolute; inset: -5px 0; }
+    /* The fan of a stack's card is narrow unless Settings > Culling says wide (JW 430b); the Library and Home cards keep the full angles. */
+    .grouping { --fan: var(--stack-fan, .6); }
+    .card-stats { position: absolute; inset: 0; z-index: 40; display: none; flex-direction: column; justify-content: safe center; align-items: center; overflow: hidden;
+      color: #fff; text-shadow: 0 1px 3px #000; line-height: 1.35; font-variant-numeric: tabular-nums; pointer-events: none; }
+    .card-stats span { flex: none; }
+    .card-stats .pk { color: var(--good); }
+    .card-stats .kp { color: var(--keep); }
+    .card-stats .rj { color: var(--bad); }
+    .card-stats.tight .st-head, .card-stats.tight .st-ori { display: none; }
+    .grouping:has(> .flag-bar:hover) .card-stats { display: flex; }
+    .grouping:has(> .flag-bar:hover) .stack > .sheet { filter: brightness(.25); }
     .flag-bar i.pk { background: var(--good); }
     .flag-bar i.kp { background: var(--keep); }
     .flag-bar i.rj { background: var(--bad); }
@@ -1204,7 +1248,7 @@
     .notice-bar.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
     .notice-bar[hidden] { display: none; }
     .notice-bar .wc-warn { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
-    .notice-bar .wc-warn-text { flex: 1 1 auto; min-width: 12em; }
+    .notice-bar .wc-warn-text { flex: 1 1 auto; min-width: 12em; white-space: pre-line; }
     .notice-bar .wc-ok, .notice-bar .wc-acts { margin-left: 0; }
     @media (prefers-reduced-motion: reduce) { .notice-bar { transition: opacity .25s; transform: translate(-50%, 0); } }
     @media (prefers-reduced-motion: reduce) { .wait-card { transition: opacity .25s; transform: none; } }
@@ -1344,10 +1388,10 @@
        The arriving, landing and dragging opacity animations stay on the whole card: they are not "faded". */
     .grouping { --card-fade: 1; }
     .grouping.all-rejected { --card-fade: .4; }
-    .grouping > .stack > :not(.count.done):not(.count.rejected), .grouping > .flag-bar, .grouping > .grouping-cap { transition: filter .32s ease; }
+    .grouping > .stack > :not(.count.done):not(.count.rejected), .grouping > .flag-bar, .grouping > .grouping-cap > small, .grouping-count, .grouping-title > .ori-icons { transition: filter .32s ease; }
     /* only a dimmed card gets a filter: brightness(1) on every part of every card would make each one its own layer for nothing */
-    .grouping.all-rejected > .stack > :not(.count.done):not(.count.rejected), .grouping.all-rejected > .flag-bar, .grouping.all-rejected > .grouping-cap,
-    body.loupe-open .grouping:not(.open-stack) > .stack > :not(.count.done):not(.count.rejected), body.loupe-open .grouping:not(.open-stack) > .flag-bar, body.loupe-open .grouping:not(.open-stack) > .grouping-cap { filter: brightness(var(--card-fade)); }
+    .grouping.all-rejected > .stack > :not(.count.done):not(.count.rejected), .grouping.all-rejected > .flag-bar, .grouping.all-rejected > .grouping-cap > small, .grouping.all-rejected .grouping-count, .grouping.all-rejected .grouping-title > .ori-icons,
+    body.loupe-open .grouping:not(.open-stack) > .stack > :not(.count.done):not(.count.rejected), body.loupe-open .grouping:not(.open-stack) > .flag-bar, body.loupe-open .grouping:not(.open-stack) > .grouping-cap > small, body.loupe-open .grouping:not(.open-stack) .grouping-count, body.loupe-open .grouping:not(.open-stack) .grouping-title > .ori-icons { filter: brightness(var(--card-fade)); }
     .flag-toggle { cursor: pointer; margin-left: 8px; padding: 5px 10px; font-size: calc(12px * var(--text-scale)); color: var(--dim);
       background: transparent; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; }
     .flag-toggle:hover { background: rgba(255,255,255,.08); color: var(--text); }
@@ -1363,10 +1407,11 @@
     .grouping-cap small { display: block; color: var(--faint); font-variant-numeric: tabular-nums; }
     /* The title's line (#875): the name keeps the left and ellipsises before the icons; the icons are top-aligned and sit at the right edge. */
     .grouping-title { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
-    .grouping-title > [data-act="rename"] { flex: 1 1 auto; min-width: 0; }
+    .grouping-title > [data-act="rename"] { flex: 0 1 auto; min-width: 0; }
+    .grouping-count { flex: none; white-space: nowrap; color: var(--dim); font-variant-numeric: tabular-nums; }
     .grouping-title .grouping-name { display: block; max-width: 100%; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .grouping-title .grouping-name-input { flex: 1 1 auto; width: auto; min-width: 0; }
-    .ori-icons { flex: none; display: flex; gap: 3px; margin-left: auto; padding-top: 3px; color: var(--faint); }
+    .ori-icons { flex: none; display: flex; gap: 3px; margin-right: 1px; padding-top: 3px; color: var(--faint); }
     .ori-icons .ori { display: block; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.1; }
     .grouping-name-input {
       font: calc(14px * var(--text-scale)) "Segoe UI", system-ui, sans-serif; width: 100%;
@@ -1453,8 +1498,6 @@
     .ov-actions { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; flex-wrap: wrap; }
     #folder-report { color: var(--dim); font-size: calc(12px * var(--text-scale)); }
     /* the Library's two places (#884) and the Offline word */
-    .place-switch { display: flex; gap: 6px; margin: 4px 0 12px; }
-    .place-switch .btn[aria-pressed="true"] { background: var(--raised); color: var(--accent); }
     .offline-word { color: #e0a96b; }
     .ctx-head { padding: 3px 10px 1px; font-size: calc(11px * var(--text-scale)); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
     .ctx-menu button.ctx-sub { padding-left: 22px; }
@@ -1639,8 +1682,8 @@
     .word-row .word-cut-value { min-width: 2.5em; font-variant-numeric: tabular-nums; }
     .token-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
     .token-row .btn { padding: 2px 8px; font-family: Consolas, monospace; }
-    .size-choice { display: flex; gap: 4px; }
-    .size-choice button { padding: 4px 16px; }
+    .size-choice, .fan-choice { display: flex; gap: 4px; }
+    .size-choice button, .fan-choice button { padding: 4px 16px; }
     .settings-pane p.hint { color: var(--dim); margin-bottom: 16px; }
     .field-error { color: #e07a6b; margin-top: 6px; min-height: 1lh; }
     .field-error[hidden] { display: block; visibility: hidden; } /* #973: an error line that is not showing still holds its line */
@@ -1739,7 +1782,7 @@
     body.stack-col.grid-view #library-body { display: none; }
     body.grid-view .stack-loupe { left: 0; }
     body.stack-col .groupings { --stack-gap-x: var(--sc-gap-x); grid-template-columns: repeat(var(--sc-n), var(--sc-card)); gap: var(--sc-gap-y) var(--sc-gap-x); }
-    body.stack-col .grouping .flag-bar, body.stack-col .grouping-cap small { display: none; }
+    body.stack-col .grouping .flag-bar, body.stack-col .grouping-cap small, body.stack-col .grouping-count { display: none; }
     body.stack-col .grouping-cap { margin-top: 6px; }
     body.stack-col .grouping-name { display: block; font-size: calc(12px * var(--text-scale)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     body.stack-col .stack .count { transform: scale(.8); transform-origin: top right; }
@@ -2059,12 +2102,8 @@
     #gantt-canvas { flex: 1; min-width: 0; display: block; }
     .gantt-key { padding: 0 12px 6px 108px; color: var(--dim); min-height: 0; }
     .vibe-card { min-width: 300px; }
-    /* The list: the built-in vibes first (#828), grouped by what they are for, each with its line; then the user's own. */
+    /* The list: the user's own vibes. */
     .vibe-card .vibe-list { max-height: 60vh; overflow-y: auto; }
-    .vibe-card .vibe-head { margin: 10px 0 4px; font-size: calc(12px * var(--text-scale)); font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
-    .vibe-card .vibe-group { margin: 8px 0 2px; font-size: calc(12px * var(--text-scale)); color: var(--faint); }
-    .vibe-card .vibe-about { display: block; font-size: calc(11px * var(--text-scale)); color: var(--faint); white-space: normal; }
-    .vibe-card .vibe-builtin .vibe-name { white-space: normal; }
     .vibe-card .vibe-prev { flex: none; width: 56px; height: 38px; border-radius: 4px; background: var(--raised); overflow: hidden; margin-right: 8px; }
     .vibe-card .vibe-prev img { display: block; width: 100%; height: 100%; object-fit: cover; }
     .vibe-card .vibe-row { display: flex; gap: 8px; align-items: center; }
@@ -2074,7 +2113,6 @@
     .vibe-card .vibe-tile .vibe-prev { width: 100%; height: auto; aspect-ratio: 3 / 2; margin: 0; cursor: pointer; }
     .vibe-card .vibe-tile .vibe-name { cursor: pointer; }
     .vibe-card .vibe-tile .vibe-name { white-space: normal; }
-    .vibe-card .vibe-current { outline: 1px solid var(--accent); }
     .vibe-card .vibe-name { flex: 1; font-size: calc(13px * var(--text-scale)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .vibe-card input[type="text"] { background: var(--panel, #1b1b1f); color: var(--text); border: 1px solid var(--line, #444); border-radius: 6px; padding: 5px 8px; font-size: calc(13px * var(--text-scale)); }
     .copy-card p { margin: 0 0 4px; font-size: calc(12px * var(--text-scale)); color: var(--dim); }
@@ -2727,7 +2765,6 @@
               </div>
               <div class="dest">A folder inside one of the folders Storylight looks in (Settings &rsaquo; Organize &rsaquo; Folders). The pattern below says what goes under it.</div>
               <p class="field-error" data-error="import_destination" hidden></p>
-              <p class="field-error" data-error="library_root" hidden></p>
             </div>
             <div class="field">
               <label for="tmpl">Subfolder pattern</label>
@@ -2774,7 +2811,7 @@
           <section class="settings-pane" data-section="organize" hidden>
             <h2>Organize</h2>
             <h3 id="folders-heading">Folders</h3>
-            <p class="hint">The folders Storylight looks in for photos. Imports go into one of them (the one that holds the folder chosen under Settings &rsaquo; Import); the others are read where they are: nothing is copied, moved or written next to them. Their collections show in the Library, a place for each folder, and stay (named, counted, with their covers) when a drive is unplugged. Reading walks a folder and adds the collections it finds; it runs when you press Read now, never by itself, and Cancel keeps what it has added. The folders it skips and the folders it marks Sensitive are set in the settings file for now.</p>
+            <p class="hint">The folders Storylight looks in for photos. Imports go into one of them (the one that holds the folder chosen under Settings &rsaquo; Import); the others are read where they are. Nothing is written in a folder marked Read-only. Their collections show in the Library together, filtered by folder in its Filter, and stay (named, counted, with their covers) when a drive is unplugged. Reading walks a folder and adds the collections it finds; it runs when you press Read now, never by itself, and Cancel keeps what it has added. The folders it skips and the folders it marks Sensitive are set in the settings file for now.</p>
             <div id="folder-list"></div>
             <p class="field-error" data-error="folders" hidden></p>
             <div class="ov-actions">
@@ -2852,6 +2889,14 @@
                 <input type="number" id="select-wash" min="0" max="60" step="1" /> <span class="unit">%</span>
                 <small>The gold tint over a selected photo. 0 turns it off. 0-60.</small></div>
               <p class="field-error" data-error="select_wash" hidden></p>
+            </div>
+            <div class="field" id="stack-fan">
+              <label id="stack-fan-label">Stack fan</label>
+              <div class="fan-choice" role="group" aria-labelledby="stack-fan-label">
+                <button type="button" class="btn choice" data-wide="1">Wide</button>
+                <button type="button" class="btn choice" data-wide="0">Narrow</button>
+              </div>
+              <small>How far the pictures of a stack's card are turned. Wide is how it was before.</small>
             </div>
             <div class="field" id="color-label-names">
               <label>Color labels</label>
@@ -3116,6 +3161,7 @@
   <script src="./bus.js"></script>
   <script src="./places.js"></script>
   <script src="./evlog.js"></script>
+  <script src="./diag.js"></script>
   <!-- the store and the navigation come first: main.js and the rest ask them (onScreen, SL) from timers and IPC replies that can arrive between two scripts -->
   <script src="./state/transforms.js"></script>
   <script src="./state/reconcile.js"></script>
@@ -3171,6 +3217,7 @@
   <script src="./masks.js"></script>
   <script src="./remove.js"></script>
   <script src="./vibes.js"></script>
+  <script src="./art-filters.js"></script>
   <script src="./analysis.js"></script>
   <script src="./devboard.js"></script>
   <script src="./startup-preview.js"></script>

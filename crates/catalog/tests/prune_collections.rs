@@ -131,7 +131,7 @@ fn a_library_root_under_an_underscore_folder_does_not_lose_its_collections() {
     let db = tmpdir("rootunder").join("catalog.slcat");
     let (cat, _) = Catalog::open_at(&db, None).unwrap();
     let mut s = cat.settings();
-    s.library_root = "D:\\_Archive\\.photos".into();
+    s.folders = Some(vec![storylight_ingest::MediaResource::at("D:\\_Archive\\.photos")]);
     cat.save_settings(&s).unwrap();
 
     cat.collection_add("d:/_archive/.photos/2025/safari", "Safari", "registered").unwrap();
@@ -156,7 +156,7 @@ fn a_collection_that_is_the_library_root_is_kept() {
     let db = tmpdir("rootself").join("catalog.slcat").to_path_buf();
     let (cat, _) = Catalog::open_at(&db, None).unwrap();
     let mut s = cat.settings();
-    s.library_root = "D:/_Archive/Photography".into();
+    s.folders = Some(vec![storylight_ingest::MediaResource::at("D:/_Archive/Photography")]);
     cat.save_settings(&s).unwrap();
     cat.collection_add("d:/_archive/photography", "Photography", "registered").unwrap();
     cat.collection_add("d:/_archive/photography/2025/trip", "Trip", "registered").unwrap();

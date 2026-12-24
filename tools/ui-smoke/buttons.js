@@ -37,6 +37,7 @@ const ALLOWED = {
   "hdr-reg": "an HDR region selector",
   mv: "a mask view mode toggle",
   "keymap-key": "a keymap key cap, pressed to rebind",
+  "art-tile": "a square of the Art filters screen (#1145)",
   "mask-tile": "a picture tile (mask and export choices)",
   "export-tile": "a picture tile (export choices)",
   // components with a look of their own

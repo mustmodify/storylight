@@ -1322,6 +1322,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #1144: an art filter is ours alone: it rides in `storylight:Params` and comes back from a sidecar read.
+    #[test]
+    fn an_art_filter_round_trips_in_the_params() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-artfilter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = dir.join("IMG.CR3");
+        let s = SidecarState { params_json: Some(r#"{"exposure":0.5,"art_filter":{"id":"honey","strength":60.0}}"#.into()), ..state() };
+        write_sidecar(&media, &s).unwrap();
+        let got: serde_json::Value = serde_json::from_str(&read_sidecar(&media).unwrap().params_json.unwrap()).unwrap();
+        assert_eq!(got["art_filter"], serde_json::json!({ "id": "honey", "strength": 60.0 }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn roundtrip_read() {
         let dir = std::env::temp_dir().join(format!("sl-xmp-{}", std::process::id()));

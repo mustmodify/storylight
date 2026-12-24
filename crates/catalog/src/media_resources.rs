@@ -1,65 +1,28 @@
-//! The places photos live (#870): the library root, and the read-in-place "Overflow" roots beside it.
+//! The MediaResources, the folders photos live in (#870, #1137): the library root, and the read-in-place ("Overflow") folders beside it.
 //!
-//! `root_of(path)` answers which one a photo or folder belongs to. Every rule that differs between the two asks it: Delete's holding folder is on
+//! `media_resource_of(path)` answers which one a photo or folder belongs to. Every rule that differs between the two asks it: Delete's holding folder is on
 //! the photo's own root, the sidecar writer and the writes that would put a file in the folder (move to a new collection, HDR merge) leave an
 //! Overflow photo alone, and the walk enters an Overflow root with its own exclude and sensitive rules.
 //!
-//! Pure over the settings (`root_of_in`) so the tests need no catalog and no drive: a temp-dir pair stands in for E: and M:.
+//! Pure over the settings (`media_resource_of`) so the tests need no catalog and no drive: a temp-dir pair stands in for E: and M:.
 
 use std::path::Path;
 
-use storylight_ingest as ing;
 use storylight_ingest::pathkey;
-use storylight_ingest::{OverflowRoot, Settings};
+use storylight_ingest::{MediaResource, Settings};
 
 use crate::Catalog;
-
-/// Which kind of place a path is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RootKind {
-    /// `settings.library_root`: imports land here, the app writes sidecars, Delete holds files here.
-    Library,
-    /// A read-in-place root: nothing is written there but Delete's holding folder.
-    Overflow,
-}
-
-/// A root, as the settings spell it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RootRef {
-    pub kind: RootKind,
-    /// The folder, as saved (`D:\photos`): what a holding folder or a message is built from.
-    pub path: String,
-    /// What the Library calls it ("Library" for the library root).
-    pub name: String,
-}
 
 fn is_in(path: &str, root: &str) -> bool {
     let (p, r) = (pathkey::canon(path), pathkey::canon(root));
     !r.is_empty() && (p == r || pathkey::is_under(path, root))
 }
 
-/// The roots the settings name, the folder imports go into first: `library_root`, then the other writable folders, then each Read-only (read-in-place) one, each named by its folder's name (#896; before the
-/// list the place was "Library" and "Overflow"; a name a place was given is kept). Always from those two fields, so code that edits them is not out of step.
-fn listed(settings: &Settings) -> Vec<RootRef> {
-    let mut out = Vec::new();
-    if !settings.library_root.trim().is_empty() {
-        out.push(RootRef { kind: RootKind::Library, path: settings.library_root.trim().to_string(), name: pathkey::display_name(settings.library_root.trim()) });
-    }
-    for (o, kind) in settings.library_more.iter().map(|o| (o, RootKind::Library)).chain(settings.overflow.iter().map(|o| (o, RootKind::Overflow))) {
-        if !o.path.trim().is_empty() {
-            let n = o.name.trim();
-            let name = if n.is_empty() || n == "Overflow" { pathkey::display_name(o.path.trim()) } else { n.to_string() };
-            out.push(RootRef { kind, path: o.path.trim().to_string(), name });
-        }
-    }
-    out
-}
-
-/// The root a path is in, by the longest root that holds it: an Overflow folder is never also "the library", and a root nested in another (a
+/// The folder a path is in, by the longest one that holds it: an Overflow folder is never also "the library", and a root nested in another (a
 /// misconfiguration the settings refuse) would still answer with the inner one. None for a path in no root (a collection added by hand elsewhere).
-pub fn root_of_in(settings: &Settings, path: &str) -> Option<RootRef> {
-    let mut best: Option<(usize, RootRef)> = None;
-    let mut consider = |r: RootRef| {
+pub fn media_resource_of(settings: &Settings, path: &str) -> Option<MediaResource> {
+    let mut best: Option<(usize, MediaResource)> = None;
+    let mut consider = |r: MediaResource| {
         if is_in(path, &r.path) {
             let len = pathkey::canon(&r.path).len();
             if best.as_ref().is_none_or(|(l, _)| len > *l) {
@@ -67,27 +30,31 @@ pub fn root_of_in(settings: &Settings, path: &str) -> Option<RootRef> {
             }
         }
     };
-    for r in listed(settings) {
+    for r in media_resources(settings) {
         consider(r);
     }
     best.map(|(_, r)| r)
 }
 
-/// Every folder the settings list: the writable one first, then each read-in-place one.
-pub fn roots_in(settings: &Settings) -> Vec<RootRef> {
-    listed(settings)
+/// Every listed folder, in the list's order, each with a name.
+pub fn media_resources(settings: &Settings) -> Vec<MediaResource> {
+    let named = |f: &MediaResource| {
+        let name = if f.name.trim().is_empty() { pathkey::display_name(f.path.trim()) } else { f.name.trim().to_string() };
+        MediaResource { path: f.path.trim().to_string(), name, ..f.clone() }
+    };
+    settings.list().iter().filter(|f| !f.path.trim().is_empty()).map(named).collect()
 }
 
-/// Is this path in an Overflow root?
-pub fn is_overflow_in(settings: &Settings, path: &str) -> bool {
-    root_of_in(settings, path).is_some_and(|r| r.kind == RootKind::Overflow)
+/// Is this path in a read-only folder?
+pub fn is_read_only_in(settings: &Settings, path: &str) -> bool {
+    media_resource_of(settings, path).is_some_and(|r| r.read_only)
 }
 
 /// The refusal for a write that would put a file in an Overflow photo's folder (move to a new collection, HDR merge): the message says what it
 /// would write to. `Ok` for a path in the library or in no root.
-pub fn refuse_overflow_write(settings: &Settings, path: &str) -> Result<(), String> {
-    match root_of_in(settings, path) {
-        Some(r) if r.kind == RootKind::Overflow => {
+pub fn refuse_read_only_write(settings: &Settings, path: &str) -> Result<(), String> {
+    match media_resource_of(settings, path) {
+        Some(r) if r.read_only => {
             let drive: String = pathkey::display(&r.path).chars().take(2).collect();
             Err(format!("Photos in {} are read in place; this would write to {drive}", r.name))
         }
@@ -118,14 +85,15 @@ impl WalkRules {
 
 /// The rules for walking one Overflow root: its own excludes, plus every top-level year folder (four digits) that the library root ALSO has, which
 /// is an E/M duplicate to skip ("any year folder that E also has"). Reads one folder listing of the root; call it at walk time, never at load.
-pub fn walk_rules_for(settings: &Settings, o: &OverflowRoot) -> WalkRules {
+pub fn walk_rules_for(settings: &Settings, o: &MediaResource) -> WalkRules {
     let mut exclude: Vec<String> = o.exclude.iter().filter(|e| !e.trim().is_empty()).map(|e| pathkey::canon(e)).collect();
-    if !settings.library_root.trim().is_empty() {
+    let default = settings.default_import_path();
+    if !default.is_empty() {
         if let Ok(rd) = std::fs::read_dir(o.path.trim()) {
             for e in rd.filter_map(|e| e.ok()) {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let is_year = name.len() == 4 && name.chars().all(|c| c.is_ascii_digit());
-                if is_year && e.file_type().is_ok_and(|t| t.is_dir()) && Path::new(settings.library_root.trim()).join(&name).is_dir() {
+                if is_year && e.file_type().is_ok_and(|t| t.is_dir()) && Path::new(default).join(&name).is_dir() {
                     exclude.push(pathkey::canon(&pathkey::from_path(&e.path())));
                 }
             }
@@ -136,24 +104,25 @@ pub fn walk_rules_for(settings: &Settings, o: &OverflowRoot) -> WalkRules {
     WalkRules { exclude, sensitive: o.sensitive.iter().filter(|s| !s.trim().is_empty()).map(|s| pathkey::canon(s)).collect() }
 }
 
-/// The rules for Synchronize of the folder imports go into (#898): its own excludes and Sensitive folders, kept with it as `library_exclude` and
-/// `library_sensitive`. No duplicate-year rule: this is the folder the other folders are measured against.
+/// The rules for Synchronize of the folder imports go into (#898): its own excludes and Sensitive folders. No duplicate-year rule: this is the
+/// folder the other folders are measured against.
 pub fn library_walk_rules(settings: &Settings) -> WalkRules {
+    let Some(f) = settings.default_import() else { return WalkRules::default() };
     WalkRules {
-        exclude: settings.library_exclude.iter().filter(|e| !e.trim().is_empty()).map(|e| pathkey::canon(e)).collect(),
-        sensitive: settings.library_sensitive.iter().filter(|e| !e.trim().is_empty()).map(|e| pathkey::canon(e)).collect(),
+        exclude: f.exclude.iter().filter(|e| !e.trim().is_empty()).map(|e| pathkey::canon(e)).collect(),
+        sensitive: f.sensitive.iter().filter(|e| !e.trim().is_empty()).map(|e| pathkey::canon(e)).collect(),
     }
 }
 
 impl Catalog {
     /// The root a path is in, by the settings now in force.
-    pub fn root_of(&self, path: &str) -> Option<RootRef> {
-        root_of_in(&self.settings(), path)
+    pub fn media_resource_of(&self, path: &str) -> Option<MediaResource> {
+        media_resource_of(&self.settings(), path)
     }
 
     /// Is this path in a read-in-place root?
-    pub fn is_overflow(&self, path: &str) -> bool {
-        is_overflow_in(&self.settings(), path)
+    pub fn is_read_only(&self, path: &str) -> bool {
+        is_read_only_in(&self.settings(), path)
     }
 }
 
@@ -167,8 +136,7 @@ fn is_full_path(p: &str) -> bool {
 /// two folders that overlap (a photo would be in two), an exclude or sensitive folder outside its own folder, and an import destination that is not
 /// inside one of the listed folders. A folder that is not there (an unplugged drive) is NOT refused: it is saved, and reads as offline.
 pub fn validate_folders(s: &Settings) -> Result<(), String> {
-    // the screen's list (or, before it, the library root and the read-in-place places) is the list
-    let n = s.clone().from_folder_list();
+    let n = s.clone().normalized();
     let list = n.folders.clone().unwrap_or_default();
     let raw_empty = s.folders.as_ref().is_some_and(|l| l.iter().any(|f| f.path.trim().is_empty()));
     if raw_empty {
@@ -196,11 +164,10 @@ pub fn validate_folders(s: &Settings) -> Result<(), String> {
         }
         seen.push(key);
     }
-    // the destination as sent: `from_folder_list` has put it inside the library root, so only the original says it was elsewhere
+    // the destination as sent: `normalized` has put it inside a writable folder, so only the original says it was elsewhere
     let dest = s.import_destination.trim();
-    // only the screen's own list says where imports go; a caller editing the library root has normalizing put the destination inside it
     if s.folders.is_some() && !list.is_empty() && !dest.is_empty() {
-        let raw: Vec<&storylight_ingest::OverflowRoot> = s.folders.as_ref().map_or_else(|| list.iter().collect(), |l| l.iter().collect());
+        let raw: Vec<&storylight_ingest::MediaResource> = s.folders.as_ref().map_or_else(|| list.iter().collect(), |l| l.iter().collect());
         let holder = raw.iter().find(|f| is_full_path(dest) && is_in(dest, &f.path));
         match holder {
             None => return Err(format!("import_destination: the import folder {dest} is not inside one of the listed folders")),
@@ -216,43 +183,42 @@ mod tests {
     use super::*;
 
     fn settings(lib: &str, overflow: &[(&str, &[&str], &[&str])]) -> Settings {
-        Settings {
-            library_root: lib.into(),
-            overflow: overflow
-                .iter()
-                .map(|(p, ex, se)| OverflowRoot { path: (*p).into(), name: "Overflow".into(), read_only: true, exclude: ex.iter().map(|s| s.to_string()).collect(), sensitive: se.iter().map(|s| s.to_string()).collect() })
-                .collect(),
-            ..Settings::default()
-        }
+        let read_only = overflow.iter().map(|(p, ex, se)| MediaResource {
+            exclude: ex.iter().map(|s| s.to_string()).collect(),
+            sensitive: se.iter().map(|s| s.to_string()).collect(),
+            ..MediaResource::read_only_at(*p)
+        });
+        let list = std::iter::once(MediaResource::at(lib)).chain(read_only).filter(|f| !f.path.is_empty()).collect();
+        Settings { folders: Some(list), ..Settings::default() }
     }
 
     #[test]
     fn a_path_belongs_to_the_root_that_holds_it_and_only_to_a_whole_folder_of_it() {
         let s = settings("E:/Photography", &[("M:/media", &[], &[])]);
-        assert_eq!(root_of_in(&s, "E:/Photography/2026/a.cr3").unwrap().kind, RootKind::Library);
-        assert_eq!(root_of_in(&s, "e:/photography").unwrap().kind, RootKind::Library, "the root itself, whatever the case");
-        assert_eq!(root_of_in(&s, "M:\\media\\1999\\Trip\\b.cr3").unwrap().kind, RootKind::Overflow);
-        assert_eq!(root_of_in(&s, "M:/media").unwrap().name, "media", "named by its folder (#896)");
-        assert_eq!(root_of_in(&s, "E:/Photography").unwrap().name, "Photography");
-        assert!(root_of_in(&s, "M:/media2/c.cr3").is_none(), "a sibling that starts the same is not inside");
-        assert!(root_of_in(&s, "D:/elsewhere/d.cr3").is_none());
-        assert!(is_overflow_in(&s, "m:/MEDIA/x") && !is_overflow_in(&s, "E:/Photography/x"));
+        assert!(!media_resource_of(&s, "E:/Photography/2026/a.cr3").unwrap().read_only);
+        assert!(!media_resource_of(&s, "e:/photography").unwrap().read_only, "the root itself, whatever the case");
+        assert!(media_resource_of(&s, "M:\\media\\1999\\Trip\\b.cr3").unwrap().read_only);
+        assert_eq!(media_resource_of(&s, "M:/media").unwrap().name, "media", "named by its folder (#896)");
+        assert_eq!(media_resource_of(&s, "E:/Photography").unwrap().name, "Photography");
+        assert!(media_resource_of(&s, "M:/media2/c.cr3").is_none(), "a sibling that starts the same is not inside");
+        assert!(media_resource_of(&s, "D:/elsewhere/d.cr3").is_none());
+        assert!(is_read_only_in(&s, "m:/MEDIA/x") && !is_read_only_in(&s, "E:/Photography/x"));
     }
 
     #[test]
     fn with_no_library_root_or_no_overflow_everything_still_answers() {
-        assert!(root_of_in(&Settings::default(), "E:/a/b.cr3").is_none());
+        assert!(media_resource_of(&Settings::default(), "E:/a/b.cr3").is_none());
         let s = settings("", &[("M:/media", &[], &[])]);
-        assert!(is_overflow_in(&s, "M:/media/x.cr3") && root_of_in(&s, "E:/x.cr3").is_none());
-        assert_eq!(roots_in(&s).len(), 1);
+        assert!(is_read_only_in(&s, "M:/media/x.cr3") && media_resource_of(&s, "E:/x.cr3").is_none());
+        assert_eq!(media_resources(&s).len(), 1);
     }
 
     #[test]
     fn a_write_into_an_overflow_folder_is_refused_in_plain_words_and_the_library_is_not() {
         let s = settings("E:/Photography", &[("M:/media", &[], &[])]);
-        assert_eq!(refuse_overflow_write(&s, "M:/media/1999/Trip").unwrap_err(), "Photos in media are read in place; this would write to M:");
-        assert!(refuse_overflow_write(&s, "E:/Photography/2026/x").is_ok());
-        assert!(refuse_overflow_write(&s, "D:/elsewhere").is_ok(), "a collection in no root is the user's own business");
+        assert_eq!(refuse_read_only_write(&s, "M:/media/1999/Trip").unwrap_err(), "Photos in media are read in place; this would write to M:");
+        assert!(refuse_read_only_write(&s, "E:/Photography/2026/x").is_ok());
+        assert!(refuse_read_only_write(&s, "D:/elsewhere").is_ok(), "a collection in no root is the user's own business");
     }
 
     #[test]
@@ -263,8 +229,8 @@ mod tests {
         for d in [lib.join("2025"), lib.join("2026"), m.join("2024"), m.join("2025"), m.join("2026"), m.join("Private"), m.join("1999")] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let o = OverflowRoot { path: m.to_string_lossy().into_owned(), name: "Overflow".into(), read_only: true, exclude: vec![m.join("2026").to_string_lossy().into_owned()], sensitive: vec![m.join("Private").to_string_lossy().into_owned()] };
-        let s = Settings { library_root: lib.to_string_lossy().into_owned(), overflow: vec![o.clone()], ..Settings::default() };
+        let o = MediaResource { path: m.to_string_lossy().into_owned(), name: "Overflow".into(), read_only: true, exclude: vec![m.join("2026").to_string_lossy().into_owned()], sensitive: vec![m.join("Private").to_string_lossy().into_owned()], ..MediaResource::default() };
+        let s = Settings { folders: Some(vec![MediaResource::at(lib.to_string_lossy()), o.clone()]), ..Settings::default() };
         let rules = walk_rules_for(&s, &o);
         assert!(rules.excludes(&m.join("2026")), "the named exclude");
         assert!(rules.excludes(&m.join("2025")), "a year the library has too: an E/M duplicate");
@@ -284,14 +250,14 @@ mod tests {
         assert!(validate_folders(&settings("E:/P", &[("M:/a", &[], &[]), ("M:/a/b", &[], &[])])).unwrap_err().contains("overlap"));
         assert!(validate_folders(&settings("E:/P", &[("M:/media", &["D:/other"], &[])])).unwrap_err().contains("not below"));
         assert!(validate_folders(&settings("E:/P", &[("media", &[], &[])])).unwrap_err().contains("full path"));
-        assert!(validate_folders(&settings("E:/P", &[("", &[], &[])])).is_ok(), "an empty old overflow entry is dropped by the migration, as it always was");
+        assert!(validate_folders(&settings("E:/P", &[("", &[], &[])])).is_ok(), "an empty entry is not a folder");
     }
 
     /// #896: the import folder cannot be in a Read-only folder.
     #[test]
     fn the_import_folder_cannot_be_in_a_read_only_folder() {
-        let f = |p: &str, ro: bool| OverflowRoot { path: p.into(), read_only: ro, ..OverflowRoot::default() };
-        let list = |fs: Vec<OverflowRoot>, dest: &str| Settings { folders: Some(fs), import_destination: dest.into(), ..Settings::default() };
+        let f = |p: &str, ro: bool| MediaResource { path: p.into(), read_only: ro, ..MediaResource::default() };
+        let list = |fs: Vec<MediaResource>, dest: &str| Settings { folders: Some(fs), import_destination: dest.into(), ..Settings::default() };
         assert!(validate_folders(&list(vec![f("E:/Photography", false), f("M:/media", false)], "M:/media/Imports")).is_ok(), "a writable folder on another drive holds imports");
         let e = validate_folders(&list(vec![f("E:/Photography", false), f("M:/media", true)], "M:/media/Imports")).unwrap_err();
         assert!(e.starts_with("import_destination:") && e.contains("Read-only"), "{e}");
@@ -301,8 +267,8 @@ mod tests {
     /// #896: the list itself: an empty path is refused, and the import folder has to be inside a listed folder.
     #[test]
     fn the_folder_list_is_validated_and_the_import_folder_must_be_inside_a_listed_folder() {
-        let folder = |p: &str| OverflowRoot { path: p.into(), ..OverflowRoot::default() };
-        let list = |fs: Vec<OverflowRoot>, dest: &str| Settings { folders: Some(fs), import_destination: dest.into(), ..Settings::default() };
+        let folder = |p: &str| MediaResource { path: p.into(), ..MediaResource::default() };
+        let list = |fs: Vec<MediaResource>, dest: &str| Settings { folders: Some(fs), import_destination: dest.into(), ..Settings::default() };
         assert!(validate_folders(&list(vec![folder("E:/Photography"), folder("M:/media")], "E:/Photography/Imports")).is_ok(), "a folder under a listed one");
         assert!(validate_folders(&list(vec![folder("E:/Photography"), folder("M:/media")], "M:/media")).is_ok(), "the listed folder itself, on another drive");
         assert!(validate_folders(&list(vec![folder("E:/Photography")], "D:/elsewhere")).unwrap_err().contains("import folder"), "outside every listed folder");

@@ -71,8 +71,9 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
         }
         Ok(())
     };
-    folder("library_root", &s.library_root)?;
-    storylight_catalog::validate_folders(s)?; // a folder on a drive that is not there is saved, not refused (#870, #896)
+        storylight_catalog::validate_folders(s)?; // a folder on a drive that is not there is saved, not refused (#870, #896)
+    // but the one imports go into has to be there
+    folder("folders", s.default_import_path())?;
     folder("export_folder", &s.export_folder)?;
     folder("lensfun_folder", &s.lensfun_folder)?;
     let t = s.folder_template.trim();
@@ -123,26 +124,25 @@ pub fn ingest_name_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+/// The keys a stored blob still carries for older builds; no caller may set them.
+const OLD_FOLDER_KEYS: [&str; 5] = ["library_root", "library_more", "overflow", "library_exclude", "library_sensitive"];
+
 /// The settings as they will be: what the caller sent laid over what is stored. `ingest.settings.set` is a MERGE (#1062): a caller names the fields it owns or changed and
 /// every other field stays as the catalog has it (the recent export folders, the border-defaults version, ...), so no caller needs a whole copy of the settings, and a
 /// copy that lags the backend cannot write old values back. A caller that sends every field (a tool, a test, an older screen) changes every field, as before.
 fn settings_as_sent(cat: &Catalog, m: &Message) -> Result<storylight_ingest::Settings, String> {
     let sent = m.payload.get("settings").and_then(Value::as_object).ok_or("settings (an object) is required")?;
+    // the keys that held the folders before the list (#1137): refused by name, so a caller that still sends one is not silently ignored
+    if let Some(k) = OLD_FOLDER_KEYS.iter().find(|k| sent.contains_key(**k)) {
+        return Err(format!("{k}: not a setting any more; use folders / import_destination"));
+    }
     let mut merged = serde_json::to_value(cat.settings()).map_err(|e| e.to_string())?;
     if let Some(obj) = merged.as_object_mut() {
         for (k, v) in sent {
             obj.insert(k.clone(), v.clone());
         }
     }
-    let mut settings: storylight_ingest::Settings = serde_json::from_value(merged).map_err(|e| e.to_string())?;
-    // The Settings screen sends the folder list and NOT the library root or the Overflow places (#896); a caller that names the library root (a tool, a
-    // test, an older screen: the Settings it read, edited) is editing those two as ever, and its copy of the list is ignored. Such a caller that does not
-    // name the Overflow places leaves them as they are, not empty (#870).
-    let named = |k: &str| m.payload.get("settings").and_then(|s| s.get(k)).is_some();
-    if named("library_root") || !named("folders") {
-        settings.folders = None; // the other fields are the stored ones unless named: the merge above
-    }
-    Ok(settings)
+    serde_json::from_value(merged).map_err(|e| e.to_string())
 }
 
 /// `ingest.settings.set`, the part that reads the disk: refuse what cannot be saved (a folder that is not there, a pattern that cannot be a folder name, a number out
@@ -156,7 +156,7 @@ pub fn ingest_settings_check(cat: &Catalog, m: &Message) -> Result<(), String> {
     }
     // the screen's folder list (with the import destination) becomes the library root and the read-in-place places before anything is checked or saved (#896)
     storylight_catalog::validate_folders(&settings)?; // on the list as the screen sent it: the import folder has to be inside a listed folder
-    validate_settings(&settings.from_folder_list())
+    validate_settings(&settings.normalized())
 }
 
 /// A test holds this to make a settings check slow (a settings whose folder template is `SLOW-CHECK`).
@@ -167,8 +167,8 @@ pub static SLOW_CHECK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// renderer, and walk a new library root in the background.
 pub fn ingest_settings_write(cat: &Catalog, m: &Message) -> Result<Value, String> {
     let err = |e: anyhow::Error| e.to_string();
-    let settings = settings_as_sent(cat, m)?.from_folder_list();
-    let before = root_key(&cat.settings().library_root);
+    let settings = settings_as_sent(cat, m)?.normalized();
+    let before = root_key(cat.settings().default_import_path());
     cat.save_settings(&settings).map_err(err)?;
     crate::render::note_settings(&settings);
     // "Auto-tag images" (#1064): off, no describe tag is made; a change writes the tags again in the background, so the ones that were made go or come back
@@ -181,10 +181,10 @@ pub fn ingest_settings_write(cat: &Catalog, m: &Message) -> Result<Value, String
     }
     // A new library root is walked at once, in the background: every folder under it that holds photos becomes a
     // collection, with no prompt (#324).
-    let now = root_key(&settings.library_root);
+    let now = root_key(settings.default_import_path());
     if !now.is_empty() && now != before {
         if let Some(arc) = crate::commands::arc_of(cat) {
-            crate::library_cmds::start_walk(arc, settings.library_root.trim().to_string());
+            crate::library_cmds::start_walk(arc, settings.default_import_path().to_string());
         }
     }
     // The settings as the catalog now holds them: the page takes its copy from this, not from what it sent (#1062).
@@ -252,15 +252,15 @@ mod tests {
         let here_dir = std::env::temp_dir().join(format!("sl-ui-writes-root-{}", std::process::id()));
         std::fs::create_dir_all(&here_dir).unwrap();
         let here = here_dir.to_string_lossy().into_owned();
-        let good = storylight_ingest::Settings { library_root: here.clone(), folder_template: "{yyyy}/{name}".into(), gap_secs: 3600, ..cat.settings() };
+        let good = storylight_ingest::Settings { folders: Some(vec![storylight_ingest::MediaResource::at(here.clone())]), folder_template: "{yyyy}/{name}".into(), gap_secs: 3600, ..cat.settings() };
         bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": good })), WAIT).unwrap();
-        assert_eq!(cat.settings().library_root, here);
+        assert_eq!(cat.settings().default_import_path(), here);
         let refused = |change: &dyn Fn(&mut storylight_ingest::Settings)| {
             let mut s = good.clone();
             change(&mut s);
             bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": s })), WAIT).err().expect("refused")
         };
-        assert!(refused(&|s| s.library_root = "Z:/no/such/folder".into()).starts_with("library_root:"));
+        assert!(refused(&|s| s.folders = Some(vec![storylight_ingest::MediaResource::at("Z:/no/such/folder")])).starts_with("folders:"));
         assert!(refused(&|s| s.export_folder = "Z:/no/such/folder".into()).starts_with("export_folder:"));
         assert!(refused(&|s| s.lensfun_folder = "Z:/no/such/folder".into()).starts_with("lensfun_folder:"));
         assert!(refused(&|s| s.folder_template = "  ".into()).starts_with("folder_template:"));
@@ -281,7 +281,7 @@ mod tests {
         // the waiting card (#970): after 1-60 seconds
         assert!(refused(&|s| s.wait_card_secs = 0).starts_with("wait_card_secs:"));
         assert!(refused(&|s| s.wait_card_secs = 61).contains("60"));
-        assert_eq!(cat.settings().library_root, here, "the settings in force are as they were");
+        assert_eq!(cat.settings().default_import_path(), here, "the settings in force are as they were");
         assert_eq!(cat.settings().gap_secs, 3600);
         // empty folders are allowed (nothing chosen yet), and so is a folder pattern with subfolders
         let mut empty = good.clone();
@@ -335,7 +335,7 @@ mod tests {
             std::fs::write(root.join(dir).join(file), b"raw").unwrap();
         }
         std::fs::create_dir_all(root.join("Empty")).unwrap();
-        let settings = storylight_ingest::Settings { library_root: root.to_string_lossy().into_owned(), folder_template: "{yyyy}/{name}".into(), gap_secs: 3600, ..cat.settings() };
+        let settings = storylight_ingest::Settings { folders: Some(vec![storylight_ingest::MediaResource::at(root.to_string_lossy())]), folder_template: "{yyyy}/{name}".into(), gap_secs: 3600, ..cat.settings() };
         bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": settings })), WAIT).unwrap();
         let walked = || {
             let marked = cat.walked_collections().unwrap();
@@ -464,12 +464,11 @@ mod tests {
         assert!(cat.names("event").unwrap().get("e1").is_none());
     }
 
-    /// #896: the Settings screen sends the folder list (each folder with its Read-only flag) and the import destination, and neither the library root nor the
-    /// Overflow places: the writable folder that holds the import folder becomes the library root, the other writable ones `library_more`, the Read-only ones
-    /// `overflow`; a destination outside every listed folder or inside a Read-only one, overlapping folders and a relative path are refused with the field's
-    /// name and change nothing; a caller that still sends the library root edits the program's fields as ever.
+    /// #896: the Settings screen sends the folder list (each folder with its Read-only flag) and the import destination: the writable folder that holds the
+    /// destination is where imports go; a destination outside every listed folder or inside a Read-only one, overlapping folders and a relative path are
+    /// refused with the field's name and change nothing. #1137: the keys that held the folders before the list are refused by name.
     #[test]
-    fn the_screens_folder_list_becomes_the_library_root_the_other_writable_folders_and_the_read_only_ones() {
+    fn the_screens_folder_list_is_what_is_stored_and_the_old_keys_are_refused() {
         let (bus, cat, _lane) = lane("folderlist");
         let base = std::env::temp_dir().join(format!("sl-folder-list-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -486,17 +485,16 @@ mod tests {
         let dest = format!("{pb}/Imports");
         send(json!([{ "path": pa }, { "path": pb, "exclude": rules.0, "sensitive": rules.1 }]), &dest).unwrap();
         let s = cat.settings();
-        assert_eq!((s.library_root.as_str(), s.library_more.len(), s.library_more[0].path.as_str(), s.overflow.len(), s.import_destination.as_str()), (pb.as_str(), 1, pa.as_str(), 0, dest.as_str()), "{s:?}");
+        assert_eq!((s.default_import_path(), s.other_folders().map(|f| (f.path.as_str(), f.read_only)).collect::<Vec<_>>(), s.import_destination.as_str()), (pb.as_str(), vec![(pa.as_str(), false)], dest.as_str()), "{s:?}");
         let list = s.folders.clone().unwrap();
         assert_eq!(list.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), [pa.as_str(), pb.as_str()], "the list keeps the screen's order");
         assert_eq!((list[1].name.as_str(), list[1].exclude.clone(), list[1].sensitive.clone()), ("media", rules.0.clone(), rules.1.clone()), "named by its folder, its rules kept");
-        assert_eq!((s.library_exclude.clone(), s.library_sensitive.clone()), (rules.0.clone(), rules.1.clone()), "and kept with it as the folder imports go into");
-        assert!(storylight_catalog::root_of_in(&s, &pa).is_some_and(|r| r.kind == storylight_catalog::RootKind::Library), "the other writable folder is written to like the library");
+        assert!(storylight_catalog::media_resource_of(&s, &pa).is_some_and(|r| !r.read_only), "the other writable folder is written to like the library");
         // Read-only: the folder is read in place, and imports go to the first writable one
         send(json!([{ "path": pa }, { "path": pb, "exclude": rules.0, "sensitive": rules.1, "read_only": true }]), &pa).unwrap();
         let s = cat.settings();
-        assert_eq!((s.library_root.as_str(), s.library_more.len(), s.overflow.len(), s.overflow[0].path.as_str(), s.overflow[0].exclude.clone()), (pa.as_str(), 0, 1, pb.as_str(), rules.0.clone()), "{s:?}");
-        assert!(storylight_catalog::root_of_in(&s, &pb).is_some_and(|r| r.kind == storylight_catalog::RootKind::Overflow), "a Read-only folder is read in place");
+        assert_eq!((s.default_import_path(), s.other_folders().map(|f| (f.path.as_str(), f.read_only)).collect::<Vec<_>>()), (pa.as_str(), vec![(pb.as_str(), true)]), "{s:?}");
+        assert!(storylight_catalog::media_resource_of(&s, &pb).is_some_and(|r| r.read_only), "a Read-only folder is read in place");
         // an import folder inside a Read-only folder, or outside every listed folder, is refused by field, and the settings stay
         let e = send(json!([{ "path": pa }, { "path": pb, "read_only": true }]), &format!("{pb}/x")).err().expect("refused");
         assert!(e.starts_with("import_destination:") && e.contains("Read-only") && cat.settings().import_destination == pa, "{e}");
@@ -512,17 +510,19 @@ mod tests {
         let gone = base.join("N").join("old").to_string_lossy().into_owned();
         send(json!([{ "path": pa }, { "path": gone.clone() }]), &pa).unwrap();
         let s = cat.settings();
-        assert_eq!((s.library_root.as_str(), s.library_more[0].path.as_str()), (pa.as_str(), gone.as_str()));
-        // a caller that names the library root edits the program's fields as ever, and its copy of the list does not undo that
-        let mut tool = cat.settings();
-        tool.library_root = pb.clone();
-        bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": tool })), WAIT).unwrap();
-        let s = cat.settings();
-        assert_eq!((s.library_root.as_str(), s.import_destination.as_str()), (pb.as_str(), pb.as_str()), "the library root a tool set stands: {s:?}");
-        // the screen emptying the list empties the library root and the places
+        assert_eq!((s.default_import_path(), s.other_folders().map(|f| (f.path.as_str(), f.read_only)).collect::<Vec<_>>()), (pa.as_str(), vec![(gone.as_str(), false)]));
+        // a caller that still sends an old key is told what to send instead, and nothing changes
+        for key in OLD_FOLDER_KEYS {
+            let mut settings = serde_json::Map::new();
+            settings.insert(key.into(), json!(pb));
+            let e = bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": settings })), WAIT).err().expect("refused");
+            assert!(e.starts_with(&format!("{key}:")) && e.contains("use folders / import_destination"), "{e}");
+        }
+        assert_eq!(cat.settings().folders, s.folders);
+        // the screen emptying the list leaves none
         send(json!([]), "").unwrap();
         let s = cat.settings();
-        assert!(s.library_root.is_empty() && s.overflow.is_empty() && s.library_more.is_empty() && s.folders.is_none() && s.import_destination.is_empty());
+        assert!(s.folders.is_none() && s.import_destination.is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

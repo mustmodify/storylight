@@ -110,7 +110,7 @@ pub fn drain(cat: &Catalog, failures: &mut SidecarFailures, now: Instant, deadli
     // A photo in an Overflow root is read in place: its flags and edits live in the catalog only (#870, F1). Its row stays dirty, so if that is
     // ever turned around the sidecars drain then.
     let settings = cat.settings();
-    let dirty: Vec<String> = dirty.into_iter().filter(|p| !crate::is_overflow_in(&settings, p)).collect();
+    let dirty: Vec<String> = dirty.into_iter().filter(|p| !crate::is_read_only_in(&settings, p)).collect();
     // A photo that is no longer dirty (unflagged, forgotten) has nothing left to fail at.
     let still: std::collections::HashSet<&String> = dirty.iter().collect();
     failures.by_path.retain(|p, _| still.contains(p));

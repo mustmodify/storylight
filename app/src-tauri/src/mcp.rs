@@ -397,6 +397,30 @@ fn history_step_refusal(ctx: &McpCtx, tool: Option<&str>, args: Option<&Value>) 
     }
 }
 
+/// What an HDR merge tool is refused with while a collection is shut and the merge's own cannot be told.
+const UNKNOWN_MERGE: &str = "A collection is locked and Storylight cannot tell which collection this merge is in, so this call was refused. Unlock it in Storylight.";
+
+/// #1075: the HDR tools name a merge, not a collection or a path, so the lock check above sees nothing in their arguments: the merge's collection is
+/// read from its recipe and checked the same way. (Also for `command_run`, whose `params` may be JSON text.)
+fn merge_refusal(ctx: &McpCtx, args: Option<&Value>) -> Option<String> {
+    let args = args?;
+    let params = match args.get("params") {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+        v => v.cloned(),
+    };
+    let merge = args.get("merge").or_else(|| params.as_ref().and_then(|p| p.get("merge"))).and_then(Value::as_str)?;
+    let now = std::time::Instant::now();
+    match crate::privacy::shut_collections(&ctx.catalog, &ctx.privacy, now) {
+        Ok(shut) if shut.is_empty() => return None,
+        Ok(_) => {}
+        Err(_) => return Some(UNKNOWN_MERGE.into()),
+    }
+    let Some(collection) = crate::commands::hdr::recipe_json(merge).and_then(|r| r["collection"].as_str().map(String::from)) else {
+        return Some(UNKNOWN_MERGE.into());
+    };
+    crate::privacy::mcp_refusal(&ctx.catalog, &ctx.privacy, Some(&json!({ "path": collection })), now)
+}
+
 /// The history scope a history tool addresses: one photo's Develop history when
 /// `collection_id` + `filename` name a photo, else `scope` (default: the library).
 fn history_scope(
@@ -623,6 +647,10 @@ fn history_step(scope: &str, redo: bool, step: Option<i64>) -> Result<Value, Str
         }
         _ => format!("Nothing to {} in '{scope}'.", if redo { "redo" } else { "undo" }),
     };
+    let text = match reply.get("note").and_then(Value::as_str) {
+        Some(note) => format!("{text} {note}"),
+        None => text,
+    };
     Ok(text_reply(text))
 }
 
@@ -808,7 +836,7 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
     let mut kept = Vec::new();
     let mut hidden = 0usize;
     for (uuid, path, name) in rows {
-        if place != "all" && storylight_catalog::is_overflow_in(&settings, &path) != (place == "overflow") {
+        if place != "all" && storylight_catalog::is_read_only_in(&settings, &path) != (place == "overflow") {
             continue;
         }
         let p = privacy.get(&pathkey::canon(&path)).cloned().unwrap_or_default();
@@ -844,9 +872,10 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
             continue;
         };
         let (stacks, singles) = cat.stack_counts(uuid).map_err(|e| e.to_string())?;
+        let photos = s.photos.saturating_sub(crate::library_cmds::folded_in(cat, path)); // a bracket is one photo (#1113)
         out.push_str(&format!(
             "{uuid} | {name} | {} | {} | {} | {} | {}\n",
-            if s.photos == 0 { "-".to_string() } else { s.photos.to_string() },
+            if s.photos == 0 { "-".to_string() } else { photos.to_string() },
             fmt_date_range(s.captured),
             if stacks + singles == 0 {
                 "-".to_string()
@@ -866,7 +895,7 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
          ('unlocked in Storylight for N more minutes' means it is open now, and closes by itself); 'archived' and 'sensitive' are the user's own marks and change nothing for you. \
          You cannot unlock anything: ask the user.\n\nframes, dates, stacks and tags come from the catalog, so they fill in once a \
          collection has been opened in Storylight: '-' means not yet. frames counts the photos \
-         the catalog has seen, which is fewer than the folder holds until it has been opened \
+         the catalog has seen (an exposure bracket's raws count as one), which is fewer than the folder holds until it has been opened \
          (a 1 is usually a flag carried in from a sidecar). dates = EXIF capture range. tags = \
          whether the index pass has read every frame (frame_list and photo_search need it).\n",
     );
@@ -944,6 +973,8 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
         })
         .collect();
     stacks.sort_by(|a, b| a.2.first().cmp(&b.2.first()));
+    let dir = collection_dir(cat, collection_id).unwrap_or_default();
+    let units = crate::library_cmds::units_of(cat, &dir).unwrap_or_default();
     let stacked: std::collections::HashSet<String> =
         stacks.iter().flat_map(|p| p.2.iter().map(|f| f.to_ascii_lowercase())).collect();
     let (multi, singles): (Vec<_>, Vec<_>) = stacks.into_iter().partition(|p| p.2.len() > 1);
@@ -957,7 +988,7 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
         out.push_str(&format!(
             "{uuid} | {} | {} | {} - {}\n",
             name.as_deref().unwrap_or("(unnamed)"),
-            files.len(),
+            crate::library_cmds::photos_among(&units, &files.iter().map(|f| pathkey::canon(&pathkey::join(&dir, f))).collect::<Vec<_>>()),
             files.first().map(String::as_str).unwrap_or(""),
             files.last().map(String::as_str).unwrap_or(""),
         ));
@@ -1625,7 +1656,7 @@ const HISTOGRAM_MAX_FRAMES: usize = 16;
 /// `edited` false the photo as an untouched one), measured on the same render `frame_render`
 /// makes, shrunk to fit `long_edge`. JSON, in the order asked (#623). Develops each photo, so it
 /// needs the GPU; a photo that cannot be developed is listed with the reason, not dropped.
-fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edited: bool, long_edge: u32, region: &str) -> Result<Value, String> {
+fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edited: bool, long_edge: u32, region: &Region) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() || filenames.len() > HISTOGRAM_MAX_FRAMES {
         return Err(format!("filenames is 1 to {HISTOGRAM_MAX_FRAMES} photos, got {}.", filenames.len()));
@@ -1648,10 +1679,19 @@ fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edite
             .and_then(|d| {
                 let frame = storylight_library::histogram::measure_rgb8(d.image.w, d.image.h, &d.image.rgb).ok_or_else(|| "the developed picture is empty".to_string())?;
                 // inside the faces or people, on the same picture, with the crop of the edit that was developed
-                let area = (region != "frame").then(|| {
-                    let edit = if edited { crate::stored_edit(cat, &src_str).ok().flatten().unwrap_or_default() } else { Default::default() };
-                    region_report(region, &src, &edit, d.image.w, d.image.h, &d.image.rgb, photo_frame(cat, &src.to_string_lossy()))
-                });
+                let area = match region {
+                    Region::Frame => None,
+                    Region::Detected(kind) => {
+                        let edit = if edited { crate::stored_edit(cat, &src_str).ok().flatten().unwrap_or_default() } else { Default::default() };
+                        Some(region_report(kind, &src, &edit, d.image.w, d.image.h, &d.image.rgb, photo_frame(cat, &src.to_string_lossy())))
+                    }
+                    Region::Box(b) => {
+                        let (on, clipped) = box_in_view(cat, &src_str, *b, edited)?;
+                        let hist = measure_box(d.image.w, d.image.h, &d.image.rgb, on).ok_or("the box holds no pixel of the developed picture: make it larger")?;
+                        let in_crop = on.map(|v| (v as f64 * 1e6).round() / 1e6);
+                        Some(json!({ "kind": "box", "box": b, "box_in_crop": in_crop, "clipped_by_crop": clipped, "histogram": hist }))
+                    }
+                };
                 Ok((frame, area))
             });
         photos.push(match measured {
@@ -1722,16 +1762,21 @@ fn develop_view(cat: &Catalog, path: &str) -> Result<crate::units::CropView, Str
     Ok(crate::units::CropView { left: e.crop_left.into(), top: e.crop_top.into(), right: e.crop_right.into(), bottom: e.crop_bottom.into(), quarters: e.rotate_quarters.into() })
 }
 
-/// An agent's spot (long-edge, uncropped) as fractions of the view Develop shows; refused when the crop leaves it out.
-fn view_spot(cat: &Catalog, path: &str, x: f64, y: f64) -> Result<(f64, f64), String> {
+/// A place on the uncropped photo (fractions of its width and height) as fractions of the view Develop shows. `what` names the place in the refusal.
+fn to_view(cat: &Catalog, path: &str, fx: f64, fy: f64, what: &str) -> Result<(f64, f64), String> {
     use crate::units::{point_from_pixels, Space};
-    let (fx, fy) = agent_spot(cat, path, x, y)?;
     let f = photo_frame(cat, path).ok_or_else(|| format!("The size of {path} is not known yet."))?;
     let [vx, vy] = point_from_pixels(Space::Cropped(develop_view(cat, path)?), f, [fx * f.w, fy * f.h])?;
     if !(-1e-6..=1.0 + 1e-6).contains(&vx) || !(-1e-6..=1.0 + 1e-6).contains(&vy) {
-        return Err(format!("({x}, {y}) is outside the crop of {path}, so there is nothing there to read."));
+        return Err(format!("{what} is outside the crop of {path}, so there is nothing there to read."));
     }
     Ok((vx.clamp(0.0, 1.0), vy.clamp(0.0, 1.0)))
+}
+
+/// An agent's spot (long-edge, uncropped) as fractions of the view Develop shows; refused when the crop leaves it out.
+fn view_spot(cat: &Catalog, path: &str, x: f64, y: f64) -> Result<(f64, f64), String> {
+    let (fx, fy) = agent_spot(cat, path, x, y)?;
+    to_view(cat, path, fx, fy, &format!("({x}, {y})"))
 }
 
 /// Back again, for a reply: a fraction of the view as long-edge proportions of the uncropped photo.
@@ -1925,9 +1970,64 @@ fn box_on_picture(b: [f32; 4], crop: [f32; 4]) -> Option<[f32; 4]> {
     (out[2] - out[0] > 1e-4 && out[3] - out[1] > 1e-4).then_some(out)
 }
 
+/// An agent's box `[x1, y1, x2, y2]` (long-edge proportions of the uncropped photo) as fractions of the picture that is measured (#1095).
+/// The box is mapped through the crop and quarter turns, as a spot is (#1125); what the crop cuts off it is left out (the flag says so), and a box
+/// wholly outside the crop, off the photo, or on a straightened or flipped photo is refused. `edited` false measures the photo untouched, so nothing is mapped.
+fn box_in_view(cat: &Catalog, path: &str, b: [f64; 4], edited: bool) -> Result<([f32; 4], bool), String> {
+    use crate::units::{point_from_pixels, Space};
+    let (a, z) = (agent_spot(cat, path, b[0], b[1])?, agent_spot(cat, path, b[2], b[3])?);
+    if !edited {
+        return Ok(([a.0 as f32, a.1 as f32, z.0 as f32, z.1 as f32], false));
+    }
+    let f = photo_frame(cat, path).ok_or_else(|| format!("The size of {path} is not known yet."))?;
+    let view = develop_view(cat, path)?;
+    let at = |p: (f64, f64)| point_from_pixels(Space::Cropped(view), f, [p.0 * f.w, p.1 * f.h]);
+    let (p, q) = (at(a)?, at(z)?);
+    // a quarter turn swaps which corner is the top left
+    let whole = [p[0].min(q[0]), p[1].min(q[1]), p[0].max(q[0]), p[1].max(q[1])];
+    let kept = whole.map(|v| v.clamp(0.0, 1.0));
+    if kept[2] - kept[0] <= 1e-6 || kept[3] - kept[1] <= 1e-6 {
+        return Err(format!("The box is outside the crop of {path}, so there is nothing there to read."));
+    }
+    let clipped = whole.iter().zip(&kept).any(|(w, k)| (w - k).abs() > 1e-6);
+    Ok((kept.map(|v| v as f32), clipped))
+}
+
 /// The numbers of the pixels inside `b` (fractions of the picture); None for a box with no pixels.
 fn measure_box(w: u32, h: u32, rgb: &[u8], b: [f32; 4]) -> Option<storylight_library::histogram::PictureHistogram> {
     storylight_library::histogram::measure_rgb8_box(w, h, rgb, b)
+}
+
+/// What `histogram_get`'s `region` asks to measure besides the whole picture.
+enum Region {
+    Frame,
+    /// The stored boxes of a kind: "face" or "person".
+    Detected(&'static str),
+    /// A box the agent names: `[x1, y1, x2, y2]`, long-edge proportions of the uncropped photo (#1095).
+    Box([f64; 4]),
+}
+
+impl Region {
+    fn parse(v: Option<&Value>) -> Result<Region, String> {
+        const BOX: &str = "a box is {\"box\": [x1, y1, x2, y2]} in long-edge proportions of the full-size photo, with x1 < x2 and y1 < y2";
+        match v {
+            None | Some(Value::Null) => Ok(Region::Frame),
+            Some(Value::String(s)) => match s.as_str() {
+                "frame" => Ok(Region::Frame),
+                "face" => Ok(Region::Detected("face")),
+                "person" => Ok(Region::Detected("person")),
+                other => Err(format!("region is \"frame\" (default), \"face\", \"person\" or a box, not \"{other}\"; {BOX}.")),
+            },
+            Some(o) => {
+                let n: Vec<f64> = o.get("box").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+                let four = o.get("box").and_then(Value::as_array).is_some_and(|a| a.len() == 4);
+                if !four || n.len() != 4 || !(n[0] < n[2] && n[1] < n[3]) {
+                    return Err(format!("region: {BOX}."));
+                }
+                Ok(Region::Box([n[0], n[1], n[2], n[3]]))
+            }
+        }
+    }
 }
 
 /// The most boxes of a kind `histogram_get` measures in one photo (the largest faces; people in the order found).
@@ -2272,13 +2372,28 @@ fn frame_list(
     // the Filter card's counts over the whole collection (not what the filter shows): the one rule, storylight_library::filter (#1091)
     let mut card = Vec::with_capacity(files.len());
     let shapes = Shapes::under(cat, &dir);
+    // #1113: a bracket is one photo, with one flag (the strongest of its members'), counted once
+    let units = crate::library_cmds::units_of(cat, &dir).unwrap_or_default();
+    let mut unit_flags: std::collections::HashMap<&str, Vec<i8>> = std::collections::HashMap::new();
+    for (path, unit) in &units {
+        unit_flags.entry(unit.as_str()).or_default().push(flag_in(&flags, path));
+    }
+    // ...and it is on the shortlist for the card when any member is, as the page counts it
+    let listed: std::collections::HashSet<&str> = units.iter().filter(|(path, _)| shortlist.contains(*path)).map(|(_, unit)| unit.as_str()).collect();
+    let mut counted = std::collections::HashSet::new();
     for p in &files {
         let ps = p.to_string_lossy();
-        let flag = flag_in(&flags, &ps);
         let key = pathkey::canon(ps.as_ref());
+        let unit = units.get(&key);
+        let flag = match unit {
+            Some(u) => crate::commands::flag::unit_flag(&unit_flags[u.as_str()]),
+            None => flag_in(&flags, &ps),
+        };
         let on_list = shortlist.contains(&key);
         let shape = shapes.of(&key);
-        card.push((flag, on_list, shape));
+        if counted.insert(unit.unwrap_or(&key).clone()) {
+            card.push((flag, on_list || unit.is_some_and(|u| listed.contains(u.as_str())), shape));
+        }
         if let Some(f) = &filter {
             if !f.matches(flag, on_list, shape) {
                 continue;
@@ -2299,7 +2414,7 @@ fn frame_list(
     }
 
     let c = storylight_library::filter::counts(card);
-    let counts_line = format!("Filter card counts (the whole collection): {} picks, {} kept, {} undecided, {} rejects, {} shortlisted, {} portrait, {} landscape, {} other shape{}.\n", c.picks, c.kept, c.unflagged, c.rejects, c.shortlisted, c.portrait, c.landscape, c.other, if c.unmeasured > 0 { format!(", {} not measured yet", c.unmeasured) } else { String::new() });
+    let counts_line = format!("Filter card counts (the whole collection, an exposure bracket counted once): {} picks, {} kept, {} undecided, {} rejects, {} shortlisted, {} portrait, {} landscape, {} other shape{}.\n", c.picks, c.kept, c.unflagged, c.rejects, c.shortlisted, c.portrait, c.landscape, c.other, if c.unmeasured > 0 { format!(", {} not measured yet", c.unmeasured) } else { String::new() });
     let scope_owned = match &filter {
         Some(f) => format!(" matching filter '{}'", f.text()),
         None => String::new(),
@@ -2425,31 +2540,30 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f64>
     let Some(src) = frame_file(&dir, filename) else {
         return Err(format!("{filename} is not in this collection (see frame_list)."));
     };
-    let at = long_xy_to_fractions(cat, &src.to_string_lossy(), at)?;
-    let ((x, y), centred) = match at {
+    let path = src.to_string_lossy().into_owned();
+    let ((x, y), centred) = match long_xy_to_fractions(cat, &path, at)? {
         (None, None) => {
-            let (xy, how) = default_loupe_centre(&src);
-            (xy, format!("Centred on {how}."))
+            let ((x, y), how) = default_loupe_centre(&src);
+            match to_view(cat, &path, x.into(), y.into(), "That point") {
+                _ if original => ((x, y), format!("Centred on {how}.")),
+                Ok((vx, vy)) => ((vx as f32, vy as f32), format!("Centred on {how}.")),
+                // the crop leaves it out
+                Err(_) if develop_view(cat, &path).is_ok() => ((0.5, 0.5), "The camera's point or the face is outside the crop, so this is the middle of the cropped picture.".to_string()),
+                // straightened or flipped: the point is not mapped, so it is only near
+                Err(_) => ((x, y), format!("Centred near {how} (approximately: the edit straightens or flips the photo).")),
+            }
         }
-        (x, y) => ((x.unwrap_or(0.5), y.unwrap_or(0.5)), "Centred where you asked (x/y).".to_string()),
+        (x, y) => (crop_point(cat, &path, (x.unwrap_or(0.5), y.unwrap_or(0.5)), original)?, "Centred where you asked (x/y).".to_string()),
     };
     let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, overlay, original)?;
-    let long = w.max(h) as f64;
     let side = crop.width();
+    let (place, note) = crop_box_text(cat, &path, original, (w, h), (left, top), side);
     let mut jpeg = Vec::new();
     image::DynamicImage::ImageRgb8(crop)
         .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
         .map_err(|e| e.to_string())?;
     let key = format!(
-        "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) \
-         = long-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} of the full-size photo (pixels x {left} to {}, y {top} to {}; scale 1: one image pixel is one photo pixel; the {}). {centred} {} Move with x/y: the centre, as long-edge proportions (the photo's long side is 1.0; x across, y down, from the top-left of the upright, uncropped photo).\n",
-        left as f64 / long,
-        (left + side) as f64 / long,
-        top as f64 / long,
-        (top + side) as f64 / long,
-        left + side,
-        top + side,
-        crate::units::Frame { w: w as f64, h: h as f64 }.note(),
+        "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) {place}; scale 1: one image pixel is one photo pixel; the {note}). {centred} {} Move with x/y: the centre, as long-edge proportions (the photo's long side is 1.0; x across, y down, from the top-left of the upright, uncropped photo).\n",
         if original { "Source: ORIGINAL, Storylight's own render of the raw with NO edits (no crop, Auto, masks or removals); not the photo as it is now.".to_string() } else { crop_source_note(kind, &why) },
     );
     Ok(json!({ "content": [
@@ -2469,6 +2583,55 @@ fn long_xy_to_fractions(cat: &Catalog, path: &str, at: (Option<f64>, Option<f64>
     }
     let (fx, fy) = agent_spot(cat, path, at.0.unwrap_or(0.0), at.1.unwrap_or(0.0))?;
     Ok((at.0.map(|_| fx as f32), at.1.map(|_| fy as f32)))
+}
+
+/// The centre `crop_one` takes for a place on the uncropped photo (fractions of it): the same place in the view Develop shows, unless `original`
+/// asks for the raw with no edits.
+fn crop_point(cat: &Catalog, path: &str, (fx, fy): (f32, f32), original: bool) -> Result<(f32, f32), String> {
+    if original {
+        return Ok((fx, fy));
+    }
+    let (x, y) = to_view(cat, path, fx.into(), fy.into(), "That spot").map_err(|why| format!("{why} With original: true crop_get shows that spot of the unedited raw."))?;
+    Ok((x as f32, y as f32))
+}
+
+/// Where a crop's box is, for the reply: long-edge proportions of the uncropped photo, mapped back through the edit's crop and turns, with its pixels
+/// there; and what "the frame" is. A straightened or flipped photo cannot be mapped, so the reply says the numbers are of the picture as edited.
+fn crop_box_text(cat: &Catalog, path: &str, original: bool, (w, h): (u32, u32), (left, top): (u32, u32), side: u32) -> (String, String) {
+    let view = if original { None } else { Some(develop_view(cat, path)) };
+    let edited = match &view {
+        Some(Ok(v)) => v.left != 0.0 || v.top != 0.0 || v.right != 0.0 || v.bottom != 0.0 || v.quarters % 4 != 0,
+        _ => false,
+    };
+    let note = crate::units::Frame { w: w as f64, h: h as f64 }.note();
+    let (fw, fh) = (w as f64, h as f64);
+    if edited {
+        let corner = |x: u32, y: u32| view_to_long(cat, path, x as f64 / fw, y as f64 / fh);
+        if let (Some(a), Some(b), Some(f)) = (corner(left, top), corner(left + side, top + side), photo_frame(cat, path)) {
+            let (x0, x1, y0, y1) = (a[0].min(b[0]), a[0].max(b[0]), a[1].min(b[1]), a[1].max(b[1]));
+            let px = |v: f64| (v * f.long()).round();
+            return (
+                format!("= long-edge proportions x {x0:.6} to {x1:.6}, y {y0:.6} to {y1:.6} of the full-size photo (pixels x {} to {}, y {} to {} there", px(x0), px(x1), px(y0), px(y1)),
+                format!("frame is the photo cropped and turned as edited; the full-size photo is {}", f.note()),
+            );
+        }
+    }
+    if let Some(Err(_)) = view {
+        return (format!("(pixels of the picture as edited, which is straightened or flipped, so not places on the uncropped photo: x {left} to {}, y {top} to {}", left + side, top + side), note);
+    }
+    let long = w.max(h) as f64;
+    (
+        format!(
+            "= long-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} of the full-size photo (pixels x {left} to {}, y {top} to {}",
+            left as f64 / long,
+            (left + side) as f64 / long,
+            top as f64 / long,
+            (top + side) as f64 / long,
+            left + side,
+            top + side
+        ),
+        note,
+    )
 }
 
 /// The most frames `crop_get` lays side by side: one Winnow page.
@@ -2491,23 +2654,22 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], at: (
     // x/y are long-edge proportions of the FIRST frame; the same relative spot (fractions of the upright frame) is cut from each
     let first = frame_file(&dir, &filenames[0]).expect("checked above");
     let (fx, fy) = long_xy_to_fractions(cat, &first.to_string_lossy(), at)?;
+    let asked = fx.is_some() || fy.is_some();
     let (x, y) = (fx.unwrap_or(0.5), fy.unwrap_or(0.5));
     let mut panels = Vec::with_capacity(filenames.len());
     let mut key = String::new();
     for name in filenames {
         let src = frame_file(&dir, name).expect("checked above");
         // One frame at a time: the picture is dropped once its square is cut.
-        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, None, original).map_err(|e| format!("{name}: {e}"))?;
+        let path = src.to_string_lossy().into_owned();
+        // with no x/y it is the middle of the picture as shown
+        let (cx, cy) = if asked { crop_point(cat, &path, (x, y), original).map_err(|e| format!("{name}: {e}"))? } else { (x, y) };
+        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &path, cx, cy, size, want, None, original).map_err(|e| format!("{name}: {e}"))?;
         let side = crop.width();
+        let (place, _) = crop_box_text(cat, &path, original, (w, h), (left, top), side);
         key.push_str(&format!(
-            "{}. {name} - {side}x{side} px at 100% (scale 1) from the {w}x{h} frame, box as long-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} (pixels x {left} to {}, y {top} to {}), {}.\n",
+            "{}. {name} - {side}x{side} px at 100% (scale 1) from the {w}x{h} frame, box {place}), {}.\n",
             panels.len() + 1,
-            left as f64 / w.max(h) as f64,
-            (left + side) as f64 / w.max(h) as f64,
-            top as f64 / w.max(h) as f64,
-            (top + side) as f64 / w.max(h) as f64,
-            left + side,
-            top + side,
             kind.as_str(),
         ));
         panels.push(storylight_library::sheet::CropPanel { filename: name.clone(), image: crop });
@@ -2588,10 +2750,10 @@ pub(crate) fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result
     let real_here = real_path(out);
     let mut homes: Vec<String> = cat.collections_with_ids().unwrap_or_default().into_iter().map(|(_, p, _)| p).collect();
     let settings = cat.settings();
-    if !settings.library_root.trim().is_empty() {
-        homes.push(settings.library_root.clone());
+    if !settings.default_import_path().is_empty() {
+        homes.push(settings.default_import_path().to_string());
     }
-    for o in settings.library_more.iter().chain(settings.overflow.iter()) {
+    for o in settings.other_folders() {
         if !o.path.trim().is_empty() {
             homes.push(o.path.clone()); // every other listed folder, read in place or not, is no place to render into either (#870, #896)
         }
@@ -3163,7 +3325,7 @@ fn update_frame(
         ));
     }
     out.push_str(&format!(
-        "\n{changed} frame(s) actually changed (frames already at '{word}' are left alone). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `history_undo` tool (or Ctrl+Z in the app) reverses this as one step. Each update_frame call is its own undo step; calls are not chained.\n"
+        "\n{changed} file(s) actually changed (files already at '{word}' are left alone; a flag on one raw of an exposure bracket flags all of them). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `history_undo` tool (or Ctrl+Z in the app) reverses this as one step. Each update_frame call is its own undo step; calls are not chained.\n"
     ));
     Ok(text_reply(out))
 }
@@ -3509,8 +3671,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 .ok_or("The Base frame of the bracket is not among these; include the middle exposure.")?;
             let reply = bus_request("hdr.merge.run", json!({ "collection": dir, "bracket": first, "files": files, "base": base, "actor": Actor::Assistant }))?;
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
+            let merge = reply.get("by").and_then(Value::as_str).unwrap_or("");
             Ok(text_reply(format!(
-                "Merging {} frames (Base {}) as task {task} (task_cancel stops it; nothing is written until the merge is done). The DNG appears next to the raws and joins their stack; that is ONE undoable step in the library history (history_undo sends the DNG to the Recycle Bin).",
+                "Merge id {merge} (the hdr_mosaic_open, hdr_mosaic_get, hdr_region_set and hdr_output_render tools take it). Merging {} frames (Base {}) as task {task} (task_cancel stops it; nothing is written until the merge is done). The DNG appears next to the raws and joins their stack; that is ONE undoable step in the library history (history_undo sends the DNG to the Recycle Bin).",
                 files.len(),
                 base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
             )))
@@ -3536,7 +3699,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let reply = bus_request(crate::commands::photo_export::TOPIC, payload)?;
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(format!(
-                "Exporting {} photo(s) as task {task} (task_cancel stops it). The JPEGs are written as the task goes, to new names only. When the files are written they are ONE undoable step in the library history (history_undo sends them to the Recycle Bin).",
+                "Exporting {} file(s) as task {task} (task_cancel stops it). The JPEGs are written as the task goes, to new names only. When the files are written they are ONE undoable step in the library history (history_undo sends them to the Recycle Bin).",
                 names.len()
             )))
         }
@@ -3640,23 +3803,26 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             ))
         }
         "library.sync.run" => {
-            let reply = bus_request("library.sync.run", json!({}))?;
-            Ok(text_reply(format!(
-                "Started Synchronize (task {}, shown in the Tasks panel, cancellable). It adds the folders and photos found under the library folder and says what was new when it ends.",
-                reply.get("task").and_then(Value::as_u64).unwrap_or(0)
-            )))
-        }
-        "library.overflow.run" => {
-            // #1078 (JW 331): the page's Read now row, run for an agent; a path that is not a listed folder is refused by the row, with the list
+            // the page's own row, for one listed folder or all (#1137); a path that is not a listed folder is refused by the row, with the list
             let mut payload = json!({ "actor": Actor::Assistant });
             if let Some(p) = text("path") {
                 payload["path"] = json!(p);
             }
-            let reply = bus_request("library.overflow.run", payload)?;
+            let reply = bus_request("library.sync.run", payload)?;
             Ok(text_reply(format!(
-                "Started reading the listed folders (task {}, shown in the Tasks panel, cancellable with task_cancel). The collections it finds are added and it says what was new when it ends.",
+                "Started Synchronize (task {}, shown in the Tasks panel, cancellable). It adds the folders and photos found under the listed folders and says what was new when it ends.",
                 reply.get("task").and_then(Value::as_u64).unwrap_or(0)
             )))
+        }
+        id @ ("hdr.mosaic.open" | "hdr.mosaic.get" | "hdr.region.set" | "hdr.output.render") => {
+            // the page's own rows (#1075): the arguments are the row's payload
+            let mut payload = args.cloned().unwrap_or_else(|| json!({}));
+            payload["actor"] = json!(Actor::Assistant);
+            let mut reply = bus_request(id, payload)?;
+            if id == "hdr.region.set" {
+                reply["note"] = json!(crate::commands::history::HDR_BEHIND_NOTE);
+            }
+            serde_json::to_string_pretty(&reply).map(text_reply).map_err(|e| e.to_string())
         }
         "models.list" => {
             let reply = bus_request(crate::commands::models::LIST, json!({}))?;
@@ -3712,6 +3878,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 }
                 return Ok(text_reply(out));
             }
+            let (fx, fy) = to_view(&ctx.catalog, &file.to_string_lossy(), fx, fy, "That spot")?;
             let reply = bus_request("develop.hue.get", json!({ "path": file.to_string_lossy(), "x": fx, "y": fy }))?;
             let num = |k: &str| reply.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             Ok(text_reply(format!(
@@ -3819,6 +3986,31 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let gone = reply.get("deleted").and_then(Value::as_str).unwrap_or(name);
             Ok(text_reply(format!("Deleted the vibe \"{gone}\". No photo or edit was touched.")))
         }
+        "develop.artfilter.list" => {
+            let reply = bus_request("develop.artfilter.list", json!({}))?;
+            let lines: Vec<String> = reply.get("filters").and_then(Value::as_array).into_iter().flatten().map(|f| format!("{} ({}): {}", f["id"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""), f["words"].as_str().unwrap_or(""))).collect();
+            Ok(text_reply(lines.join("\n")))
+        }
+        "develop.artfilter.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is a list of photos in the collection (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let id = args.and_then(|a| a.get("id")).cloned().ok_or("id is required: a filter's id (develop_artfilter_list), or null for no filter.")?;
+            let mut payload = json!({ "paths": paths, "id": id, "actor": Actor::Assistant });
+            if let Some(strength) = args.and_then(|a| a.get("strength")).and_then(Value::as_f64) {
+                payload["strength"] = json!(strength);
+            }
+            let reply = bus_request("develop.artfilter.run", payload)?;
+            let n = reply.get("changed").and_then(Value::as_u64).unwrap_or(paths.len() as u64);
+            Ok(text_reply(format!("Done on {n} photo{}. history_undo takes it back.", if n == 1 { "" } else { "s" })))
+        }
         "develop.vibe.list" => {
             let reply = bus_request(crate::commands::vibe::LIST, json!({}))?;
             let mut vibes = reply.get("vibes").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -3837,7 +4029,6 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     v["places_not_listed"] = json!(format!("{}: places depend on the photo, so they are not listed here; develop_vibe_run puts them on a photo in that photo's own frame", hidden.join(", ")));
                 }
             }
-            // the built-ins first (built_in: true, with their group and a line), then the user's own
             serde_json::to_string_pretty(&vibes).map(text_reply).map_err(|e| e.to_string())
         }
         "develop.vibe.set" => {
@@ -4283,7 +4474,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             // A Locked collection that is not unlocked in Storylight is closed to every tool that names it, read or write (#707 item 8d): the
             // whole call is refused with one sentence, no partial result. collection_list, screen_get and command_list name nothing.
             if !matches!(name, Some("collection_list" | "screen_get" | "command_list")) {
-                if let Some(msg) = crate::privacy::mcp_refusal(&ctx.catalog, &ctx.privacy, args, std::time::Instant::now()).or_else(|| history_step_refusal(ctx, name, args)) {
+                if let Some(msg) = crate::privacy::mcp_refusal(&ctx.catalog, &ctx.privacy, args, std::time::Instant::now()).or_else(|| history_step_refusal(ctx, name, args)).or_else(|| merge_refusal(ctx, args)) {
                     return ok(json!({ "content": [{ "type": "text", "text": msg }], "isError": true }));
                 }
             }
@@ -4413,13 +4604,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("units_convert") => units_convert_tool(&ctx.catalog, args.unwrap_or(&Value::Null)).map(text_reply),
                 Some("histogram_get") => match text("collection_id") {
-                    Some(id) => match text("region") {
-                        None | Some("frame") => Ok("frame"),
-                        Some("face") => Ok("face"),
-                        Some("person") => Ok("person"),
-                        Some(other) => Err(format!("region is \"frame\" (default), \"face\" or \"person\", not \"{other}\".")),
-                    }
-                    .and_then(|region| {
+                    Some(id) => Region::parse(args.and_then(|a| a.get("region"))).and_then(|region| {
                         let names = photo_names(args)?;
                         histogram_get(
                             &ctx.catalog,
@@ -4427,7 +4612,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             &names,
                             args.and_then(|a| a.get("edited")).and_then(Value::as_bool).unwrap_or(true),
                             int("long_edge").unwrap_or(1024).clamp(256, 4096) as u32,
-                            region,
+                            &region,
                         )
                     }),
                     None => Err("collection_id is required (see collection_list).".into()),
@@ -5389,6 +5574,7 @@ mod tests {
             ("develop_wb_match_run", "spots"),
             ("develop_wb_match_run", "x"),
             ("develop_wb_match_run", "y"),
+            ("histogram_get", "region.box"),
             ("units_convert", "box"),
             ("units_convert", "crop"),
             ("units_convert", "height"),
@@ -5453,6 +5639,134 @@ mod tests {
         let back = view_to_long(&cat, p, 0.5, 0.75).unwrap();
         assert!((back[0] - 0.75).abs() < 1e-6 && (back[1] - 0.5).abs() < 1e-6, "{back:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 640x480 picture, grey with a red square centred on pixel (480, 120): long-edge (0.75, 0.1875). `edits` gives each frame's stored edit.
+    fn red_square_collection(tag: &str, edits: &[(&str, &str)]) -> (std::path::PathBuf, Arc<Catalog>, String) {
+        let root = std::env::temp_dir().join(format!("sl-mcp-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        for (name, edit) in edits {
+            image::RgbImage::from_fn(640, 480, |x, y| if (440..520).contains(&x) && (80..160).contains(&y) { image::Rgb([200, 30, 30]) } else { image::Rgb([120, 120, 120]) })
+                .save(coll.join(name))
+                .unwrap();
+            let p = pathkey::canon(&coll.join(name).to_string_lossy());
+            cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(640), Some(480))).unwrap();
+            cat.develop_set(&p, edit).unwrap();
+        }
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        (root, cat, cid)
+    }
+
+    /// The middle pixel of a `crop_get` reply's picture, and its text.
+    fn crop_middle(reply: &Value) -> ([u8; 3], String) {
+        use base64::Engine;
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(reply["content"][1]["data"].as_str().unwrap()).unwrap();
+        let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        (img.get_pixel(img.width() / 2, img.height() / 2).0, reply["content"][0]["text"].as_str().unwrap().to_string())
+    }
+
+    /// crop_get takes its x/y on the uncropped photo, so a crop or a quarter turn must not move what it shows,
+    /// and the box it reports is in the same unit.
+    #[test]
+    fn crop_get_shows_the_named_spot_on_a_cropped_or_turned_photo() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("crop_get_shows_the_named_spot_on_a_cropped_or_turned_photo") {
+            return;
+        }
+        let edits = [("a.png", r#"{}"#), ("b.png", r#"{"crop_left":0.5}"#), ("c.png", r#"{"rotate_quarters":1}"#)];
+        let (root, cat, cid) = red_square_collection("cropspot", &edits);
+        for (name, _) in edits {
+            let reply = crop_get(&cat, &cid, name, (Some(0.75), Some(0.1875)), 64, crate::rendered::ThumbKind::Generated, None, false).unwrap();
+            let (px, text) = crop_middle(&reply);
+            assert!(px[0] > 150 && px[1] < 90, "{name}: the red square is at the named spot, got {px:?}: {text}");
+            assert!(text.contains("x 0.700000 to 0.800000"), "{name}: the box is named on the uncropped photo: {text}");
+        }
+        let outside = crop_get(&cat, &cid, "b.png", (Some(0.2), Some(0.2)), 64, crate::rendered::ThumbKind::Generated, None, false).unwrap_err();
+        assert!(outside.contains("outside the crop"), "{outside}");
+        let names: Vec<String> = edits.iter().map(|(n, _)| n.to_string()).collect();
+        let many = crop_get_many(&cat, &cid, &names, (Some(0.75), Some(0.1875)), 64, crate::rendered::ThumbKind::Generated, false).unwrap();
+        let text = many["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.matches("x 0.700000 to 0.800000").count(), 3, "each frame is cut at the same place of its picture: {text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1095: a box the agent names on the uncropped photo lands on the same pixels of the developed picture, through the crop and quarter turns.
+    #[test]
+    fn a_named_box_is_mapped_through_the_crop_and_turns() {
+        let (root, cat, _) = red_square_collection("boxmap", &[("a.png", r#"{"crop_left":0.5}"#), ("b.png", r#"{"rotate_quarters":1}"#), ("c.png", r#"{"straighten":2.0}"#)]);
+        let path = |n: &str| pathkey::canon(&root.join("Shoot").join(n).to_string_lossy());
+        let near = |got: [f32; 4], want: [f32; 4]| assert!(got.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-3), "{got:?} is not {want:?}");
+        // long-edge (0.7, 0.15)-(0.8, 0.225) is pixels (448, 96)-(512, 144) of the 640 x 480 photo
+        let named = [0.7, 0.15, 0.8, 0.225];
+        let (b, clipped) = box_in_view(&cat, &path("a.png"), named, true).unwrap();
+        near(b, [0.4, 0.2, 0.6, 0.3]);
+        assert!(!clipped);
+        near(box_in_view(&cat, &path("a.png"), named, false).unwrap().0, [0.7, 0.2, 0.8, 0.3]);
+        near(box_in_view(&cat, &path("b.png"), named, true).unwrap().0, [0.7, 0.7, 0.8, 0.8]);
+        let (b, clipped) = box_in_view(&cat, &path("a.png"), [0.4, 0.15, 0.6, 0.225], true).unwrap();
+        near(b, [0.0, 0.2, 0.2, 0.3]);
+        assert!(clipped, "half of it was cropped away");
+        let e = box_in_view(&cat, &path("a.png"), [0.1, 0.1, 0.2, 0.2], true).unwrap_err();
+        assert!(e.contains("outside the crop"), "{e}");
+        let e = box_in_view(&cat, &path("a.png"), [0.9, 0.1, 1.2, 0.2], true).unwrap_err();
+        assert!(e.contains("long-edge proportions"), "off the photo: {e}");
+        let e = box_in_view(&cat, &path("c.png"), named, true).unwrap_err();
+        assert!(e.contains("straightens or flips"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1095: `region: {box}` measures the pixels inside that box of the developed picture.
+    #[test]
+    fn histogram_get_measures_a_box_the_agent_names() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("histogram_get_measures_a_box_the_agent_names") {
+            return;
+        }
+        let (root, cat, cid) = red_square_collection("boxread", &[("a.png", r#"{}"#), ("b.png", r#"{"crop_left":0.5}"#), ("c.png", r#"{"rotate_quarters":1}"#)]);
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let get = |region: Value| -> Value {
+            let (t, e) = call(&ctx, "histogram_get", json!({"collection_id": cid, "filenames": ["a.png", "b.png", "c.png"], "region": region}));
+            assert!(!e, "{t}");
+            serde_json::from_str(&t).unwrap()
+        };
+        let on = get(json!({"box": [0.72, 0.165, 0.78, 0.21]}));
+        for i in 0..3 {
+            let h = &on["photos"][i]["region"]["histogram"];
+            assert!(h["mean_rgb"][0].as_f64().unwrap() > 150.0 && h["mean_rgb"][1].as_f64().unwrap() < 90.0, "photo {i} reads the red square: {on}");
+        }
+        let off = get(json!({"box": [0.1, 0.1, 0.2, 0.2]}));
+        assert!(off["photos"][1]["failed"].as_str().unwrap().contains("outside the crop"), "{off}");
+        assert!(off["photos"][0]["region"]["histogram"]["mean_rgb"][0].as_f64().unwrap() < 140.0, "grey there: {off}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1095: a box that is not one is refused before anything is developed.
+    #[test]
+    fn histogram_get_refuses_a_malformed_box() {
+        let (root, cat, cid) = red_square_collection("boxbad", &[("a.png", r#"{}"#)]);
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        for bad in [json!({"box": [0.5, 0.5, 0.4, 0.6]}), json!({"box": [0.1, 0.1, 0.2]}), json!({"nope": 1})] {
+            let (t, e) = call(&ctx, "histogram_get", json!({"collection_id": cid, "filename": "a.png", "region": bad}));
+            assert!(e && t.contains("[x1, y1, x2, y2]"), "{bad}: {t}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The hue at one spot is read from the view Develop shows: a spot the crop leaves out, or one on a straightened photo, is refused as the
+    /// eyedropper refuses it (before anything is asked of the bus).
+    #[test]
+    fn develop_hue_get_maps_its_spot_through_the_crop() {
+        let (root, cat, cid) = red_square_collection("huespot", &[("a.png", r#"{"crop_left":0.5}"#), ("b.png", r#"{"straighten":2.0}"#)]);
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.2, "y": 0.2}));
+        assert!(e && t.contains("outside the crop"), "{t}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "b.png", "x": 0.75, "y": 0.2}));
+        assert!(e && t.contains("straightens or flips"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// #625: an out_dir that is a junction into a registered collection is refused, as is a folder
@@ -5544,8 +5858,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         let mut settings = cat.settings();
-        settings.library_root = root.join("lib").to_string_lossy().into_owned();
-        settings.overflow = vec![storylight_ingest::OverflowRoot { path: root.join("ov").to_string_lossy().into_owned(), name: "Overflow".into(), exclude: vec![], sensitive: vec![], read_only: true }];
+        settings.folders = Some(vec![storylight_ingest::MediaResource::at(root.join("lib").to_string_lossy())]);
+        settings.folders.get_or_insert_with(Vec::new).push(storylight_ingest::MediaResource::read_only_at(root.join("ov").to_string_lossy()));
         cat.save_settings(&settings).unwrap();
         // (folder, name, what is in it): a photo, files that all failed to decode, or nothing the catalog has seen
         for (place, name, kind) in [("lib", "A", "photo"), ("lib", "B", "photo"), ("lib", "Bad", "undecodable"), ("lib", "Empty", "nothing"), ("ov", "C", "photo"), ("ov", "D", "photo"), ("ov", "BadO", "undecodable")] {
@@ -5765,11 +6079,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// #1078 (JW 331): reading a listed folder into the catalog is the page's row `library.overflow.run` AND an agent tool: listed, with the folder it takes.
+    /// #1075: the four HDR tools are refused for a merge in a shut Locked collection, directly and through command_run, and for a merge whose
+    /// collection cannot be told while one is shut; with nothing locked the gate lets them through to their rows.
     #[test]
-    fn reading_a_listed_folder_is_an_agent_tool_that_is_the_pages_row() {
+    fn an_hdr_merge_in_a_locked_collection_is_refused_to_every_hdr_tool() {
+        let dir = std::env::temp_dir().join(format!("sl-mcp-hdr-lock-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("shut")).unwrap();
+        // the recipes live under the local data folder, which other tests redirect while this one runs: hold our own
+        let _data = storylight_ingest::localdata::redirect_local_data(&dir);
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
+        let shut = storylight_ingest::pathkey::canon_keep_case(&dir.join("shut").to_string_lossy());
+        cat.collection_add(&shut, "Shut one", "import").unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
+        let (known, unknown) = (format!("hdr-lock-{}", std::process::id()), format!("hdr-none-{}", std::process::id()));
+        let recipes = crate::commands::hdr::recipe_dir();
+        std::fs::create_dir_all(&recipes).unwrap();
+        let recipe = recipes.join(format!("{}.json", crate::commands::hdr::safe_name(&known)));
+        std::fs::write(&recipe, json!({ "collection": shut }).to_string()).unwrap();
+        let free = json!({ "merge": known });
+        assert_eq!(merge_refusal(&ctx, Some(&free)), None, "nothing is locked");
+        ctx.catalog.set_collection_lock(&shut, Some(&storylight_ingest::password::hash_with("pw", 1000).unwrap())).unwrap();
+        for tool in ["hdr_mosaic_open", "hdr_mosaic_get", "hdr_region_set", "hdr_output_render"] {
+            let (text, is_err) = call(&ctx, tool, json!({ "merge": known }));
+            assert!(is_err && text.contains("Shut one is locked"), "{tool}: {text}");
+            let (text, is_err) = call(&ctx, tool, json!({ "merge": unknown }));
+            assert!(is_err && text.contains("cannot tell which collection"), "{tool}: {text}");
+            let id = tool.replace('_', ".");
+            if tool.starts_with("hdr_mosaic") {
+                // by path (a file of the locked collection) it is the path check that refuses
+                let (text, is_err) = call(&ctx, tool, json!({ "path": format!("{shut}/a-SL-HDR.dng") }));
+                assert!(is_err && text.contains("Shut one is locked"), "{tool} by path: {text}");
+            }
+            for params in [json!({ "merge": known }), json!(json!({ "merge": known }).to_string())] {
+                let (text, is_err) = call(&ctx, "command_run", json!({ "id": id, "params": params }));
+                assert!(is_err && text.contains("Shut one is locked"), "command_run {id}: {text}");
+            }
+        }
+        let _ = std::fs::remove_file(&recipe);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1078 (JW 331), #1137: an agent reads one listed folder with the tool that is Synchronize; there is no second tool, and the keys older builds
+    /// kept the folders in are refused by name, with what to use instead.
+    #[test]
+    fn synchronize_takes_one_folder_and_the_old_folder_keys_are_refused() {
         let tools = listed_tools();
-        let t = tools.as_array().unwrap().iter().find(|t| t["name"] == "library_overflow_run").expect("library_overflow_run is offered");
+        let tools = tools.as_array().unwrap();
+        assert!(tools.iter().all(|t| t["name"] != "library_overflow_run"), "one command reads folders");
+        let t = tools.iter().find(|t| t["name"] == "library_sync_run").expect("library_sync_run is offered");
         assert!(t["inputSchema"]["properties"].get("path").is_some(), "path is a parameter");
         assert!(t["inputSchema"]["required"].as_array().map_or(true, |r| r.is_empty()), "no folder named reads every listed one");
     }
@@ -5809,7 +6166,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let mut settings = cat.settings();
-        settings.library_root = root.join("lib").to_string_lossy().into_owned();
+        settings.folders = Some(vec![storylight_ingest::MediaResource::at(root.join("lib").to_string_lossy())]);
         cat.save_settings(&settings).unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
@@ -5975,6 +6332,37 @@ mod tests {
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         (root, cat, cid, dir)
+    }
+
+    /// #1113: the tools count a bracket as one photo, with its strongest flag; a flag through them lands on its three raws and not the camera's JPG.
+    #[test]
+    fn the_tools_count_a_bracket_as_one_photo() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-bracket-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let rows: Vec<storylight_catalog::ExifRow> = [("a.cr3", "1/125", 1000), ("b.cr3", "1/500", 1000), ("c.cr3", "1/30", 1001), ("d.jpg", "1/125", 1001)]
+            .iter()
+            .map(|(file, shutter, at)| {
+                std::fs::write(coll.join(file), b"x").unwrap();
+                let facts = storylight_ingest::capture::ExifFacts { shutter: Some((*shutter).into()), aperture: Some(8.0), iso: Some(100), captured_at: Some(*at), ..Default::default() };
+                storylight_catalog::ExifRow { path: pathkey::canon(&format!("{dir}/{file}")), model: None, exif_json: Some(serde_json::to_string(&facts).unwrap()), captured_at: Some(*at), width: None, height: None }
+            })
+            .collect();
+        cat.set_exif_rows(&rows).unwrap();
+        cat.set_flag(&storylight_ingest::location::File::parse(&rows[1].path).unwrap(), 1, Actor::User, SeqId::or_new(None)).unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "counts_only": true}));
+        assert!(!e && t.contains("1 picks, 0 kept, 1 undecided, 0 rejects"), "the bracket picked, the JPG not: {t}");
+        let (t, e) = call(&ctx, "collection_list", json!({}));
+        assert!(!e && t.lines().any(|l| l.starts_with(&cid) && l.contains("| Shoot | 2 |")), "two photos: {t}");
+        cat.transaction(|tx| tx.set_shortlisted(&storylight_ingest::location::File::parse(&rows[2].path).unwrap(), true)).unwrap();
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "counts_only": true}));
+        assert!(!e && t.contains("1 shortlisted"), "a wing on the shortlist lists the bracket: {t}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// #1091: `frame_list` takes the Filter card's filter (the page's string, or {flags, shortlisted}), opens with the card's counts, pages by `offset` with the
@@ -7440,9 +7828,9 @@ mod tests {
 
         // vibes (#649): a photo's look saved by group, applied to photos as one change
         let (t, e) = call(&ctx, "develop_vibe_list", json!({}));
-        assert!(!e && t.contains("True to life") && t.contains("\"built_in\": true") && !t.contains("\"name\": \"Warm\""), "the built-ins are there and none of the user's yet: {t}");
+        assert!(!e && !t.contains("\"name\""), "none of the user's yet: {t}");
         let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["c.jpg"], "name": "Warm"}));
-        assert!(e && t.contains("Warm") && t.contains("The vibes are") && t.contains("Matte"), "applying a vibe that is not there says so and names the ones there are: {t}");
+        assert!(e && t.contains("Warm") && t.contains("No vibe is saved"), "applying a vibe that is not there says so: {t}");
         let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Warm", "groups": ["colour"]}));
         assert!(!e && t.contains("Warm") && t.contains("colour"), "save failed: {t}");
         let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "nope.jpg", "name": "X"}));
@@ -7469,16 +7857,12 @@ mod tests {
         assert!(!e && t.contains("replaced"), "the same name, whatever its case, replaces: {t}");
         let (t, _) = call(&ctx, "develop_vibe_list", json!({}));
         assert_eq!(t.matches("\"name\": \"WARM\"").count() + t.matches("\"name\": \"Warm\"").count(), 1, "still one of the user's vibes: {t}");
-        let (t2, e2) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "matte"}));
-        assert!(e2 && t2.contains("built-in"), "a built-in's name is not taken by a saved one: {t2}");
-        let (t2, e2) = call(&ctx, "develop_vibe_remove", json!({"name": "Matte"}));
-        assert!(e2 && t2.contains("cannot be deleted"), "a built-in is not deleted: {t2}");
         let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["c.jpg", "nope.jpg"], "name": "Warm"}));
         assert!(e && t.contains("nope.jpg"), "a missing photo refuses the whole apply: {t}");
         let (t, e) = call(&ctx, "develop_vibe_remove", json!({"name": "warm"}));
         assert!(!e && t.contains("Deleted"), "remove failed: {t}");
         let (t, _) = call(&ctx, "develop_vibe_list", json!({}));
-        assert!(!t.contains("\"WARM\"") && !t.contains("\"Warm\"") && t.contains("Matte"), "the look is gone, the built-ins stay: {t}");
+        assert!(!t.contains("\"WARM\"") && !t.contains("\"Warm\"") , "the look is gone: {t}");
         assert_eq!(value("c.jpg", "exposure"), before[1].0, "photos are untouched by deleting a vibe");
         let (t, e) = call(&ctx, "develop_vibe_remove", json!({"name": "warm"}));
         assert!(e && t.contains("warm"), "deleting what is not there says so: {t}");

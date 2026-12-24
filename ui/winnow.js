@@ -44,6 +44,8 @@ const WINNOW_HOLD_MS = 300;
 const WINNOW_IDLE_MS = 2000;
 /// A pointer that moves more than this before the hold is a drag, not a hold.
 const WINNOW_HOLD_SLOP = 6;
+/// The widest crop the backend sends (main.rs, preview_response).
+const WINNOW_CROP_MAX = 2048;
 
 /// Most frames on one page (the doc, §3.2a).
 const WINNOW_PAGE_MAX = 8;
@@ -109,6 +111,7 @@ function winnowToggle(on = !winnowState.on) {
   if (!stackOpen() || gridViewOpen()) return; // (no Winnow in the Grid view, #839)
   winnowState.on = !!on;
   applyBodyClasses();
+  winnowEndZoom();
   if (!winnowState.on) winnowRelease();
   winnowState.page = 0;
   winnowState.pass = 1;
@@ -128,6 +131,7 @@ function winnowLeave() {
 }
 
 function winnowSetPass(pass) {
+  winnowEndZoom();
   winnowState.pass = pass;
   winnowState.page = 0;
   winnowPaintHeader();
@@ -136,6 +140,7 @@ function winnowSetPass(pass) {
 
 function winnowMovePage(delta) {
   if (!winnowState.on) return;
+  winnowEndZoom();
   const pages = winnowPages(winnowPassFigures(), winnowPageCap()).length;
   winnowState.page = Math.max(0, Math.min(pages - 1, winnowState.page + delta));
   winnowPaintHeader();
@@ -193,7 +198,8 @@ function winnowPaintHeader() {
   if (nav) nav.hidden = !winnowState.on;
   if (foot) foot.hidden = !winnowState.on;
   if (!winnowState.on) return;
-  const figs = winnowFigures();
+  // counted as photos: an opened bracket's figures are one (#1113)
+  const figs = [...new Map(winnowFigures().map((f) => [unitKeyOf(f.dataset.path), f])).values()];
   const picks = figs.filter((f) => flagOf(f.dataset.path) === 1).length;
   const keeps = figs.filter((f) => flagOf(f.dataset.path) === 2).length;
   const rejects = figs.filter((f) => flagOf(f.dataset.path) === -1).length;
@@ -302,6 +308,8 @@ function winnowLayout(grid) {
   const w = room ? room.w : grid.clientWidth;
   const h = room ? room.h : 400;
   winnowDeclarePage(page);
+  // the latched zoom lasts as long as its page does (a flag in pass 2, a narrower window, an arrow across the edge)
+  if (winnowGesture.latch && winnowGesture.latch.points.map((p) => p.path).join("|") !== page.map((f) => f.dataset.path).join("|")) winnowEndZoom();
   if (w <= 0 || h <= 0) return true;
   const GAP = 8;
   const ars = page.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
@@ -319,6 +327,7 @@ function winnowLayout(grid) {
     f.style.height = `${b.h}px`;
     f.style.margin = `${Math.floor((a.cellH - b.h) / 2)}px ${Math.floor((a.cellW - b.w) / 2)}px ${Math.ceil((a.cellH - b.h) / 2)}px ${Math.ceil((a.cellW - b.w) / 2)}px`;
   });
+  if (winnowGesture.latch) winnowShowCrops(winnowGesture.latch.points, winnowGesture.latch.z); // the cells may have changed size
   return true;
 }
 
@@ -351,6 +360,7 @@ function winnowDeclarePage(page) {
 /// Winnow closed (or the drawer did): the backend drops the previews.
 function winnowRelease() {
   winnowEndHold();
+  winnowEndZoom();
   clearTimeout(winnowIdleTimer);
   winnowState.on = false;
   applyBodyClasses();
@@ -364,9 +374,12 @@ function winnowRelease() {
 const winnowCropSrc = (path, cx, cy, size) =>
   `http://preview.localhost/?path=${encodeURIComponent(pathKey(path))}&cx=${cx.toFixed(5)}&cy=${cy.toFixed(5)}&size=${size}`;
 
-// The hold in progress: { fig, start: {x, y}, timer, active, points: [{fig, path, cx, cy, matched, w, h}] }.
-// loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
-let winnowHold = null;
+// The zoom gestures on the frames. `hold`: the press in progress, { fig, start: {x, y}, timer, active, points:
+// [{fig, path, cx, cy, matched, w, h}] }, or null. `latch`: the latched zoom (#1098), { z (1 = 100%), points, last: the
+// pointer as last seen }, or null. `pointer`: where the pointer was last seen and on which frame (for Z). `ask`:
+// the newest latch asked for. `travel`: the wheel's travel not yet a step.
+// loose: in-progress view gestures: they live only while the page they were made on is shown
+const winnowGesture = { hold: null, latch: null, pointer: null, ask: 0, travel: 0 };
 
 /// Where a pointer is on a frame as fractions of the picture (the picture sits letterboxed in its cell).
 function winnowFrameFraction(fig, ev) {
@@ -377,27 +390,32 @@ function winnowFrameFraction(fig, ev) {
   return { x: Math.max(0, Math.min(1, (ev.clientX - left) / w)), y: Math.max(0, Math.min(1, (ev.clientY - top) / h)) };
 }
 
-function winnowEndHold() {
-  if (!winnowHold) return;
-  clearTimeout(winnowHold.timer);
-  if (winnowHold.active) {
-    for (const p of winnowHold.points) {
-      p.fig.querySelector(".winnow-zoom")?.remove();
-      p.fig.querySelector(".winnow-note")?.remove();
-      p.fig.classList.remove("winnow-zooming");
-    }
+function winnowClearCrops(points) {
+  for (const p of points) {
+    p.fig.querySelector(".winnow-zoom")?.remove();
+    p.fig.querySelector(".winnow-note")?.remove();
+    p.fig.classList.remove("winnow-zooming");
   }
-  winnowHold = null;
 }
 
-/// Show each point's crop in its figure: at 100% (one device pixel per picture pixel), the cell's
-/// larger side wide, centred on the matching point; frames that did not line up say so.
-function winnowShowCrops() {
-  if (!winnowHold) return;
-  const dpr = window.devicePixelRatio || 1;
-  for (const p of winnowHold.points) {
-    const r = p.fig.getBoundingClientRect();
-    const side = Math.max(r.width, r.height);
+function winnowEndHold() {
+  if (!winnowGesture.hold) return;
+  clearTimeout(winnowGesture.hold.timer);
+  if (winnowGesture.hold.active) winnowClearCrops(winnowGesture.hold.points);
+  winnowGesture.hold = null;
+}
+
+/// The most picture pixels a cell shows across, in device px (its larger side).
+function winnowCellPx(fig) {
+  const r = fig.getBoundingClientRect();
+  return Math.max(r.width, r.height) * (window.devicePixelRatio || 1);
+}
+
+/// Show each point's crop in its figure at zoom `z` (1 = 100%, one device pixel per picture pixel): the crop is the
+/// cell's larger side / z wide, centred on the matching point, so the image's own scaling does the rest; frames that
+/// did not line up say so.
+function winnowShowCrops(points, z = 1) {
+  for (const p of points) {
     let img = p.fig.querySelector(".winnow-zoom");
     if (!img) {
       img = document.createElement("img");
@@ -405,7 +423,8 @@ function winnowShowCrops() {
       img.draggable = false;
       p.fig.appendChild(img);
     }
-    img.src = winnowCropSrc(p.path, p.cx, p.cy, Math.ceil(side * dpr));
+    const src = winnowCropSrc(p.path, p.cx, p.cy, Math.ceil(winnowCellPx(p.fig) / z));
+    if (img.getAttribute("src") !== src) img.src = src;
     p.fig.classList.add("winnow-zooming");
     let note = p.fig.querySelector(".winnow-note");
     if (!p.matched) {
@@ -420,22 +439,118 @@ function winnowShowCrops() {
   }
 }
 
-async function winnowStartHold(hold) {
+/// Where each frame of the page zooms for the point `ev` on `fig`: [{fig, path, cx, cy, matched, w, h}].
+async function winnowZoomPoints(fig, ev) {
   const figs = winnowFigures().filter((f) => !f.classList.contains("winnow-off"));
-  const f = winnowFrameFraction(hold.fig, hold.last);
+  const f = winnowFrameFraction(fig, ev);
   let pts = [];
   try {
-    pts = await invoke("winnow_points", { held: hold.fig.dataset.path, x: f.x, y: f.y, paths: figs.map((g) => g.dataset.path) });
+    pts = await invoke("winnow_points", { held: fig.dataset.path, x: f.x, y: f.y, paths: figs.map((g) => g.dataset.path) });
   } catch (e) {}
-  if (winnowHold !== hold) return; // released while the points were being worked out
   const byPath = new Map((pts || []).map((p) => [p.path, p]));
-  hold.points = figs.map((fig) => {
-    const p = byPath.get(fig.dataset.path) || {};
+  return figs.map((g) => {
+    const p = byPath.get(g.dataset.path) || {};
     // A frame the backend knows nothing about zooms on the same fractions, marked not matched.
-    return { fig, path: fig.dataset.path, cx: p.cx ?? f.x, cy: p.cy ?? f.y, matched: p.matched ?? fig === hold.fig, w: p.w || 0, h: p.h || 0 };
+    return { fig: g, path: g.dataset.path, cx: p.cx ?? f.x, cy: p.cy ?? f.y, matched: p.matched ?? g === fig, w: p.w || 0, h: p.h || 0 };
   });
+}
+
+/// The pointer moved by (dx, dy) CSS px at zoom `z`: each picture follows it, so the crop centre moves the other way.
+function winnowPan(points, dx, dy, z) {
+  const dpr = window.devicePixelRatio || 1;
+  for (const p of points) {
+    if (p.w > 0) p.cx = Math.max(0, Math.min(1, p.cx - (dx * dpr) / (p.w * z)));
+    if (p.h > 0) p.cy = Math.max(0, Math.min(1, p.cy - (dy * dpr) / (p.h * z)));
+  }
+}
+
+async function winnowStartHold(hold) {
+  const points = await winnowZoomPoints(hold.fig, hold.last);
+  if (winnowGesture.hold !== hold) return; // released while the points were being worked out
+  hold.points = points;
   hold.active = true;
-  winnowShowCrops();
+  winnowShowCrops(points);
+}
+
+// ---- the latched zoom (#1098): double-click, the wheel or Z ------------------------------
+
+/// The wheel travel that is one step (a mouse's notch is about 100; a touchpad sends many small ones).
+const WINNOW_WHEEL_STEP = 50;
+
+/// Back to fit: true when a zoom was on (or on its way), so Esc stops there.
+function winnowEndZoom() {
+  winnowGesture.ask++;
+  winnowGesture.travel = 0;
+  if (!winnowGesture.latch) return false;
+  winnowClearCrops(winnowGesture.latch.points);
+  winnowGesture.latch = null;
+  return true;
+}
+
+/// Latch the zoom on the point `ev` of `fig`, at `z`; no `z`: the first step there is for that frame (known once its size is).
+async function winnowZoomAt(fig, ev, z) {
+  const ask = ++winnowGesture.ask;
+  const points = await winnowZoomPoints(fig, ev);
+  if (ask !== winnowGesture.ask || !winnowState.on) return; // ended, or asked again, meanwhile
+  winnowEndHold();
+  if (!z) {
+    const hit = points.find((p) => p.fig === fig);
+    z = winnowSteps(fig, hit?.w, hit?.h)[0];
+  }
+  winnowGesture.latch = { z, points, last: { clientX: ev.clientX, clientY: ev.clientY } };
+  winnowShowCrops(points, z);
+}
+
+/// The zoom steps for `fig`, 1 = 100%: Full view's (each twice the last), from the first that a crop can show (the
+/// backend sends at most WINNOW_CROP_MAX px) or twice fitted, up to Full view's deepest, and 100% at least.
+function winnowSteps(fig, w, h) {
+  const r = fig.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const low = Math.max(winnowCellPx(fig) / WINNOW_CROP_MAX, w > 0 && h > 0 ? 2 * Math.min(r.width / w, r.height / h) * dpr : 1);
+  const high = w > 0 && h > 0 ? Math.pow(FV_ZOOM_STEP, FV_ZOOM_MAX) * Math.min(window.innerWidth / w, window.innerHeight / h) * dpr : 1;
+  const steps = [1];
+  for (let z = 1 / FV_ZOOM_STEP; z >= low; z /= FV_ZOOM_STEP) steps.unshift(z);
+  for (let z = FV_ZOOM_STEP; z <= high; z *= FV_ZOOM_STEP) steps.push(z);
+  return steps;
+}
+
+/// One wheel step on `fig`: in (+1) or out (-1). From fit the first step zooms on the pointer; further steps keep the
+/// spot under the pointer where it is, in every frame.
+function winnowWheelStep(fig, ev, dir) {
+  const latch = winnowGesture.latch;
+  if (!latch) {
+    if (dir < 0) return;
+    winnowZoomAt(fig, ev);
+    return;
+  }
+  const hit = latch.points.find((p) => p.fig === fig) || latch.points[0];
+  if (!hit) return;
+  const steps = winnowSteps(hit.fig, hit.w, hit.h);
+  const at = steps.indexOf(latch.z) + dir;
+  if (at < 0) return void winnowEndZoom();
+  if (at >= steps.length) return;
+  const z = steps[at];
+  const r = fig.getBoundingClientRect();
+  const ox = ev.clientX - (r.left + r.width / 2), oy = ev.clientY - (r.top + r.height / 2);
+  const k = 1 - latch.z / z;
+  winnowPan(latch.points, -ox * k, -oy * k, latch.z);
+  latch.z = z;
+  winnowShowCrops(latch.points, z);
+}
+
+/// The Z key: the same latch as a double-click, at the frame under the pointer (else the cursor frame's middle).
+function winnowZoomKey() {
+  if (!winnowState.on) return false;
+  if (winnowEndZoom()) return true;
+  let ev = winnowGesture.pointer;
+  let fig = ev?.fig;
+  if (!fig || !fig.isConnected || fig.classList.contains("winnow-off")) {
+    fig = winnowFigures().find((f) => !f.classList.contains("winnow-off") && f.dataset.file === focusFile);
+    if (!fig) return true;
+    const r = fig.getBoundingClientRect();
+    ev = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+  }
+  winnowZoomAt(fig, ev, 1);
+  return true;
 }
 
 if (typeof document !== "undefined") {
@@ -445,12 +560,13 @@ if (typeof document !== "undefined") {
     const fig = e.target.closest && e.target.closest(".stack-loupe .frame-grid.winnow figure");
     if (!fig) return;
     winnowEndHold();
+    if (winnowGesture.latch) return; // already zoomed: a press selects or drags, and keeps the zoom
     const hold = { fig, start: { x: e.clientX, y: e.clientY }, last: e, active: false, points: [], timer: null };
     hold.timer = setTimeout(() => winnowStartHold(hold), WINNOW_HOLD_MS);
-    winnowHold = hold;
+    winnowGesture.hold = hold;
   });
   document.addEventListener("pointermove", (e) => {
-    const hold = winnowHold;
+    const hold = winnowGesture.hold;
     if (!hold) return;
     if (!hold.active) {
       // Moving first is the drag that makes a stack, not a hold.
@@ -458,15 +574,37 @@ if (typeof document !== "undefined") {
       else hold.last = e;
       return;
     }
-    // Panning: the picture follows the pointer, so the crop centre moves the other way.
-    const dx = e.clientX - hold.last.clientX, dy = e.clientY - hold.last.clientY;
-    const dpr = window.devicePixelRatio || 1;
-    for (const p of hold.points) {
-      if (p.w > 0) p.cx = Math.max(0, Math.min(1, p.cx - (dx * dpr) / p.w));
-      if (p.h > 0) p.cy = Math.max(0, Math.min(1, p.cy - (dy * dpr) / p.h));
-    }
+    winnowPan(hold.points, e.clientX - hold.last.clientX, e.clientY - hold.last.clientY, 1);
     hold.last = e;
-    if (!hold.raf) hold.raf = requestAnimationFrame(() => { hold.raf = 0; winnowShowCrops(); });
+    if (!hold.raf) hold.raf = requestAnimationFrame(() => { hold.raf = 0; if (winnowGesture.hold === hold) winnowShowCrops(hold.points); });
   });
   for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => winnowEndHold());
+  // Zoomed and latched, the pointer over any frame pans them all; a held button is a drag, not a pan.
+  document.addEventListener("pointermove", (e) => {
+    const over = e.target.closest && e.target.closest(".stack-loupe .frame-grid.winnow figure");
+    winnowGesture.pointer = { clientX: e.clientX, clientY: e.clientY, fig: over };
+    const latch = winnowGesture.latch;
+    if (!latch) return;
+    const last = latch.last;
+    latch.last = over && !e.buttons ? winnowGesture.pointer : null;
+    if (!latch.last || !last) return;
+    winnowPan(latch.points, e.clientX - last.clientX, e.clientY - last.clientY, latch.z);
+    winnowShowCrops(latch.points, latch.z); // (pointer moves already come once a frame)
+  });
+  document.addEventListener("dblclick", (e) => {
+    if (!winnowState.on) return;
+    const fig = e.target.closest && e.target.closest(".stack-loupe .frame-grid.winnow figure");
+    if (fig && !winnowEndZoom()) winnowZoomAt(fig, e, 1);
+  });
+  document.addEventListener("wheel", (e) => {
+    if (!winnowState.on || e.ctrlKey) return;
+    const fig = e.target.closest && e.target.closest(".stack-loupe .frame-grid.winnow figure");
+    if (!fig) return;
+    e.preventDefault();
+    winnowGesture.travel += e.deltaY;
+    if (Math.abs(winnowGesture.travel) < WINNOW_WHEEL_STEP) return;
+    const dir = winnowGesture.travel < 0 ? 1 : -1;
+    winnowGesture.travel = 0;
+    winnowWheelStep(fig, e, dir);
+  }, { passive: false });
 }

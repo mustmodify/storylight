@@ -368,7 +368,14 @@ function wireFrameDrag(fig, g0, panel) {
     const stack = under && under.closest ? under.closest(".stack") : null;
     if (st.target && st.target !== stack) st.target.classList.remove("drop-target");
     if (stack) stack.classList.add("drop-target");
+    if (st.target !== stack) {
+      // decided once per target, from the shapes the grid already knows
+      const dest = stack && groupingOfCard(stack.closest(".grouping"));
+      const mine = gNow();
+      st.mixes = !!dest && dest.key !== mine.key && mixesOrientations(stackOrientations({ frames: mine.frames.filter((f) => st.files.includes(f.filename)) }), stackOrientations(dest));
+    }
     st.target = stack;
+    showOrientWarning(st.mixes, e.clientX, e.clientY);
   });
   const finish = async (ev) => {
     if (!st) return;
@@ -378,7 +385,12 @@ function wireFrameDrag(fig, g0, panel) {
     try { fig.releasePointerCapture(s.pid); } catch {}
     if (s.ghost) s.ghost.remove();
     if (s.target) s.target.classList.remove("drop-target");
+    showOrientWarning(false);
     if (!s.moved) return; // a plain click; handled by the click listener
+    if (ev && ev.type === "pointercancel") {
+      settleDrawerRepaint(); // the drag was taken away, not let go: nothing is dropped (#1153)
+      return;
+    }
     // Released inside the drawer, over its own frames: a short drag while selecting,
     // not a drop on empty space. Nothing to do (#320).
     if (ev && ev.type === "pointerup" && document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".stack-loupe")) {
@@ -500,9 +512,37 @@ window.addEventListener("pointerup", () => {
   }
 });
 
+/// The share of a card's width, at each side, where a drop goes between the stacks instead of into one (#1097: JW asked for 20%).
+const STACK_INSERT_EDGE = 0.2;
+
+/// Whether dropping what is dragged on a stack mixes portrait and landscape (#1097): each side is all one of the two, and they differ.
+/// The arguments are stackOrientations' lists; a mixed or square or unknown side warns of nothing.
+function mixesOrientations(dragged, target) {
+  return dragged.length === 1 && target.length === 1 && [dragged[0], target[0]].sort().join() === "landscape,portrait";
+}
+
+/// The warning at the pointer: a tall box and a wide box over each other. It never stops the drop.
+function showOrientWarning(on, x, y) {
+  let el = showOrientWarning.el;
+  if (!on) {
+    if (el) el.remove();
+    showOrientWarning.el = null;
+    return;
+  }
+  if (!el) {
+    el = showOrientWarning.el = document.createElement("div");
+    el.className = "orient-warning";
+    el.title = "Portrait and landscape";
+    el.innerHTML = '<svg viewBox="0 0 36 36" width="36" height="36" aria-label="Mixing portrait and landscape"><rect x="10" y="3" width="16" height="30" rx="2"/><rect x="3" y="10" width="30" height="16" rx="2"/></svg>';
+    document.body.appendChild(el);
+  }
+  el.style.left = `${x + 14}px`;
+  el.style.top = `${y - 44}px`;
+}
+
 /// What a drop at (x, y) would do for the dragged grouping `key`: `{ merge }`
 /// (the stack under the cursor, as before), `{ card, after }` (insert beside a
-/// grid card: its outer quarter on either side, or the gap next to it), or null.
+/// grid card: its outer fifth on either side, or the gap next to it), or null.
 function dropZoneAt(x, y, key) {
   // The stack column one card wide (levels 2 and 3, #750): the cards are stacked, so "beside" is above and below
   const oneWide = !!stackCol && stackCol.oneWide;
@@ -516,8 +556,8 @@ function dropZoneAt(x, y, key) {
     if (card.dataset.key === key) return null;
     const r = card.getBoundingClientRect();
     const f = oneWide ? (y - r.top) / Math.max(1, r.height) : (x - r.left) / Math.max(1, r.width);
-    if (f < 0.25) return { card, after: false };
-    if (f > 0.75) return { card, after: true };
+    if (f < STACK_INSERT_EDGE) return { card, after: false };
+    if (f > 1 - STACK_INSERT_EDGE) return { card, after: true };
     const merge = under.closest(".stack");
     return merge ? { merge } : null;
   }
@@ -593,8 +633,15 @@ function wireStackDrag(g0, stack) {
     }
     if (targetStack && targetStack !== stack) {
       targetStack.classList.add("drop-target");
+      if (dragState.target !== targetStack) {
+        // what would go in: this stack, and the rest of the selection it belongs to
+        const moved = selectedGroupings.has(g.key) ? groupings.filter((x) => x.key === g.key || selectedGroupings.has(x.key)) : [g];
+        const dest = groupingOfCard(targetStack.closest(".grouping"));
+        dragState.mixes = !!dest && !moved.includes(dest) && mixesOrientations(stackOrientations({ frames: moved.flatMap((x) => x.frames) }), stackOrientations(dest));
+      }
       dragState.target = targetStack;
     }
+    showOrientWarning(!!dragState.target && dragState.mixes, e.clientX, e.clientY);
     // Near a card's edge (or in the gap beside it) the drop is an
     // insertion, shown as a bar in the gap, not a merge.
     const same = (a, b) => a && b && a.card === b.card && a.after === b.after;
@@ -626,6 +673,7 @@ function wireStackDrag(g0, stack) {
     stack.classList.remove("dragging");
     if (state.ghost) state.ghost.remove();
     if (state.target) state.target.classList.remove("drop-target");
+    showOrientWarning(false);
     if (state.insert) state.insert.card.classList.remove("insert-before", "insert-after");
 
     // A scan partial that arrived mid-drag was held back; apply it now,
@@ -637,6 +685,12 @@ function wireStackDrag(g0, stack) {
         renderCollectionLive(stackOpen()); // (#876: the open stack stays open)
       }
     };
+
+    // A cancelled drag (alt-tab, an interrupted touch) is not a drop: nothing moves or merges, and nothing is selected (#1153).
+    if (e.type === "pointercancel") {
+      applyDeferred();
+      return;
+    }
 
     if (!state.moved) {
       // A click selects (Ctrl/Shift adds to or toggles the selection); opening

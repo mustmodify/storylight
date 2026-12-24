@@ -152,6 +152,10 @@ pub trait Target {
     /// The lens correction for the photo just loaded (a load clears the last one).
     fn set_lens(&mut self, lens: Option<LensProfile>);
     fn apply(&mut self, edit: &DevelopEdit);
+    /// What [`Target::apply`] changes, kept so a picture under another edit can be drawn and the live one put back (#1144).
+    type Live;
+    fn live(&self) -> Self::Live;
+    fn restore(&mut self, live: Self::Live);
     fn crop_tool(&mut self, active: bool, guide: Option<u32>);
     /// Draw mask `which` (counting from 1; 0 = none) red over the photo: view state (#147).
     fn mask_overlay(&mut self, which: u32);
@@ -235,6 +239,14 @@ impl Target for Viewport {
     }
     fn apply(&mut self, edit: &DevelopEdit) {
         apply_edit(self, edit)
+    }
+    type Live = (storylight_pipeline::PipelineParams, Vec<storylight_pipeline::masks::Mask>);
+    fn live(&self) -> Self::Live {
+        (self.params, self.masks.clone())
+    }
+    fn restore(&mut self, (params, masks): Self::Live) {
+        self.params = params;
+        self.masks = masks;
     }
     fn crop_tool(&mut self, active: bool, guide: Option<u32>) {
         self.params.crop_overlay = active;
@@ -379,6 +391,9 @@ pub enum Msg<T: Target> {
     Histogram { reply: Reply<T::Hist>, sampled: bool, bands: bool },
     /// A tile-size picture of the photo on screen as it is after every edit sent before this (#699).
     Tile { long_edge: u32, reply: Reply<TilePixels> },
+    /// #1144: the photo of open `gen` under `edit`, drawn at `long_edge`; the picture on screen stays as it was. Refused once
+    /// another photo has been opened.
+    FilterTile { gen: u64, edit: Box<DevelopEdit>, long_edge: u32, reply: Reply<TilePixels> },
     /// Remove (#913): the finished fills of the photo's spots, written into the working image where this message falls in the batch;
     /// answered with how many were drawn. `key` names the list, so the same list again does nothing.
     Fills { key: u64, patches: Vec<storylight_pipeline::fills::FillPatch>, reply: Reply<usize> },
@@ -915,6 +930,25 @@ where
     }
 }
 
+/// The photo under `edit`, drawn at `long_edge`, with the live edit put back however the draw ends (an error or a panic).
+pub(crate) fn filter_tile<T: Target>(t: &mut T, edit: &DevelopEdit, long_edge: u32) -> anyhow::Result<TilePixels> {
+    struct Back<'a, T: Target> {
+        t: &'a mut T,
+        live: Option<T::Live>,
+    }
+    impl<T: Target> Drop for Back<'_, T> {
+        fn drop(&mut self) {
+            if let Some(live) = self.live.take() {
+                self.t.restore(live);
+            }
+        }
+    }
+    let live = t.live();
+    let back = Back { t, live: Some(live) };
+    back.t.apply(edit);
+    back.t.tile(long_edge)
+}
+
 /// The index of a message's kind in `frame_spans::MSG_KINDS` (#1006).
 fn msg_kind<T: Target>(m: &Msg<T>) -> usize {
     msg_kind_named(match m {
@@ -935,6 +969,7 @@ fn msg_kind<T: Target>(m: &Msg<T>) -> usize {
         Msg::Panes(_) => "panes",
         Msg::Histogram { .. } => "histogram",
         Msg::Tile { .. } => "tile",
+        Msg::FilterTile { .. } => "tile",
         Msg::Fills { .. } => "fills",
         Msg::Crop { .. } => "crop",
         Msg::Frame(_) => "frame",
@@ -968,6 +1003,7 @@ fn apply_batch<T, P>(
 
     let mut p: Pending<T> = Pending { params: Vec::new(), loads: Vec::new(), dirty: false };
     let mut tiles: Vec<(u32, Reply<TilePixels>)> = Vec::new();
+    let mut squares: Vec<(u64, Box<DevelopEdit>, u32, Reply<TilePixels>)> = Vec::new();
     let mut coverages: Vec<Reply<(f32, f32)>> = Vec::new();
     let mut mask_thumbs: Vec<(Vec<u32>, Reply<Vec<MaskThumb>>)> = Vec::new();
     let start = Instant::now();
@@ -1157,6 +1193,7 @@ fn apply_batch<T, P>(
             Msg::MaskThumbs { which, reply } => mask_thumbs.push((which, reply)),
             Msg::Histogram { reply, sampled, bands } => s.hist.waiting.push((reply, sampled, bands)),
             Msg::Tile { long_edge, reply } => tiles.push((long_edge, reply)),
+            Msg::FilterTile { gen, edit, long_edge, reply } => squares.push((gen, edit, long_edge, reply)),
         }
     }
 
@@ -1222,6 +1259,15 @@ fn apply_batch<T, P>(
         let _ = r.send(rendered.clone().map(|_| ms));
     }
     answer_tiles(target, tiles);
+    // #1144: after the frame and the tiles, so the edit put back is the newest one
+    for (gen, edit, long_edge, reply) in squares {
+        let _held = crate::frame_spans::MsgTimer::new(msg_kind_named("tile"));
+        let _ = reply.send(match target.as_mut() {
+            _ if gen != OPEN_GEN.load(SeqCst) || s.loaded_gen != gen => Err(SUPERSEDED.to_string()),
+            Some(t) => filter_tile(t, &edit, long_edge).map_err(|e| e.to_string()),
+            None => Err("viewport not ready".to_string()),
+        });
+    }
     // after the frame too: the coverage is of the mask as every edit of this batch leaves it (#855)
     let _held = (!coverages.is_empty()).then(|| crate::frame_spans::MsgTimer::new(msg_kind_named("mask_coverage")));
     for reply in coverages {
@@ -1305,6 +1351,8 @@ mod tests {
         log: Log,
         /// Each render sleeps this long, standing in for the GPU.
         render_ms: u64,
+        /// The Exposure last applied: the live edit, as far as the fake has one.
+        exposure: f32,
         /// Set by a test to stand in for a driver reset.
         lost: Arc<std::sync::atomic::AtomicBool>,
         /// What a test does to the histogram reads (#1024).
@@ -1370,7 +1418,16 @@ mod tests {
             self.log.push(format!("load {path}"));
             Ok(7)
         }
+        type Live = f32;
+        fn live(&self) -> f32 {
+            self.exposure
+        }
+        fn restore(&mut self, exposure: f32) {
+            self.exposure = exposure;
+            self.log.push(format!("restore {exposure}"));
+        }
         fn apply(&mut self, edit: &DevelopEdit) {
+            self.exposure = edit.exposure;
             seen_push(&self.log, "apply");
             self.log.push(format!("apply {}", edit.exposure));
         }
@@ -1420,6 +1477,7 @@ mod tests {
         }
         fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels> {
             self.log.push(format!("tile {long_edge}"));
+            anyhow::ensure!(self.exposure != 99.0, "the fake cannot draw this");
             Ok(TilePixels { rgb: vec![0; 3], w: 1, h: 1 })
         }
         fn histogram_start(&mut self, sampled: bool, _bands: bool, done: Box<dyn FnOnce(anyhow::Result<u32>) + Send>) -> anyhow::Result<()> {
@@ -1493,13 +1551,13 @@ mod tests {
                         // Made, but already erroring (a failed configure).
                         l.push(format!("make broken {w}x{h}"));
                         lost2.store(true, SeqCst);
-                        return Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone() });
+                        return Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone(), exposure: 0.0 });
                     }
                     _ => {}
                 }
                 l.push(format!("make {w}x{h}"));
                 lost2.store(false, SeqCst);
-                Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone() })
+                Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone(), exposure: 0.0 })
             },
             |_, _, w, h| (w as u32, h as u32),
             {
@@ -1863,6 +1921,35 @@ mod tests {
         let at = |what: &str| seen.iter().position(|l| l.starts_with(what));
         assert!(at("render").is_some() && at("tile 320") > at("render"), "the frame first, then the tile: {seen:?}");
         assert_eq!(seen.iter().filter(|l| l.starts_with("tile")).count(), 1, "{seen:?}");
+    }
+
+    fn filter_tile_msg(r: &Render<Fake>, gen: u64, exposure: f32) -> oneshot::Receiver<Result<TilePixels, String>> {
+        let (tx, rx) = oneshot::channel();
+        r.send(Msg::FilterTile { gen, edit: Box::new(edit(exposure)), long_edge: 576, reply: tx });
+        rx
+    }
+
+    /// #1144: a filter square is drawn after the live edit's frame and leaves the live edit as it was, also when the draw fails;
+    /// a square asked for a photo that is no longer the open one is refused.
+    #[test]
+    fn a_filter_square_leaves_the_live_edit_as_it_was_also_when_its_draw_fails() {
+        let _g = gen_lock();
+        let (r, log) = start(0);
+        rect(&r, 10.0, 10.0);
+        let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
+        let (tx, loaded) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "a".into(), decoded: (), lens: None, edit: edit(1.0), sent: Instant::now(), reply: tx });
+        assert!(wait(loaded).is_ok());
+        let seen_of = |log: &Log| log.take().into_iter().filter(|l| l.starts_with("apply ") || l.starts_with("tile") || l.starts_with("restore")).collect::<Vec<_>>();
+        log.take();
+        assert!(wait(filter_tile_msg(&r, gen, 2.0)).is_ok());
+        assert_eq!(seen_of(&log), ["apply 2", "tile 576", "restore 1"]);
+        let failed = wait(filter_tile_msg(&r, gen, 99.0));
+        assert!(failed.is_err(), "the fake cannot draw exposure 99");
+        assert_eq!(seen_of(&log), ["apply 99", "tile 576", "restore 1"]);
+        let stale = wait(filter_tile_msg(&r, gen - 1, 2.0));
+        assert!(stale.is_err());
+        assert_eq!(seen_of(&log), Vec::<String>::new());
     }
 
     /// #338: an open sends a blank first; when that frame goes out alone and the

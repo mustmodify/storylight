@@ -85,9 +85,7 @@ function applyGridShortlist() {
 
 /// How many photos of the open collection are on the shortlist (the header's "15 on the shortlist").
 function shortlistCount() {
-  let n = 0;
-  for (const g of groupings) for (const f of g.frames || []) if (shortlistedOf(f.path)) n++;
-  return n;
+  return unitCount(groupings.flatMap((g) => g.frames || []).filter((f) => shortlistedOf(f.path)));
 }
 
 // Every change, whoever made it (this screen, Claude, an undo, a redo), arrives as one photo.shortlist.changed fact { path, on }.

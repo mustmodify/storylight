@@ -209,6 +209,9 @@ pub fn record(cat: &Catalog, privacy: &PrivacyState, events: Vec<PageEvent>) {
         if let (true, Some(id)) = (p.click, p.id.as_deref()) {
             note_click_at(id, Instant::now());
         }
+        if p.ev == "ui.diag.freeze.mark" {
+            crate::diag::probe_window(); // #1099: the window thread's lag goes beside the page's mark
+        }
         let mut e = crate::applog::Event::new(&p.ev);
         e.ms = p.ms;
         e.id = p.id.as_deref();

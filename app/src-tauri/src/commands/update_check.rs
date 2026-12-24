@@ -1,6 +1,6 @@
 //! The update notice (#1090): at most once a day, in the background, the app asks the repository's public release list whether a newer version is out,
-//! and says so in the notice bar. No auto-install. Nothing is asked until [`crate::repo::REPO`] names the repository, and nothing when the setting
-//! "Check for new versions" is off.
+//! and says so in the notice bar. No auto-install. The repository is [`crate::repo::REPO`]; nothing is asked when the setting "Check for new
+//! versions" is off.
 //!
 //! The request is one GET of the public API with ONLY a fixed `User-Agent` (GitHub requires one; it carries no version, machine or id) and an `Accept`:
 //! no cookie, no token, no query string. The address of the page that opens is the release's own `html_url`, believed only when it begins with the
@@ -151,9 +151,6 @@ fn unix_now() -> i64 {
 
 /// Start the runner: after the splash is gone and [`FIRST_DELAY`], then every [`POLL`] (a pass asks only when a day is up).
 pub fn spawn(cat: std::sync::Arc<Catalog>) {
-    if crate::repo::REPO.is_empty() {
-        return; // nothing to ask yet: no thread either
-    }
     let _ = crate::spawn::spawn_named("update-check", crate::spawn::Kind::Place(storylight_metrics::place::Place::Upkeep), crate::spawn::Prio::Lower, move || {
         crate::splash::wait();
         std::thread::sleep(FIRST_DELAY);
@@ -240,6 +237,8 @@ mod tests {
         assert!(!is_newer("v1.0", "1.0.1"));
         assert!(is_newer("v1.0.2", "1.0.1") && is_newer(env!("CARGO_PKG_VERSION"), "v1.0.1"), "1.0.1 is told of this one: {}", env!("CARGO_PKG_VERSION"));
         assert!(!is_newer("v1.0.2", env!("CARGO_PKG_VERSION")), "and this one is not told of itself");
+        assert!(is_newer("v1.1.0", "1.0.2") && is_newer(env!("CARGO_PKG_VERSION"), "v1.0.2"), "1.0.2 is told of this one: {}", env!("CARGO_PKG_VERSION"));
+        assert!(!is_newer("v1.1.0", env!("CARGO_PKG_VERSION")), "and 1.1.0 is not told of itself");
     }
 
     #[test]
@@ -328,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_off_and_the_empty_repository_make_no_request_at_all() {
+    fn the_setting_off_and_an_empty_repository_make_no_request_at_all() {
         let (_turn, d, c) = cat("off");
         let n = RefCell::new(0);
         let fetch = |_: &str, _: &[(&str, &str)]| {
@@ -337,10 +336,9 @@ mod tests {
         };
         c.save_settings(&storylight_ingest::Settings { check_for_updates: false, ..c.settings() }).unwrap();
         assert_eq!(check_once(&c, REPO, "0.1.0", 1, &fetch), Outcome::Skipped, "the setting is off");
+        assert_eq!(run_check(&c, 1, &fetch), Outcome::Skipped, "off also stops the shipped repository's check");
         c.save_settings(&storylight_ingest::Settings { check_for_updates: true, ..c.settings() }).unwrap();
         assert_eq!(check_once(&c, "", "0.1.0", 1, &fetch), Outcome::Skipped, "no repository named");
-        assert_eq!(run_check(&c, 1, &fetch), Outcome::Skipped, "and the repository the program ships with is none");
-        assert_eq!(crate::repo::REPO, "");
         assert_eq!(*n.borrow(), 0, "not one request");
         assert_eq!(c.meta_get(META_AT).unwrap(), None, "and no attempt recorded");
         let _ = std::fs::remove_dir_all(&d);

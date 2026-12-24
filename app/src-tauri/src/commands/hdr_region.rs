@@ -397,8 +397,9 @@ mod tests {
         let h = c.transaction(|tx| tx.history_undo_next(history::LIBRARY)).unwrap().expect("a history entry");
         assert_eq!(h.topic, TOPIC);
         assert_eq!(h.label, format!("Exclude exposure 2 in region {right}"));
-        let undone = history::step(&c, history::LIBRARY, false, Actor::User).unwrap();
-        assert!(matches!(undone, history::Outcome::Applied { .. }), "{undone:?}");
+        // #1075: the reply of an undo says the saved file is not back with it
+        let undone = history::handle(&c, &Message::backend(history::UNDO, json!({ "scope": history::LIBRARY })), false).unwrap();
+        assert_eq!((undone["status"].as_str(), undone["note"].as_str()), (Some("applied"), Some(history::HDR_BEHIND_NOTE)), "{undone}");
         assert_eq!(stored(&c).region(right).unwrap().choice[1], Choice::Auto, "undone");
         let redone = history::step(&c, history::LIBRARY, true, Actor::User).unwrap();
         assert!(matches!(redone, history::Outcome::Applied { .. }));

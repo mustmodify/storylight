@@ -18,7 +18,8 @@ use super::list::COMMANDS;
 use super::{CommandSpec, Store};
 
 /// (row, reason): rows that change the library and have no button on purpose (agent-specific; Tech Lead).
-const NO_BUTTON: &[(&str, &str)] = &[];
+const NO_BUTTON: &[(&str, &str)] = &[
+];
 
 /// (row, reason): rows the person can press and agents cannot, BY RULING.
 const PERSON_ONLY: &[(&str, &str)] = &[
@@ -44,8 +45,6 @@ const NOT_OFFERED_YET: &[&str] = &[
     "library.verify.remove",
     "dev.settings.set",
     "describe.words.set",
-    "hdr.output.render",
-    "hdr.region.set",
     "ingest.event.merge.run",
     "ingest.event.split.run",
     "ingest.event.edits.reset",
@@ -240,7 +239,7 @@ fn every_row_that_changes_the_library_is_offered_to_agents_or_is_named() {
     for (id, why) in PERSON_ONLY {
         assert!(!why.is_empty() && !NOT_OFFERED_YET.contains(id), "{id}");
     }
-    assert_eq!(NOT_OFFERED_YET.len(), 23, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
+    assert_eq!(NOT_OFFERED_YET.len(), 21, "the list of rows with no ruling changed: a row joined it (a new one needs a ruling), or one was offered or ruled: update the count");
 }
 
 #[test]

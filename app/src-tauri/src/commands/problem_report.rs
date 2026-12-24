@@ -147,8 +147,8 @@ pub fn replacer_for(cat: &Catalog, settings: &Settings, home: Option<&str>) -> R
 
 /// The Sensitive folders the settings list (the writable folder's and each read-in-place one's).
 fn sensitive_folders(s: &Settings) -> Vec<String> {
-    let mut v: Vec<String> = s.library_sensitive.clone();
-    for o in s.library_more.iter().chain(s.overflow.iter()) {
+    let mut v = Vec::new();
+    for o in s.list() {
         v.extend(o.sensitive.iter().cloned());
     }
     v
@@ -221,7 +221,7 @@ pub fn settings_text(s: &Settings) -> String {
             Value::Array(a) => a.iter_mut().for_each(walk),
             Value::Object(m) => {
                 for (k, x) in m.iter_mut() {
-                    if k == "sensitive" || k == "library_sensitive" {
+                    if k == "sensitive" {
                         let n = x.as_array().map_or(0, Vec::len);
                         *x = json!(format!("{n} left out"));
                     } else {
@@ -425,7 +425,7 @@ pub fn check_target(path: &str, settings: &Settings) -> Result<PathBuf, String> 
         Some(d) if d.as_os_str().is_empty() || d.is_dir() => {}
         _ => return Err("That folder does not exist: choose a folder that does.".into()),
     }
-    if let Some(root) = storylight_catalog::root_of_in(settings, &pathkey::from_path(&target)) {
+    if let Some(root) = storylight_catalog::media_resource_of(settings, &pathkey::from_path(&target)) {
         return Err(format!("That place is inside the photo folder {}: choose somewhere outside your photos, so the report never lands among them.", root.name));
     }
     if target.exists() {
@@ -562,8 +562,7 @@ mod tests {
 
     fn settings_with(root: &str, hidden: &str) -> Settings {
         let mut s = Settings::default();
-        s.library_root = root.into();
-        s.library_sensitive = vec![hidden.into()];
+        s.folders = Some(vec![storylight_ingest::MediaResource { sensitive: vec![hidden.into()], ..storylight_ingest::MediaResource::at(root) }]);
         s
     }
 
@@ -627,7 +626,7 @@ mod tests {
         assert!(all.contains("<private>\\x.CR3") && all.contains("%USERPROFILE%\\AppData"));
         let info = String::from_utf8_lossy(&r.entries[0].bytes).into_owned();
         assert!(info.contains("graphics card: GPU adapter: Test GPU (Dx12)") && info.contains("app: 0.1.0 (build abc123)") && info.contains("catalog version: 36") && info.contains("windows: Windows 11"), "{info}");
-        assert!(info.contains("\"export_folder\": \"Wedding\"") && info.contains("\"library_root\": \"Photos\"") && !info.contains("D:\\") && !info.contains("E:\\"), "settings keep only the last names: {info}");
+        assert!(info.contains("\"export_folder\": \"Wedding\"") && info.contains("\"path\": \"Photos\"") && !info.contains("D:\\") && !info.contains("E:\\"), "settings keep only the last names: {info}");
         let folder = |n: &str| r.names.iter().find(|x| x.0 == "folder" && x.1 == n).map(|x| x.2);
         assert_eq!(folder("Beach Trip"), Some(2), "the preview lists the folder names found, counted");
         assert!(r.names.iter().any(|x| x.0 == "photo" && x.1 == "_T1A0001.CR3"), "{:?}", r.names);
@@ -639,7 +638,7 @@ mod tests {
     #[test]
     fn the_settings_text_drops_sensitive_folders_and_cuts_every_path() {
         let t = settings_text(&settings_with("E:\\Photography", "M:\\media\\Secret Place"));
-        assert!(!t.contains("Secret Place") && t.contains("1 left out") && t.contains("\"library_root\": \"Photography\""), "{t}");
+        assert!(!t.contains("Secret Place") && t.contains("1 left out") && t.contains("\"path\": \"Photography\""), "{t}");
     }
 
     #[test]
@@ -703,7 +702,7 @@ mod tests {
         assert_eq!(pre["sent"], false);
         assert!(pre["files"].as_array().unwrap().iter().any(|f| f["name"] == "info.txt"));
         assert!(pre["suggested_name"].as_str().unwrap().ends_with(".zip"));
-        assert!(pre["issue_url"].is_null(), "no address until the repository is named");
+        assert_eq!(pre["issue_url"], "https://github.com/mustmodify/storylight/issues/new");
         assert!(!pre.to_string().to_lowercase().contains("tucked away"));
         let out = d.join("out.zip");
         let saved = send(json!({ "path": out.to_string_lossy() })).unwrap();

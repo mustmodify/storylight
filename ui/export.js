@@ -111,7 +111,7 @@ function exportHtml(st, recent) {
   const paths = st.lists[st.source] || [];
   const tile = (t) => {
     const n = st.lists[t.id].length;
-    return `<button type="button" class="mask-tile export-tile${st.source === t.id ? " on" : ""}" data-export-source="${t.id}" role="radio" aria-checked="${st.source === t.id}"${n ? "" : " disabled"}><span class="mask-tile-word">${t.label}</span><span class="mask-tile-note">${n} photo${n === 1 ? "" : "s"}</span></button>`;
+    return `<button type="button" class="mask-tile export-tile${st.source === t.id ? " on" : ""}" data-export-source="${t.id}" role="radio" aria-checked="${st.source === t.id}"${n ? "" : " disabled"}><span class="mask-tile-word">${t.label}</span><span class="mask-tile-note">${n} ${fileWord()}${n === 1 ? "" : "s"}</span></button>`;
   };
   const sizeTile = (s) =>
     `<button type="button" class="mask-tile export-tile${st.size === s.id ? " on" : ""}" data-export-size="${s.id}" role="radio" aria-checked="${st.size === s.id}"><span class="mask-tile-word">${s.label}</span><span class="mask-tile-note">${s.id === "custom" ? "" : s.note}</span>${
@@ -137,7 +137,7 @@ function exportHtml(st, recent) {
     ${exportRoomHtml(st.room)}
     <p class="export-line" id="export-names">Each file keeps its original name with .jpg. ${esc(names)}</p>
     <p class="export-warn" id="export-error"${st.error ? "" : " hidden"}>${esc(st.error)}</p>
-    <div class="export-go"><button type="button" class="btn primary" id="export-run"${can ? "" : " disabled"}>Export ${n} photo${n === 1 ? "" : "s"}</button></div>
+    <div class="export-go"><button type="button" class="btn primary" id="export-run"${can ? "" : " disabled"}>Export ${n} ${fileWord()}${n === 1 ? "" : "s"}</button></div>
   </div>`;
 }
 
@@ -146,7 +146,7 @@ function exportProgressHtml(s) {
   const name = (p) => esc(Places.leaf(p));
   if (!s.done) {
     const pct = s.total ? Math.round(((Math.max(s.index, 1) - 1) / s.total) * 100) : 0;
-    return `<div class="export-wrap export-progress"><h3 class="export-h">Exporting photo ${Math.max(s.index, 1)} of ${s.total}</h3>
+    return `<div class="export-wrap export-progress"><h3 class="export-h">Exporting ${fileWord()} ${Math.max(s.index, 1)} of ${s.total}</h3>
       ${s.current ? `<img class="export-now" alt="" src="${esc(thumbSrc(s.current, 320))}"><div class="export-nowname">${name(s.current)}</div>` : ""}
       <div class="export-bar"><div class="export-fill" style="width:${pct}%"></div></div>
       <div class="export-go"><button type="button" class="btn" id="export-cancel">Cancel</button></div></div>`;

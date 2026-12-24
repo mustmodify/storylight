@@ -268,6 +268,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     let mut last_logged: Option<(SampleKey, Instant)> = None;
     let mut others = crate::splash::BusyWindow::new();
     let mut last_holds_note: Option<String> = None; // #1008: the last disagreement line's bands, so only a change is logged
+    let mut diag = crate::diag::Watch::default();
     loop {
         // The bus's own health rides the same tick: a drop or a slow delivery
         // since the last look is logged and announced once, not every tick.
@@ -323,7 +324,9 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             crate::applog::sys("health: a red sample (shown band stays until it holds for three)");
         }
         // the event log (#818): what loaded the machine, line by line with what the user waited on (#821)
-        let mut key = sample_key(&health, load, crate::bus_bridge::page_silent_ms(), own_share);
+        let silent_ms = crate::bus_bridge::page_silent_ms();
+        let mut key = sample_key(&health, load, silent_ms, own_share);
+        crate::diag::tick(&app, &mut diag, health.cpu.others_shown(), silent_ms); // #1099: developer mode only
         key.mcp_calls = crate::mcp_calls::outstanding().min(99) as i32;
         if should_log(last_logged, key, Instant::now()) {
             crate::applog::event(&crate::applog::Event::new("health.sample").extra(sample_event(key, raw_band)));

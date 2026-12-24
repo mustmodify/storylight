@@ -4,6 +4,11 @@
 // nothing. Part of landing any change to ui/bus.js, ui/state/ or the devboard.
 //
 //   node tools/ui-smoke/build.js out.html && node tools/ui-smoke/realframe-run.js out.html [chrome.exe]
+//
+// Two limits (#1154), so that a slow run does not look like a hang and a hang is still caught:
+// - STALL_S: no new check for this long is a hang. The longest wait between two checks of a good run is 12 s.
+// - LIMIT_S: the whole run, 2.5 times what it takes: MEASURED_S below (measured with a build running). Most of that is checks waiting out real timers, so a build beside the run
+//   changes it little (314 and 320 s with one running, 2026-12-24). When the run has grown, measure again and change MEASURED_S.
 const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -15,6 +20,9 @@ if (!fs.existsSync(page)) {
   console.error("usage: node tools/ui-smoke/realframe-run.js <ui-smoke.html> [chrome.exe]");
   process.exit(2);
 }
+const MEASURED_S = 320;
+const LIMIT_S = Number(process.env.SL_LIMIT_S) || 2.5 * MEASURED_S;
+const STALL_S = Number(process.env.SL_STALL_S) || 60;
 const port = 9300 + Math.floor(Math.random() * 500);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "sl-realframe-"));
 const chrome = spawn(chromePath, [`--remote-debugging-port=${port}`, "--headless=new", "--disable-gpu", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
@@ -69,21 +77,44 @@ let code = 1;
     await call("Page.navigate", { url: "file:///" + page.split(path.sep).join("/") });
     let results = null;
     let endMark;
-    for (let i = 0; i < 600; i++) {
+    const t0 = Date.now();
+    const elapsed = () => Math.round((Date.now() - t0) / 1000);
+    let count = 0;
+    let last = "(none)";
+    let movedAt = Date.now();
+    let gaveUp = "";
+    while (!results) {
       await sleep(500);
-      const r = await call("Runtime.evaluate", { expression: "window.__SL_DONE ? JSON.stringify({ results: window.__SL_RESULTS, end: window.__SL_END, stopped: window.__SL_STOPPED }) : null", returnByValue: true });
-      if (r.result && r.result.result && r.result.result.value) {
-        const got = JSON.parse(r.result.result.value);
-        results = got.results || [];
+      // a page whose thread is stuck answers nothing: the question is given up on, and counts as no progress
+      const r = await Promise.race([
+        call("Runtime.evaluate", {
+          expression: "(() => { const all = window.__SL_RESULTS || []; return JSON.stringify(window.__SL_DONE ? { results: all, end: window.__SL_END, stopped: window.__SL_STOPPED } : { count: all.length, last: all.length ? all[all.length - 1].name : null }); })()",
+          returnByValue: true,
+        }),
+        sleep(5000).then(() => ({})),
+      ]);
+      const value = r.result && r.result.result && r.result.result.value;
+      const got = value ? JSON.parse(value) : null;
+      if (got && got.results) {
+        results = got.results;
         endMark = got.end;
         break;
       }
+      if (got && got.count > count) {
+        count = got.count;
+        last = got.last;
+        movedAt = Date.now();
+      }
+      if (Date.now() - movedAt > STALL_S * 1000) gaveUp = `no new check for ${STALL_S} s: it hangs`;
+      else if (elapsed() > LIMIT_S) gaveUp = `it did not finish in ${LIMIT_S} s`;
+      if (gaveUp) break;
     }
     if (!results) {
-      console.log("the suite did not finish in 300 s");
+      console.log(`FAIL  the suite gave up after ${elapsed()} s, ${gaveUp}. ${count} checks done; the last one: ${last}`);
       code = 1;
       return;
     }
+    console.log(`the run took ${elapsed()} s (limit ${LIMIT_S} s)`);
     const failed = results.filter((x) => !x.pass);
     const skipped = results.filter((x) => x.skipped);
     console.log(`real-frame run: ${results.length - failed.length - skipped.length}/${results.length - skipped.length} passed, ${skipped.length} skipped (each counts as a failure here)`);

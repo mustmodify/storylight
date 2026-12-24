@@ -328,7 +328,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
     // Photos in an Overflow place are read in place: a move would take them out of it (or put photos into it) (#870, F2)
     let settings = c.cat.settings();
-    storylight_catalog::refuse_overflow_write(&settings, from)?;
+    storylight_catalog::refuse_read_only_write(&settings, from)?;
     let Some(to) = c.msg.payload.get("to").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
         // No `to`: a NEW collection, named `name`, in a folder the import template chooses (#485: "Move to a new collection")
         let name = c.msg.payload.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or("to or name is required: the collection to move them to, or the name of a new one")?;
@@ -337,7 +337,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         publish_changed(from, &col.path, &files);
         return Ok(Run::Done(json!({ "count": col.count, "from": from, "to": col.path, "name": col.name, "collection": col, "actor": by.actor })));
     };
-    storylight_catalog::refuse_overflow_write(&settings, to)?;
+    storylight_catalog::refuse_read_only_write(&settings, to)?;
     let live = |p: &str| c.cat.collections().map(|v| v.iter().any(|x| pathkey::canon(&x.0) == pathkey::canon(p))).map_err(|e| e.to_string());
     if !live(from)? {
         return Err(format!("{from} is not a collection"));

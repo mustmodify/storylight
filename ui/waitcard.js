@@ -26,7 +26,6 @@ const { WaitCard, waitCardClock } = (() => {
   const TOPIC_WORDS = {
     "stacking.ensure": "grouping photos",
     "library.sync.run": "synchronizing the library",
-    "library.overflow.run": "reading the extra folders",
     "develop.auto.run": "Auto color",
     "develop.vibe.run": "applying a look",
     "develop.backdrop.smooth.run": "smoothing the backdrop",
@@ -70,6 +69,8 @@ const { WaitCard, waitCardClock } = (() => {
     "camera.profiles.list": "read",
     "collection.statuses.list": "read",
     "crop.hints.get": "read",
+    "develop.artfilter.list": "read",
+    "develop.artfilter.run": "write",
     "develop.edit.get": "read",
     "develop.hue.get": "read",
     "develop.vibe.list": "read",

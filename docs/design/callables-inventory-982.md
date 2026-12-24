@@ -29,7 +29,7 @@ Rows by area (ids exactly as in the table):
 - develop: `develop.set`, `develop.wb.eyedropper.run`, `develop.auto.run`, `develop.auto.strength.set`, `develop.hue.get`, `develop.mask.add`, `develop.mask.sky.set`, `develop.backdrop.smooth.run`, `develop.remove.run`, `develop.vibe.set`, `develop.vibe.run`, `develop.vibe.list`, `develop.vibe.remove`, `develop.look.run`, `develop.copy.open`, `develop.paste.run`, `develop.crop.toggle`, `develop.eyedropper.toggle`
 - history: `history.undo`, `history.redo`
 - auto/flight: `auto.runs.list`, `auto.runs.remove`, `flight.timeline.get`, `trace.run`
-- models/settings/library: `models.list`, `models.download.run`, `settings.open`, `library.sync.run`, `library.overflow.run`
+- models/settings/library: `models.list`, `models.download.run`, `settings.open`, `library.sync.run`
 - hdr: `hdr.merge.run`, `hdr.merge.get`, `hdr.preview.run`, `hdr.output.render`, `hdr.mosaic.open`, `hdr.mosaic.get`, `hdr.mosaic.render`, `hdr.region.set`
 - tasks: `task.cancel`
 

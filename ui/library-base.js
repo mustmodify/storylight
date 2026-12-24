@@ -71,7 +71,8 @@ function selectionWords() {
       else if (!picked.has(lcPath(f.path))) whole = false;
     }
   }
-  return { stacks: keys.size, photos: photos.length, whole, hidden, text: whole ? plural(keys.size, "stack") : plural(photos.length, "photo") };
+  const units = new Set(photos.map(unitKeyOf)).size;
+  return { stacks: keys.size, photos: units, whole, hidden, text: whole ? plural(keys.size, "stack") : plural(units, "photo") };
 }
 /// The selected cards that have a picked photo shown now: the cards that LOOK selected, and the ones a stack action (Merge) takes.
 function stackKeysSelectedNow() {
@@ -343,6 +344,39 @@ const expandedBrackets = new SL.StoreSet( // the bracket ids the user opened: vi
   (ids) => SL.dispatch({ type: "library.brackets.set", ids })
 );
 const bracketOf = (f) => bracketMap[pathKey((f.path || ""))];
+// A bracket is one photo (#1113): its unit (`BracketTag.unit`, the raws and our merges) gets one flag and counts once.
+/// What a photo is counted under: its unit's key, or its own.
+function unitKeyOf(path) {
+  const k = pathKey(path || "");
+  const b = bracketMap[k];
+  return b && b.unit ? b.unit : k;
+}
+/// How many photos `frames` are, as the person counts them.
+const unitCount = (frames) => new Set(frames.map((f) => unitKeyOf(f.path))).size;
+/// Whether the open folder has a unit, so a count of files and a count of photos can differ.
+const hasUnits = () => Object.values(bracketMap).some((t) => t && t.unit);
+/// The word for a count of files (export, removal): "file" where a count of photos beside it may differ.
+const fileWord = () => (hasUnits() ? "file" : "photo");
+// loose: an index of bracketMap, built again when a new map is loaded
+const unitMembers = new WeakMap();
+/// The flag a photo shows: its own, or for a member of a unit the unit's strongest (picked, else kept, else rejected only if all are).
+/// Flags that differ inside a unit are only shown so; nothing is rewritten.
+function unitFlagOf(path) {
+  const b = bracketMap[pathKey(path || "")];
+  if (!b || !b.unit) return SL.flagOf(path);
+  let index = unitMembers.get(bracketMap);
+  if (!index) {
+    index = new Map();
+    for (const k of Object.keys(bracketMap)) {
+      if (!bracketMap[k].unit) continue;
+      const u = unitKeyOf(k);
+      index.set(u, [...(index.get(u) || []), k]);
+    }
+    unitMembers.set(bracketMap, index);
+  }
+  const flags = (index.get(unitKeyOf(path)) || [path]).map((p) => SL.flagOf(p) || 0);
+  return flags.includes(1) ? 1 : flags.includes(2) ? 2 : flags.every((f) => f === -1) ? -1 : 0;
+}
 // A file Storylight cannot read (Lightroom's merged -HDR.dng): pretend it is not there.
 const isIgnored = (f) => (bracketOf(f) || {}).role === "ignored";
 /// Adobe's DNG, Lightroom's or a camera's: it gets a "DNG" label (JW, 2026-09-06).
@@ -697,7 +731,7 @@ function stackSheets(paths, seed) {
   return p
     .map(
       (path, i) =>
-        `<div class="sheet" data-a="${angles[i]}" style="--a:${angles[i]}deg;transform:rotate(${angles[i]}deg);z-index:${i + 1}">
+        `<div class="sheet" data-a="${angles[i]}" style="--a:calc(var(--fan, 1) * ${angles[i]}deg);transform:rotate(var(--a));z-index:${i + 1}">
            <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(path))}" draggable="false" data-path="${esc(path)}" alt="">${decodeBadge(path)}${verifyBadge(path)}</div>`
     )
     .join("");

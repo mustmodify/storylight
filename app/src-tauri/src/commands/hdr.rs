@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{pathkey, Actor, Catalog, StackSnap};
+use storylight_catalog::{pathkey, Actor, Catalog, Op, StackSnap};
 use storylight_pipeline::hdr::{self, Src};
 use storylight_pipeline::hdr_regions;
 use storylight_pipeline::CancelFlag;
@@ -138,7 +138,7 @@ pub fn refuse_blended(files: &[PathBuf]) -> Result<(), String> {
 pub fn run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
     let req = parse(&ctx.msg.payload)?;
     // the merged DNG is written beside the Base: not into a folder that is read in place (#870)
-    storylight_catalog::refuse_overflow_write(&ctx.cat.settings(), &req.collection)?;
+    storylight_catalog::refuse_read_only_write(&ctx.cat.settings(), &req.collection)?;
     refuse_blended(&req.files)?;
     let tags = crate::library_cmds::brackets_of(ctx.cat, &req.collection).map_err(|e| e.to_string())?;
     check(&req, &tags)?;
@@ -547,12 +547,12 @@ fn job_render(task: u64, req: &Request, by: &str, file: &Path, mosaic: &hdr_regi
 // data (keyed by the entry's message id), not a catalog row: it holds what the request held.
 
 /// Where the recipes (and what is kept beside them) live.
-pub(super) fn recipe_dir() -> PathBuf {
+pub(crate) fn recipe_dir() -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join("hdr-recipes")
 }
 
 /// A message id as a file name.
-pub(super) fn safe_name(by: &str) -> String {
+pub(crate) fn safe_name(by: &str) -> String {
     by.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
 }
 
@@ -561,8 +561,17 @@ fn recipe_path(by: &str) -> PathBuf {
 }
 
 /// The recipe of the merge `by` as it is kept: what the request held, the file, the engine.
-pub(super) fn recipe_json(by: &str) -> Option<Value> {
+pub(crate) fn recipe_json(by: &str) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(recipe_path(by)).ok()?).ok()
+}
+
+/// The newest merge with a mosaic that made the file at `path`, else the newest that was made from it (#1075). The catalog's mosaics are the list of
+/// merges; each one's recipe says which files were its.
+pub(crate) fn merge_for_path(cat: &Catalog, path: &str) -> Option<String> {
+    let key = pathkey::canon(path);
+    let is = |v: &Value| v.as_str().is_some_and(|s| pathkey::canon(s) == key);
+    let merges: Vec<(String, Value)> = cat.hdr_mosaic_ids().ok()?.into_iter().filter_map(|id| recipe_json(&id).map(|r| (id, r))).collect();
+    merges.iter().find(|(_, r)| is(&r["file"])).or_else(|| merges.iter().find(|(_, r)| r["files"].as_array().is_some_and(|f| f.iter().any(is)))).map(|(id, _)| id.clone())
 }
 
 /// Where the Problems picture of the merge `by` is kept, beside its recipe.
@@ -719,6 +728,9 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     if msg.payload.get("redo").and_then(Value::as_bool).unwrap_or(false) {
         return redo_entry(cat, msg, &coll, base, file, actor);
     }
+    // #1113: a new merge is part of its bracket's photo, so it takes that photo's flag, in the merge's own step.
+    let raws = unit_raws(cat, &coll, base)?;
+    let mut flagged = None;
     let kinds = super::record_change(cat, TOPIC, by, history::LIBRARY, actor, |tx| {
             let row = tx.collection_row(&coll)?;
             // the merge's new file is an explicit creation: a path that was once removed from Storylight is registered again (#859)
@@ -745,7 +757,19 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
             before.files.retain(|f| f != file);
             let (before, after) = (vec![before], vec![now]);
             let kinds = stack::kinds_of(&before, &after);
-            let (forward, inverse) = stack::ops_of(&coll, &before, &after, ungrouped);
+            let (mut forward, mut inverse) = stack::ops_of(&coll, &before, &after, ungrouped);
+            let flag = merged_flag(tx, &raws)?;
+            let path = pathkey::canon(&format!("{coll}/{file}"));
+            let had = match storylight_ingest::location::File::parse(&path) {
+                Ok(f) => tx.flag_of(&f)?,
+                Err(_) => 0,
+            };
+            if flag != had {
+                tx.set_flag(&storylight_ingest::location::File::parse(&path)?, flag, actor, storylight_catalog::SeqId::next())?;
+                forward = Op::batch(vec![forward, Op::SetFlag { path: path.clone(), flag }]);
+                inverse = Op::batch(vec![inverse, Op::SetFlag { path: path.clone(), flag: had }]);
+                flagged = Some(crate::commands::flag::Change { path, before: had, after: flag });
+            }
             let label = if actor == Actor::Assistant { "Claude: HDR merge" } else { "HDR merge" };
             Ok((Some(kinds), Some(super::Recorded { forward, inverse, label: label.into() })))
         })
@@ -753,7 +777,33 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     if let Some(kinds) = kinds {
         stack::publish(collection, by, "update", &kinds);
     }
+    if let Some(change) = flagged {
+        crate::commands::flag::publish_changed(&[change], by, actor);
+    }
     Ok(Value::Null)
+}
+
+/// The raws of the bracket `base` belongs to, as canonical paths; just the Base when its exposure data is not in the catalog.
+fn unit_raws(cat: &Catalog, coll: &str, base: &str) -> Result<Vec<String>, String> {
+    use storylight_library::brackets::Role;
+    let base = pathkey::canon(&format!("{coll}/{base}"));
+    let tags = crate::library_cmds::brackets_of(cat, &pathkey::canon(coll)).map_err(|e| e.to_string())?;
+    let mut raws: Vec<String> = match tags.get(&base) {
+        Some(tag) => tags.iter().filter(|(_, t)| t.id == tag.id && matches!(t.role, Role::Base | Role::Wing)).map(|(p, _)| p.clone()).collect(),
+        None => Vec::new(),
+    };
+    if !raws.contains(&base) {
+        raws.push(base);
+    }
+    Ok(raws)
+}
+
+fn merged_flag(tx: &storylight_catalog::CatalogTx, raws: &[String]) -> anyhow::Result<i8> {
+    let mut flags = Vec::new();
+    for path in raws {
+        flags.push(tx.flag_of(&storylight_ingest::location::File::parse(path)?)?);
+    }
+    Ok(crate::commands::flag::unit_flag(&flags))
 }
 
 /// The end of a redo (on the lane): the file and its row exist again. The collection scan that
@@ -763,6 +813,7 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
 fn redo_entry(cat: &Catalog, msg: &Message, coll: &str, base: &str, file: &str, actor: Actor) -> Result<Value, String> {
     let scope = msg.payload.get("scope").and_then(Value::as_str).unwrap_or(history::LIBRARY);
     let by = msg.payload.get("by").and_then(Value::as_str).unwrap_or_default();
+    let raws = unit_raws(cat, coll, base)?;
     let marked = cat
         .transaction(|tx| {
             let row = tx.collection_row(coll)?;
@@ -775,6 +826,11 @@ fn redo_entry(cat: &Catalog, msg: &Message, coll: &str, base: &str, file: &str, 
             // What `history::step` does after it applies an entry, for a stack that already is as the entry left it.
             for p in &entry.prev {
                 tx.set_last_change(&p.key, &p.field, &entry.msg_id)?;
+            }
+            let flag = merged_flag(tx, &raws)?;
+            if flag != 0 {
+                let path = storylight_ingest::location::File::parse(&pathkey::canon(&format!("{coll}/{file}")))?;
+                tx.set_flag(&path, flag, actor, storylight_catalog::SeqId::next())?;
             }
             tx.history_set_state(entry.id, false)?;
             Ok(Some(uuid))
@@ -858,7 +914,7 @@ mod tests {
     }
 
     fn tag(id: &str, role: Role) -> BracketTag {
-        BracketTag { id: id.into(), role, size: 4, ev: Some(8.0) }
+        BracketTag { id: id.into(), role, size: 4, ev: Some(8.0), unit: String::new() }
     }
 
     /// The screen cannot ask for a merge of anything the library does not call a mergeable raw of
@@ -973,6 +1029,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #1113: merging a rejected bracket gives the new file the flag in the same step, and undo takes it back.
+    #[test]
+    fn a_new_merge_takes_its_brackets_flag() {
+        let c = cat("flagged");
+        c.collection_add(COLL, "Shoot", "registered").unwrap();
+        c.replace_draft_stacks(COLL, &[storylight_catalog::NewDraftStack { name: None, files: ["a.cr3", "b.cr3", "c.cr3"].map(String::from).to_vec() }]).unwrap();
+        let file = |n: &str| storylight_ingest::location::File::parse(&format!("{COLL}/{n}")).unwrap();
+        let flag = |n: &str| c.transaction(|tx| tx.flag_of(&file(n))).unwrap();
+        c.set_flag(&file("b.cr3"), -1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        finish(&c, &finish_msg("b-SL-HDR.dng")).unwrap();
+        assert_eq!(flag("b-SL-HDR.dng"), -1);
+        crate::commands::history::step(&c, "library", false, Actor::User).unwrap();
+        assert_eq!(flag("b-SL-HDR.dng"), 0);
+    }
+
     /// A Base that is in no stack leaves nothing to record: the step is quiet, not an error.
     #[test]
     fn a_base_in_no_stack_records_nothing() {
@@ -1025,6 +1096,27 @@ mod tests {
 
     /// #629: the recipe names the engine that made the merge and what its noise matching did, so a merge
     /// made by another engine can be told from one made by this.
+    /// #1075: a merge is found by the path of the file it made, or of a raw it was made from (the newest one then), as long as it still has a mosaic.
+    #[test]
+    fn a_merge_is_found_by_the_path_of_its_output_or_of_a_raw() {
+        let root = std::env::temp_dir().join(format!("storylight-hdr-bypath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        let c = cat("bypath");
+        let req = Request { collection: "C:/shoot".into(), bracket: "a.cr3".into(), files: vec!["C:/shoot/a.cr3".into(), "C:/shoot/b.cr3".into()], base: "C:/shoot/b.cr3".into(), actor: Actor::User };
+        for (by, out) in [("ui:1", "C:/shoot/b-SL-HDR.dng"), ("ui:2", "C:/shoot/b-SL-HDR-2.dng")] {
+            write_recipe(by, &req, Path::new(out), None, None);
+            c.hdr_mosaic_put(by, "{}", "[]", &[]).unwrap();
+        }
+        assert_eq!(merge_for_path(&c, "C:\\shoot\\b-SL-HDR.dng").as_deref(), Some("ui:1"), "the output, however it is spelled");
+        assert_eq!(merge_for_path(&c, "C:/shoot/b-SL-HDR-2.dng").as_deref(), Some("ui:2"));
+        assert_eq!(merge_for_path(&c, "C:/shoot/a.cr3").as_deref(), Some("ui:2"), "a raw: the newest merge of it");
+        assert_eq!(merge_for_path(&c, "C:/shoot/other.cr3"), None);
+        c.hdr_mosaic_delete("ui:2").unwrap();
+        assert_eq!(merge_for_path(&c, "C:/shoot/a.cr3").as_deref(), Some("ui:1"), "an undone merge is not found");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_recipe_records_the_engine_and_the_noise_matching() {
         let root = std::env::temp_dir().join(format!("storylight-hdr-recipe-noise-{}", std::process::id()));
@@ -1423,6 +1515,11 @@ mod tests {
                 let crop_path = PathBuf::from(crop["image"].as_str().expect("a crop"));
                 assert!(crop_path.exists() && crop["width"].as_u64().unwrap() >= 120, "{crop}");
                 assert!(crop["width"].as_u64().unwrap() * crop["height"].as_u64().unwrap() <= second["width"].as_u64().unwrap() * second["height"].as_u64().unwrap(), "no bigger than the Draft: {crop}");
+                // #1075: an agent finds this merge, which it did not make, by the saved file's path or a raw's
+                for path in [dng.to_string_lossy().into_owned(), files[1].to_string_lossy().into_owned()] {
+                    let found = call(tab::get, &ask(tab::GET, json!({ "path": path, "actor": "assistant" })));
+                    assert_eq!(found["merge"], json!("test-merge-1"), "{path}: {found}");
+                }
                 // The saved picture follows the choice when asked (#626 4c): behind, made again, no longer behind.
                 let behind = |cat: &Catalog| call(tab::get, &ask(tab::GET, json!({ "merge": "test-merge-1" })))["behind"].clone();
                 assert_eq!(behind(&cat), json!(true), "the file was made before the Exclude");

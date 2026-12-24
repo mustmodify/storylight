@@ -56,6 +56,10 @@ pub struct BracketTag {
     /// higher number), so the merge screen can label a source by its offset from the Base
     /// (`-2 EV`, `0`, `+2 EV`) without reading the file. `None` when the header had none.
     pub ev: Option<f64>,
+    /// #1113: what gets one flag and counts once. The Base's filename on every member of the set's unit (its raws and our
+    /// own merged DNGs), empty on everything else (the camera's JPG is its own photo). A set has a unit only with
+    /// [`MIN_UNIT_RAWS`] raws or a merge of ours: two raws a stop apart may be a retake.
+    pub unit: String,
 }
 
 impl BracketTag {
@@ -89,7 +93,17 @@ pub struct Shot {
 /// (`_T1A5937-HDR.dng`), even when its extension is a raw one.
 fn is_derived_name(filename: &str) -> bool {
     let stem = filename.rsplit_once('.').map_or(filename, |(s, _)| s).to_ascii_lowercase();
-    stem.ends_with("-hdr") || stem.ends_with("-pano") || stem.contains("-edit")
+    // our own second and later merges are numbered (`-SL-HDR-2`, `pipeline::unique_dng_path`)
+    let numbered = stem.rsplit_once("-sl-hdr-").is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    stem.ends_with("-hdr") || stem.ends_with("-pano") || stem.contains("-edit") || numbered
+}
+
+/// A merge Storylight wrote: `<base>-SL-HDR.dng`, `-SL-HDR-2.dng` and up (`pipeline::unique_dng_path`).
+fn is_our_merge(filename: &str) -> bool {
+    let name = filename.to_ascii_lowercase();
+    let Some(stem) = name.strip_suffix(".dng") else { return false };
+    let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    stem.ends_with("-sl-hdr") || stem.ends_with("-sl-hdr-")
 }
 
 /// A Lightroom-style merged DNG: a derived name with a DNG extension. Whether
@@ -114,6 +128,8 @@ pub const WINDOW_SECS: i64 = 2;
 pub const MIN_SPAN_EV: f64 = 1.0;
 /// The least two raws of one bracket differ in metered EV: a repeated exposure is a burst, not a bracket (#748).
 pub const MIN_EV_APART: f64 = 0.5;
+/// The least raws that make a set one photo for flags and counts, unless it holds a merge of ours (#1113).
+pub const MIN_UNIT_RAWS: usize = 3;
 
 /// A `Shot` from the facts the catalog or the fingerprint cache holds.
 pub fn shot_of(filename: &str, epoch: i64, raw: bool, ev: Option<f64>, unreadable: bool) -> Shot {
@@ -165,7 +181,7 @@ pub fn detect_with(shots: &[Shot], window: i64, min_span: f64, rules: Rules) -> 
         }
         if is_unreadable_output(s) {
             // Ignored, and not part of any run: it must not bridge or pad a set.
-            out.insert(s.filename.clone(), BracketTag { id: String::new(), role: Role::Ignored, size: 0, ev: None });
+            out.insert(s.filename.clone(), BracketTag { id: String::new(), role: Role::Ignored, size: 0, ev: None, unit: String::new() });
         } else {
             sorted.push(s);
         }
@@ -233,7 +249,10 @@ fn tag_run(run: &[&Shot], min_span: f64, rules: Rules, out: &mut HashMap<String,
         .map(|(&k, _)| k);
 
     let id = run.iter().map(|s| s.filename.as_str()).min().unwrap_or_default().to_string();
+    let has_unit = inputs.len() >= MIN_UNIT_RAWS || run.iter().any(|s| is_our_merge(&s.filename));
+    let unit = base.filter(|_| has_unit).map(|k| run[k].filename.clone()).unwrap_or_default();
     for (k, s) in run.iter().enumerate() {
+        let unit = if inputs.contains(&k) || is_our_merge(&s.filename) { unit.clone() } else { String::new() };
         let role = if !inputs.contains(&k) {
             Role::Result
         } else if Some(k) == base {
@@ -241,7 +260,7 @@ fn tag_run(run: &[&Shot], min_span: f64, rules: Rules, out: &mut HashMap<String,
         } else {
             Role::Wing
         };
-        out.insert(s.filename.clone(), BracketTag { id: id.clone(), role, size: run.len(), ev: s.ev.filter(|e| e.is_finite()) });
+        out.insert(s.filename.clone(), BracketTag { id: id.clone(), role, size: run.len(), ev: s.ev.filter(|e| e.is_finite()), unit });
     }
 }
 
@@ -425,6 +444,53 @@ mod tests {
     #[test]
     fn a_readable_derived_dng_alone_is_in_no_bracket() {
         assert!(detect(&[shot("A-HDR.dng", 1000, true, Some(8.0))], 2, 1.0).is_empty());
+    }
+
+    /// #1113: a second merge of a bracket is named -SL-HDR-2.dng (`unique_dng_path`). It is an output like the first, not a raw of the set, so the
+    /// bracket stays detected.
+    #[test]
+    fn a_second_merge_keeps_the_bracket_detected() {
+        for merged in ["a-SL-HDR-2.dng", "a-SL-HDR-3.DNG", "a-SL-HDR-12.dng"] {
+            let set = vec![
+                iso_shot("a.CR3", 100, 8.0, 100),
+                iso_shot("b.CR3", 100, 10.0, 100),
+                iso_shot("c.CR3", 101, 6.0, 100),
+                iso_shot("a-SL-HDR.dng", 100, 8.0, 100),
+                iso_shot(merged, 100, 8.0, 100),
+            ];
+            let tags = detect(&set, WINDOW_SECS, MIN_SPAN_EV);
+            assert_eq!(tags.len(), 5, "{merged}: {tags:?}");
+            assert_eq!((tags[merged].role, tags["a.CR3"].role), (Role::Result, Role::Base), "{merged}");
+        }
+        assert!(!is_derived_dng("IMG-2.dng") && !is_derived_dng("a-SL-HDR-b.dng"), "only our numbered name");
+    }
+
+    /// #1113 (JW: "it's 2"): three raws and their merges are one photo; the camera's JPG is its own.
+    #[test]
+    fn a_unit_is_the_raws_and_our_merges_never_the_cameras_jpg() {
+        let set = vec![
+            iso_shot("a.CR3", 100, 8.0, 100),
+            iso_shot("b.CR3", 100, 10.0, 100),
+            iso_shot("c.CR3", 101, 6.0, 100),
+            shot("d.JPG", 101, false, None),
+            iso_shot("a-SL-HDR.dng", 100, 8.0, 100),
+            iso_shot("a-SL-HDR-2.dng", 100, 8.0, 100),
+            iso_shot("a-HDR.dng", 100, 8.0, 100),
+        ];
+        let tags = detect(&set, WINDOW_SECS, MIN_SPAN_EV);
+        let units: Vec<&str> = ["a.CR3", "b.CR3", "c.CR3", "a-SL-HDR.dng", "a-SL-HDR-2.dng", "d.JPG", "a-HDR.dng"].iter().map(|n| tags[*n].unit.as_str()).collect();
+        assert_eq!(units, ["a.CR3", "a.CR3", "a.CR3", "a.CR3", "a.CR3", "", ""]);
+    }
+
+    /// Two raws may be "took it, fixed the exposure, took it again": no unit until there is a merge of ours.
+    #[test]
+    fn two_raws_are_a_unit_only_with_a_merge_of_ours() {
+        let mut set = vec![iso_shot("a.CR3", 100, 8.0, 100), iso_shot("b.CR3", 101, 10.0, 100)];
+        let tags = detect(&set, WINDOW_SECS, MIN_SPAN_EV);
+        assert!(tags.len() == 2 && tags.values().all(|t| t.unit.is_empty()), "{tags:?}");
+        set.push(iso_shot("a-SL-HDR.dng", 100, 8.0, 100));
+        let tags = detect(&set, WINDOW_SECS, MIN_SPAN_EV);
+        assert!(!tags["a.CR3"].unit.is_empty() && tags.values().all(|t| t.unit == tags["a.CR3"].unit), "{tags:?}");
     }
 
     #[test]

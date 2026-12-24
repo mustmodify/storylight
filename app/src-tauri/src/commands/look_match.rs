@@ -112,6 +112,8 @@ fn solve_all(cat: &storylight_catalog::Catalog, from: &str, list: &[String], str
     };
     let targets = crate::export::measure_look(cat, from, cancel, None).map_err(|f| fail(from, f))?;
     let groups = only.groups();
+    // a whole match takes the source's art filter too (#1144); a light-only or colour-only one leaves each photo's alone
+    let filter = (matches!(only, Only::Both) && strength > 0.0).then(|| super::vibe::scaled_filter(super::vibe::current_values(cat, from).get("art_filter"), strength));
     let mut seen = std::collections::HashSet::new();
     seen.insert(storylight_catalog::pathkey::canon(from));
     let mut out = Solves { per: Map::new(), results: Vec::new(), weak: 0 };
@@ -120,7 +122,10 @@ fn solve_all(cat: &storylight_catalog::Catalog, from: &str, list: &[String], str
             continue;
         }
         let solved = crate::export::solve_look(cat, path, cancel, &targets, only.solve()).map_err(|f| fail(path, f))?;
-        let values = solved_settings(&solved, &groups, strength);
+        let mut values = solved_settings(&solved, &groups, strength);
+        if let Some(filter) = &filter {
+            values.insert("art_filter".into(), filter.clone());
+        }
         let matched = solved.residual <= MATCH_OK;
         out.weak += usize::from(!matched);
         out.results.push(json!({ "path": path, "settings": values, "residual": (solved.residual * 10.0).round() / 10.0, "matched": matched, "renders": solved.renders }));

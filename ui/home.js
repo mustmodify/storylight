@@ -668,7 +668,7 @@ function renderHome(reason = "unnamed") {
   if (!d.has_any) {
     // A first start: the first question is where photos are kept (#1123, JW 2026-12-23), and every later import goes under that folder. Only then
     // the two ways to bring some in (#1087): from a card or camera, or a folder already on the computer. A closed picker leaves the question up.
-    if (!((settings && settings.library_root) || "").trim()) {
+    if (!defaultFolder(settings)) {
       host.innerHTML =
         '<div class="home-empty home-first"><p>Where do you want to store your photos?</p>' +
         '<div><button type="button" class="btn" id="home-first-folder">Choose a folder</button></div></div>';
@@ -676,8 +676,8 @@ function renderHome(reason = "unnamed") {
       return;
     }
     homeRun.reading = homeReadingNow();
-    const folder = (settings.folders || []).find((f) => f.path === settings.library_root);
-    const line = homeRun.reading ? `Reading your photos in ${esc((folder && folder.name) || settings.library_root)}…` : "Nothing in your library yet. Where are your photos?";
+    const folder = defaultFolder(settings);
+    const line = homeRun.reading ? `Reading your photos in ${esc(folder.name || folder.path)}…` : "Nothing in your library yet. Where are your photos?";
     host.innerHTML =
       `<div class="home-empty home-first"><p>${line}</p>` +
       '<div><button type="button" class="btn" id="home-first-import">Import from a card or camera</button> ' +

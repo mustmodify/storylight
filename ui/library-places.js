@@ -153,8 +153,8 @@ function printStackHtml(c, photos, sensitive) {
 }
 
 /// Ask for the stacks of the Prints cards on screen, a few collections at a time, and draw each as it comes.
-async function fillPrints(body, list) {
-  const need = list.map((c, i) => ({ c, i })).filter(({ c }) => !isClosedTile(c) && c.present);
+async function fillPrints(body, list, from = 0, to = list.length) {
+  const need = list.map((c, i) => ({ c, i })).slice(from, to).filter(({ c }) => !isClosedTile(c) && c.present);
   const showing = currentCollectionSet();
   for (let at = 0; at < need.length; at += 16) {
     const chunk = need.slice(at, at + 16);
@@ -174,13 +174,12 @@ async function fillPrints(body, list) {
   }
 }
 
-// ------------------------------------------------------------------ the Library's places (#884, #896)
-// One place for each folder Storylight looks in (Settings > Organize > Folders), named by the folder's name (Photography, media): a collection shows in the
-// place of the folder that holds it (a collection in none shows with the folder imports go into). A switch of buttons under the name chooses, in every
-// collection set, and is there only when more than one folder is listed. The choice is remembered per set. (The sets are Library, Archived and Sensitive:
-// this is not a fourth set, the collection list is the same.)
+// ------------------------------------------------------------------ the Library's folders (#884, #896, #1136)
+// The Library lists the collections of every folder Storylight looks in (Settings > Organize > Folders) together. With two or more folders the Filter card
+// has a box for each, all ticked; what is unticked is remembered per collection set, so a folder added later starts ticked. A collection shows with the
+// folder that holds it (one in none, with the folder imports go into). (The sets are Library, Archived and Sensitive: a folder is not a set.)
 
-/// The listed folders as places: [{ id: the folder as the settings spell it, label: its name, tip }], in the list's order.
+/// The listed folders: [{ id: the folder as the settings spell it, label: its name, tip }], in the list's order.
 function libraryPlaces() {
   const s = typeof settings === "object" && settings ? settings : {};
   return (s.folders || [])
@@ -188,55 +187,98 @@ function libraryPlaces() {
     .map((f) => ({ id: f.path, label: (f.name || "").trim() || f.path, tip: `Collections in ${f.path}` }));
 }
 
-const samePlace = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+const folderKey = (p) => String(p || "").trim().toLowerCase();
 
-/// The place a collection tile shows in: the folder that holds it, else the one imports go into.
+/// `path` is `folder` or below it, in either slash and any case.
+function folderHolds(folder, path) {
+  const f = pathKey(folder), p = pathKey(path);
+  return f !== "" && (p === f || p.startsWith(f.endsWith("/") ? f : `${f}/`));
+}
+
+/// The folder imports go into by default: the writable listed folder that holds the import destination, else the first writable one (the backend's
+/// `default_import`, #1137). Null when there is none.
+function defaultFolder(s) {
+  const writable = ((s && s.folders) || []).filter((f) => !f.read_only && (f.path || "").trim() !== "");
+  return writable.find((f) => folderHolds(f.path, s.import_destination)) || writable[0] || null;
+}
+
+/// The folder a collection tile belongs to: the one that holds it, else the one imports go into.
 function libraryPlaceOfTile(c) {
   const s = typeof settings === "object" && settings ? settings : {};
-  return c.place && c.place.trim() !== "" ? c.place : s.library_root || "";
+  return c.place && c.place.trim() !== "" ? c.place : (defaultFolder(s) || {}).path || "";
 }
 
-/// The place `set` shows: the remembered folder when it is still listed, else the folder imports go into (the first when none is).
-function libraryPlaceOf(set) {
-  const places = libraryPlaces();
-  let v = "";
+/// The folders unticked in `set`, as `folderKey`s.
+function libraryFoldersOff(set) {
   try {
-    v = localStorage.getItem(`sl.libraryPlace.${set}`) || "";
-  } catch (_) {}
-  const s = typeof settings === "object" && settings ? settings : {};
-  const found = places.find((p) => samePlace(p.id, v)) || places.find((p) => samePlace(p.id, s.library_root)) || places[0];
-  return found ? found.id : "";
+    const v = JSON.parse(localStorage.getItem(`sl.libraryFoldersOff.${set}`) || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch (_) {
+    return [];
+  }
 }
 
-function libraryPlaceSet(set, place) {
+function libraryFolderTick(set, folder, on) {
+  const off = libraryFoldersOff(set).filter((k) => k !== folderKey(folder));
+  if (!on) off.push(folderKey(folder));
   try {
-    localStorage.setItem(`sl.libraryPlace.${set}`, place);
+    localStorage.setItem(`sl.libraryFoldersOff.${set}`, JSON.stringify(off));
   } catch (_) {}
 }
 
-function libraryPlaceSwitchHtml(place) {
-  const places = libraryPlaces();
-  if (places.length < 2) return "";
-  return (
-    `<div class="place-switch" role="group" aria-label="Place">` +
-    places.map((p) => `<button type="button" class="btn" data-library-place="${esc(p.id)}" aria-pressed="${samePlace(p.id, place)}" title="${esc(p.tip)}">${esc(p.label)}</button>`).join("") +
-    `</div>`
-  );
+/// `list` without the collections of unticked folders; all of it with fewer than two folders (there is no box to tick it back with).
+function libraryFolderApply(set, list) {
+  if (libraryPlaces().length < 2) return list;
+  const off = libraryFoldersOff(set);
+  return list.filter((c) => !off.includes(folderKey(libraryPlaceOfTile(c))));
 }
 
-/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions; under it the places switch when more than one folder is listed.
-function libraryRootHeadHtml(place = "") {
+/// `list` with `shown` on every collection: its name, and with several folders its folder's name too when another collection has the same name.
+function libraryNamed(list) {
+  const places = libraryPlaces();
+  const times = new Map();
+  for (const c of list) times.set(folderKey(c.name), (times.get(folderKey(c.name)) || 0) + 1);
+  return list.map((c) => {
+    const place = places.length > 1 && times.get(folderKey(c.name)) > 1 && places.find((p) => folderKey(p.id) === folderKey(libraryPlaceOfTile(c)));
+    return { ...c, shown: place ? `${c.name} (${place.label})` : c.name };
+  });
+}
+
+/// The Library's Filter: the folders (two or more) and the collection statuses (#922, when there are any). "" when there is neither.
+function libraryFilterMenuHtml() {
+  const set = currentCollectionSet();
+  const places = libraryPlaces();
+  const off = libraryFoldersOff(set);
+  const folders =
+    places.length < 2
+      ? ""
+      : places.map((p) => `<label class="hrow" title="${esc(p.tip)}"><input type="checkbox" data-folder-filter="${esc(p.id)}"${off.includes(folderKey(p.id)) ? "" : " checked"}> ${esc(p.label)}</label>`).join("");
+  const card = [folders, collStatusFilterCardHtml()].filter(Boolean).join(`<div class="hsep"></div>`);
+  return card ? headerMenuHtml("library-status", "Filter", "filter", card) : "";
+}
+
+/// Draw the list again after a Filter box, leaving the card open for the next one.
+function libraryFilterRedraw() {
+  return renderLibraryRoot().then(() => {
+    const card = document.getElementById("card-library-status");
+    if (!card) return;
+    card.hidden = false;
+    document.getElementById("menu-library-status").setAttribute("aria-expanded", "true");
+  });
+}
+
+/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions.
+function libraryRootHeadHtml() {
   // The name is the collection-set-view showing (#707): Library, Archived or Sensitive; Utilities > View Collections switches it.
   return (
     `<div class="screen-head" id="library-root-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
     // The everyday actions on the left, Utilities alone at the right end of the row, as on every screen (#804, STYLE.md).
     `<div class="actions actions-split"><div class="actions-main">` +
-    collStatusFilterMenuHtml() +
+    libraryFilterMenuHtml() +
     headerMenuHtml("library-view", "View", "view", libraryViewCardHtml(libraryViewOf(currentCollectionSet()))) +
     `</div>` +
     `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", libraryUtilitiesCardHtml())}</div>` +
-    `</div></div>` +
-    libraryPlaceSwitchHtml(place)
+    `</div></div>`
   );
 }
 
@@ -264,10 +306,10 @@ function wireLibraryRootHead() {
       renderLibraryRoot();
     };
   });
-  $("library-body").querySelectorAll("[data-library-place]").forEach((b) => {
-    b.onclick = () => {
-      libraryPlaceSet(currentCollectionSet(), b.dataset.libraryPlace);
-      renderLibraryRoot();
+  $("library-body").querySelectorAll("[data-folder-filter]").forEach((b) => {
+    b.onchange = () => {
+      libraryFolderTick(currentCollectionSet(), b.dataset.folderFilter, b.checked);
+      libraryFilterRedraw();
     };
   });
 }
@@ -291,7 +333,7 @@ async function renderLibraryRoot() {
   // STYLE.md "Screen layout" (#673): no breadcrumbs at the top level; the name row, then the actions row.
   $("library-crumbs").innerHTML = "";
   const statusLoad = collStatusLoad(); // #922: the statuses the tiles and the Filter show, read while the list is
-  let rootHead = libraryRootHeadHtml(libraryPlaceOf(showing));
+  let rootHead = libraryRootHeadHtml();
   $("library-body").innerHTML = rootHead + '<div class="empty">Reading library…</div>';
   wireLibraryRootHead();
   let listed;
@@ -308,28 +350,21 @@ async function renderLibraryRoot() {
   await statusLoad;
   // The user opened a collection while this was reading: its screen is not for the list to draw over.
   if (openCollection) return;
-  // The places (#884, #896): the same list, each folder's collections apart from the rest (one folder, or none: all of them)
-  const place = libraryPlaceOf(showing);
-  rootHead = libraryRootHeadHtml(place);
-  const placeName = (libraryPlaces().find((p) => samePlace(p.id, place)) || {}).label || "";
-  collections = libraryPlaces().length < 2 ? listed : listed.filter((c) => samePlace(libraryPlaceOfTile(c), place));
-  const unfiltered = collections.length;
-  collections = collStatusFilterApply(collections); // #922: the Filter's statuses
-  if (unfiltered && !collections.length) {
-    $("library-body").innerHTML = rootHead + `<div class="empty">No collections have the status chosen in Filter.<br><small>Untick it in Filter to see them all.</small></div>`;
-    wireLibraryRootHead();
-    return;
-  }
+  // Every folder's collections together (#1136), less those of the folders unticked in Filter, then by status (#922)
+  rootHead = libraryRootHeadHtml();
+  const inFolders = libraryFolderApply(showing, libraryNamed(listed));
+  collections = collStatusFilterApply(inFolders);
   if (!collections.length) {
+    const none = esc(collectionSetLabel(showing));
     $("library-body").innerHTML =
       rootHead +
-      (libraryPlaces().length > 1 && listed.length && showing === "library"
-        ? `<div class="empty">No ${esc(collectionSetLabel(showing))} collections in ${esc(placeName)} yet.<br><small>Settings &rsaquo; Organize &rsaquo; Folders: “Read now” adds the collections of a folder. Choose another folder above.</small></div>`
-        : libraryPlaces().length > 1 && listed.length
-        ? `<div class="empty">No ${esc(collectionSetLabel(showing))} collections in ${esc(placeName)}.<br><small>Choose another folder above.</small></div>`
+      (inFolders.length
+        ? `<div class="empty">No collections have the status chosen in Filter.<br><small>Untick it in Filter to see them all.</small></div>`
+        : listed.length
+        ? `<div class="empty">No collections in the folders ticked in Filter.<br><small>Tick another folder in Filter.${showing === "library" ? " For a folder not read yet: Settings &rsaquo; Organize &rsaquo; Folders, “Read now”." : ""}</small></div>`
         : showing === "library"
         ? '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>'
-        : `<div class="empty">No ${esc(collectionSetLabel(showing))} collections.<br><small>Tick ${esc(collectionSetLabel(showing))} in a collection's Utilities card to put it here.</small></div>`);
+        : `<div class="empty">No ${none} collections.<br><small>Tick ${none} in a collection's Utilities card to put it here.</small></div>`);
     wireLibraryRootHead();
     return;
   }
@@ -342,35 +377,146 @@ async function renderLibraryRoot() {
     if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; libraryGridView.update(); }
     return;
   }
-  $("library-body").innerHTML =
-    rootHead +
-    `<div class="collections${prints ? " prints" : ""}">` +
-    collections
-      .map(
-        (c, i) =>
-          `<div class="coll-card ${c.present ? "" : "missing"}${isClosedTile(c) ? " locked" : ""}" data-i="${i}">
-             ${isClosedTile(c) ? LOCK_ART_HTML : prints ? `<div class="stack print">${printStackHtml(c, null, showing === "sensitive" && c.sensitive)}</div>` : `<img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover, undefined, showing === "sensitive" && c.sensitive))}"` : ""} alt="">`}
-             <h3>${collStatusDotHtml(c.path)}${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
-             <small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span>${c.start ? " · " : ""}` : ""}${
-            c.start ? esc(dateAndRange(c.start, c.end)) : ""
-          }</small>
-             <small>${c.unread ? esc(NOT_READ_YET) : `${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}`}</small>
-           </div>`
-      )
-      .join("") +
-    "</div>";
-  wireLibraryRootHead();
-  if (prints) fillPrints($("library-body"), collections);
-  if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; }
-  document.querySelectorAll(".coll-card").forEach((el) => {
-    el.onclick = () => libraryOpenCollection(collections[Number(el.dataset.i)]);
-    // right-click a card: Copy folder path (#916)
-    el.addEventListener("contextmenu", (ev) => {
-      ev.preventDefault();
-      const c = collections[Number(el.dataset.i)];
-      showPathMenu(ev.clientX, ev.clientY, { paths: [c.path], folder: true, offline: !!c.offline });
+  await libraryDrawCards(rootHead, showing, collections, prints);
+}
+
+// The cards are drawn a slice a frame (#1136, AGENTS.md: the page is never held): with every folder together a library can have thousands.
+const LIBRARY_SLICE_MS = 8; // a frame's share of drawing, the layout of what was added included
+const LIBRARY_SLICE_MAX = 120; // and never more cards than this in one, whatever the clock says
+const LIBRARY_BATCH = 12; // cards added between two looks at the clock
+const LIBRARY_BLOCK = 60; // about this many cards to a block, always whole rows
+
+/// How many cards a row of `block` holds, and so how many a block takes.
+function libraryBlockSize(block) {
+  const tracks = getComputedStyle(block).gridTemplateColumns.split(" ").filter((t) => /px$/.test(t)).length;
+  const cols = tracks || Math.max(1, Math.floor((block.clientWidth + 18) / 248));
+  return { cols, size: cols * Math.ceil(LIBRARY_BLOCK / cols) };
+}
+
+/// A new empty block at the end of the grid.
+function libraryNewBlock(grid) {
+  grid.insertAdjacentHTML("beforeend", '<div class="coll-block"></div>');
+  return grid.lastElementChild;
+}
+
+/// The grid's width changed how many cards a row holds (the window, or the scrollbar appearing): deal the cards out again, so no block ends in a part row.
+function libraryReflowCards() {
+  const d = libraryDrawCards;
+  const first = d.grid && d.grid.isConnected && d.grid.firstElementChild;
+  if (!first || d.grid.clientWidth === d.width) return; // it also grows taller with every slice
+  d.width = d.grid.clientWidth;
+  const { cols, size } = libraryBlockSize(first);
+  if (cols === d.cols) return;
+  d.cols = cols;
+  d.size = size;
+  const cards = [...d.grid.querySelectorAll(".coll-card")];
+  d.grid.replaceChildren();
+  for (let at = 0; at < cards.length; at += size) libraryNewBlock(d.grid).append(...cards.slice(at, at + size));
+  librarySizeBlocks(d.grid);
+}
+
+/// Tell the blocks not yet seen how tall one is: the first one, measured, so the scrollbar is right from the start.
+function librarySizeBlocks(grid) {
+  const h = grid.firstElementChild && grid.firstElementChild.offsetHeight;
+  if (h) grid.style.setProperty("--coll-block-h", `${h}px`);
+}
+// a frame later: dealing the cards out changes the grid's height, which an observer must not do from inside its own call
+libraryReflowCards.watch = new ResizeObserver(() => requestAnimationFrame(libraryReflowCards));
+
+
+function libraryCardHtml(c, i, showing, prints) {
+  return `<div class="coll-card ${c.present ? "" : "missing"}${isClosedTile(c) ? " locked" : ""}" data-i="${i}">
+     ${isClosedTile(c) ? LOCK_ART_HTML : prints ? `<div class="stack print">${printStackHtml(c, null, showing === "sensitive" && c.sensitive)}</div>` : `<img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover, undefined, showing === "sensitive" && c.sensitive))}"` : ""} alt="">`}
+     <h3>${collStatusDotHtml(c.path)}${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.shown)}</h3>
+     <small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span>${c.start ? " · " : ""}` : ""}${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</small>
+     <small>${c.unread ? esc(NOT_READ_YET) : `${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}`}</small>
+   </div>`;
+}
+
+/// The next frame; a timer stands in when none comes (a hidden window draws no frames).
+const libraryNextFrame = () =>
+  new Promise((done) => {
+    const timer = setTimeout(done, 100);
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      setTimeout(done, 0); // after that frame's paint, so each slice has a frame of its own
     });
   });
+
+/// Draw the head and the cards of `list`, the first screen at once and the rest a slice a frame. Resolves when the first slice is up.
+function libraryDrawCards(rootHead, showing, list, prints) {
+  // on the function itself: the draw under way (a later one makes it stop) and its figures (ui-smoke's budget check reads them)
+  const run = (libraryDrawCards.run = (libraryDrawCards.run || 0) + 1);
+  const stats = (libraryDrawCards.stats = { slices: 0, worstMs: 0, over: 0, done: false });
+  const body = $("library-body");
+  body.innerHTML = rootHead + `<div class="collections${prints ? " prints" : ""}"></div>`;
+  wireLibraryRootHead();
+  const grid = body.querySelector(":scope > .collections");
+  libraryDrawCards.grid = grid;
+  libraryDrawCards.width = grid.clientWidth;
+  libraryReflowCards.watch.disconnect();
+  libraryReflowCards.watch.observe(grid);
+  if (list.length) {
+    const { cols, size } = libraryBlockSize(libraryNewBlock(grid));
+    libraryDrawCards.cols = cols;
+    libraryDrawCards.size = size;
+  }
+  grid.onclick = (ev) => {
+    const el = ev.target.closest(".coll-card");
+    if (el) libraryOpenCollection(list[Number(el.dataset.i)]);
+  };
+  // right-click a card: Copy folder path (#916)
+  grid.oncontextmenu = (ev) => {
+    const el = ev.target.closest(".coll-card");
+    if (!el) return;
+    ev.preventDefault();
+    const c = list[Number(el.dataset.i)];
+    showPathMenu(ev.clientX, ev.clientY, { paths: [c.path], folder: true, offline: !!c.offline });
+  };
+  const keep = renderLibraryRoot.keep;
+  renderLibraryRoot.keep = null;
+  let at = 0;
+  let restored = keep == null;
+  const slice = () => {
+    const t = performance.now();
+    const from = at;
+    do {
+      let block = grid.lastElementChild;
+      if (!block || block.childElementCount >= libraryDrawCards.size) {
+        librarySizeBlocks(grid); // the one just filled says how tall a block is
+        block = libraryNewBlock(grid);
+      }
+      // going back to a place: the blocks above it are laid out for real, so the place is exact (#850)
+      if (!restored) block.style.contentVisibility = "visible";
+      const to = Math.min(at + LIBRARY_BATCH, at + libraryDrawCards.size - block.childElementCount, list.length);
+      let html = "";
+      for (; at < to; at++) html += libraryCardHtml(list[at], at, showing, prints);
+      block.insertAdjacentHTML("beforeend", html);
+      void grid.offsetHeight; // lay it out now, so the time read includes it
+    } while (at < list.length && at - from < LIBRARY_SLICE_MAX && performance.now() - t < LIBRARY_SLICE_MS);
+    // Back from a collection: to where the list was, as soon as it is that long (#850)
+    if (!restored && (at >= list.length || views.library.scrollHeight >= keep + views.library.clientHeight)) {
+      views.library.scrollTop = keep;
+      restored = true;
+      // once drawn, each remembers its own height and can be skipped again
+      requestAnimationFrame(() => requestAnimationFrame(() => { for (const b of grid.children) b.style.contentVisibility = ""; }));
+    }
+    if (prints) fillPrints(body, list, from, at);
+    stats.slices++;
+    const took = performance.now() - t;
+    stats.worstMs = Math.max(stats.worstMs, took);
+    if (took > 16) stats.over++;
+    stats.done = at >= list.length;
+  };
+  slice();
+  (async () => {
+    while (at < list.length) {
+      await libraryNextFrame();
+      if (run !== libraryDrawCards.run || !grid.isConnected || openCollection) return; // drawn again, or the user went on
+      slice();
+    }
+  })();
+  return Promise.resolve();
 }
 
 // loose: the Grid view showing on the Library root (ui/libgrid.js), so a redraw of the root can take its scroll listener off

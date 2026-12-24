@@ -430,7 +430,7 @@ function finishImporting(path) {
   clearTimeout(st.timer);
   importingColls.delete(path);
   if (openCollection && samePath(openCollection.path, path)) {
-    patchOpenCollection({ count: groupings.reduce((n, g) => n + g.frames.length, 0) });
+    patchOpenCollection({ count: unitCount(groupings.flatMap((g) => g.frames)) });
     renderCollection(stackOpen());
     afterStacking(path); // ranking and the develop-state stats, as after any scan
   }

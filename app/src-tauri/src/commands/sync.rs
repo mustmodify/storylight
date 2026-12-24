@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::json;
 use storylight_catalog::{Catalog, SyncReport};
-use storylight_ingest::{OverflowRoot, Settings};
+use storylight_ingest::{MediaResource, Settings};
 use storylight_pipeline::CancelFlag;
 
 use crate::commands::{Ctx, Run};
@@ -30,18 +30,46 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 /// The catalog the job needs after the request has been answered, handed over once at startup by `commands::init_on`.
 static CATALOG: OnceLock<Arc<Catalog>> = OnceLock::new();
 
+/// Is a Synchronize running?
+pub fn running() -> bool {
+    RUNNING.load(Ordering::SeqCst)
+}
+
 pub fn init(cat: Arc<Catalog>) {
     let _ = CATALOG.set(cat);
+}
+
+/// The listed folder `path` names (in any spelling), alone; every listed folder when `None`. A path that is not listed is refused with the folders that
+/// are, never read as "all of them".
+pub fn targets_of(s: &Settings, path: Option<&str>) -> Result<Vec<Target>, String> {
+    let listed: Vec<&str> = s.default_import().into_iter().chain(s.other_folders()).map(|f| f.path.trim()).collect();
+    let Some(path) = path else {
+        return if listed.is_empty() { Err("Add a folder in Settings first".into()) } else { Ok(sync_targets(s)) };
+    };
+    let key = storylight_ingest::pathkey::canon(path.trim());
+    match s.default_import().into_iter().chain(s.other_folders()).find(|f| storylight_ingest::pathkey::canon(f.path.trim()) == key) {
+        // only this folder's rules are made: making a folder's rules reads its drive
+        Some(f) => Ok(vec![target(s, f)]),
+        None => {
+            let tail = if listed.is_empty() { String::new() } else { format!(". The folders that are: {}", listed.join("; ")) };
+            Err(format!("{} is not in the list of folders{tail}", path.trim()))
+        }
+    }
+}
+
+/// The request's `path`, when it has one; one that is not text is refused rather than read as none.
+fn asked<'c>(ctx: &'c Ctx<'_>) -> Result<Option<&'c str>, String> {
+    match ctx.msg.payload.get("path") {
+        None => Ok(None),
+        Some(v) => v.as_str().map(Some).ok_or_else(|| "path: a listed folder's path (text)".into()),
+    }
 }
 
 pub fn enabled(ctx: &Ctx) -> Result<(), String> {
     if RUNNING.load(Ordering::SeqCst) {
         return Err("Synchronize is already running".into());
     }
-    if sync_targets(&ctx.cat.settings()).is_empty() {
-        return Err("Add a folder in Settings first".into());
-    }
-    Ok(())
+    targets_of(&ctx.cat.settings(), asked(ctx)?).map(drop)
 }
 
 /// One listed folder as Synchronize reads it: its path, its name, and its rules.
@@ -53,18 +81,20 @@ pub struct Target {
 
 /// The folders Synchronize reads, in the list's order of importance: the one imports go into, then the other listed folders, Read-only ones last.
 pub fn sync_targets(s: &Settings) -> Vec<Target> {
-    let mut v = Vec::new();
-    let root = s.library_root.trim();
-    if !root.is_empty() {
-        v.push(Target { name: storylight_ingest::pathkey::display_name(root), path: root.to_string(), rules: storylight_catalog::library_walk_rules(s) });
-    }
-    for o in s.library_more.iter().chain(s.overflow.iter()).filter(|o| !o.path.trim().is_empty()) {
-        v.push(Target { name: name_of(o), path: o.path.trim().to_string(), rules: storylight_catalog::walk_rules_for(s, o) });
-    }
-    v
+    s.default_import().into_iter().chain(s.other_folders()).map(|f| target(s, f)).collect()
 }
 
-fn name_of(o: &OverflowRoot) -> String {
+/// One listed folder with its rules: the folder imports go into has no duplicate-year rule and is named by its folder.
+fn target(s: &Settings, f: &MediaResource) -> Target {
+    let path = f.path.trim().to_string();
+    if s.default_import().is_some_and(|d| std::ptr::eq(d, f)) {
+        Target { name: storylight_ingest::pathkey::display_name(&path), path, rules: storylight_catalog::library_walk_rules(s) }
+    } else {
+        Target { name: name_of(f), path, rules: storylight_catalog::walk_rules_for(s, f) }
+    }
+}
+
+fn name_of(o: &MediaResource) -> String {
     if o.name.trim().is_empty() { storylight_ingest::pathkey::display_name(o.path.trim()) } else { o.name.trim().to_string() }
 }
 
@@ -77,9 +107,9 @@ pub struct FolderReport {
 }
 
 /// Synchronize every target in turn. `progress(done, total)` is for the folder being read. Stops at the cancel; what was done stays.
-pub fn sync_folders(cat: &Catalog, settings: &Settings, cancel: &AtomicBool, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<FolderReport>, String> {
+pub fn sync_folders(cat: &Catalog, targets: Vec<Target>, cancel: &AtomicBool, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<FolderReport>, String> {
     let mut out = Vec::new();
-    for t in sync_targets(settings) {
+    for t in targets {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -91,6 +121,13 @@ pub fn sync_folders(cat: &Catalog, settings: &Settings, cancel: &AtomicBool, pro
         out.push(FolderReport { name: t.name, path: t.path, report: Some(r) });
     }
     Ok(out)
+}
+
+/// One listed folder's new folders only (#1138, Settings' "Add new folders automatically"): Synchronize's walk and rules for it, adding what is not a
+/// collection yet. Returns (folders checked, folders added).
+pub fn add_new(cat: &Catalog, settings: &Settings, path: &str) -> Result<(usize, usize), String> {
+    let t = targets_of(settings, Some(path))?.pop().ok_or("not a listed folder")?;
+    cat.add_new_folders(&t.path, &t.rules, &AtomicBool::new(false)).map_err(|e| format!("{e:#}"))
 }
 
 /// The task's text: one folder reads as it always did; several have a line each, an offline one named.
@@ -112,7 +149,7 @@ pub fn folders_text(r: &[FolderReport]) -> String {
 
 pub fn run(ctx: &Ctx) -> Result<Run, String> {
     enabled(ctx)?;
-    let settings = ctx.cat.settings();
+    let targets = targets_of(&ctx.cat.settings(), asked(ctx)?)?;
     let cat = CATALOG.get().cloned().ok_or("the catalog is not ready")?;
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Synchronize is already running".into());
@@ -123,7 +160,7 @@ pub fn run(ctx: &Ctx) -> Result<Run, String> {
         let cancel = CancelFlag::default();
         tasks::register_cancel(task, cancel.clone());
         let flag = cancel.shared();
-        let reports = sync_folders(&cat, &settings, &flag, &mut |done, total| {
+        let reports = sync_folders(&cat, targets, &flag, &mut |done, total| {
             tasks::set_total(task, total);
             tasks::progress(task, done);
         })
@@ -235,19 +272,17 @@ mod tests {
         // a collection that is already known is left as it is, even one the rules would now skip
         cat.collection_add(&pathkey_of(&e.join("2026").join("Scratch")), "Scratch", "registered").unwrap();
         let settings = Settings {
-            library_root: s(&e),
-            library_exclude: vec![s(&e.join("2026"))],
-            library_sensitive: vec![s(&e.join("Private"))],
-            library_more: vec![
-                OverflowRoot { path: s(&m), name: "media".into(), exclude: vec![s(&m.join("Skip"))], sensitive: vec![s(&m.join("Private"))], ..OverflowRoot::default() },
-                OverflowRoot { path: s(&gone), name: "old".into(), ..OverflowRoot::default() },
-            ],
-            overflow: vec![OverflowRoot { path: s(&ro), name: "ro".into(), read_only: true, exclude: vec![s(&ro.join("Skip"))], ..OverflowRoot::default() }],
+            folders: Some(vec![
+                MediaResource { exclude: vec![s(&e.join("2026"))], sensitive: vec![s(&e.join("Private"))], ..MediaResource::at(s(&e)) },
+                MediaResource { name: "media".into(), exclude: vec![s(&m.join("Skip"))], sensitive: vec![s(&m.join("Private"))], ..MediaResource::at(s(&m)) },
+                MediaResource { name: "old".into(), ..MediaResource::at(s(&gone)) },
+                MediaResource { name: "ro".into(), exclude: vec![s(&ro.join("Skip"))], ..MediaResource::read_only_at(s(&ro)) },
+            ]),
             ..Settings::default()
         };
         let none = AtomicBool::new(false);
         let before = listing(&ro);
-        let r = sync_folders(&cat, &settings, &none, &mut |_, _| {}).unwrap();
+        let r = sync_folders(&cat, sync_targets(&settings), &none, &mut |_, _| {}).unwrap();
         assert_eq!(r.iter().map(|f| (f.name.as_str(), f.report.is_some())).collect::<Vec<_>>(), [("Photography", true), ("media", true), ("old", false), ("ro", true)], "one report per folder, the Read-only one last; the missing drive is skipped");
         let colls = |sensitive: bool| {
             let mut v: Vec<String> = cat
@@ -272,11 +307,11 @@ mod tests {
         let text = folders_text(&r);
         assert!(text.starts_with("Photography: 2 new folders, 2 new photos; media: 3 new folders, 3 new photos; old is offline"), "{text}");
         // a second run adds nothing
-        let again = sync_folders(&cat, &settings, &none, &mut |_, _| {}).unwrap();
+        let again = sync_folders(&cat, sync_targets(&settings), &none, &mut |_, _| {}).unwrap();
         assert!(again[..2].iter().all(|f| f.report.as_ref().is_some_and(|x| x.new_folders == 0 && x.new_photos == 0)), "{again:?}");
         // a single folder reads as it always did
-        let one = Settings { library_root: s(&e), library_exclude: settings.library_exclude.clone(), ..Settings::default() };
-        let r1 = sync_folders(&cat, &one, &none, &mut |_, _| {}).unwrap();
+        let one = Settings { folders: Some(vec![settings.list()[0].clone()]), ..Settings::default() };
+        let r1 = sync_folders(&cat, sync_targets(&one), &none, &mut |_, _| {}).unwrap();
         assert_eq!(folders_text(&r1), "Nothing new");
         assert!(sync_targets(&Settings::default()).is_empty());
         let _ = std::fs::remove_dir_all(&base);
@@ -302,5 +337,53 @@ mod tests {
 
     fn pathkey_of(p: &std::path::Path) -> String {
         storylight_ingest::pathkey::canon_keep_case(&storylight_ingest::pathkey::from_path(p))
+    }
+
+    use storylight_ingest::MediaResource;
+
+    /// A temp-dir pair stands in for the default folder and a read-only one; nothing here touches a drive.
+    fn read_only_setup(name: &str) -> (std::path::PathBuf, Catalog, Settings, std::path::PathBuf) {
+        let base = std::env::temp_dir().join(format!("sl-sync-ro-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (lib, m) = (base.join("E"), base.join("M").join("media"));
+        std::fs::create_dir_all(&m).unwrap();
+        put(&lib.join("2025"), "e.cr3");
+        put(&m.join("2025"), "dup.cr3"); // the default folder has 2025 too
+        put(&m.join("2026"), "left.cr3"); // excluded
+        put(&m.join("1999").join("Trip"), "a.cr3");
+        put(&m.join("Private"), "n.cr3");
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let ro = MediaResource { exclude: vec![s(&m.join("2026"))], sensitive: vec![s(&m.join("Private"))], ..MediaResource::read_only_at(s(&m)) };
+        let settings = Settings { folders: Some(vec![MediaResource::at(s(&lib)), ro]), ..Settings::default() }.normalized();
+        let (cat, _) = Catalog::open_at(&base.join("c.slcat"), None).unwrap();
+        cat.save_settings(&settings).unwrap();
+        (base, cat, settings, m)
+    }
+
+    #[test]
+    fn a_read_only_folder_asked_for_alone_is_read_with_its_own_rules_and_nothing_else_is() {
+        let (base, cat, settings, m) = read_only_setup("rules");
+        let path = m.to_string_lossy().into_owned();
+        let targets = targets_of(&settings, Some(&path)).unwrap();
+        assert_eq!(targets.len(), 1);
+        let r = sync_folders(&cat, targets, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        assert_eq!(r.len(), 1);
+        let mut names: Vec<String> = cat.collections().unwrap().iter().map(|c| last(&c.0)).collect();
+        names.sort();
+        assert_eq!(names, vec!["Private", "Trip"], "not the default folder, not the duplicate year, not the excluded folder");
+        let sensitive: Vec<String> = cat.collections_with_ids().unwrap().into_iter().filter(|(_, p, _)| cat.collection_privacy(p).map(|x| x.sensitive).unwrap_or(false)).map(|(_, p, _)| last(&p)).collect();
+        assert_eq!(sensitive, vec!["Private"], "it arrived Sensitive");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_path_that_is_not_a_listed_folder_is_refused_by_name_and_never_reads_everything() {
+        let (base, _cat, settings, m) = read_only_setup("refused");
+        let other = base.join("Else").to_string_lossy().into_owned();
+        let err = targets_of(&settings, Some(&other)).err().unwrap();
+        assert!(err.contains(&other) && err.contains("not in the list") && err.contains(&*m.to_string_lossy()), "{err}");
+        assert!(targets_of(&settings, Some("")).is_err(), "an empty path is not every folder");
+        assert_eq!(targets_of(&settings, None).unwrap().len(), 2, "no path: every listed folder");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

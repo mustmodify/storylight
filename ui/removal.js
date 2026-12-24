@@ -8,12 +8,12 @@
 const REMOVAL_THUMBS_MAX = 12;
 
 const REMOVAL_WORDS = {
-  removeTitle: (n) => `Remove ${plural(n, "photo")} from Storylight?`,
+  removeTitle: (n) => `Remove ${plural(n, fileWord())} from Storylight?`,
   removeBody: (folder) => `The files stay on disk in ${folder}. Undo (Ctrl+Z) puts them back in Storylight.`,
-  removeAction: (n) => `Remove ${plural(n, "photo")}`,
-  deleteTitle: (n) => `Delete ${plural(n, "photo")} from disk?`,
+  removeAction: (n) => `Remove ${plural(n, fileWord())}`,
+  deleteTitle: (n) => `Delete ${plural(n, fileWord())} from disk?`,
   deleteBody: (folder) => `The files, and their .xmp sidecars, leave ${folder} now and go out of Storylight. They are held for 30 minutes, or until Storylight closes: Undo (Ctrl+Z) brings them back. After that they are in the Windows Recycle Bin, and only the Recycle Bin can bring them back.`,
-  deleteAction: (n) => `Delete ${plural(n, "photo")}`,
+  deleteAction: (n) => `Delete ${plural(n, fileWord())}`,
   cancel: "Cancel",
   more: (n) => `+${n} more`,
   merges: (n) => (n === 1 ? "includes 1 HDR merge" : `includes ${n} HDR merges`),

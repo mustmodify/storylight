@@ -1,18 +1,18 @@
-//! Where an import goes inside a collection (#1096 slice 6, R17 to R19): the folder an import lands in is
-//! `<collection>\<subfolder>\<import name>`, the subfolder being one text with `/` between levels (`2026`, `2025/Africa`).
+//! Where an import goes inside a folder of the list, a MediaResource (#1096 slice 6, R17 to R19): the folder an import lands in is
+//! `<folder>\<subfolder>\<import name>`, the subfolder being one text with `/` between levels (`2026`, `2025/Africa`).
 //! This module builds that path and checks the subfolder, lists the folders already there (bounded, so a huge
-//! collection cannot stall the page that asks), and finds what the last import into each collection used (the page stores it, through
+//! folder cannot stall the page that asks), and finds what the last import into each folder used (the page stores it, through
 //! `ingest.settings.set`, when an import starts).
 
 use crate::{pathkey, sanitize_folder_name, Settings};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// What the most recent import into one collection used: the subfolder text, and whether the "Into subfolder" box was on.
+/// What the most recent import into one folder of the list used: the subfolder text, and whether the "Into subfolder" box was on.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ImportLast {
-    /// The collection's folder, as the settings list it.
+    /// The folder, as the settings list it.
     pub root: String,
     /// The subfolder as typed, levels separated by `/` (empty when none was used).
     pub subfolder: String,
@@ -49,9 +49,9 @@ pub fn subfolder_parts(sub: &str) -> Result<Vec<String>, String> {
 /// Where an import would go, and what of that is already on disk.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Resolved {
-    /// `<collection>\<subfolder>\<import name>`: the folder the import copies into.
+    /// `<folder>\<subfolder>\<import name>`: the folder the import copies into.
     pub dest: String,
-    /// The collection's folder is there.
+    /// The folder of the list is there.
     pub root_exists: bool,
     /// The subfolder is there (true when there is none).
     pub sub_exists: bool,
@@ -64,7 +64,7 @@ pub struct Resolved {
 pub fn resolve(root: &str, sub_on: bool, sub: &str, name: &str) -> Result<Resolved, String> {
     let root = root.trim();
     if root.is_empty() {
-        return Err("Choose a collection first".into());
+        return Err("Choose a folder first".into());
     }
     let mut dir = PathBuf::from(root);
     let mut sub_dir = dir.clone();
@@ -165,7 +165,7 @@ mod tests {
         let new_sub = resolve(&r, true, "2027/Nook", "Vale").unwrap();
         assert!(new_sub.root_exists && !new_sub.sub_exists && !new_sub.dest_exists);
         let none = resolve(&r, false, "", "Brand new").unwrap();
-        assert!(none.sub_exists && !none.dest_exists, "no subfolder: the collection itself is the place");
+        assert!(none.sub_exists && !none.dest_exists, "no subfolder: the folder itself is the place");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn the_last_subfolder_is_found_per_collection_whatever_the_slashes_and_survives_the_blob() {
+    fn the_last_subfolder_is_found_per_folder_whatever_the_slashes_and_survives_the_blob() {
         let mut s = Settings::default();
         s.import_last = vec![
             ImportLast { root: "D:/Zorbland".into(), subfolder: "2027".into(), on: true },
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn an_older_settings_blob_has_no_last_folders() {
-        let old: Settings = serde_json::from_str(r#"{"library_root":"E:/p","gap_secs":60}"#).unwrap();
+        let old = Settings::from_stored(&serde_json::from_str(r#"{"library_root":"E:/p","gap_secs":60}"#).unwrap()).unwrap();
         assert!(old.import_last.is_empty() && old.import_last_root.is_empty());
     }
 }

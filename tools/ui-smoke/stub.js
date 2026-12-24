@@ -8,6 +8,32 @@
 window.__SL_CALLS = [];
 // What a bus request is answered with when a check has set nothing in __SL_BUS_REPLY for its topic (a check that replaces __SL_BUS_REPLY wholesale keeps these).
 window.__SL_BUS_DEFAULT = {
+  // #1145: the filters as the command lists them (art_filters.rs), ids and names
+  "develop.artfilter.list": { filters: [
+    {"id": "clean", "name": "Clean", "words": "A small lift, nothing you'd call a style"},
+    {"id": "bright", "name": "Bright", "words": "Light and airy, shadows open"},
+    {"id": "punchy", "name": "Punchy", "words": "Strong contrast, rich colour"},
+    {"id": "bold", "name": "Bold", "words": "Very saturated, deep shadows, dark edges"},
+    {"id": "flat", "name": "Flat", "words": "Low contrast, everything in the middle"},
+    {"id": "matte", "name": "Matte", "words": "Blacks lifted to grey, colour down"},
+    {"id": "washed", "name": "Washed out", "words": "Pale, faded, almost no black"},
+    {"id": "pastel", "name": "Pastel", "words": "Light, soft, gentle colour"},
+    {"id": "honey", "name": "Honey", "words": "Unmistakably gold"},
+    {"id": "sunset", "name": "Sunset", "words": "Orange highlights, plum shadows"},
+    {"id": "toasted", "name": "Toasted", "words": "Burnt orange middle, dark purple edges"},
+    {"id": "icy", "name": "Icy", "words": "Pale blue, bright"},
+    {"id": "deep_blue", "name": "Deep blue", "words": "Dark and blue, dusk"},
+    {"id": "black_white", "name": "Black and white", "words": "Plain, full range"},
+    {"id": "silver", "name": "Silver", "words": "Soft black and white, lifted greys"},
+    {"id": "noir", "name": "Noir", "words": "Hard black and white, crushed blacks, dark edges"},
+    {"id": "sepia", "name": "Sepia", "words": "Brown-toned black and white"},
+    {"id": "old_print", "name": "Old print", "words": "Faded, yellowed, brown edges"},
+    {"id": "seventies", "name": "Seventies", "words": "Pink wash, faded blacks"},
+    {"id": "cross", "name": "Cross-processed", "words": "Green-yellow highlights, blue shadows, hard contrast"},
+    {"id": "teal_orange", "name": "Teal and orange", "words": "The film look, pushed further"},
+    {"id": "gritty", "name": "Gritty", "words": "Rough: clarity high, colour drained, dark edges"},
+    {"id": "smoky", "name": "Smoky", "words": "Violet-brown, low colour, heavy dark edges"},
+  ] },
   "history.undo": { status: "applied", label: "Merge events" }, // the answer a step gets (the Import screen's Ctrl+Z, #1057)
   "history.redo": { status: "applied", label: "Merge events" },
   // #922: the statuses as a fresh catalog has them; nobody has one; a check sets __SL_BUS_DEFAULT["collection.statuses.list"]
@@ -129,10 +155,8 @@ const CANNED = {
   },
   histogram: { r: new Array(256).fill(0), g: new Array(256).fill(0), b: new Array(256).fill(0), luma: new Array(256).fill(0) },
   ingest_settings: {
-    library_root: "E:/Photography",
-    folders: [{ path: "E:/Photography", name: "Photography", exclude: [], sensitive: [] }], // #896: the folders Storylight looks in; library_root and overflow are derived from them
+    folders: [{ path: "E:/Photography", name: "Photography", exclude: [], sensitive: [] }], // #896: the folders Storylight looks in
     import_destination: "E:/Photography",
-    overflow: [],
     folder_template: "{yyyy}/{name}",
     gap_secs: 3600,
     verify_after_copy: true,
@@ -164,6 +188,8 @@ const CANNED = {
     wait_card_secs: 5,
   },
   mask_overlay_coverage: { max: 1, share: 0.5 }, // #855: what the shown mask selects
+  art_filter_previews_start: 11, // #1145: a run's id; a check sends the pictures as artfilter://preview events
+  art_filter_previews_stop: null,
   look_previews_start: 7, // #791: a run's id; a check sends the pictures as look://preview events
   vibe_previews_stop: null,
   mask_thumbs: [], // #865: the GPU's drawing of the masks the CPU cannot (none until a check says)
@@ -212,6 +238,7 @@ const CANNED = {
     { action: "reject", label: "Reject", keys: ["x"], command: "photo.flag.set" },
     { action: "unflag", label: "Clear flag", keys: ["u"], command: "photo.flag.set" },
     { action: "openSettings", label: "Open Settings", keys: ["ctrl+,"], command: null },
+    { action: "markFreeze", label: "Mark a freeze in the log", keys: ["ctrl+shift+f12"], command: "diag.freeze.add" },
     { action: "red", label: "Red label", keys: ["6"], command: null },
     { action: "yellow", label: "Yellow label", keys: ["7"], command: null },
     { action: "green", label: "Green label", keys: ["8"], command: null },
@@ -234,6 +261,7 @@ const CANNED = {
     { action: "stack", label: "Open or close the stack", keys: [], command: null },
     { action: "shortlist", label: "Shortlist", keys: ["s"], command: "photo.shortlist.set" },
     { action: "winnow", label: "Winnow the stack", keys: ["w"], command: null },
+    { action: "winnowZoom", label: "Winnow: zoom every photo", keys: ["z"], command: null },
     { action: "copySettings", label: "Copy settings", keys: ["ctrl+shift+c"], command: null },
     { action: "pasteSettings", label: "Paste settings", keys: ["ctrl+shift+v"], command: null },
     { action: "crop", label: "Crop tool", keys: ["r"], command: null },
@@ -259,6 +287,7 @@ const CANNED = {
     { id: "photo.shortlist.set", bindings: [{ action: "shortlist", label: "Shortlist", keys: ["s"], params: {} }] }, // S (#839)
     { id: "photo.score.set", bindings: [] }, // /rescore (#710); the palette drops a word whose command the registry lacks
     { id: "photo.caption.set", bindings: [] }, // /caption (#529)
+    { id: "diag.freeze.add", bindings: [] }, // #1099
     { id: "trace.run", bindings: [] }, // /trace: Write a trace now (#763)
     { id: "collection.remove", bindings: [] }, // /remove collection (#1049)
     { id: "develop.look.run", bindings: [] }, // /match (#1049)
@@ -388,19 +417,17 @@ const READS = {
 window.__SL_READS = READS;
 const STUCK = new Set();
 // What the backend answers to ingest.settings.set: the stored settings after the merge, normalized (Settings::normalized: each folder named by its own
-// last part when it has no name, the library root and the other writable folders, the Read-only ones, the import folder inside the writable one that holds it).
+// last part when it has no name, the import folder inside the writable one that holds it).
 function storedSettings(payload) {
   const inside = (p, r) => { const n = (x) => String(x || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); const [a, b] = [n(p), n(r)]; return b !== "" && (a === b || a.startsWith(b + "/")); };
   const merged = { ...(window.__SL_STORED || CANNED.ingest_settings), ...((payload && payload.settings) || {}) };
-  // A caller that names the library root alone edits that field, and the list is built again from it (ui_writes.rs, settings_as_sent).
-  if (Object.keys((payload && payload.settings) || {}).join() === "library_root") merged.folders = [{ path: merged.library_root }, ...(merged.library_more || []), ...(merged.overflow || []).map((f) => ({ ...f, read_only: true }))];
   const folders = (merged.folders || []).filter((f) => (f.path || "").trim() !== "").map((f) => ({ ...f, path: f.path.trim(), name: (f.name || "").trim() || String(f.path).trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(), read_only: !!f.read_only }));
   const writable = folders.filter((f) => !f.read_only);
   let dest = (merged.import_destination || "").trim();
   const holder = writable.find((f) => inside(dest, f.path)) || writable[0] || null;
   if (!holder) dest = "";
   else if (!inside(dest, holder.path)) dest = holder.path;
-  const out = { ...merged, folders, import_destination: dest, library_root: holder ? holder.path : "", library_more: writable.filter((f) => f !== holder), overflow: folders.filter((f) => f.read_only) };
+  const out = { ...merged, folders, import_destination: dest };
   window.__SL_STORED = out;
   return out;
 }

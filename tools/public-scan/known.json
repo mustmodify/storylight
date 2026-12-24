@@ -4,7 +4,7 @@
  "app/src-tauri/src/library_cmds.rs drive": 1,
  "app/src-tauri/src/mcp.rs drive": 1,
  "app/src-tauri/src/tasks.rs drive": 1,
- "crates/catalog/src/roots.rs drive": 4,
+ "crates/catalog/src/media_resources.rs drive": 3,
  "crates/catalog/src/schema.rs drive": 1,
  "crates/costharness/src/guard.rs profile": 10,
  "crates/costharness/src/kinds.rs drive": 1,

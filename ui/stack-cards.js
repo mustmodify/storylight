@@ -40,13 +40,17 @@ function stackCardSheets(g0) {
 /// ("undecided": a photo with no flag, #642, #1073).
 function stackFlagCounts(g) {
   let pick = 0, keep = 0, rej = 0;
+  const units = new Set();
   for (const f of g.frames) {
+    const unit = unitKeyOf(f.path);
+    if (units.has(unit)) continue;
+    units.add(unit);
     const v = flagOf(f.path);
     if (v === 1) pick++;
     else if (v === 2) keep++;
     else if (v === -1) rej++;
   }
-  return { pick, keep, rej, undecided: g.frames.length - pick - keep - rej };
+  return { pick, keep, rej, undecided: units.size - pick - keep - rej };
 }
 
 /// The thin bar under a stack: green picks, blue keeps, red rejects, grey undecided, each as wide
@@ -67,19 +71,37 @@ function stackBadge(c) {
   return { text: "\u2715", cls: "rejected" };
 }
 
-/// The caption's second line: the counts, in the bar's colours, then the time.
-/// A named stack has no "N images" label above it, so it leads with the total.
-function stackMetaHtml(g, c, tr) {
-  const parts = [];
-  if (g.name) parts.push(esc(plural(g.count, "photo")));
-  if (c.pick) parts.push(`<span class="pk">${c.pick} picked</span>`);
-  if (c.keep) parts.push(`<span class="kp">${c.keep} kept</span>`);
-  if (c.rej) parts.push(`<span class="rj">${c.rej} rejected</span>`);
-  if (c.undecided) parts.push(`<span class="uf">${c.undecided} undecided</span>`);
-  if (g.hidden) parts.push(`<span class="hd">${g.hidden} hidden</span>`);
-  if (tr) parts.push(esc(tr));
-  return parts.join(" \u00b7 ");
+
+/// What the pointer on a stack's bar shows over its pictures (#1107, JW 434), a line each: [class, words]. A count of 0 is left out.
+function stackStatLines(g, c, tr) {
+  const short = unitCount(g.frames.filter((f) => shortlistedOf(f.path)));
+  const os = stackOrientations(g);
+  const n = (cls, v, word) => (v ? [[cls, `${v} ${word}`]] : []);
+  return [
+    ["st-head", `${plural(unitCount(g.frames), "photo")}:`],
+    ...n("st-short", short, "shortlisted"),
+    ...n("pk", c.pick, "picked"),
+    ...n("kp", c.keep, "kept"),
+    ...n("rj", c.rej, "rejected"),
+    ...n("uf", c.undecided, "undecided"),
+    ...n("hd", g.hidden ? g.hiddenPhotos ?? g.hidden : 0, "hidden"),
+    ...(os.length ? [["st-ori", `${os.length > 1 ? "mixed" : os[0]} orientation`]] : []),
+    ...(tr ? [["st-time", tr]] : []),
+  ];
 }
+const stackStatsHtml = (g, c, tr) => stackStatLines(g, c, tr).map(([cls, t]) => `<span class="${cls}">${esc(t)}</span>`).join("");
+
+/// Where the lines do not fit over the pictures, the count heading and the orientation go first.
+function fitCardStats(card) {
+  const box = card && card.querySelector(".card-stats");
+  if (!box) return;
+  box.classList.remove("tight");
+  if (box.scrollHeight > box.clientHeight) box.classList.add("tight");
+}
+document.addEventListener("mouseover", (e) => {
+  const bar = e.target.closest && e.target.closest(".grouping > .flag-bar");
+  if (bar) fitCardStats(bar.parentElement);
+});
 
 /// The HDR badge on a stack tile (the open drawer has its own, per bracket): one
 /// bracket says `HDR 3+1` like the drawer, several say `HDR ×N`, and a stack
@@ -151,24 +173,25 @@ function groupingInnerHtml(g) {
   const label = g.name
     ? `<span class="grouping-name named">${esc(g.name)}</span>`
     : g.count > 1
-      ? `<span class="grouping-name unnamed" title="Draft stack — naming it keeps it">${plural(g.count, "image")}</span>`
+      ? `<span class="grouping-name unnamed" title="Draft stack — naming it keeps it">${plural(unitCount(g.frames), "image")}</span>`
       : "";
   const tr = timeRange(g.start, g.end);
   const isStack = isStackTile(g);
   const c = stackFlagCounts(g);
   const badge = stackBadge(c);
-  const meta = isStack ? stackMetaHtml(g, c, tr) : esc(tr) + cantDevelopHtml(g);
+  const count = isStack && g.name ? `<span class="grouping-count">(${plural(unitCount(g.frames), "photo")})</span>` : "";
   return `
       <div class="stack" data-act="open">
-        ${isStack ? `<span class="count ${badge.cls}" title="${plural(g.count, "photo")}">${badge.text}</span>` : singleFlagMarkHtml(c)}${isStack ? "" : singleShortlistMarkHtml(g)}
+        ${isStack ? `<span class="count ${badge.cls}" title="${plural(unitCount(g.frames), "photo")}">${badge.text}</span>` : singleFlagMarkHtml(c)}${isStack ? "" : singleShortlistMarkHtml(g)}
         ${dngCover}
         ${isStack ? stackHdrBadge(g) : ""}
+        ${isStack ? `<div class="card-stats" aria-hidden="true">${stackStatsHtml(g, c, tr)}</div>` : ""}
         ${stack}
       </div>
       ${isStack ? `<div class="flag-bar">${stackBarHtml(c)}</div>` : ""}
       <div class="grouping-cap">
-        <div class="grouping-title"><span data-act="rename">${label}</span>${orientIconsHtml(g)}</div>
-        <small>${meta}</small>
+        <div class="grouping-title">${orientIconsHtml(g)}<span data-act="rename">${label}</span>${count}</div>
+        ${isStack ? "" : `<small>${esc(tr) + cantDevelopHtml(g)}</small>`}
       </div>`;
 }
 

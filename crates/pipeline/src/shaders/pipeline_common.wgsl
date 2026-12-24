@@ -245,7 +245,7 @@ fn srgb_decode_vec(c: vec3<f32>) -> vec3<f32> {
 
 // Vibrance and Saturation of a raw: Lightroom's measured change of HSV saturation (of the displayed colour), by
 // the saturation the pixel has, applied by scaling the pixel's distance from its brightest channel, so its hue and
-// brightness stay. Pixels darker than about 24/255 are left (their saturation is noise).
+// brightness stay. Pixels darker than about 24/255 are left (their saturation is noise), except towards -100, which is grey everywhere: eased in from -90 (#1146).
 fn lr_colour(col: vec3<f32>, vib: f32, sat: f32) -> vec3<f32> {
     let enc = srgb_encode(col);
     let mx = max(max(enc.r, enc.g), enc.b);
@@ -253,7 +253,7 @@ fn lr_colour(col: vec3<f32>, vib: f32, sat: f32) -> vec3<f32> {
     let s = select(0.0, (mx - mn) / mx, mx > 1e-4);
     let w = smoothstep(0.06, 0.1, mx);
     let ds = (lr_effect_sat(LR_ROW_VIBRANCE, vib, s) + lr_effect_sat(LR_ROW_SATURATION, sat, s)) * w;
-    let s2 = clamp(s + ds, 0.0, 1.0);
+    let s2 = mix(clamp(s + ds, 0.0, 1.0), 0.0, clamp((-sat - 0.9) * 10.0, 0.0, 1.0));
     let k = select(1.0, s2 / s, s > 1e-4);
     let out_enc = vec3<f32>(mx) - (vec3<f32>(mx) - enc) * k;
     return max(srgb_decode_vec(out_enc), vec3<f32>(0.0));

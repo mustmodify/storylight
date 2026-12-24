@@ -80,7 +80,7 @@ pub fn library_collections(
         .into_iter()
         .map(|c| {
             let p = all.get(&ing::pathkey::canon(&c.path)).cloned().unwrap_or_default();
-            let overflow = reach.is_overflow(&c.path);
+            let overflow = reach.is_read_only(&c.path);
             let place = reach.place_of(&c.path);
             let mut t = crate::privacy::tile(c, &p, &state, now);
             t.overflow = overflow;
@@ -112,7 +112,7 @@ fn top_entries(cat: &storylight_catalog::Catalog, set: &str) -> Result<Vec<(Stri
 }
 
 /// What the card of a listed folder's own photos (those directly in it) is called: the folder's name. The one place to say otherwise.
-fn listed_folder_card_name(folder_name: &str) -> String {
+pub(crate) fn listed_folder_card_name(folder_name: &str) -> String {
     folder_name.to_string()
 }
 
@@ -305,7 +305,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
                 let st = reach.state(&p);
                 let c = crate::reach::describe_from_catalog(cat, &p, &name, cover.as_deref(), st);
                 return Some(CollCard {
-                    count: c.count,
+                    count: c.count, // counted in photos already (`describe_from_catalog`)
                     start: c.start,
                     end: c.end,
                     sample: print_photos(cat, &p),
@@ -321,6 +321,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
             }
             let files = lib::media_listing(&p); // one read of the folder for all three (#299)
             let mut c = lib::describe_collection_from(&p, &name, cover.as_deref(), &files);
+            c.count -= folded_among(&units_stored(cat, &p).unwrap_or_default(), &files); // a bracket is one photo (#1113)
             apply_exif_dates(cat, &mut c); // #307: the shoot's dates, as on Welcome
             Some(CollCard {
                 count: c.count,
@@ -1515,15 +1516,55 @@ pub(crate) fn brackets_of(
     cat: &storylight_catalog::Catalog,
     dir: &str,
 ) -> anyhow::Result<std::collections::BTreeMap<String, lib::brackets::BracketTag>> {
+    tags_of(cat, dir, |path| ing::capture::dng_pixels_readable(Path::new(path)).unwrap_or(false))
+}
+
+/// The bracket units among the photos directly in `dir` (#1113): canonical path to the unit's key, members only. The same members the page's tags
+/// name ([`brackets_of`]): for acting on a unit and for listing its photos.
+pub(crate) fn units_of(cat: &storylight_catalog::Catalog, dir: &str) -> anyhow::Result<Units> {
+    Ok(members(brackets_of(cat, dir)?))
+}
+
+/// [`units_of`] from the catalog alone, for counts: no file is opened, so an offline drive is never woken. It differs from [`units_of`] only beside
+/// a derived DNG (Lightroom's -HDR.dng) whose pixels can't be read.
+pub(crate) fn units_stored(cat: &storylight_catalog::Catalog, dir: &str) -> anyhow::Result<Units> {
+    Ok(members(tags_of(cat, dir, |_| true)?))
+}
+
+pub(crate) type Units = std::collections::HashMap<String, String>;
+
+fn members(tags: std::collections::BTreeMap<String, lib::brackets::BracketTag>) -> Units {
+    tags.into_iter().filter(|(_, t)| !t.unit.is_empty()).map(|(p, t)| (p, t.unit)).collect()
+}
+
+/// How many photos `paths` (canonical) are, as the person counts them: a unit's members are one.
+pub(crate) fn photos_among<'a>(units: &std::collections::HashMap<String, String>, paths: impl IntoIterator<Item = &'a String>) -> usize {
+    paths.into_iter().map(|p| units.get(p).unwrap_or(p)).collect::<std::collections::HashSet<_>>().len()
+}
+
+/// What a count of the catalog's rows for `dir` is over the count of its photos: take it off.
+pub(crate) fn folded_in(cat: &storylight_catalog::Catalog, dir: &str) -> usize {
+    let units = units_stored(cat, dir).unwrap_or_default();
+    units.len() - photos_among(&units, units.keys())
+}
+
+/// The same for a folder listing: only the files that are there fold (a row whose file was deleted outside the app takes nothing off).
+pub(crate) fn folded_among(units: &Units, files: &[lib::MediaEntry]) -> usize {
+    let there: Vec<String> = files.iter().map(|f| ing::pathkey::canon(&ing::pathkey::from_path(&f.path))).filter(|p| units.contains_key(p)).collect();
+    there.len() - photos_among(units, &there)
+}
+
+fn tags_of(
+    cat: &storylight_catalog::Catalog,
+    dir: &str,
+    readable: impl Fn(&str) -> bool,
+) -> anyhow::Result<std::collections::BTreeMap<String, lib::brackets::BracketTag>> {
     let prefix = ing::pathkey::dir_prefix(dir);
     let mut by_name = std::collections::HashMap::new();
     let mut shots = Vec::new();
-    for (path, exif, _) in cat.analysis_under(dir)? {
+    for (path, exif) in cat.exif_under(dir)? {
         let Some(rest) = path.strip_prefix(prefix.as_str()) else { continue };
-        if rest.contains('/') {
-            continue; // a nested collection's photo
-        }
-        let Some(facts) = exif.and_then(|j| serde_json::from_str::<ing::capture::ExifFacts>(&j).ok()) else {
+        let Ok(facts) = serde_json::from_str::<ing::capture::ExifFacts>(&exif) else {
             continue;
         };
         let Some(epoch) = facts.captured_at else { continue };
@@ -1531,8 +1572,7 @@ pub(crate) fn brackets_of(
         // A derived DNG (Lightroom's -HDR.dng) is hidden only when its pixels
         // really cannot be read: its header says (a few bytes, no decode), and a
         // file that has no readable header counts as unreadable (JW, 2026-09-06).
-        let unreadable =
-            lib::brackets::is_derived_dng(rest) && !ing::capture::dng_pixels_readable(Path::new(&path)).unwrap_or(false);
+        let unreadable = lib::brackets::is_derived_dng(rest) && !readable(&path);
         shots.push(lib::brackets::Shot {
             multi: facts.multi_exposure,
             ..lib::brackets::shot_of(rest, epoch, ing::is_raw_path(Path::new(rest)), lib::rawcheck::ev100(&facts), unreadable)
@@ -1540,7 +1580,13 @@ pub(crate) fn brackets_of(
     }
     Ok(lib::brackets::detect(&shots, lib::brackets::WINDOW_SECS, lib::brackets::MIN_SPAN_EV)
         .into_iter()
-        .filter_map(|(name, tag)| by_name.get(&name).map(|p| (p.clone(), tag)))
+        // the unit is named by its Base's whole path here, so it is one key across folders and the page need not build it (#1113)
+        .filter_map(|(name, mut tag)| {
+            if !tag.unit.is_empty() {
+                tag.unit = by_name.get(&tag.unit).cloned().unwrap_or(tag.unit);
+            }
+            by_name.get(&name).map(|p| (p.clone(), tag))
+        })
         .collect())
 }
 
@@ -2135,6 +2181,7 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
     };
 
     let mut versions: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut units_by_dir: std::collections::HashMap<String, Units> = std::collections::HashMap::new(); // each folder's, worked out once (#1113)
     let mut recent_collections: Vec<CollCard> = Vec::new();
     let mut tiled: std::collections::HashSet<usize> = std::collections::HashSet::new(); // a collection has one tile of its own
     mixer.new_list();
@@ -2147,6 +2194,8 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
         let files = &listings[&i];
         let mut c = lib::describe_collection_from(p, &name_of(p), cover_of(p).as_deref(), files);
         counts.insert(p.clone(), c.count as u32); // a drawn tile is sized by what its folder holds
+        let units = units_by_dir.entry(p.clone()).or_insert_with(|| units_stored(&cat.0, p).unwrap_or_default());
+        c.count -= folded_among(units, files); // ...and says how many photos that is: a bracket is one (#1113)
         apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
         let mtimes: std::collections::HashMap<String, i64> =
             files.iter().filter_map(|f| Some((ing::pathkey::canon(&ing::pathkey::from_path(&f.path)), f.mtime?))).collect();
@@ -2188,7 +2237,7 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
         let own = dirs[i].to_ascii_lowercase();
         all_stacks.iter().filter(|p| p.collection.to_ascii_lowercase() == own && p.files.len() > 1 && known.contains_key(&p.collection)).collect()
     };
-    let mut stack_left: std::collections::HashMap<usize, Vec<(&ing::GroupingStack, Vec<String>)>> = std::collections::HashMap::new();
+    let mut stack_left: std::collections::HashMap<usize, Vec<(&ing::GroupingStack, Vec<String>, usize)>> = std::collections::HashMap::new();
     let mut random_stacks: Vec<StackCard> = Vec::new();
     mixer.new_list();
     let pass = std::time::Instant::now();
@@ -2199,9 +2248,16 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
             let left = stack_left.entry(i).or_insert_with(|| {
                 let dir = known.get(&dirs[i].to_ascii_lowercase()).cloned().unwrap_or_else(|| dirs[i].clone());
                 let base = PathBuf::from(&dir);
-                let mut mine: Vec<(&ing::GroupingStack, Vec<String>)> = stacks_of(i)
+                let units = units_by_dir.entry(dirs[i].clone()).or_insert_with(|| units_stored(&cat.0, &dir).unwrap_or_default());
+                let mut mine: Vec<(&ing::GroupingStack, Vec<String>, usize)> = stacks_of(i)
                     .into_iter()
                     .filter_map(|p| {
+                        // #1113: a stack that is one bracket is one photo, so it is no stack to show
+                        let paths: Vec<String> = p.files.iter().map(|f| ing::pathkey::canon(&ing::pathkey::join(&dir, f))).collect();
+                        let count = photos_among(units, &paths);
+                        if count < 2 {
+                            return None;
+                        }
                         // Sample a few evenly across the stack for the stack. A DNG is never a stack's sample while it has another kind of photo (#792).
                         let pool = non_dng_names(&p.files);
                         let m = pool.len();
@@ -2212,7 +2268,7 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
                             .map(|j| ing::pathkey::join(&ing::pathkey::from_path(&base), pool[j]))
                             .filter(|pp| times.check(|| PathBuf::from(pp).is_file()))
                             .collect();
-                        (!sample.is_empty()).then_some((p, sample))
+                        (!sample.is_empty()).then_some((p, sample, count))
                     })
                     .collect();
                 rng.shuffle(&mut mine);
@@ -2221,7 +2277,7 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
             !left.is_empty()
         });
         let Some((i, tier)) = picked else { break };
-        let (p, sample) = stack_left.get_mut(&i).and_then(|l| l.pop()).expect("the pick said one is left");
+        let (p, sample, count) = stack_left.get_mut(&i).and_then(|l| l.pop()).expect("the pick said one is left");
         let dir = known.get(&p.collection).cloned().unwrap_or_else(|| dirs[i].clone());
         for pp in &sample {
             if let Some(m) = times.check(|| file_mtime(pp)) {
@@ -2231,7 +2287,7 @@ fn home_data_with(cat: &CatalogState, seed: u64, times: &HomeTimes) -> HomeData 
         // The stack's own name, or the grouping name the user gave it in the library view (keyed by "dir|anchor"; the anchor is one of the
         // stack's files) — older renames only wrote the latter.
         let name = p.name.clone().or_else(|| p.files.iter().find_map(|f| grouping_names.get(&lib::grouping_key(&dir, f)).cloned()));
-        random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample_leaves: leaves_of(&sample), sample, tier: tier.name() });
+        random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count, sample_leaves: leaves_of(&sample), sample, tier: tier.name() });
         if k >= HOME_STACKS {
             times.reserve_ms.set(times.reserve_ms.get() + step.elapsed().as_secs_f64() * 1000.0);
         }
@@ -2654,11 +2710,11 @@ pub(crate) fn new_collection_from(
         return Err("Give the new collection a name.".into());
     }
     let settings = cat.settings();
-    if settings.library_root.trim().is_empty() {
+    if settings.default_import().is_none() {
         return Err("Set a library folder first (Import \u{2192} the cog).".into());
     }
     // A move takes the originals out of their folder and writes a new one: not for photos read in place (#870)
-    storylight_catalog::refuse_overflow_write(&settings, &source_path)?;
+    storylight_catalog::refuse_read_only_write(&settings, &source_path)?;
 
     let src = PathBuf::from(source_path);
     if !src.is_dir() {
@@ -3528,7 +3584,7 @@ mod new_collection_tests {
     fn request_world(name: &str) -> (TempRoot, Catalog, std::path::PathBuf) {
         let (root, cat, src, _dest) = setup(name);
         let mut s = cat.settings();
-        s.library_root = root.0.join("library").to_string_lossy().into_owned();
+        s.folders = Some(vec![storylight_ingest::MediaResource::at(root.0.join("library").to_string_lossy())]);
         cat.save_settings(&s).unwrap();
         (root, cat, src)
     }
@@ -3641,7 +3697,7 @@ mod new_collection_tests {
         std::fs::create_dir_all(&trip).unwrap();
         std::fs::write(trip.join("o.CR3"), b"overflow raw").unwrap();
         let mut s = cat.settings();
-        s.overflow = vec![storylight_ingest::OverflowRoot { path: storylight_catalog::pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), read_only: true, ..Default::default() }];
+        s.folders.get_or_insert_with(Vec::new).push(storylight_ingest::MediaResource::read_only_at(storylight_catalog::pathkey::canon_keep_case(&m.to_string_lossy())));
         cat.save_settings(&s).unwrap();
         cat.collection_add(&storylight_catalog::pathkey::canon_keep_case(&trip.to_string_lossy()), "Trip", "registered").unwrap();
         let e = send(&cat, "photo.collection.set", serde_json::json!({ "from": trip.to_string_lossy(), "files": ["o.CR3"], "name": "Taken" })).unwrap_err();
@@ -3751,7 +3807,7 @@ mod new_collection_tests {
     fn queue_setup(name: &str) -> (TempRoot, std::sync::Arc<Catalog>, std::path::PathBuf) {
         let (root, cat, src, _dest) = setup(name);
         let mut s = cat.settings();
-        s.library_root = root.0.join("library").to_string_lossy().into_owned();
+        s.folders = Some(vec![storylight_ingest::MediaResource::at(root.0.join("library").to_string_lossy())]);
         cat.save_settings(&s).unwrap();
         (root, std::sync::Arc::new(cat), src)
     }
@@ -4297,8 +4353,8 @@ mod tile_dates_tests {
         photo(&bare.join("Zoo"), "e.cr3"); // a listed folder with no loose photos
         let key = |p: &std::path::Path| ing::pathkey::canon(&p.to_string_lossy());
         let (cat, _) = storylight_catalog::Catalog::open_at(&base.join("c.slcat"), None).unwrap();
-        let listed = |p: &std::path::Path| ing::OverflowRoot { path: key(p), ..Default::default() };
-        let settings = ing::Settings { folders: Some(vec![listed(&pictures), listed(&second), listed(&bare)]), ..Default::default() }.from_folder_list();
+        let listed = |p: &std::path::Path| ing::MediaResource { path: key(p), ..Default::default() };
+        let settings = ing::Settings { folders: Some(vec![listed(&pictures), listed(&second), listed(&bare)]), ..Default::default() }.normalized();
         cat.save_settings(&settings).unwrap();
         for root in [&pictures, &second, &bare] {
             cat.walk_register(root, true, true, &|| false).unwrap();
@@ -4328,8 +4384,8 @@ mod tile_dates_tests {
         }
         let key = |p: &std::path::Path| ing::pathkey::canon(&p.to_string_lossy());
         let (cat, _) = storylight_catalog::Catalog::open_at(&base.join("c.slcat"), None).unwrap();
-        let listed = ing::OverflowRoot { path: key(&pictures), ..Default::default() };
-        cat.save_settings(&ing::Settings { folders: Some(vec![listed]), ..Default::default() }.from_folder_list()).unwrap();
+        let listed = ing::MediaResource { path: key(&pictures), ..Default::default() };
+        cat.save_settings(&ing::Settings { folders: Some(vec![listed]), ..Default::default() }.normalized()).unwrap();
         cat.walk_register(&pictures, true, true, &|| false).unwrap();
         let mut top: Vec<String> = top_entries(&cat, "library").unwrap().into_iter().map(|(_, n, _)| n).collect();
         top.sort();
@@ -4354,8 +4410,8 @@ mod tile_dates_tests {
             }
             let key = |p: &std::path::Path| ing::pathkey::canon(&p.to_string_lossy());
             let (cat, _) = storylight_catalog::Catalog::open_at(&base.join("c.slcat"), None).unwrap();
-            let listed = ing::OverflowRoot { path: key(&top_folder), ..Default::default() };
-            cat.save_settings(&ing::Settings { folders: Some(vec![listed]), ..Default::default() }.from_folder_list()).unwrap();
+            let listed = ing::MediaResource { path: key(&top_folder), ..Default::default() };
+            cat.save_settings(&ing::Settings { folders: Some(vec![listed]), ..Default::default() }.normalized()).unwrap();
             cat.walk_register(&top_folder, true, true, &|| false).unwrap();
             match kind {
                 "sensitive" => cat.set_collection_privacy(&key(&top_folder), false, true).unwrap(),
@@ -4525,6 +4581,61 @@ mod brackets_tests {
         (root, cat, dir)
     }
 
+    /// #1113 (JW: "it's 2"): three raws of a bracket and the camera's JPG are two photos wherever a folder is counted.
+    #[test]
+    fn a_bracket_and_its_jpg_are_two_photos_in_every_folder_count() {
+        let (root, cat, dir) = catalog_with("units", &[("A.CR3", "1/125", 1000), ("B.CR3", "1/500", 1000), ("C.CR3", "1/30", 1001), ("D.JPG", "1/125", 1001)]);
+        let units = units_of(&cat, &dir).unwrap();
+        assert_eq!(units.len(), 3, "the raws, not the camera's JPG: {units:?}");
+        assert_eq!(folded_in(&cat, &dir), 2);
+        let all: Vec<String> = ["a.cr3", "b.cr3", "c.cr3", "d.jpg"].iter().map(|f| ing::pathkey::canon(&format!("{dir}/{f}"))).collect();
+        assert_eq!(photos_among(&units, &all), 2);
+        assert_eq!(crate::reach::describe_from_catalog(&cat, &dir, "Shoot", None, crate::reach::State::Offline).count, 2, "an offline tile");
+        // and Claude's tools: collection_list's frames column, frame_list's card counts, sheet_list's per-stack count
+        cat.collection_add(&dir, "Shoot", "registered").unwrap();
+        cat.replace_draft_stacks(&dir, &[storylight_catalog::NewDraftStack { name: None, files: ["a.cr3", "b.cr3", "c.cr3", "d.jpg"].map(String::from).to_vec() }]).unwrap();
+        let tags = brackets_of(&cat, &dir).unwrap();
+        assert!(tags.values().filter(|t| !t.unit.is_empty()).all(|t| units.values().any(|u| *u == t.unit)), "the page's tags name the same unit: {tags:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1113 slice 5: what the units cost over a large library (500 folders of 100). `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn time_the_units_over_a_large_library() {
+        let root = std::env::temp_dir().join(format!("sl-units-time-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        let dirs: Vec<String> = (0..500).map(|d| format!("c:/units-time/f{d:03}")).collect();
+        let mut rows = Vec::new();
+        for dir in &dirs {
+            for i in 0..100usize {
+                let facts = ing::capture::ExifFacts { shutter: Some(["1/125", "1/500", "1/30"][i % 3].into()), aperture: Some(8.0), iso: Some(100), captured_at: Some(1000 + (i / 3) as i64 * 10), ..Default::default() };
+                rows.push(ExifRow { path: format!("{dir}/f{i:05}.cr3"), model: Some("Canon EOS R5".into()), exif_json: Some(serde_json::to_string(&facts).unwrap()), captured_at: facts.captured_at, width: Some(8192), height: Some(5464) });
+            }
+        }
+        cat.set_exif_rows(&rows).unwrap();
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let folded: usize = dirs.iter().map(|d| folded_in(&cat, d)).sum();
+            println!("units of 500 folders, 50,000 photos: {:?}, {folded} folded", t.elapsed());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1113: a count reads the folder's own rows, and only files that are still there fold.
+    #[test]
+    fn a_unit_count_takes_only_what_is_in_the_folder() {
+        let (root, cat, dir) = catalog_with("units-own", &[("A.CR3", "1/125", 1000), ("B.CR3", "1/500", 1000), ("C.CR3", "1/30", 1001), ("sub/D.CR3", "1/125", 1000)]);
+        assert_eq!(cat.exif_under(&dir).unwrap().len(), 3, "not the nested folder's row");
+        let units = units_stored(&cat, &dir).unwrap();
+        let entry = |f: &str| lib::MediaEntry { path: std::path::PathBuf::from(format!("{dir}/{f}")), mtime: None, size: 0 };
+        assert_eq!(folded_among(&units, &[entry("a.cr3"), entry("b.cr3"), entry("c.cr3")]), 2);
+        assert_eq!(folded_among(&units, &[entry("a.cr3")]), 0, "two rows whose files are gone take nothing off");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn brackets_are_found_from_the_stored_exif() {
         let (root, cat, dir) = catalog_with("found", &[("A.CR3", "1/125", 1000), ("B.CR3", "1/500", 1001), ("C.CR3", "1/30", 1002)]);
@@ -4687,6 +4798,29 @@ mod home_mix_tests {
         let s = d.random_stacks.iter().take(6).map(|s| (ing::pathkey::canon(&s.collection), s.tier));
         let p = d.recent_photos.iter().take(16).map(|p| (ing::pathkey::canon(&p.collection), p.tier));
         c.chain(s).chain(p).collect()
+    }
+
+    /// #1113: a stack that is one bracket is one photo, so Welcome draws no stack tile for it (the page drops a tile that says 1).
+    #[test]
+    fn a_stack_that_is_one_bracket_is_not_a_welcome_stack() {
+        let (cat, _root, dirs) = world("one-bracket", 1, 4);
+        let bracket = ["r0.cr3", "r1.cr3", "r2.cr3"];
+        for f in bracket {
+            std::fs::File::create(std::path::Path::new(&dirs[0]).join(f)).unwrap();
+        }
+        let rows: Vec<storylight_catalog::ExifRow> = [("r0.cr3", "1/125"), ("r1.cr3", "1/500"), ("r2.cr3", "1/30")]
+            .iter()
+            .map(|(f, shutter)| {
+                let facts = ing::capture::ExifFacts { shutter: Some((*shutter).into()), aperture: Some(8.0), iso: Some(100), captured_at: Some(1000), ..Default::default() };
+                storylight_catalog::ExifRow { path: ing::pathkey::canon(&format!("{}/{f}", dirs[0])), model: None, exif_json: Some(serde_json::to_string(&facts).unwrap()), captured_at: Some(1000), width: None, height: None }
+            })
+            .collect();
+        cat.0.set_exif_rows(&rows).unwrap();
+        assert_eq!(units_stored(&cat.0, &dirs[0]).unwrap().len(), 3, "the three raws are one unit");
+        cat.0.stack_create(&dirs[0], &bracket.map(String::from), None).unwrap();
+        let d = home_data_now(&cat, 3);
+        let counts: Vec<usize> = d.random_stacks.iter().map(|s| s.count).collect();
+        assert_eq!(counts, [2], "the stack of two jpgs is drawn, the bracket's is not: {counts:?}");
     }
 
     /// #1059 step 1: the plan says where its time went: every part has a name and a count in the one line, and the counts are the work done.

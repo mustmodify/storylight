@@ -20,6 +20,8 @@ pub const PAGE_KEYS: &[(&str, &str, &[&str])] = &[
     ("back", "Back", &["Escape"]),
     ("stack", "Open or close the stack", &[]),
     ("winnow", "Winnow the stack", &["w"]),
+    // #1098: the latched zoom at the frame under the pointer, as a double-click
+    ("winnowZoom", "Winnow: zoom every photo", &["z"]),
     ("nextStack", "Next stack", &["ctrl+ArrowRight"]),
     ("prevStack", "Previous stack", &["ctrl+ArrowLeft"]),
     ("photoCopy", "Copy photo to clipboard", &["ctrl+c"]),
@@ -119,7 +121,7 @@ mod tests {
         assert!(e.contains('/') && e.contains("Open the command palette"), "{e}");
         // case does not hide a clash, and a key moved off its action frees it
         assert!(check(None, r#"{"pick":["X"]}"#).is_err());
-        assert!(check(None, r#"{"reject":["z"],"pick":["x"]}"#).is_ok());
+        assert!(check(None, r#"{"reject":["F4"],"pick":["x"]}"#).is_ok());
         assert!(check(None, r#"{"openPalette":["F2"]}"#).is_ok());
         assert!(check(None, r#"{"pick":["p","p"]}"#).unwrap_err().contains("twice"));
         assert!(check(None, "[1]").is_err());

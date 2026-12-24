@@ -262,21 +262,30 @@ function drawerFrames(frames) {
     return !b || b.role === "base" || b.role === "result" || !bases.has(b.id) || expandedBrackets.has(b.id);
   });
 }
-/// Every frame of the open stack that is part of the same bracket as one of
-/// `files` (filenames), so a flag on a bracket's picture lands on all of it.
+/// Every frame of the open stack in the same unit as one of `files` (filenames), so a flag or a label
+/// on a bracket's picture lands on all of it (#1113: the raws and our merges, not the camera's JPG).
 function withBracketMates(files) {
   const all = openLoupeG ? openLoupeG.frames : loupeFrames;
-  const ids = new Set();
+  const units = new Set();
   for (const f of all) {
     const b = bracketOf(f);
-    if (b && files.includes(f.filename)) ids.add(b.id);
+    if (b && b.unit && files.includes(f.filename)) units.add(b.unit);
   }
   const out = new Set(files);
   for (const f of all) {
     const b = bracketOf(f);
-    if (b && ids.has(b.id)) out.add(f.filename);
+    if (b && units.has(b.unit)) out.add(f.filename);
   }
   return [...out];
+}
+
+/// How many photos `files` (filenames) are, as the person counts them: a bracket's unit is one.
+function photoCount(files) {
+  const all = openLoupeG ? openLoupeG.frames : loupeFrames;
+  return new Set(files.map((name) => {
+    const f = all.find((x) => x.filename === name);
+    return f ? unitKeyOf(f.path) : name;
+  })).size;
 }
 
 // Crown the best-of-stack frame: the highest rank_score among the frames shown

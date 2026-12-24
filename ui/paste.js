@@ -17,6 +17,8 @@ const SETTINGS_GROUPS = [
   { id: "geometry", name: "Geometry", on: false, keys: ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"] },
   // The masks of the photo (#147): whole, as a list; off unless ticked, like the crop.
   { id: "masks", name: "Masks", on: false, keys: ["masks"] },
+  // The art filter laid over the settings (#1144).
+  { id: "art_filter", name: "Art filter", on: true, keys: ["art_filter"] },
   // The spots Remove has filled (#913): off unless ticked, like the masks. They carry as fractions of the picture; the fill is made again on each photo. A photo of another
   // shape is given none (the backend says which: skipped_spots). A vibe never carries them (a vibe is a look).
   { id: "remove", name: "Remove spots", on: false, keys: ["removals"] },

@@ -10,8 +10,6 @@ pub mod acr3_curve;
 pub mod dxc;
 pub mod auto;
 pub mod auto_texture;
-pub mod builtin_vibes;
-mod builtin_vibes_deltas;
 pub mod base_tone;
 pub mod lr_tone;
 pub mod color;
@@ -10507,6 +10505,38 @@ mod tests {
         r.base_look = true; // a camera-matrix raw: it gets the default look (`gets_base_look`)
         r.bayer = (0..full * full).map(|i| (100.0 + (peak as f32 - 100.0) * ((i % full) as f32 / full as f32)) as u16).collect();
         r
+    }
+
+    /// #1146: Saturation -100 is grey on a raw, its darkest pixels too (they were left their colour below about 24/255), whatever Vibrance adds.
+    #[test]
+    fn saturation_minus_100_leaves_no_colour_in_a_raw_even_in_the_shadows() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let mut raw = gradient_raw(256, 1800);
+        raw.uniform.wb = [2.1, 1.0, 1.4, 1.0]; // a coloured cast, dark on the left
+        vp.load_decoded(&raw).expect("load");
+        let colour = |vp: &mut Viewport| {
+            let img = vp.export_rgb8(512, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+            img.rgb.chunks(3).map(|p| p.iter().max().unwrap() - p.iter().min().unwrap()).max().unwrap()
+        };
+        assert!(colour(&mut vp) > 20, "the raw has colour to lose");
+        vp.params.saturation = -1.0;
+        vp.params.vibrance = 1.0;
+        let left = colour(&mut vp);
+        assert!(left <= 1, "Saturation -100 left {left} levels of colour");
+        // eased in from -90, so the end of the slider has no jump in the dark: each step keeps less than the one before
+        vp.params.vibrance = 0.0;
+        vp.params.exposure_ev = -3.0; // the ramp's colour down where the raw's path leaves it alone
+        // only the pixels under the level where a raw's colour is left alone (their brightest channel below 22/255)
+        let mut at = |s: f32| {
+            vp.params.saturation = s;
+            let img = vp.export_rgb8(512, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+            img.rgb.chunks(3).filter(|p| *p.iter().max().unwrap() < 22).map(|p| p.iter().max().unwrap() - p.iter().min().unwrap()).max().unwrap_or(0)
+        };
+        let (at90, at95, at99, at100) = (at(-0.9), at(-0.95), at(-0.99), at(-1.0));
+        assert!(at90 >= 4 && at95 < at90 && at99 < at95 && at99 - at100 <= at90 / 4 + 1, "-90 {at90}, -95 {at95}, -99 {at99}, -100 {at100}");
     }
 
     /// A raw that is a dark field with one small bright disc (a lamp) in the middle, its edge soft over about 1.5 photosites as a lens makes it,

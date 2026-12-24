@@ -140,6 +140,12 @@ photos and at the window's edges; the name and the trophy show faintly over a ph
 the counts line at the top left (small, dim, on a soft shadow), the controls top right and the page arrows bottom right, which fade out
 when the pointer is still. The temporary **Details** toggle draws the stack view's tiles instead of bare photos (compare-view.md, 3.0).
 
+## A full-window picker (#1145)
+
+A choice among pictures may take the whole window (Art filters): nothing but the squares, an × in the corner, and the picked
+one's controls in a panel at the bottom centre, the notice bar's place and width in the plain raised colour. Esc closes it with
+nothing changed.
+
 ## A grid card's flag mark (JW, 2026-10-11, #752)
 
 A card's flag state is always the badge at its **top right**, whether the card is a stack or a single photo: a stack's count (grey "N

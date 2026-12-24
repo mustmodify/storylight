@@ -121,6 +121,13 @@
       "label": "Open Settings"
     },
     {
+      "action": "markFreeze",
+      "keys": [
+        "ctrl+shift+f12"
+      ],
+      "label": "Mark a freeze in the log"
+    },
+    {
       "action": "copySettings",
       "keys": [
         "ctrl+shift+c"
@@ -209,6 +216,7 @@
     "noise_color"
   ],
   "develop_fields": [
+    "art_filter",
     "auto",
     "blacks",
     "clarity",
@@ -441,6 +449,14 @@
       ],
       "name": "Masks",
       "on": false
+    },
+    {
+      "id": "art_filter",
+      "keys": [
+        "art_filter"
+      ],
+      "name": "Art filter",
+      "on": true
     },
     {
       "id": "remove",

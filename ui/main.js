@@ -236,6 +236,8 @@ function cropFallback(imgAspect, boxAspect) {
 function applyCropFocus(img) {
   const key = cropKeyOf(img.getAttribute("src"));
   if (!key || !cropHintsOf.has(key) || img.dataset.noCropFocus) return;
+  // not loaded: nothing to place yet (its load comes back here). Said before anything that reads layout: a page can hold thousands of these (#1136)
+  if (!img.naturalWidth) { img.style.objectPosition = ""; return; }
   if (getComputedStyle(img).objectFit !== "cover") return;
   const imgAspect = img.naturalWidth / img.naturalHeight, boxAspect = img.clientWidth / img.clientHeight;
   const hints = cropHintsOf.get(key);
@@ -254,14 +256,20 @@ function releaseCropWaiting() {
   cropWaiting.clear();
 }
 
-/// Ask the backend, in one batch, for the hints of every tracked thumbnail not asked about yet.
+/// Ask the backend, in one batch, for the hints of the thumbnails not asked about yet. Only the ones that came since the last ask are walked
+/// (`pending`): a page can hold thousands, and walking them all for every batch held it (#1136).
 function askCropHints() {
   cropAskQueued = false;
+  const { pending, inFlight } = askCropHints;
   const keys = [];
-  for (const img of cropImgs) {
+  for (const img of pending) {
+    if (keys.length >= 400) break; // the rest go in the next batch
+    pending.delete(img);
     if (!img.isConnected) { cropImgs.delete(img); cropWaiting.delete(img); continue; }
     const key = cropKeyOf(img.getAttribute("src"));
-    if (!key || cropAsked.has(key) || keys.includes(key)) continue;
+    if (!key) continue;
+    if (inFlight.has(key)) { inFlight.get(key).push(img); continue; } // placed when that answer comes
+    if (cropAsked.has(key)) { applyCropFocus(img); continue; }
     if (getComputedStyle(img).objectFit !== "cover") { // shown whole: nothing to place
       cropImgs.delete(img);
       img.classList.remove("crop-wait");
@@ -269,18 +277,34 @@ function askCropHints() {
       continue;
     }
     keys.push(key);
+    inFlight.set(key, [img]);
+  }
+  if (pending.size) queueCropAsk();
+  // the ones that left the page are dropped each time the set has doubled: cheap over any number of them
+  if (cropImgs.size > 2 * askCropHints.kept) {
+    for (const img of cropImgs) if (!img.isConnected) { cropImgs.delete(img); cropWaiting.delete(img); }
+    askCropHints.kept = Math.max(100, cropImgs.size);
   }
   if (!keys.length) { releaseCropWaiting(); return; }
   for (const k of keys) cropAsked.add(k);
-  Bus.request("crop.hints.get", { paths: keys.slice(0, 400) })
+  const place = () => {
+    for (const k of keys) {
+      for (const img of inFlight.get(k) || []) applyCropFocus(img);
+      inFlight.delete(k);
+    }
+    releaseCropWaiting();
+  };
+  Bus.request("crop.hints.get", { paths: keys })
     .then((r) => r.hints)
     .then((found) => {
       for (const k of keys) cropHintsOf.set(k, (found && found[k]) || null);
-      for (const img of cropImgs) applyCropFocus(img);
-      releaseCropWaiting();
+      place();
     })
-    .catch(() => releaseCropWaiting());
+    .catch(place);
 }
+askCropHints.pending = new Set(); // thumbnails to look at in the next ask
+askCropHints.inFlight = new Map(); // path key asked and not yet answered -> the thumbnails to place when it is
+askCropHints.kept = 100; // how many were in the page when the gone ones were last dropped
 
 function queueCropAsk() {
   if (cropAskQueued) return;
@@ -295,7 +319,12 @@ function trackCropImg(img) {
   const key = cropKeyOf(img.getAttribute("src"));
   if (cropImgs.has(img) || !key) return;
   cropImgs.add(img);
-  img.addEventListener("load", () => applyCropFocus(img));
+  img.addEventListener("load", () => {
+    const now = cropKeyOf(img.getAttribute("src")); // a picture given another photo's address is asked about then
+    if (now && !cropHintsOf.has(now)) { askCropHints.pending.add(img); queueCropAsk(); }
+    applyCropFocus(img);
+  });
+  askCropHints.pending.add(img);
   if (!cropAsked.has(key)) {
     img.classList.add("crop-wait");
     cropWaiting.add(img);
@@ -337,6 +366,10 @@ function cropHintsArrived(collection, filenames) {
   for (const k of [...cropAsked]) {
     if (cropHintsOf.get(k) || !k.startsWith(prefix) || (wanted && !wanted.has(k))) continue;
     cropAsked.delete(k);
+  }
+  for (const img of cropImgs) {
+    const key = cropKeyOf(img.getAttribute("src"));
+    if (key && !cropAsked.has(key)) askCropHints.pending.add(img);
   }
   queueCropAsk();
 }
@@ -595,7 +628,10 @@ function updateHealthPill(h) {
   dot.style.background = c;
   pill.style.borderColor = c;
 }
-listen("health://tick", (ev) => updateHealthPill(ev.payload));
+listen("health://tick", (ev) => {
+  updateHealthPill(ev.payload);
+  Diag.health(ev.payload);
+});
 
 // The "background work is on hold" banner. Chores never run while the resource
 // they need is red (tasks::throttle_for, JW 2026-08-23). When work is waiting, the tick
@@ -657,6 +693,11 @@ function updateSidecarNotice(p) {
   setNotice("sidecars", count !== 0 && count > sidecarNoticeDismissed, text, SIDECAR_ACTIONS, { count });
 }
 Bus.on("sidecars/unwritable", (payload) => updateSidecarNotice(payload));
+// New folders were added by themselves (#1138): the backend's words, and an open Library list shows them
+Bus.on("library/folders.added", (p) => {
+  if (p && p.text) showKeyHint(p.text);
+  if (SL.getState().view.screen === "library" && !openCollection && $("library-root-head")) renderLibraryRoot();
+});
 // The viewport can't be made because the computer has no usable graphics adapter (#1087): say so, in the app's words, not a blank Develop.
 Bus.on("render/unavailable", (p) => setNotice("gpu", !!(p && p.message), p && p.message, []));
 // A request the app refused for the photos it named (a bare file name, a photo it does not know): say so, naming the entry.
@@ -839,6 +880,7 @@ function showView(name) {
   if (name !== "develop") {
     closeCopyCard();
     closeVibeCard();
+    if (typeof closeArtFilters === "function") closeArtFilters();
     closeHeaderMenus(); // Develop's Utilities card
     if (typeof huePick !== "undefined" && huePick) setHuePick(null); // the colour picker's cross cursor does not stay armed after Develop (#851)
   }
@@ -1413,7 +1455,7 @@ function wireGroup(g) {
       try {
         groups = (await Bus.request("ingest.event.edits.reset", { root: device.root, volume_id: device.volume_id, key: g.key })).groups;
       } catch (e) {
-        alert(`Could not reset this event: ${e}`);
+        importNotice(`Could not reset this event: ${e}`);
         return;
       }
       render();
@@ -1435,7 +1477,7 @@ function wireGroup(g) {
         }
       } catch (e) {
         // not a missing folder: nothing moved, so there is nothing to relink
-        alert(`Could not open the collection: ${e}`);
+        importNotice(`Could not open the collection: ${e}`);
         return;
       }
       // A moved or renamed folder is recoverable — offer to relink it.
@@ -1453,7 +1495,7 @@ Has this collection moved? Choose its new folder to relink it.`,
         await Bus.request("ingest.event.folder.set", { key: g.key, new_path: dir });
         await scan();
       } catch (e2) {
-        alert(e2);
+        importNotice(e2);
       }
     };
 
@@ -1471,7 +1513,7 @@ Has this collection moved? Choose its new folder to relink it.`,
         try {
           groups = (await Bus.request("ingest.event.split.run", { root: device.root, volume_id: device.volume_id, key: g.key, filename: img.dataset.file })).groups;
         } catch (e) {
-          alert(`Could not split this event: ${e}`);
+          importNotice(`Could not split this event: ${e}`);
           return;
         }
         expanded.delete(g.key);
@@ -1520,7 +1562,7 @@ function beginRename(g, root) {
         g.name = input.value.trim() || null;
         basketNameFromEvent(g.key, input.value); // the import's name follows its first event (ui/import_basket.js)
       } catch (e) {
-        alert(`Could not rename this event: ${e}`);
+        importNotice(`Could not rename this event: ${e}`);
       }
     }
     render();
@@ -1873,10 +1915,10 @@ async function confirmDelete(g) {
   deletingFromCard.add(g.key);
   try {
     const r = await Bus.request("ingest.card.delete.run", { key: g.key, shots: g.shots }, { giveUpMs: CARD_DELETE_WAIT_MS });
-    alert(deleteSummary(r));
+    sayDeleted(r);
     await loadDevices();
   } catch (e) {
-    alert(cardDeleteNotDone(e));
+    importNotice(cardDeleteNotDone(e));
   } finally {
     deletingFromCard.delete(g.key);
   }
@@ -1895,13 +1937,13 @@ async function confirmDeleteCopied(g) {
     try {
       plan = await invoke("ingest_delete_preview", { key: g.key, shots: g.shots });
     } catch (e) {
-      alert(`Nothing was deleted: ${e}`);
+      importNotice(`Nothing was deleted: ${e}`);
       return;
     }
     const list = (names) => names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
     const stay = [...plan.missing, ...(plan.unreadable || []).map((u) => u.filename)];
     if (!plan.deleted) {
-      alert(`No photo on this card has an identical copy in ${dest}, so nothing can be deleted.${stay.length ? ` ${plural(stay.length, "photo")} stay on the card: ${list(stay)}.` : ""}`);
+      importNotice(`No photo on this card has an identical copy in ${dest}, so nothing can be deleted.${stay.length ? ` ${plural(stay.length, "photo")} stay on the card: ${list(stay)}.` : ""}`);
       return;
     }
     const ok = await askUser(
@@ -1924,10 +1966,10 @@ Cards have no Recycle Bin — this cannot be undone.`,
     );
     if (!ok) return;
     const r = await Bus.request("ingest.card.delete.run", { key: g.key, shots: g.shots, partial: true }, { giveUpMs: CARD_DELETE_WAIT_MS });
-    alert(deleteSummary(r));
+    sayDeleted(r);
     await loadDevices();
   } catch (e) {
-    alert(cardDeleteNotDone(e));
+    importNotice(cardDeleteNotDone(e));
   } finally {
     deletingFromCard.delete(g.key);
   }
@@ -1950,6 +1992,18 @@ const IMPORT_START_WAIT_MS = 10 * 60 * 1000;
 function cardDeleteNotDone(e) {
   if (/^no reply to ingest\.card\.delete\.run yet/.test(String(e))) return "Still deleting from the card: see Tasks for how far it has got.";
   return `Not deleted: ${e}`;
+}
+
+/// What the Import screen has to say and nothing to ask (#1110, JW 437): in the card at the bottom of the window, where it stays until OK. A question is still a dialog.
+function importNotice(text) {
+  setNotice(`import:${text}`, true, text, [], { ack: true });
+}
+
+/// A card delete's result: all went and nothing to read is a line that goes by itself; anything kept or not removed stays until OK.
+function sayDeleted(r) {
+  const clean = !r.missing.length && !r.failed.length && !(r.unreadable || []).length && !(r.not_on_card || []).length;
+  if (clean) StatusModel.news(deleteSummary(r));
+  else importNotice(deleteSummary(r));
 }
 
 /// What a delete from the card did, in words: how many went, and which were
@@ -2011,7 +2065,24 @@ function applyBorderSettings() {
   root.setProperty("--photo-border-w-selected", `${borderValue("border_selected")}px`);
   root.setProperty("--photo-border-w-active", `${borderValue("border_active")}px`);
   root.setProperty("--select-wash", String(borderValue("select_wash") / 100));
+  applyStackFan();
 }
+// Settings > Culling > Stack fan (#1107): one factor on every stack card's angles, so it changes at once and goes back with a click.
+const NARROW_FAN = 0.6;
+function applyStackFan() {
+  const wide = !!(settings && settings.stack_fan_wide);
+  document.documentElement.style.setProperty("--stack-fan", String(wide ? 1 : NARROW_FAN));
+  document.querySelectorAll(".fan-choice button").forEach((b) => {
+    const on = (b.dataset.wide === "1") === wide;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+}
+const wideFanChosen = () => !!document.querySelector('.fan-choice button[data-wide="1"].on');
+document.querySelectorAll(".fan-choice button").forEach((b) => (b.onclick = () => {
+  document.querySelectorAll(".fan-choice button").forEach((o) => o.classList.toggle("on", o === b));
+  return saveSettings();
+}));
 /// The four values in words, for the palette's `/border` alone.
 function borderSettingsSummary() {
   return `borders: flagged ${borderValue("border_flagged")} px, selected ${borderValue("border_selected")} px, active ${borderValue("border_active")} px, wash ${borderValue("select_wash")}%`;
@@ -2581,8 +2652,8 @@ $("copy-lensfun-url").onclick = async () => {
 };
 // ------------------------------------------------------------------ Settings > Organize > Folders (#896; was Settings > Overflow, #884)
 // The folders Storylight looks in for photos (JW: "a list of all folders where it looks for images"): a folder each, the Online or Offline word (asked of
-// the backend, which looks at the drive), add and remove, and a Read now for each (the folder imports go into is read by Synchronize; the others by the
-// `library.overflow.run` request: progress, Cancel, one report line). The folders a folder skips and the ones it marks Sensitive are shown as they are and
+// the backend, which looks at the drive), add and remove, and a Read now for each (Synchronize of that one folder, `library.sync.run` with its path:
+// progress, Cancel, one report line). The folders a folder skips and the ones it marks Sensitive are shown as they are and
 // not edited here. Each change saves as every setting does, so a refusal is said under the list and a folder on a drive that is not there saves.
 
 // What `folder_states` last said, [{path, online, writable}] in the saved order, and the running read's task id, are kept on the page's own elements (no
@@ -2603,8 +2674,8 @@ function folderTaskSet(id) {
   else $("folder-list").dataset.task = String(id);
 }
 
-/// Where an import goes by default: the import destination, else the old library root (a screen not yet filled).
-const importBase = () => ((settings && (settings.import_destination || settings.library_root)) || "").trim();
+/// Where an import goes by default: the import destination, else the default folder itself (a screen not yet filled).
+const importBase = () => ((settings && (settings.import_destination || (defaultFolder(settings) || {}).path)) || "").trim();
 
 function folderRowHtml(f, i) {
   const list = (a) => (a && a.length ? a.map((p) => esc(p)).join("; ") : "none");
@@ -2614,6 +2685,7 @@ function folderRowHtml(f, i) {
     `<button type="button" class="btn ov-read">Read now</button><button type="button" class="btn ov-remove">Remove</button></div>` +
     `<div class="row"><input type="text" class="ov-path" value="${esc(f.path || "")}" placeholder="M:\\media" aria-label="Folder"><button type="button" class="btn ov-browse">Browse&hellip;</button></div>` +
     `<label class="ov-ro" title="Storylight writes nothing in a Read-only folder: no sidecars, no moves, no HDR output, and imports cannot go into it."><input type="checkbox" class="ov-readonly"${f.read_only ? " checked" : ""}> Read-only</label>` +
+    `<label class="ov-ro" title="A folder that appears in here is added to the Library. One that disappears is not removed."><input type="checkbox" class="ov-addnew"${f.add_new === false ? "" : " checked"}> Add new folders automatically</label>` +
     `<div class="ov-list">Skipped: ${list(f.exclude)}</div><div class="ov-list">Sensitive: ${list(f.sensitive)}</div></div>`
   );
 }
@@ -2630,7 +2702,7 @@ function foldersFromForm() {
       .map((r) => {
         const old = saved[Number(r.dataset.ov)] || null; // a row added now has no saved self (index -1)
         const path = r.querySelector(".ov-path").value.trim();
-        return { path, name: old && old.path === path ? old.name || "" : "", exclude: old ? old.exclude || [] : [], sensitive: old ? old.sensitive || [] : [], read_only: r.querySelector(".ov-readonly").checked };
+        return { path, name: old && old.path === path ? old.name || "" : "", exclude: old ? old.exclude || [] : [], sensitive: old ? old.sensitive || [] : [], read_only: r.querySelector(".ov-readonly").checked, add_new: r.querySelector(".ov-addnew").checked };
       })
       .filter((f) => f.path !== "");
   }
@@ -2689,6 +2761,7 @@ function wireFolderRow(row) {
   };
   row.querySelector(".ov-path").addEventListener("change", changed);
   row.querySelector(".ov-readonly").addEventListener("change", changed);
+  row.querySelector(".ov-addnew").addEventListener("change", changed);
   row.querySelector(".ov-browse").onclick = async () => {
     const p = row.querySelector(".ov-path");
     const d = await open({ directory: true, title: "Choose a folder Storylight looks in", defaultPath: p.value || undefined });
@@ -2750,15 +2823,14 @@ function paintFolderButtons() {
   });
 }
 
-/// Read one folder: the one imports go into is Synchronize's (`library.sync.run`), a read-in-place one `library.overflow.run` with its path.
+/// Read one folder: Synchronize of that folder alone.
 async function readFolder(path, index) {
   if (folderTaskGet() !== null) {
     cancelTask(folderTaskGet());
     return;
   }
-  const st = folderStatesGet()[index];
   try {
-    const r = st && st.writable ? await Bus.request("library.sync.run", {}) : await Bus.request("library.overflow.run", { path });
+    const r = await Bus.request("library.sync.run", { path });
     folderTaskSet(r.task);
     document.querySelectorAll("#folder-list .ov-place").forEach((x) => (x.dataset.reading = Number(x.dataset.ov) === index ? "1" : ""));
     $("folder-report").textContent = "";
@@ -2812,6 +2884,7 @@ function settingsFromForm() {
     border_active: Number($("border-active").value),
     select_wash: Number($("select-wash").value),
     large_text: largeTextChosen(),
+    stack_fan_wide: wideFanChosen(),
     export_folder: $("export-folder").value.trim(),
     lensfun_folder: $("lensfun-folder").value.trim(),
     lens_correction_default: $("lens-correction-default").checked,
@@ -2821,7 +2894,7 @@ function settingsFromForm() {
   };
 }
 
-/// Where a refusal is said: under the field the message names ("library_root: this folder does not exist"), or in the
+/// Where a refusal is said: under the field the message names ("folders: this folder does not exist"), or in the
 /// log when it names none.
 function showSettingsProblem(e) {
   const msg = String((e && e.message) || e);
@@ -3052,15 +3125,19 @@ async function chooseLibraryFolder() {
   try { start = await window.__TAURI__.path.pictureDir(); } catch (_) {} // no Pictures folder: the picker starts where the system puts it
   const dir = await open({ directory: true, title: "Where do you want to store your photos?", defaultPath: start });
   if (!dir) return false;
+  // the list gains the folder (unless a writable one already holds it) and imports go into it: only the fields this owns (#1062)
+  const listed = (settings && settings.folders) || [];
+  const held = listed.some((f) => !f.read_only && folderHolds(f.path, dir));
+  const change = { folders: held ? listed : [...listed, { path: dir }], import_destination: dir };
   let stored;
   try {
-    stored = await Bus.request("ingest.settings.set", { settings: { library_root: dir } }); // only the field this owns (#1062)
+    stored = await Bus.request("ingest.settings.set", { settings: change });
   } catch (e) {
     slog(`library folder not saved: ${e}`, "error");
     try { await window.__TAURI__.dialog.message(`The folder was not saved: ${(e && e.message) || e}`, { title: "Your photos", kind: "error" }); } catch (_) {}
     return false;
   }
-  SL.dispatch({ type: "fact/settings.loaded", settings: stored && typeof stored === "object" ? stored : { ...settings, library_root: dir } });
+  SL.dispatch({ type: "fact/settings.loaded", settings: stored && typeof stored === "object" ? stored : { ...settings, ...change } });
   return true;
 }
 
@@ -3236,6 +3313,7 @@ window.addEventListener("pointerdown", (e) => {
 function closeTopOverlay() {
   if (typeof basketPreviewClose === "function" && basketPreviewClose()) return true; // the Import card's photo preview (R21)
   if (typeof processingShown === "function" && processingShown()) { closeProcessing(); return true; } // the "processing" cover (#939) is over everything else
+  if (document.getElementById("art-filters")) { closeArtFilters(); return true; } // it covers everything else (#1145)
   if (headerMenuOpen()) { closeHeaderMenus(); return true; }
   const dd = $("health-dropdown");
   if (dd && !dd.hidden) { closeHealthDropdown(); return true; }

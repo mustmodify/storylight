@@ -1,6 +1,6 @@
 // --- pick / reject flags ------------------------------------------------
 
-const flagOf = (path) => SL.flagOf(path);
+const flagOf = (path) => unitFlagOf(path);
 /// A photo's flag in words, as Develop's Info card shows it.
 const flagWord = (path) => ({ 1: "pick", 2: "keep", "-1": "reject" })[flagOf(path)] || "none";
 /// The word a flag value goes by in a request and in the log (undecided: "clear"), and the letter the filter knows it by (#1073: Keep is "k").
@@ -65,11 +65,14 @@ const filterOfCard = (card) => {
 function flagCounts() {
   orientAsk(); // the crops the shapes need
   const n = { p: 0, k: 0, u: 0, r: 0, s: 0, shape: { p: 0, l: 0, o: 0, none: 0 } };
+  const seen = new Set(), listed = new Set();
   for (const g of groupings) {
     for (const f of g.frames || []) {
-      const v = flagOf(f.path);
-      n[flagLetter(v)]++;
-      if (shortlistedOf(f.path)) n.s++;
+      const unit = unitKeyOf(f.path);
+      if (shortlistedOf(f.path) && !listed.has(unit)) { listed.add(unit); n.s++; }
+      if (seen.has(unit)) continue;
+      seen.add(unit);
+      n[flagLetter(flagOf(f.path))]++;
       n.shape[shownShape(f.path) || "none"]++;
     }
   }
@@ -119,7 +122,7 @@ function filterStacks(list, filter) {
       out.push(prev.out);
       continue;
     }
-    const made = Object.assign({}, g, { frames, count: frames.length, hidden: g.frames.length - frames.length });
+    const made = Object.assign({}, g, { frames, count: frames.length, hidden: g.frames.length - frames.length, hiddenPhotos: unitCount(g.frames) - unitCount(frames) });
     filteredStacks.set(g, { filter, frames, out: made });
     out.push(made);
   }
@@ -220,7 +223,7 @@ function shapesChanged() {
 /// filter. `want` is whether it is up.
 function paintShowAll(body, want) {
   let box = body.querySelector(":scope > .filter-empty");
-  const total = groupings.reduce((n, g) => n + g.frames.length, 0);
+  const total = unitCount(groupings.flatMap((g) => g.frames));
   if (!want || !total) {
     if (box) box.remove();
     return;
@@ -247,19 +250,22 @@ function paintShownCount() {
 }
 
 function shownCountText() {
-  const total = groupings.reduce((n, g) => n + g.frames.length, 0);
+  const all = groupings.flatMap((g) => g.frames);
+  const total = unitCount(all);
   const sl = shortlistCount(); // "· 15 on the shortlist" (#839), only when there is one
   const onList = sl ? ` \u00b7 ${sl} on the shortlist` : "";
-  if (!filterOn()) return plural(openCollection && openCollection.count != null ? openCollection.count : total, "photo") + onList;
-  const shown = visibleStacks(groupings, flagFilter).reduce((n, g) => n + g.frames.length, 0);
+  // the collection's own count is in photos and may run ahead of the frames loaded; once they are all here, they are the count
+  const known = openCollection && openCollection.count != null ? openCollection.count : total;
+  if (!filterOn()) return plural(all.length >= known ? total : known, "photo") + onList;
+  const shown = unitCount(visibleStacks(groupings, flagFilter).flatMap((g) => g.frames));
   return `${shown} of ${total} photos shown${onList}`;
 }
 
 /// The open drawer's count under the filter: "3 photos \u00b7 9 hidden".
 function loupeSubText(g) {
   const v = visibleStacks([g], flagFilter)[0];
-  const shown = v ? v.frames.length : 0;
-  const hidden = g.frames.length - shown;
+  const shown = v ? unitCount(v.frames) : 0;
+  const hidden = unitCount(g.frames) - shown;
   return `${shown} photo${shown === 1 ? "" : "s"}${hidden ? ` \u00b7 ${hidden} hidden` : ""}`;
 }
 
@@ -322,12 +328,12 @@ async function applyFlag(flag, advance = false) {
   flagSet(paths, flag, "flag set");
   slog(`flag ${flagRequestWord(flag)}: ${paths.length} frame${paths.length === 1 ? "" : "s"}`);
   // Auto-advance (#83): culling a stack becomes P P X P instead of alternating
-  // with the arrow keys. Only when exactly ONE frame was flagged, not when the
+  // with the arrow keys. Only when exactly ONE photo was flagged (a bracket is one), not when the
   // selection is empty — `moveFocus` sets the selection to the focused
   // frame, so after the first advance the selection is never empty again.
   // Flagging a real multi-frame selection is a deliberate batch, and moving the
   // cursor afterwards would be surprising.
-  if (advance || (advanceOnFlag() && paths.length === 1)) advanceAfterFlag();
+  if (advance || (advanceOnFlag() && photoCount(files) === 1)) advanceAfterFlag();
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
   // photo.flag.changed fact confirms it.
@@ -431,7 +437,7 @@ function paintGridFlagsInPlace(onlyKeys) {
     if (!g || !stack) return;
     const { pick, keep, rej, undecided } = stackFlagCounts(g);
     if (isStackTile(g)) {
-      // A stack: the bar, the corner badge and the caption's counts.
+      // A stack: the bar, the corner badge and the numbers the bar's hover shows.
       const badge = stackBadge({ pick, keep, rej, undecided });
       const count = stack.querySelector(".count");
       if (count) {
@@ -440,8 +446,8 @@ function paintGridFlagsInPlace(onlyKeys) {
       }
       const bar = n.querySelector(".flag-bar");
       if (bar) bar.innerHTML = stackBarHtml({ pick, keep, rej, undecided });
-      const small = n.querySelector(".grouping-cap small");
-      if (small) small.innerHTML = stackMetaHtml(g, { pick, keep, rej, undecided }, timeRange(g.start, g.end));
+      const stats = stack.querySelector(":scope > .card-stats");
+      if (stats) stats.innerHTML = stackStatsHtml(g, { pick, keep, rej, undecided }, timeRange(g.start, g.end));
       return;
     }
     // A single photo: its flag is the same badge in the same corner as a stack's (#752, JW: "I'm confused about why the X changes from
@@ -803,11 +809,12 @@ window.addEventListener("keydown", (e) => {
     setCoverFromFrame(frameSelection.size === 1 ? [...frameSelection][0] : focusFile);
   }
   else if (act === "winnow") { e.preventDefault(); winnowToggle(); }
+  else if (act === "winnowZoom") { if (winnowZoomKey()) e.preventDefault(); }
   else if (act === "back" || act === "stack") {
     // Escape closes an open context menu first, then Winnow, the loupe last (the stack action has no default key now: S is the shortlist).
     if (menuOpen) return;
     e.preventDefault();
-    if (act === "back" && winnowLeave()) return;
+    if (act === "back" && (winnowEndZoom() || winnowLeave())) return; // Esc: the latched zoom first (#1098)
     if (previewViewIsOpen()) { previewViewClose(); return; } // one level out: preview-view, then the drawer
     closeLoupeByUser();
   }

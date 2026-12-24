@@ -1144,10 +1144,12 @@ fn with_photo_as<T>(
     edit_override: Option<crate::DevelopEdit>,
     work: &mut dyn FnMut(&mut storylight_pipeline::Viewport, &crate::DevelopEdit) -> anyhow::Result<T>,
 ) -> Result<T, Failure> {
-    let edit = match edit_override {
+    let mut edit = match edit_override {
         Some(e) => e,
         None => crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default(),
     };
+    // what reads a photo reads it without its art filter (#1144), or Auto and a look match would cancel the filter
+    edit.art_filter = None;
     // A profile only means something to a raw.
     let raw_photo = crate::decodes_as_raw(Path::new(src));
     let profile = edit.profile.clone().filter(|_| raw_photo);
@@ -1365,7 +1367,6 @@ fn with_saved_values(mut p: storylight_pipeline::PipelineParams, values: &serde_
 /// Decide how to treat `src` for a vibe made from a photo whose neutral and developed looks are given, and solve it
 /// when it is in the source's light. Only what exists now decides: the cast gap of the two NEUTRAL renders, never an
 /// edit. One decode and one upload for the neutral render and every solve render. `always_relative` skips the light test: the photo is always solved
-/// (a built-in vibe's looks are a change, so the test, which compares a source photo's light with the target's, has nothing to compare).
 pub fn solve_for_vibe(
     cat: &Catalog,
     src: &str,
@@ -1373,7 +1374,6 @@ pub fn solve_for_vibe(
     source_neutral: &storylight_pipeline::look::LookTargets,
     source_developed: &storylight_pipeline::look::LookTargets,
     saved: &serde_json::Map<String, serde_json::Value>,
-    always_relative: bool,
 ) -> Result<Treatment, Failure> {
     use storylight_pipeline::look;
     with_photo(cat, src, cancel, None, &mut |vp| {
@@ -1389,8 +1389,7 @@ pub fn solve_for_vibe(
         let neutral = look::measure(&rgb, w, h, None);
         let gap = look::cast_gap(&neutral, source_neutral);
         // The result, as it would be put on the photo at full strength: is it as wide in tone as the source?
-        // A built-in vibe (#828) is a change, not a photo's picture: it is carried over whatever light the photo was shot in.
-        let (how, solved, result) = if gap >= look::SAME_LIGHT_CAST_GAP && !always_relative {
+        let (how, solved, result) = if gap >= look::SAME_LIGHT_CAST_GAP {
             (How::Copied, None, with_saved_values(flat, saved))
         } else {
             let target = look::relative_targets(&neutral, source_neutral, source_developed);
@@ -1405,7 +1404,7 @@ pub fn solve_for_vibe(
 
 /// What one tile of the look browser shows the photo under (#791).
 pub enum TileLook {
-    /// A look solved to the photo: a built-in vibe, or a vibe saved with its look (the sliders that make this photo measure like it).
+    /// A look solved to the photo: a vibe saved with its look (the sliders that make this photo measure like it).
     /// (the vibe's colour mixer and grading values, put on as they are after the solve: they are creative intent, not matched, #828 slice 2)
     Solve(storylight_pipeline::look::LookTargets, storylight_pipeline::look::LookTargets, serde_json::Map<String, serde_json::Value>),
     /// Sliders put on the photo's own edit: a vibe that copies values, or Auto at a share of its proposal (the same rule the click applies).
@@ -1437,7 +1436,7 @@ fn render_params(vp: &mut storylight_pipeline::Viewport, p: &storylight_pipeline
 
 /// The look browser's pictures of a photo (#791, from #828 1b's built-in previews): each tile's look put on the photo as Develop shows it, rendered at
 /// [`LOOK_EDGE`] and as a JPEG. `on_one` gets each (key, JPEG) as it is made, so the card fills in as it goes; `cancel` ends the run between two tiles.
-/// Measured on three R5 frames (examples/look_browser_cost): a slider tile is 1 to 3 ms, a solved tile 200 to 300 ms (~140 renders), a profile
+/// Measured on three R5 frames: a slider tile is 1 to 3 ms, a solved tile 200 to 300 ms (~140 renders), a profile
 /// tile 370 to 470 ms (a decode, a load and a render). So the tiles go in that order: the instant ones, the solved ones, then the profiles last (a
 /// profile replaces the decode, and the engine is reloaded for nothing after it). One decode, one upload and one neutral render for all but the profiles.
 pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Tile], on_one: &mut dyn FnMut(&str, Vec<u8>)) -> Result<(), Failure> {
@@ -2544,6 +2543,212 @@ mod tests {
 
     /// #791 (from #828 1b): each tile's picture of a photo comes as a small JPEG, one per tile, as it is made, instant ones first, and the pictures look
     /// like what the words say (Low key darker than Bright and open, Auto 100 moves the picture more than Auto 50 does); a stop ends the run.
+    /// #1144: what reads a photo (Auto, a vibe's look) reads it with its art filter off, or it would cancel the filter.
+    #[test]
+    fn a_reading_of_the_photo_sees_its_art_filter_off() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("the art filter and the readers") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-artread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.jpg");
+        image::RgbImage::from_fn(160, 120, |x, y| image::Rgb([40 + x as u8, 60 + y as u8, 90])).save(&file).unwrap();
+        let cat = Catalog::open_at(&root.join("c.slcat"), None).unwrap().0;
+        let src = file.to_string_lossy().into_owned();
+        let cancel = CancelFlag::default();
+        let read = || {
+            let auto = auto_reading(&cat, &src, &cancel).unwrap_or_else(|f| panic!("{}", f.message()));
+            let look = measure_look(&cat, &src, &cancel, None).unwrap_or_else(|f| panic!("{}", f.message()));
+            let neutral = measure_neutral_look(&cat, &src, &cancel).unwrap_or_else(|f| panic!("{}", f.message()));
+            format!("{auto} {look:?} {neutral:?}")
+        };
+        let without = read();
+        cat.transaction(|tx| tx.develop_write(&storylight_ingest::location::File::parse(&src).unwrap(), r#"{"art_filter":{"id":"noir","strength":100}}"#)).unwrap();
+        assert_eq!(read(), without);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1144: a filter square on a real engine differs from the live picture and leaves the live edit as it was.
+    #[test]
+    fn a_filter_square_is_drawn_and_the_engine_keeps_the_live_edit() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("the filter squares") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-artsquare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.jpg");
+        image::RgbImage::from_fn(160, 120, |x, y| image::Rgb([40 + x as u8, 60 + y as u8, 90])).save(&file).unwrap();
+        let cat = Catalog::open_at(&root.join("c.slcat"), None).unwrap().0;
+        let live: crate::DevelopEdit = serde_json::from_str(r#"{"exposure":0.4,"masks":[{"id":"m","components":[{"kind":"luminance","lo":50}],"local":{"exposure":1}}]}"#).unwrap();
+        let noir: crate::DevelopEdit = serde_json::from_str(r#"{"exposure":0.4,"art_filter":{"id":"noir","strength":100}}"#).unwrap();
+        with_photo(&cat, &file.to_string_lossy(), &CancelFlag::default(), Some(live), &mut |vp| {
+            let before = vp.export_fit_rgb8(64)?;
+            let square = crate::render::filter_tile(vp, &noir, 64)?;
+            assert_ne!(square.rgb, before.rgb, "the filter shows");
+            assert_eq!(vp.export_fit_rgb8(64)?.rgb, before.rgb, "and the live edit, its mask included, is back");
+            Ok(())
+        })
+        .unwrap_or_else(|f| panic!("{}", f.message()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1146: on a chart of colours and greys, no two filters (nor a filter and no filter) give nearly the same picture, the
+    /// black-and-white ones have no colour anywhere, and the ones that darken the edges darken the corners.
+    #[test]
+    fn the_art_filters_differ_from_each_other_and_keep_their_promises() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("the art filters' chart") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-artchart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("chart.png");
+        // 6 columns x 4 rows of patches: skin, sky, leaf and strong hues at three brightnesses, and a grey ramp
+        let hues: [[u8; 3]; 6] = [[200, 150, 120], [90, 140, 210], [80, 130, 60], [200, 50, 45], [225, 200, 60], [150, 80, 170]];
+        image::RgbImage::from_fn(360, 240, |x, y| {
+            let (i, j) = ((x / 60) as usize, (y / 60) as usize);
+            let c = match j {
+                0 => hues[i],
+                1 => hues[i].map(|v| v / 4),
+                2 => hues[i].map(|v| v / 2 + 127),
+                _ => [(x * 255 / 359) as u8; 3],
+            };
+            image::Rgb(c)
+        })
+        .save(&file)
+        .unwrap();
+        let cat = Catalog::open_at(&root.join("c.slcat"), None).unwrap().0;
+        let mut pictures: Vec<(&str, Vec<u8>)> = Vec::new();
+        with_photo(&cat, &file.to_string_lossy(), &CancelFlag::default(), Some(crate::DevelopEdit::default()), &mut |vp| {
+            pictures.push(("none", vp.export_fit_rgb8(360)?.rgb));
+            for f in crate::art_filters::ALL {
+                let edit: crate::DevelopEdit = serde_json::from_value(serde_json::json!({ "art_filter": { "id": f.id, "strength": 100 } }))?;
+                pictures.push((f.id, crate::render::filter_tile(vp, &edit, 360)?.rgb));
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|f| panic!("{}", f.message()));
+        let mean = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / a.len() as f64;
+        let mut close = Vec::new();
+        for (i, (a, pa)) in pictures.iter().enumerate() {
+            for (b, pb) in &pictures[i + 1..] {
+                let d = mean(pa, pb);
+                // 8 and not 9 for one pair: No filter and Autumn are 9.0 apart on this chart, a warm but light touch.
+                if d < 8.0 {
+                    close.push(format!("{a}/{b} {d:.1}"));
+                }
+            }
+        }
+        assert!(close.is_empty(), "too alike (mean levels apart): {close:?}");
+        let of = |id: &str| &pictures.iter().find(|(n, _)| *n == id).unwrap().1;
+        for id in ["black_white", "silver", "noir"] {
+            let colour = of(id).chunks(3).map(|p| p.iter().max().unwrap() - p.iter().min().unwrap()).max().unwrap();
+            assert!(colour <= 2, "{id} has {colour} levels of colour");
+        }
+        // ...and on a JPEG, which does not go through the raw's path (#1146): not one level of colour
+        let jpeg = root.join("chart.jpg");
+        image::open(&file).unwrap().to_rgb8().save(&jpeg).unwrap();
+        with_photo(&cat, &jpeg.to_string_lossy(), &CancelFlag::default(), Some(crate::DevelopEdit::default()), &mut |vp| {
+            for id in ["black_white", "silver", "noir"] {
+                let edit: crate::DevelopEdit = serde_json::from_value(serde_json::json!({ "art_filter": { "id": id, "strength": 100 } }))?;
+                let tile = crate::render::filter_tile(vp, &edit, 360)?.rgb;
+                let colour = tile.chunks(3).map(|p| p.iter().max().unwrap() - p.iter().min().unwrap()).max().unwrap();
+                assert!(colour == 0, "{id} on a JPEG has {colour} levels of colour");
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|f| panic!("{}", f.message()));
+        let sepia = of("sepia");
+        assert!(sepia.chunks(3).all(|p| p[0] >= p[2]), "sepia is brown-toned everywhere");
+        // the chart is darker or lighter from place to place, so a corner is compared with the same filter without its vignette
+        for f in crate::art_filters::ALL.iter().filter(|f| f.values.iter().any(|(k, v)| *k == "vignette_amount" && *v < 0.0)) {
+            let with = of(f.id);
+            let corner = |p: &[u8]| {
+                let mut sum = 0u32;
+                for y in 0..12 {
+                    for x in 0..12 {
+                        for (cx, cy) in [(x, y), (359 - x, y), (x, 239 - y), (359 - x, 239 - y)] {
+                            sum += p[(cy * 360 + cx) * 3..][..3].iter().map(|v| *v as u32).sum::<u32>();
+                        }
+                    }
+                }
+                sum
+            };
+            let mut plain: crate::DevelopEdit = crate::art_filters::composed(&serde_json::from_value(serde_json::json!({ "art_filter": { "id": f.id, "strength": 100 } })).unwrap()).into_owned();
+            plain.vignette_amount = 0.0;
+            let mut without = Vec::new();
+            with_photo(&cat, &file.to_string_lossy(), &CancelFlag::default(), Some(crate::DevelopEdit::default()), &mut |vp| {
+                without = crate::render::filter_tile(vp, &plain, 360)?.rgb;
+                Ok(())
+            })
+            .unwrap_or_else(|f| panic!("{}", f.message()));
+            assert!((corner(with) as f64) < corner(&without) as f64 * 0.9, "{}: the corners are not darker ({} against {})", f.id, corner(with), corner(&without));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1146: the squares of real photos as JPEG files, for the sheets JW judges. `STORYLIGHT_ART_SHEET_PHOTOS` names the
+    /// photos (`;` between them, only read), `STORYLIGHT_ART_SHEET_OUT` the folder the pictures go to; run with `--ignored`.
+    #[test]
+    #[ignore = "makes pictures: needs STORYLIGHT_ART_SHEET_PHOTOS and STORYLIGHT_ART_SHEET_OUT"]
+    fn art_filter_sheet_pictures() {
+        let _own = engine_test_lock();
+        let photos = std::env::var("STORYLIGHT_ART_SHEET_PHOTOS").expect("STORYLIGHT_ART_SHEET_PHOTOS");
+        let out = std::path::PathBuf::from(std::env::var("STORYLIGHT_ART_SHEET_OUT").expect("STORYLIGHT_ART_SHEET_OUT"));
+        std::fs::create_dir_all(&out).unwrap();
+        let cat = Catalog::open_at(&out.join(format!("c{}.slcat", std::process::id())), None).unwrap().0;
+        let base: crate::DevelopEdit = serde_json::from_str(r#"{"sharpen_amount":40,"noise_color":25}"#).unwrap();
+        for (n, photo) in photos.split(';').filter(|p| !p.is_empty()).enumerate() {
+            with_photo(&cat, photo, &CancelFlag::default(), Some(base.clone()), &mut |vp| {
+                let ids = std::iter::once("none").chain(crate::art_filters::ALL.iter().map(|f| f.id));
+                for id in ids {
+                    let mut edit = base.clone();
+                    edit.art_filter = (id != "none").then(|| crate::art_filters::ArtFilterEdit { id: id.to_string(), strength: 100.0 });
+                    let tile = crate::render::filter_tile(vp, &edit, 720)?;
+                    let img = image::RgbImage::from_raw(tile.w, tile.h, tile.rgb).ok_or_else(|| anyhow::anyhow!("bad tile"))?;
+                    img.save(out.join(format!("{n}-{id}.jpg")))?;
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|f| panic!("photo {n}: {}", f.message()));
+        }
+    }
+
+    /// #1145: how long the screen's 24 squares take on this machine. `STORYLIGHT_ART_TIMING_PHOTO` names a photo (only read);
+    /// run with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement: needs STORYLIGHT_ART_TIMING_PHOTO"]
+    fn art_filter_squares_timing() {
+        let _own = engine_test_lock();
+        let photo = std::env::var("STORYLIGHT_ART_TIMING_PHOTO").expect("STORYLIGHT_ART_TIMING_PHOTO");
+        let root = std::env::temp_dir().join(format!("sl-arttime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cat = Catalog::open_at(&root.join("c.slcat"), None).unwrap().0;
+        let ids = std::iter::once(None).chain(crate::art_filters::ALL.iter().map(|f| Some(f.id.to_string())));
+        let wanted: Vec<crate::art_filter_tiles::Want> = ids.enumerate().map(|(i, id)| crate::art_filter_tiles::Want { key: i.to_string(), id, strength: 100.0 }).collect();
+        let edit = crate::DevelopEdit::default();
+        with_photo(&cat, &photo, &CancelFlag::default(), Some(edit.clone()), &mut |vp| {
+            for pass in 1..=3 {
+                let cancel = CancelFlag::default();
+                let draw = |e: crate::DevelopEdit| std::future::ready(crate::render::filter_tile(vp, &e, 576).map_err(|e| e.to_string()));
+                let mut bytes = 0;
+                let mut emit = |_: &str, t: crate::render::TilePixels| bytes += crate::art_filter_tiles::jpeg_url(t).map_or(0, |u| u.len());
+                let (s, end) = tauri::async_runtime::block_on(crate::art_filter_tiles::run(&edit, &wanted, &cancel, draw, &mut emit));
+                assert_eq!(end, Ok(()));
+                println!("pass {pass}: {} draws at 576 px, first {:.0} ms, all {:.0} ms, {} KB sent", s.draws, s.first_ms.unwrap_or(0.0), s.all_ms, bytes / 1024);
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|f| panic!("{}", f.message()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_look_previews_are_small_jpegs_that_look_like_their_words() {
         let _own = engine_test_lock(); // one engine taker at a time (#609, #888)
@@ -2561,12 +2766,15 @@ mod tests {
         let file = root.join("a.jpg");
         img.save(&file).unwrap();
         let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
-        let solve = |k: &str, n: &str| {
-            let (a, b) = storylight_pipeline::builtin_vibes::find(n).unwrap().looks();
-            Tile { key: k.to_string(), look: TileLook::Solve(a, b, serde_json::Map::new()) }
+        let path = file.to_string_lossy().into_owned();
+        let neutral = measure_neutral_look(&cat, &path, &CancelFlag::default()).unwrap_or_else(|f| panic!("{}", f.message()));
+        let solve = |k: &str, ev: f32| {
+            let edit: crate::DevelopEdit = serde_json::from_value(serde_json::json!({ "exposure": ev })).unwrap();
+            let developed = measure_look(&cat, &path, &CancelFlag::default(), Some(edit)).unwrap_or_else(|f| panic!("{}", f.message()));
+            Tile { key: k.to_string(), look: TileLook::Solve(neutral, developed, serde_json::Map::new()) }
         };
         // given in the order a card draws them; the instant tiles come out first
-        let items = vec![solve("low", "Low key"), solve("bright", "Bright and open"), Tile { key: "a100".into(), look: TileLook::Auto { share: 100.0, parts: serde_json::json!({}), texture: false } }, Tile { key: "a0".into(), look: TileLook::Auto { share: 0.0, parts: serde_json::json!({}), texture: false } }];
+        let items = vec![solve("low", -1.0), solve("bright", 0.8), Tile { key: "a100".into(), look: TileLook::Auto { share: 100.0, parts: serde_json::json!({}), texture: false } }, Tile { key: "a0".into(), look: TileLook::Auto { share: 0.0, parts: serde_json::json!({}), texture: false } }];
         let mut got: Vec<(String, Vec<u8>)> = Vec::new();
         look_previews(&cat, &file.to_string_lossy(), &CancelFlag::default(), &items, &mut |n, j| got.push((n.to_string(), j))).unwrap_or_else(|f| panic!("{}", f.message()));
         let keys: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
@@ -2577,7 +2785,7 @@ mod tests {
             assert!(d.width().max(d.height()) <= 256, "a small picture: {}x{}", d.width(), d.height());
             d.pixels().map(|p| p.0[0] as f32).sum::<f32>() / (d.width() * d.height()) as f32
         };
-        assert!(mean(pic("low")) + 15.0 < mean(pic("bright")), "Low key is darker than Bright and open: {} against {}", mean(pic("low")), mean(pic("bright")));
+        assert!(mean(pic("low")) + 15.0 < mean(pic("bright")), "the darker look draws darker: {} against {}", mean(pic("low")), mean(pic("bright")));
         assert!(pic("a100") != pic("a0"), "Auto at 100 is not the photo as it is");
         // the Auto tiles are what the click puts on the photo: its sliders at the share, no proposal in them, parts left out left alone (#892)
         let both = crate::commands::auto::tile_values(&cat, &file.to_string_lossy(), &[100.0, 50.0], &serde_json::json!({ "parts": { "exposure": true, "tone": false, "colour": true, "wb": false } }), &CancelFlag::default()).unwrap();

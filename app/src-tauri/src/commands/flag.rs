@@ -44,7 +44,7 @@ pub fn word_of_flag(f: i8) -> Value {
 }
 
 /// Parse the request into the change it asks for.
-pub fn run(msg: &Message) -> Result<Run, String> {
+pub fn run(cat: &Catalog, msg: &Message) -> Result<Run, String> {
     let paths: Vec<String> = msg
         .payload
         .get("paths")
@@ -57,7 +57,51 @@ pub fn run(msg: &Message) -> Result<Run, String> {
     let flag = flag_of_word(msg.payload.get("flag"))?;
     let actor = super::actor_of(&msg.payload);
     let seq = SeqId::or_new(msg.payload.get("seq").and_then(Value::as_str).and_then(SeqId::parse));
-    Ok(Run::Ops(change(&paths, flag, actor, seq)))
+    // #1113: a bracket is one photo, so a flag on any picture of its unit is a flag on all of it, in this one step.
+    let (paths, units) = with_units(cat, &paths)?;
+    Ok(Run::Ops(change(&paths, units, flag, actor, seq)))
+}
+
+/// Which unit each photo of a unit belongs to (canonical path to the unit's key); a photo of no unit is not in it.
+pub type Units = std::collections::HashMap<String, String>;
+
+/// `paths` with every other member of the brackets' units they belong to (`brackets::BracketTag::unit`), and those units.
+fn with_units(cat: &Catalog, paths: &[String]) -> Result<(Vec<String>, Units), String> {
+    let mut folders = std::collections::HashMap::new();
+    let mut all = Vec::new();
+    let mut units = Units::new();
+    for p in paths {
+        let key = pathkey::canon(p);
+        let dir = pathkey::parent(&key).unwrap_or_default().to_string();
+        if !folders.contains_key(&dir) {
+            let found = crate::library_cmds::units_of(cat, &dir).map_err(|e| e.to_string())?;
+            folders.insert(dir.clone(), found);
+        }
+        let found = &folders[&dir];
+        match found.get(&key) {
+            Some(unit) => {
+                for (mate, _) in found.iter().filter(|(_, u)| *u == unit) {
+                    units.insert(mate.clone(), unit.clone());
+                    all.push(mate.clone());
+                }
+            }
+            None => all.push(key),
+        }
+    }
+    Ok((all, units))
+}
+
+/// The flag a unit shows when its members differ (#1113): picked if any is, else kept if any is, rejected only if all are.
+pub fn unit_flag(flags: &[i8]) -> i8 {
+    if flags.contains(&1) {
+        1
+    } else if flags.contains(&2) {
+        2
+    } else if !flags.is_empty() && flags.iter().all(|&f| f == -1) {
+        -1
+    } else {
+        0
+    }
 }
 
 /// The flag changes among some facts.
@@ -74,7 +118,7 @@ pub fn changes_of(facts: &[Fact]) -> Vec<Change> {
 /// The change: `flag` on every path, one transaction (a rubber-band flag of 40
 /// frames is one commit, all-or-nothing). Photos already at `flag` are left
 /// alone, so pressing P on a pick records nothing to undo.
-pub fn change(paths: &[String], flag: i8, actor: Actor, seq: SeqId) -> crate::commands::Change {
+pub fn change(paths: &[String], units: Units, flag: i8, actor: Actor, seq: SeqId) -> crate::commands::Change {
     let mut ops: Vec<Op> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for p in paths {
@@ -89,7 +133,11 @@ pub fn change(paths: &[String], flag: i8, actor: Actor, seq: SeqId) -> crate::co
         actor,
         seq,
         cause: "update",
-        label: Box::new(move |d| label(flag, changes_of(&d.facts).len(), actor)),
+        label: Box::new(move |d| {
+            // counted as the person counts: a bracket is one photo
+            let photos: std::collections::HashSet<String> = changes_of(&d.facts).iter().map(|c| units.get(&c.path).unwrap_or(&c.path).clone()).collect();
+            label(flag, photos.len(), actor)
+        }),
         reply: Box::new(move |_, d| {
             let changes = changes_of(&d.facts);
             storylight_bus::timing::size(changes.len() as u64);
@@ -110,7 +158,7 @@ pub fn set(
     actor: Actor,
     seq: SeqId,
 ) -> anyhow::Result<Vec<Change>> {
-    apply_change(cat, TOPIC, msg_id, change(paths, flag, actor, seq))
+    apply_change(cat, TOPIC, msg_id, change(paths, Units::new(), flag, actor, seq))
         .map(|d| changes_of(&d.facts))
         .map_err(anyhow::Error::msg)
 }
@@ -121,12 +169,13 @@ pub fn publish_changed(changes: &[Change], by: &str, actor: Actor) {
     }
 }
 
-/// "Pick 3 frames", "Claude: Reject 1 frame", "Unflag 2 frames".
+/// "Pick 3 photos", "Claude: Reject 1 photo", "Unflag 2 photos".
 fn label(flag: i8, n: usize, actor: Actor) -> String {
-    let frames = if n == 1 { "1 frame".to_string() } else { format!("{n} frames") };
+    let frames = if n == 1 { "1 photo".to_string() } else { format!("{n} photos") };
     let what = match flag {
         1 => format!("Pick {frames}"),
         -1 => format!("Reject {frames}"),
+        2 => format!("Keep {frames}"),
         _ => format!("Unflag {frames}"),
     };
     match actor {
@@ -144,14 +193,87 @@ mod tests {
     #[test]
     fn a_path_that_is_not_a_photo_is_refused() {
         let msg = Message::backend(TOPIC, json!({ "paths": ["E:/Photos/notes.txt"], "flag": "pick" }));
-        match run(&msg) {
+        match run(&empty(), &msg) {
             Err(e) => assert!(e.contains("notes.txt"), "{e}"),
             Ok(_) => panic!("a flag on a text file must be refused"),
         }
         let mixed = Message::backend(TOPIC, json!({ "paths": ["E:/Photos/a.CR3", "E:/Photos/readme.md"], "flag": "pick" }));
-        assert!(run(&mixed).is_err(), "one bad path refuses the whole request");
+        assert!(run(&empty(), &mixed).is_err(), "one bad path refuses the whole request");
         let photos = Message::backend(TOPIC, json!({ "paths": ["E:/Photos/a.CR3", "E:/Photos/b.jpg", "E:/Photos/c.dng"], "flag": "pick" }));
-        assert!(run(&photos).is_ok());
+        assert!(run(&empty(), &photos).is_ok());
+    }
+
+    fn empty() -> Catalog {
+        let d = std::env::temp_dir().join(format!("storylight-flag-test-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Catalog::open_at(&d.join("catalog.slcat"), None).unwrap().0
+    }
+
+    /// A catalog with one folder of three bracket raws, the camera's JPG and a photo apart.
+    fn shoot() -> (Catalog, String) {
+        use storylight_catalog::ExifRow;
+        let cat = empty();
+        let dir = "c:/flag-test/shoot".to_string();
+        let rows: Vec<ExifRow> = [("a.cr3", "1/125", 1000), ("b.cr3", "1/500", 1000), ("c.cr3", "1/30", 1001), ("d.jpg", "1/125", 1001), ("z.cr3", "1/125", 2000)]
+            .iter()
+            .map(|(file, shutter, at)| {
+                let facts = storylight_ingest::capture::ExifFacts { shutter: Some((*shutter).into()), aperture: Some(8.0), iso: Some(100), captured_at: Some(*at), ..Default::default() };
+                ExifRow { path: format!("{dir}/{file}"), model: None, exif_json: Some(serde_json::to_string(&facts).unwrap()), captured_at: Some(*at), width: None, height: None }
+            })
+            .collect();
+        cat.set_exif_rows(&rows).unwrap();
+        (cat, dir)
+    }
+
+    fn flags(cat: &Catalog, dir: &str) -> Vec<i8> {
+        ["a.cr3", "b.cr3", "c.cr3", "d.jpg", "z.cr3"]
+            .iter()
+            .map(|f| cat.transaction(|tx| tx.flag_of(&storylight_ingest::location::File::parse(&format!("{dir}/{f}")).unwrap())).unwrap())
+            .collect()
+    }
+
+    /// #1113: flagging any raw of a bracket flags the three of them, not the camera's JPG, as one step named for one photo.
+    #[test]
+    fn a_flag_on_one_raw_flags_its_bracket_as_one_step() {
+        let (cat, dir) = shoot();
+        let msg = Message::backend(TOPIC, json!({ "paths": [format!("{dir}/c.cr3")], "flag": "reject" }));
+        let Ok(Run::Ops(change)) = run(&cat, &msg) else { panic!("a change") };
+        apply_change(&cat, TOPIC, "m-unit", change).unwrap();
+        assert_eq!(flags(&cat, &dir), [-1, -1, -1, 0, 0]);
+        let history = cat.history_list("library", 10).unwrap();
+        assert_eq!(history.len(), 1, "{history:?}");
+        assert_eq!(history[0].label, "Reject 1 photo");
+        crate::commands::history::step(&cat, "library", false, Actor::User).unwrap();
+        assert_eq!(flags(&cat, &dir), [0, 0, 0, 0, 0], "one undo");
+    }
+
+    /// #1113: what a flag costs in a large folder, now that it reads the folder's brackets. `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn time_a_flag_in_a_large_folder() {
+        use storylight_catalog::ExifRow;
+        let cat = empty();
+        let dir = "c:/flag-test/large";
+        let rows: Vec<ExifRow> = (0..5000)
+            .map(|i| {
+                let facts = storylight_ingest::capture::ExifFacts { shutter: Some(["1/125", "1/500", "1/30"][i % 3].into()), aperture: Some(8.0), iso: Some(100), captured_at: Some(1000 + (i / 3) as i64 * 10), ..Default::default() };
+                ExifRow { path: format!("{dir}/f{i:05}.cr3"), model: Some("Canon EOS R5".into()), exif_json: Some(serde_json::to_string(&facts).unwrap()), captured_at: facts.captured_at, width: Some(8192), height: Some(5464) }
+            })
+            .collect();
+        cat.set_exif_rows(&rows).unwrap();
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let (paths, _) = with_units(&cat, &[format!("{dir}/f00001.cr3")]).unwrap();
+            println!("flag expansion over 5000 photos: {:?}, {} paths", t.elapsed(), paths.len());
+        }
+    }
+
+    #[test]
+    fn a_unit_shows_its_strongest_flag_and_rejected_only_when_all_are() {
+        for (of, shows) in [(&[0, 1, -1][..], 1), (&[0, 2, -1][..], 2), (&[1, 2][..], 1), (&[-1, -1][..], -1), (&[-1, 0, 0][..], 0), (&[][..], 0)] {
+            assert_eq!(unit_flag(of), shows, "{of:?}");
+        }
     }
 
     /// The request names the flag in words, with null for none; a number or a

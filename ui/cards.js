@@ -35,7 +35,7 @@ function stackSheetsT(paths, seed) {
     (path) => path,
     (path) => {
       const i = at.get(path);
-      return html`<div class="sheet" data-a=${angles[i]} style=${`--a:${angles[i]}deg;transform:rotate(${angles[i]}deg);z-index:${i + 1}`}>
+      return html`<div class="sheet" data-a=${angles[i]} style=${`--a:calc(var(--fan, 1) * ${angles[i]}deg);transform:rotate(var(--a));z-index:${i + 1}`}>
            <img class="thumb ph" loading="lazy" decoding="async" src=${thumbSrc(path)} draggable="false" data-path=${path} alt="">${decodeBadgeT(path)}${verifyBadgeT(path)}</div>`;
     }
   );
@@ -50,24 +50,10 @@ function stackBarT(c) {
   return [seg("pk", c.pick), seg("kp", c.keep), seg("rj", c.rej), seg("uf", c.undecided)];
 }
 
-/// The caption's small line: parts joined by a middle dot.
-function stackMetaT(g, c, tr, isStack) {
+/// The lines the bar's hover shows (see stackStatLines), as a template.
+function stackStatsT(g, c, tr) {
   const { html } = cardLit();
-  if (!isStack) return tr;
-  const parts = [];
-  if (g.name) parts.push(plural(g.count, "photo"));
-  if (c.pick) parts.push(html`<span class="pk">${c.pick} picked</span>`);
-  if (c.keep) parts.push(html`<span class="kp">${c.keep} kept</span>`);
-  if (c.rej) parts.push(html`<span class="rj">${c.rej} rejected</span>`);
-  if (c.undecided) parts.push(html`<span class="uf">${c.undecided} undecided</span>`);
-  if (g.hidden) parts.push(html`<span class="hd">${g.hidden} hidden</span>`);
-  if (tr) parts.push(tr);
-  const out = [];
-  parts.forEach((p, i) => {
-    if (i) out.push(" · ");
-    out.push(p);
-  });
-  return out;
+  return stackStatLines(g, c, tr).map(([cls, t]) => html`<span class=${cls}>${t}</span>`);
 }
 
 /// A single photo's flag mark (see singleFlagMark), or nothing.
@@ -219,7 +205,7 @@ function groupingInnerT(g) {
   const label = g.name
     ? html`<span class="grouping-name named">${g.name}</span>`
     : g.count > 1
-      ? html`<span class="grouping-name unnamed" title="Draft stack — naming it keeps it">${plural(g.count, "image")}</span>`
+      ? html`<span class="grouping-name unnamed" title="Draft stack — naming it keeps it">${plural(unitCount(g.frames), "image")}</span>`
       : nothing;
   const tr = timeRange(g.start, g.end);
   const isStack = isStackTile(g);
@@ -227,15 +213,16 @@ function groupingInnerT(g) {
   const badge = stackBadge(c);
   return html`
       <div class="stack" data-act="open">
-        ${isStack ? html`<span class=${`count ${badge.cls}`} title=${plural(g.count, "photo")}>${badge.text}</span>` : singleFlagMarkT(c)}${isStack ? nothing : singleShortlistMarkT(g)}
+        ${isStack ? html`<span class=${`count ${badge.cls}`} title=${plural(unitCount(g.frames), "photo")}>${badge.text}</span>` : singleFlagMarkT(c)}${isStack ? nothing : singleShortlistMarkT(g)}
         ${dngCover}
         ${isStack ? stackHdrBadgeT(g) : nothing}
+        ${isStack ? html`<div class="card-stats" aria-hidden="true">${stackStatsT(g, c, tr)}</div>` : nothing}
         ${stackSheetsT(sheets, seed)}
       </div>
       ${isStack ? html`<div class="flag-bar">${stackBarT(c)}</div>` : nothing}
       <div class="grouping-cap">
-        <div class="grouping-title"><span data-act="rename">${label}</span>${orientIconsT(g)}</div>
-        <small>${stackMetaT(g, c, tr, isStack)}</small>
+        <div class="grouping-title">${orientIconsT(g)}<span data-act="rename">${label}</span>${isStack && g.name ? html`<span class="grouping-count">(${plural(unitCount(g.frames), "photo")})</span>` : nothing}</div>
+        ${isStack ? nothing : html`<small>${tr}</small>`}
       </div>`;
 }
 

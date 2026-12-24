@@ -230,6 +230,9 @@ standardizes on the **bold** one — match it in code, tests, and MCP tools.
 - **collection** — also *album*, *folder*, *shoot*. One imported shoot; a folder
   on disk. Collections are a **tree** (folders nest), even though the Library
   view currently flattens them (todo #61).
+- **MediaResource** — a folder the user set up in Settings > Organize > Folders: a
+  root path under which Storylight may store, list, read and write folders and
+  photos. A word for code and docs; on screen the list is **Folders**.
 - **catalog** — the whole library's SQLite store (`catalog.slcat`), one per
   library; the UI calls it *Library*. This is the container *above* collections,
   not a synonym for one — the hierarchy is **catalog → collection → stack →

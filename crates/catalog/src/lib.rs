@@ -26,8 +26,19 @@ pub mod receipts;
 use statuses::NEW_IMPORT_STATUS;
 pub use statuses::{CollectionStatus, StatusEdit, STATUS_COLORS, STATUS_NAME_MAX};
 mod sync;
-mod roots;
-pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_folders, library_walk_rules, walk_rules_for, RootKind, RootRef, WalkRules};
+mod media_resources;
+pub use media_resources::{is_read_only_in, media_resource_of, media_resources, refuse_read_only_write, validate_folders, library_walk_rules, walk_rules_for, WalkRules};
+
+/// The folder list, kept in a file beside the catalog for a rebuild.
+const BREADCRUMB: &str = "media-resources.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+struct Breadcrumb {
+    folders: Vec<ing::MediaResource>,
+    import_destination: String,
+}
 
 /// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
 fn lens_default(conn: &Connection) -> bool {
@@ -2455,67 +2466,51 @@ impl Catalog {
             }
         };
         let Some(json) = stored else { return ing::Settings::default() };
-        // `normalized`: the folder list and the fields the program reads are kept in step (#896)
-        Self::parse_settings(&json).normalized()
+        Self::parse_settings(&json)
     }
 
     /// The stored blob as settings. One that does not parse whole is read field by field (a field of the wrong type, say a folder list written by another
     /// build, costs only that field), so the library root, the Overflow places and every other setting that can be read survive (#896: this runs on the
     /// real settings at the first launch of a build that adds the folder list); only a blob that is not a JSON object reads as the defaults.
     fn parse_settings(json: &str) -> ing::Settings {
-        let first = match serde_json::from_str::<ing::Settings>(json) {
+        let Ok(blob @ serde_json::Value::Object(_)) = serde_json::from_str::<serde_json::Value>(json) else {
+            eprintln!("settings: the stored settings are not an object; using the defaults");
+            return ing::Settings::default();
+        };
+        let first = match ing::Settings::from_stored(&blob) {
             Ok(s) => return s,
             Err(e) => e,
         };
-        let Ok(serde_json::Value::Object(all)) = serde_json::from_str::<serde_json::Value>(json) else {
-            eprintln!("settings: the stored settings do not parse ({first}); using the defaults");
-            return ing::Settings::default();
-        };
-        let mut good = serde_json::Map::new();
-        let mut bad: Vec<&str> = Vec::new();
-        for (k, v) in &all {
-            let one = serde_json::Value::Object(std::iter::once((k.clone(), v.clone())).collect());
-            if serde_json::from_value::<ing::Settings>(one).is_ok() {
+        let (mut good, mut bad) = (serde_json::Map::new(), Vec::new());
+        for (k, v) in blob.as_object().into_iter().flatten() {
+            if ing::Settings::stored_field_reads(k, v) {
                 good.insert(k.clone(), v.clone());
             } else {
-                bad.push(k);
+                bad.push(k.as_str());
             }
         }
         eprintln!("settings: the stored settings do not parse whole ({first}); kept every field that reads, defaulted: {}", bad.join(", "));
-        serde_json::from_value(serde_json::Value::Object(good)).unwrap_or_default()
+        ing::Settings::from_stored(&serde_json::Value::Object(good)).unwrap_or_default()
     }
 
     pub fn save_settings(&self, s: &ing::Settings) -> Result<()> {
-        // what is stored is the list AND what is derived from it (the library root, the Overflow places), so a program or a rebuild that reads only those still works
+        // the list is what is stored; the keys older builds read go beside it (#1137)
         let s = &s.clone().normalized();
-        let json = serde_json::to_string(s)?;
+        let json = serde_json::to_string(&s.to_stored()?)?;
         self.writer().execute(
             "INSERT INTO settings(key,value) VALUES('app',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [json],
         )?;
-        // Breadcrumb: the DB must never be the only place that knows where the
-        // library lives (it's what a corruption rebuild starts from).
-        if !s.library_root.trim().is_empty() {
-            if let Some(dir) = self.db_path.parent() {
-                // Whole or not at all: a temp file renamed into place, so a crash cannot leave half a path that a rebuild would
-                // then walk (CAT-23). A failure is logged, not fatal: the breadcrumb is a backup of the setting, not the setting.
-                let (tmp, to) = (dir.join("library-root.txt.tmp"), dir.join("library-root.txt"));
-                if let Err(e) = std::fs::write(&tmp, &s.library_root).and_then(|_| std::fs::rename(&tmp, &to)) {
-                    eprintln!("settings: could not write the library-root breadcrumb {}: {e}", to.display());
-                }
-            }
-        }
-        // The Overflow places have a breadcrumb of their own (#870), a JSON list beside the library's: the old file's one line stays as it was.
+        // Breadcrumb: the DB must never be the only place that knows where the photos live (it's what a corruption rebuild starts from). Written when
+        // the list is empty too, so an old list cannot come back. Whole or not at all: a temp file renamed into place (CAT-23). A failure is logged,
+        // not fatal: the breadcrumb is a backup of the setting, not the setting.
         if let Some(dir) = self.db_path.parent() {
-            let to = dir.join("overflow-roots.json");
-            if s.overflow.is_empty() {
-                let _ = std::fs::remove_file(&to);
-            } else if let Ok(json) = serde_json::to_string(&s.overflow) {
-                let tmp = dir.join("overflow-roots.json.tmp");
-                if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &to)) {
-                    eprintln!("settings: could not write the overflow breadcrumb {}: {e}", to.display());
-                }
+            let (tmp, to) = (dir.join(format!("{BREADCRUMB}.tmp")), dir.join(BREADCRUMB));
+            let crumb = Breadcrumb { folders: s.list().to_vec(), import_destination: s.import_destination.clone() };
+            let written = serde_json::to_string(&crumb).map_err(std::io::Error::from).and_then(|j| std::fs::write(&tmp, j)).and_then(|_| std::fs::rename(&tmp, &to));
+            if let Err(e) = written {
+                eprintln!("settings: could not write the folder-list breadcrumb {}: {e}", to.display());
             }
         }
         Ok(())
@@ -3200,6 +3195,14 @@ impl Catalog {
             .optional()?)
     }
 
+    /// The merges that have a mosaic, newest first (#1075: an agent finds one by a file's path).
+    pub fn hdr_mosaic_ids(&self) -> Result<Vec<String>> {
+        let reader = self.reader();
+        let mut st = reader.prepare("SELECT merge FROM hdr_mosaics ORDER BY rowid DESC")?;
+        let ids = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(ids)
+    }
+
     /// Keep the mosaic a merge made. Making the same merge again (redo) replaces it.
     pub fn hdr_mosaic_put(&self, merge: &str, meta: &str, regions: &str, label: &[u8]) -> Result<()> {
         self.transaction(|tx| {
@@ -3667,6 +3670,19 @@ impl Catalog {
     /// empty `dir` means the whole catalog (dir_prefix("") is "/", whose range
     /// excludes every real path, so it's skipped).
     #[allow(clippy::type_complexity)]
+    /// The stored EXIF of every photo directly in `dir` that has one (a nested folder's rows are not read), as `(path, exif)`: [`Self::analysis_under`] without the statistics, which are large and
+    /// which a count has no use for (#1113).
+    pub fn exif_under(&self, dir: &str) -> Result<Vec<(String, String)>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let Some(upper) = prefix_upper(&prefix) else { return Ok(Vec::new()) };
+        let conn = self.reader();
+        let mut st = conn.prepare_cached(
+            "SELECT path, exif FROM photos WHERE exif IS NOT NULL AND path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0 ORDER BY path",
+        )?;
+        let rows = st.query_map(params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn analysis_under(
         &self,
         dir: &str,
@@ -5187,7 +5203,7 @@ impl Catalog {
         let mut removed = Vec::new();
         for (id, path, name) in rows {
             let canon = pathkey::canon(&path);
-            let root = roots::root_of_in(&settings, &path).map(|r| pathkey::canon(&r.path)).unwrap_or_default();
+            let root = media_resources::media_resource_of(&settings, &path).map(|r| pathkey::canon(&r.path)).unwrap_or_default();
             let below = Self::below_root(&canon, &root);
             let excluded = Path::new(below)
                 .components()
@@ -5224,32 +5240,39 @@ impl Catalog {
         }
     }
 
-    /// Best-effort re-registration of collections by walking the library root
-    /// (from the breadcrumb file) after a corruption rebuild.
+    /// Best-effort re-registration of collections after a corruption rebuild: the folder list comes back from its breadcrumb, and the folder imports
+    /// go into is walked. The other folders are NOT walked: reading a drive is the user's to start (#870).
     fn rebuild_collections_from_breadcrumb(&self) {
         let Some(dir) = self.db_path.parent() else { return };
-        // The Overflow places come back into the settings too, but are NOT walked: reading a drive is the user's to start (#870).
-        if let Some(list) = std::fs::read_to_string(dir.join("overflow-roots.json")).ok().and_then(|j| serde_json::from_str::<Vec<ing::OverflowRoot>>(&j).ok()) {
-            let mut s = self.settings();
-            if s.overflow.is_empty() && !list.is_empty() {
-                s.overflow = list;
+        let mut s = self.settings();
+        if s.list().is_empty() {
+            let crumb = std::fs::read_to_string(dir.join(BREADCRUMB)).ok().and_then(|j| serde_json::from_str::<Breadcrumb>(&j).ok());
+            let (folders, import_destination) = match crumb {
+                Some(c) => (c.folders, c.import_destination),
+                None => (Self::folders_from_old_breadcrumbs(dir), String::new()),
+            };
+            if !folders.is_empty() {
+                s.folders = Some(folders);
+                s.import_destination = import_destination;
                 let _ = self.save_settings(&s);
+                s = self.settings();
             }
         }
-        let Ok(root) = std::fs::read_to_string(dir.join("library-root.txt")) else { return };
-        let root = root.trim().to_string();
+        let root = s.default_import_path().to_string();
         if root.is_empty() {
             return;
-        }
-        // Restore the settings root too, so the app is usable immediately.
-        let mut s = self.settings();
-        if s.library_root.trim().is_empty() {
-            s.library_root = root.clone();
-            let _ = self.save_settings(&s);
         }
         // Marked walked (#89): the rebuild found these folders, the user did not choose them, and nothing after it tells them apart
         // otherwise. The mark clears the first time the user acts on a collection ([`ops::Op::apply_recorded`]).
         let _ = self.walk_register(Path::new(&root), true, false, &|| false);
+    }
+
+    /// The list the two breadcrumb files of builds before #1137 spell: the library root's one line, then the read-in-place folders.
+    fn folders_from_old_breadcrumbs(dir: &Path) -> Vec<ing::MediaResource> {
+        let root = std::fs::read_to_string(dir.join("library-root.txt")).unwrap_or_default();
+        let others = std::fs::read_to_string(dir.join("overflow-roots.json")).ok().and_then(|j| serde_json::from_str::<Vec<ing::MediaResource>>(&j).ok()).unwrap_or_default();
+        let root = Some(root.trim()).filter(|r| !r.is_empty()).map(ing::MediaResource::at);
+        root.into_iter().chain(others).collect()
     }
 
     /// Directories the scan must not turn into collections.

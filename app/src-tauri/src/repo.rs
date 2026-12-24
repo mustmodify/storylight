@@ -1,8 +1,8 @@
-//! Where the project lives on the web (#1089, #1090): ONE constant, so JW's going-public answer changes one line. While [`REPO`] is empty every address
-//! below is `None`: the problem report offers no new-issue button and the update check makes no request at all.
+//! Where the project lives on the web (#1089, #1090): ONE constant. The `_for` functions give `None` for anything that is not `owner/name`, so an empty
+//! name would mean no new-issue button and no update request.
 
-/// The repository as `owner/name` (a GitHub repository). Empty until the going-public decision names it.
-pub const REPO: &str = "";
+/// The public repository, as `owner/name` on GitHub.
+pub const REPO: &str = "mustmodify/storylight";
 
 fn when_set(repo: &str, f: impl FnOnce(&str) -> String) -> Option<String> {
     let r = repo.trim().trim_matches('/');
@@ -33,9 +33,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_shipped_repository_is_empty_so_no_address_exists_yet() {
-        assert_eq!(REPO, "", "JW's going-public answer sets this one line");
-        assert!(issues_new_url().is_none() && latest_release_api_for(REPO).is_none() && releases_prefix_for(REPO).is_none());
+    fn the_shipped_repository_is_the_public_one_and_has_its_three_addresses() {
+        assert_eq!(REPO, "mustmodify/storylight", "JW's public repository (12-23)");
+        assert_eq!(issues_new_url().as_deref(), Some("https://github.com/mustmodify/storylight/issues/new"));
+        assert_eq!(latest_release_api_for(REPO).as_deref(), Some("https://api.github.com/repos/mustmodify/storylight/releases/latest"));
+        assert_eq!(releases_prefix_for(REPO).as_deref(), Some("https://github.com/mustmodify/storylight/releases/"));
     }
 
     #[test]

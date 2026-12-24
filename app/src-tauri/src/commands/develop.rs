@@ -101,6 +101,10 @@ pub fn as_shown(params: &str, is_raw: bool) -> (Map<String, Value>, Map<String, 
 /// An edit with every setting that changes nothing set to one fixed value, so
 /// two edits that make the same picture compare equal.
 fn in_effect(mut e: crate::DevelopEdit, is_raw: bool) -> Value {
+    // a filter this version does not have draws nothing (#1144)
+    if e.art_filter.as_ref().is_some_and(|f| crate::art_filters::find(&f.id).is_none()) {
+        e.art_filter = None;
+    }
     let sharpen = crate::sharpen_amount_for(&e, is_raw);
     e.noise_color = Some(crate::noise_color_for(&e, is_raw));
     e.sharpen_amount = Some(sharpen);
@@ -182,6 +186,8 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
     ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"]),
     ("masks", "Masks", &["masks"]),
+    // The art filter laid over the settings (#1144).
+    ("art_filter", "Art filter", &["art_filter"]),
     // The spots Remove has filled (#913): off unless ticked, like the masks. Positions are fractions of the upright picture, so they carry across crops and sizes; the fill is
     // made again on each target. A target of another shape is given none (see `set`'s `spots_from`).
     ("remove", "Remove spots", &["removals"]),
@@ -190,7 +196,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
 ];
 
 /// The groups a paste carries when none are named.
-pub const DEFAULT_GROUPS: &[&str] = &["light", "colour", "hsl", "grading", "detail", "effects"];
+pub const DEFAULT_GROUPS: &[&str] = &["light", "colour", "hsl", "grading", "detail", "effects", "art_filter"];
 
 /// The settings of the named groups (the default groups when none are named); an unknown group is named in the error.
 pub fn group_keys(groups: &[String]) -> Result<Vec<&'static str>, String> {
@@ -389,6 +395,14 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         }
     }
     let label_names = names.clone();
+    // a change of the art filter alone is named for the filter (#1144)
+    let filter_label = (from.is_none() && names == ["art_filter"]).then(|| settings.get("art_filter").map(|v| normalize(&json!({ "art_filter": v })))).flatten().map(|m| {
+        let id = m.get("art_filter").and_then(|f| f.get("id")).and_then(Value::as_str);
+        match id.and_then(crate::art_filters::find) {
+            Some(f) => format!("Art filter {}", f.name),
+            None => "No art filter".to_string(),
+        }
+    });
     let group_labels: Vec<&'static str> = if from.is_some() {
         let chosen: Vec<&str> = if groups.is_empty() { DEFAULT_GROUPS.to_vec() } else { groups.iter().map(String::as_str).collect() };
         GROUPS.iter().filter(|(n, ..)| chosen.iter().any(|c| c.eq_ignore_ascii_case(n))).map(|(_, l, _)| *l).collect()
@@ -509,6 +523,8 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 label_auto(d.facts.len(), actor)
             } else if let Some(name) = &vibe {
                 label_vibe(name, d.facts.len(), actor)
+            } else if let Some(what) = &filter_label {
+                label_filter(what, d.facts.len(), actor)
             } else if group_labels.is_empty() {
                 label_many(&label_names, d.facts.len(), actor)
             } else {
@@ -569,6 +585,15 @@ fn label_auto_import(name: &str, n: usize) -> String {
 /// "Auto on 8 photos".
 fn label_auto(n: usize, actor: Actor) -> String {
     let what = format!("Auto on {n} photo{}", if n == 1 { "" } else { "s" });
+    match actor {
+        Actor::Assistant => format!("Claude: {what}"),
+        _ => what,
+    }
+}
+
+/// "Art filter Honey on 8 photos".
+fn label_filter(what: &str, n: usize, actor: Actor) -> String {
+    let what = format!("{what} on {n} photo{}", if n == 1 { "" } else { "s" });
     match actor {
         Actor::Assistant => format!("Claude: {what}"),
         _ => what,

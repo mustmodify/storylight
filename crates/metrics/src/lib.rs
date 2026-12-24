@@ -42,6 +42,7 @@
 
 use serde::Serialize;
 
+pub mod top;
 pub mod budget;
 pub mod drive;
 pub mod gpu;

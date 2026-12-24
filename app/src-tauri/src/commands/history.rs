@@ -27,6 +27,9 @@ use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Conflict, Fact, Op,
 
 use super::{develop, flag};
 
+/// What an undo or redo of an HDR region edit leaves to do (#1075).
+pub const HDR_BEHIND_NOTE: &str = "The saved merge file updates only after a remake (hdr.output.render).";
+
 pub const UNDO: &str = "history.undo";
 pub const REDO: &str = "history.redo";
 /// The library's history scope: flags, stacks (stacking, names, order) and covers.
@@ -192,7 +195,11 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                         reply["path"] = json!(path);
                         reply["edit"] = json!(edit);
                     }
-                    Fact::HdrRegions { merge } => reply["merge"] = json!(merge),
+                    Fact::HdrRegions { merge } => {
+                        reply["merge"] = json!(merge);
+                        // #1075: the step is the regions only, so an agent must not think the saved file came back with it
+                        reply["note"] = json!(HDR_BEHIND_NOTE);
+                    }
                     Fact::Caption { path, caption } => {
                         reply["path"] = json!(path);
                         reply["caption"] = json!(caption);

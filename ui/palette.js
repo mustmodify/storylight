@@ -114,7 +114,7 @@ function paletteNoteRun(word) {
 /// back and does not know the command; a word that needs a collection is hidden on a screen that has none open (#831).
 function paletteEntries() {
   const screen = typeof activeViewName === "function" ? activeViewName() : null;
-  return PALETTE_WORDS.filter((e) => (!e.command || !palette.registry || palette.registry.has(e.command)) && paletteAvailableOn(e, screen));
+  return PALETTE_WORDS.filter((e) => (!e.devOnly || Diag.on()) && (!e.command || !palette.registry || palette.registry.has(e.command)) && paletteAvailableOn(e, screen));
 }
 
 /// Welcome's collections as search hits (#831): what the library list holds, in its order, a Locked one with its name and no cover
@@ -775,7 +775,8 @@ function paletteStageB(entry, rest, p, spaced = false) {
       }
       if (!plan) {
         const verb = flag === "pick" ? "Pick" : flag === "keep" ? "Keep" : flag === "reject" ? "Reject" : "Clear the flag on";
-        plan = { topic: "photo.flag.set", payload: { paths, flag }, what: `${verb} ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
+        const n = unitCount(paths.map((path) => ({ path })));
+        plan = { topic: "photo.flag.set", payload: { paths, flag }, what: `${verb} ${n} photo${n === 1 ? "" : "s"}`, word };
       }
     }
   } else if (entry.command === "develop.backdrop.smooth.run") {

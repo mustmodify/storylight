@@ -68,6 +68,11 @@ struct Look {
 
 const LOOKS: &[Look] = &[
     Look { name: "defaults", edit: &|_| {} },
+    // #1146: Saturation -100 on pictures dark enough to be under the level where a raw's colour is otherwise left alone
+    Look { name: "grey-dark", edit: &|p| {
+        p.saturation = -1.0;
+        p.exposure_ev = -4.0;
+    } },
     Look { name: "exposure+1", edit: &|p| p.exposure_ev = 1.0 },
     Look { name: "hsl", edit: &|p| {
         p.hsl_hue[0] = 0.5;

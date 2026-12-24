@@ -41,6 +41,7 @@ const DEV_PRIO_CHIPS = ["any", "critical", "high", "med", "low", "unset"];
 function applyDevMode(on) {
   if (window.Bus && Bus.timing) Bus.timing.on = !!on;
   devModeOn = !!on;
+  Diag.set(on); // #1099: the freeze diagnostics run in developer mode only
   refreshWindowTitle(); // the build is part of the title in developer mode
   const tab = $("tab-dev");
   if (tab) tab.hidden = !on;

@@ -158,14 +158,14 @@ function collStatusFilterActive() {
   return collStatus.filter.filter((x) => x === "none" || collStatus.list.some((s) => s.id === x));
 }
 
-/// The Library's Filter button and its card, or "" when there are no statuses to filter by.
-function collStatusFilterMenuHtml() {
+/// The status rows of the Library's Filter card (ui/library-places.js libraryFilterMenuHtml), or "" when there are no statuses.
+function collStatusFilterCardHtml() {
   if (!collStatus.list.length) return "";
   const on = collStatusFilterActive();
   const row = (val, color, name, count) =>
     `<label class="hrow"><input type="checkbox" data-status-filter="${val}"${on.includes(val) ? " checked" : ""}> <span class="coll-status-dot" data-status-color="${esc(color)}"></span> ${esc(name)}${count == null ? "" : ` <span class="hcount">${count || ""}</span>`}</label>`;
   const card = collStatus.list.map((s) => row(s.id, s.color, s.name, collStatus.counts[s.id] || 0)).join("") + `<div class="hsep"></div>` + row("none", "", "No status", null);
-  return headerMenuHtml("library-status", "Filter", "filter", card);
+  return card;
 }
 
 /// `list` (the Library's collections) narrowed to the statuses ticked in the Filter; all of it when none is ticked.
@@ -185,12 +185,7 @@ function collStatusWireFilter(root) {
       const boxes = [...root.querySelectorAll("[data-status-filter]")].filter((b) => b.checked);
       collStatus.filter = boxes.map((b) => (b.dataset.statusFilter === "none" ? "none" : Number(b.dataset.statusFilter)));
       collStatusFilterSave();
-      renderLibraryRoot().then(() => {
-        const card = document.getElementById("card-library-status");
-        if (!card) return;
-        card.hidden = false;
-        document.getElementById("menu-library-status").setAttribute("aria-expanded", "true");
-      });
+      libraryFilterRedraw();
     };
   }
 }

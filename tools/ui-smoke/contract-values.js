@@ -105,9 +105,11 @@ const NOT_IN_CRS = {
   lens_correction: "a lens profile is given to the viewport on load; it rides in the blob",
   masks: "local adjustments ride in the blob",
   auto: "Auto's proposal rides in the blob; the sidecar has no key for it",
+  art_filter: "ours alone: the sidecar's crs sliders are the photo's own, and the filter rides in storylight:Params (#1144, Tech Lead)",
 };
 /// Not a control on the page's sliders or its extra-defaults block: set by other code.
 const NOT_ON_PAGE = {
+  art_filter: "not a slider: put on by develop.artfilter.run, carried by every save of the edit",
   auto: "written by Auto in the same change as the sliders",
   profile: "set by the profile picker through its own command, not a slider",
   lens_correction: "set by the lens-correction toggle through its own command",

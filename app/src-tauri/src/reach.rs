@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use storylight_catalog::{root_of_in, Catalog, RootKind};
+use storylight_catalog::{media_resource_of, Catalog};
 use storylight_ingest as ing;
 use storylight_library as lib;
 
@@ -34,7 +34,7 @@ impl Reach {
 
     /// The state of the collection at `path`. Its root is asked once; its own folder is one `is_dir` (a stat, not a listing).
     pub fn state(&mut self, path: &str) -> State {
-        match root_of_in(&self.settings, path) {
+        match media_resource_of(&self.settings, path) {
             Some(r) => {
                 let on = *self.roots.entry(ing::pathkey::canon(&r.path)).or_insert_with(|| Path::new(&r.path).is_dir());
                 if !on {
@@ -57,19 +57,19 @@ impl Reach {
 
     /// Is this collection answered from the catalog, not from its folder: in an Overflow root (never listed), or in any root that is offline?
     pub fn from_catalog(&mut self, path: &str) -> bool {
-        root_of_in(&self.settings, path).is_some_and(|r| r.kind == RootKind::Overflow) || self.state(path) == State::Offline
+        media_resource_of(&self.settings, path).is_some_and(|r| r.read_only) || self.state(path) == State::Offline
     }
 }
 
 impl Reach {
     /// Is this collection inside an Overflow place (the Library page's "Overflow" place, #884)? Settings only, no disk.
-    pub fn is_overflow(&self, path: &str) -> bool {
-        root_of_in(&self.settings, path).is_some_and(|r| r.kind == RootKind::Overflow)
+    pub fn is_read_only(&self, path: &str) -> bool {
+        media_resource_of(&self.settings, path).is_some_and(|r| r.read_only)
     }
 
     /// The listed folder that holds this collection, as the settings spell it (the Library page's place, #896); empty for a collection in none.
     pub fn place_of(&self, path: &str) -> String {
-        root_of_in(&self.settings, path).map(|r| r.path).unwrap_or_default()
+        media_resource_of(&self.settings, path).map(|r| r.path).unwrap_or_default()
     }
 }
 
@@ -84,7 +84,7 @@ pub struct PlaceState {
 
 /// Each listed folder (#896), in the list's order: whether it is there now, and whether it is the one imports go into. An unplugged drive reads offline.
 pub fn folder_states(settings: &ing::Settings) -> Vec<PlaceState> {
-    let lib = ing::pathkey::canon(&settings.library_root);
+    let lib = ing::pathkey::canon(settings.default_import_path());
     settings
         .folders
         .iter()
@@ -119,7 +119,7 @@ pub fn describe_from_catalog(cat: &Catalog, path: &str, name: &str, cover: Optio
         shown: place.as_ref().map(|p| p.shown.clone()).unwrap_or_else(|| path.to_string()),
         leaf: place.map(|p| p.leaf).unwrap_or_else(|| path.to_string()),
         name: name.to_string(),
-        count: s.photos,
+        count: s.photos.saturating_sub(crate::library_cmds::folded_in(cat, path)), // a bracket is one photo (#1113)
         unread: s.photos == 0,
         total_bytes: 0,
         start,
@@ -135,7 +135,10 @@ pub fn describe(cat: &Catalog, reach: &mut Reach, path: &str, name: &str, cover:
         let st = reach.state(path);
         describe_from_catalog(cat, path, name, cover, st)
     } else {
-        lib::describe_collection(path, name, cover)
+        let files = lib::media_listing(path);
+        let mut c = lib::describe_collection_from(path, name, cover, &files);
+        c.count -= crate::library_cmds::folded_among(&crate::library_cmds::units_stored(cat, path).unwrap_or_default(), &files); // #1113
+        c
     }
 }
 
@@ -156,7 +159,7 @@ pub fn collections_described(cat: &Catalog, entries: &[(String, String, Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use storylight_ingest::OverflowRoot;
+    use storylight_ingest::MediaResource;
 
     fn put(dir: &Path, name: &str) {
         std::fs::create_dir_all(dir).unwrap();
@@ -172,8 +175,8 @@ mod tests {
         std::fs::create_dir_all(&m).unwrap();
         let cat = Catalog::open_at(&base.join("c.slcat"), None).unwrap().0;
         let mut s = cat.settings();
-        s.library_root = ing::pathkey::canon_keep_case(&lib_dir.to_string_lossy());
-        s.overflow = vec![OverflowRoot { path: ing::pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), read_only: true, ..Default::default() }];
+        s.folders = Some(vec![MediaResource::at(ing::pathkey::canon_keep_case(&lib_dir.to_string_lossy()))]);
+        s.folders.get_or_insert_with(Vec::new).push(MediaResource::read_only_at(ing::pathkey::canon_keep_case(&m.to_string_lossy())));
         cat.save_settings(&s).unwrap();
         (base, cat, lib_dir, m)
     }
@@ -273,7 +276,7 @@ mod tests {
         put(&lp, "b.cr3");
         let (ov, lp) = (ing::pathkey::canon_keep_case(&ov.to_string_lossy()), ing::pathkey::canon_keep_case(&lp.to_string_lossy()));
         let r = Reach::new(&cat);
-        assert!(r.is_overflow(&ov) && !r.is_overflow(&lp), "only a collection inside an Overflow place is Overflow");
+        assert!(r.is_read_only(&ov) && !r.is_read_only(&lp), "only a collection inside an Overflow place is Overflow");
         let s = cat.settings();
         let st = folder_states(&s);
         assert_eq!((st.len(), st[0].online, st[0].writable, st[1].online, st[1].writable), (2, true, true, true, false), "plugged in: the library folder first, the one imports go into: {st:?}");
