@@ -618,7 +618,7 @@ mod tests {
             ("auto", &["develop.auto.run", "develop.auto.strength.set"]),
             ("backdrop", &["develop.backdrop.smooth.run"]),
             ("caption", &["photo.caption.set"]),
-            ("develop", &["develop.set", "develop.wb.eyedropper.run"]),
+            ("develop", &["develop.set", "develop.rotate.run", "develop.wb.eyedropper.run"]),
             ("flag", &["photo.flag.set"]),
             ("hdr", &["hdr.merge.run"]),
             ("history", &["history.undo", "history.redo"]),

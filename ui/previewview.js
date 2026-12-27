@@ -40,7 +40,8 @@ function previewViewEl() {
   el.id = "preview-view";
   el.className = "preview-view";
   el.innerHTML =
-    `<div class="pv-photo"><img class="pv-thumb" alt="" draggable="false"><img class="pv-pic" alt="" draggable="false">${photoNumberHtml("")}<div class="pv-details" hidden></div></div>` +
+    `<div class="pv-photo"><img class="pv-thumb" alt="" draggable="false"><img class="pv-pic" alt="" draggable="false">${photoNumberHtml("")}<div class="pv-details" hidden></div>` +
+    `<div class="pv-failed" role="status" hidden><span>Couldn't draw this picture.</span><button type="button" class="btn small pv-retry">Retry</button></div></div>` +
     `<div class="pv-line">` +
     `<div class="pv-l1"><span class="pv-name"></span><span class="pv-trophy" title="Best of this stack">🏆</span></div>` +
     `<div class="pv-cap"></div>` +
@@ -48,17 +49,19 @@ function previewViewEl() {
     `<span class="pv-shortlisted" hidden><span class="shortlist-mark" aria-hidden="true"></span>Shortlisted</span>` +
     `<div class="pv-flagmenu" role="menu" hidden></div></div>` +
     `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>` +
+    headerMenuHtml("pv-utilities", "Utilities", "utilities", rotateRowsHtml("preview")) +
     `</div>`;
   // the magnifier on the photo's top-right corner opens full-view, as a double click on the photo does (#881); the (i) beside it opens the details drawer (#914)
   el.querySelector(".pv-photo").insertAdjacentHTML("beforeend", `<button class="pv-magnify mask-ibtn" type="button" title="Full view (double-click the photo)">${maskIcon('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>')}</button>`);
   el.querySelector(".pv-photo").insertAdjacentHTML("beforeend", `<button class="pv-info-btn mask-ibtn" type="button" title="Info" aria-pressed="false">${maskIcon('<circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v4h1"/>')}</button>`);
   document.getElementById("view-library").appendChild(el);
   el.querySelector(".pv-edit").addEventListener("click", () => previewViewEdit());
+  wireHeaderMenus(el);
   // right-click the photo: Copy file path (#916)
   el.querySelector(".pv-photo").addEventListener("contextmenu", (ev) => {
     if (!previewView) return;
     ev.preventDefault();
-    showPathMenu(ev.clientX, ev.clientY, { paths: [previewView.path], offline: !!(openCollection && openCollection.offline) });
+    showPathMenu(ev.clientX, ev.clientY, { paths: [previewView.path], offline: !!(openCollection && openCollection.offline), rotate: true });
   });
   el.querySelector(".pv-info-btn").addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -76,7 +79,16 @@ function previewViewEl() {
     if (previewView) fullViewOpen(previewView.path, previewView.g, { fromPreview: true });
   });
   const pic = el.querySelector(".pv-pic");
+  const failed = el.querySelector(".pv-failed");
+  el.querySelector(".pv-retry").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    failed.hidden = true;
+    renderPicAsk(pic, renderedSrc(pvShown), true);
+    renderPillSyncViews();
+  });
+  failed.addEventListener("dblclick", (ev) => ev.stopPropagation());
   pic.addEventListener("load", () => {
+    failed.hidden = true;
     pic.classList.add("shown");
     pic.dataset.loaded = pic.getAttribute("src"); // the picture asked for has arrived (#837)
     renderPillSyncViews();
@@ -85,6 +97,7 @@ function previewViewEl() {
   pic.addEventListener("error", () => {
     pic.classList.remove("shown");
     pic.dataset.failed = pic.getAttribute("src");
+    failed.hidden = false; // it says so and offers Retry (#1172)
     slog(`preview-view: the rendered picture did not load (${(pvShown || "")}); the camera's stays`, "warn");
     renderPillSyncViews();
   });
@@ -662,6 +675,7 @@ function previewViewShow(path) {
   const el = previewViewEl();
   const pic = el.querySelector(".pv-pic");
   pic.classList.remove("shown");
+  el.querySelector(".pv-failed").hidden = true;
   // the picture appearing, for the event log (#818)
   const seenAs = (src) => () => {
     if (pvShown === path) EvLog.visible("preview", { path: openCollection ? openCollection.path : undefined, photo: frameNameOf(path), extra: { src } });
@@ -728,6 +742,7 @@ function previewViewClose(quiet) {
     pic.removeAttribute("src");
     pic.classList.remove("shown");
   }
+  renderPillSyncViews(); // nothing is in front here any more (#1172)
   applyBodyClasses();
   if (loupe) {
     layoutDrawer();

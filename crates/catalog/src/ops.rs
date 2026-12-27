@@ -143,6 +143,12 @@ pub enum Op {
         hide_from: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         guard: Vec<FileGuard>,
+        /// The photos of `from` the Filter hides and so stay (#1178): a stack all of whose shown photos leave keeps its name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hidden: Vec<String>,
+        /// The stacks to give `to`, as an undo of the move records them; `None` for a move, which works them out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arrange: Option<Box<crate::Arrangement>>,
     },
     /// Remove these photos (bare filenames) of a collection from the catalog, files untouched (#859): their rows and everything kept for
     /// them go and they are put on the collection's excluded list so the background walk does not add them again. The inverse is
@@ -166,6 +172,9 @@ pub enum Op {
     /// undo has sent them to the Recycle Bin. The catalog holds nothing about them, so applying changes nothing and returns the
     /// same record with `present` flipped; the app checks the files before the history steps and moves them after.
     SetExported { files: Vec<FileGuard>, present: bool, #[serde(default)] receipts: Vec<crate::receipts::ExportReceipt> },
+    /// Copy what a person put on photos moved outside the app to where they are now (#1157). The inverse writes back what was there;
+    /// `keep_times` is false for it, so an undo counts as a new edit.
+    CarryEdits { items: Vec<crate::CarryItem>, keep_times: bool },
     /// Several changes, applied in order; the inverse undoes them in reverse.
     Batch { ops: Vec<Op> },
 }
@@ -323,7 +332,7 @@ impl Op {
     }
 
     /// Every non-Batch Op inside, in order.
-    fn flat(&self) -> Vec<&Op> {
+    pub fn flat(&self) -> Vec<&Op> {
         match self {
             Op::Batch { ops } => ops.iter().flat_map(Op::flat).collect(),
             other => vec![other],
@@ -556,7 +565,7 @@ impl Op {
                 }
                 Ok(Op::SetExported { files: files.clone(), present: !present, receipts: receipts.clone() })
             }
-            Op::MoveFiles { from, to, files, to_name, hide_from, guard } => {
+            Op::MoveFiles { from, to, files, to_name, hide_from, guard, hidden, arrange } => {
                 if files.is_empty() {
                     return Ok(Op::none());
                 }
@@ -577,14 +586,27 @@ impl Op {
                     }
                     created = true;
                 }
-                tx.move_photos(from, to, files)?;
-                let hidden = if *hide_from {
+                // The stacks are read before the photos leave them (#1178).
+                let (give, before) = match arrange {
+                    Some(a) => {
+                        tx.move_photos(from, to, files, files)?;
+                        ((**a).clone(), None)
+                    }
+                    None => {
+                        let (plan, before) = tx.plan_move_stacks(from, to, files, hidden)?;
+                        tx.move_photos(from, to, files, &plan.named)?;
+                        tx.split_left_stacks(&plan)?;
+                        (plan.give, Some(Box::new(before)))
+                    }
+                };
+                tx.arrange(to, &give)?;
+                let hidden_name = if *hide_from {
                     tx.collection_set_removed(from, true)?;
                     Some(from_name)
                 } else {
                     None
                 };
-                Ok(Op::MoveFiles { from: to.clone(), to: from.clone(), files: files.clone(), to_name: hidden, hide_from: created, guard: guard.clone() })
+                Ok(Op::MoveFiles { from: to.clone(), to: from.clone(), files: files.clone(), to_name: hidden_name, hide_from: created, guard: guard.clone(), hidden: hidden.clone(), arrange: before })
             }
             Op::SetEventEdits { scope, merges, splits, source } => {
                 let (before_merges, before_splits) = (tx.event_merges(scope)?, tx.event_splits(scope)?);
@@ -612,6 +634,15 @@ impl Op {
                 let coll = tx.collection_row(collection)?;
                 tx.restore_photos(coll, removed)?;
                 Ok(Op::RemoveFiles { collection: collection.clone(), files: removed.files(), exclude: removed.exclude })
+            }
+            Op::CarryEdits { items, keep_times } => {
+                let mut back = Vec::new();
+                for item in items {
+                    if tx.carry_apply(item, *keep_times)? {
+                        back.push(crate::CarryItem { from: item.from.clone(), to: item.to.clone(), was: item.now.clone(), now: item.was.clone() });
+                    }
+                }
+                Ok(if back.is_empty() { Op::none() } else { Op::CarryEdits { items: back, keep_times: !keep_times } })
             }
             Op::Batch { ops } => {
                 let mut inverse = Vec::with_capacity(ops.len());
@@ -650,6 +681,7 @@ impl Op {
                 Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } | Op::SetCollectionPrivacy { path, .. } | Op::SetCollectionStatus { path, .. } => out.push(path.clone()),
                 Op::SetCover { collection, .. } | Op::SetOrder { collection, .. } | Op::SetStacks { collection, .. } | Op::SetHeld { collection, .. } | Op::RemoveFiles { collection, .. } | Op::RestoreFiles { collection, .. } => out.push(collection.clone()),
                 Op::MoveFiles { from, to, .. } => out.extend([from.clone(), to.clone()]),
+                Op::CarryEdits { items, .. } => out.extend(items.iter().filter_map(|i| home(&i.to))),
                 _ => {}
             }
         }
@@ -720,7 +752,7 @@ impl Op {
                 Op::SetOrder { collection, .. } => add((ChangeKey::order(collection), ORDER)),
                 Op::SetDevelop { path, .. } => add((ChangeKey::photo_text(path), DEVELOP)),
                 // Not tracked by `last_change`: the photos' rows follow the move, and the app checks the files.
-                Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetHeld { .. } | Op::SetExported { .. } | Op::SetEventEdits { .. } | Op::Batch { .. } => {}
+                Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetHeld { .. } | Op::SetExported { .. } | Op::SetEventEdits { .. } | Op::CarryEdits { .. } | Op::Batch { .. } => {}
             }
         }
         out
@@ -788,6 +820,9 @@ impl Op {
             }
             (Op::SetExported { files: f, present: a, .. }, Op::SetExported { files: g, present: b, .. }) => {
                 a == b && f.iter().map(|x| pathkey::canon(&x.name)).collect::<BTreeSet<_>>() == g.iter().map(|x| pathkey::canon(&x.name)).collect::<BTreeSet<_>>()
+            }
+            (Op::CarryEdits { items: a, .. }, Op::CarryEdits { items: b, .. }) => {
+                a.len() == b.len() && a.iter().all(|x| b.iter().any(|y| x.to == y.to && x.was.same(&y.was) && x.now.same(&y.now)))
             }
             (Op::SetTag { path: p, tag: t, edit: e }, Op::SetTag { path: q, tag: u, edit: f }) => {
                 pathkey::canon(p) == pathkey::canon(q) && t == u && e == f
@@ -932,6 +967,22 @@ impl Op {
                 }
                 Op::RestoreFiles { collection, removed } => {
                     out.push(Fact::Removed { collection: pathkey::canon(collection), files: removed.files(), back: true });
+                }
+                Op::CarryEdits { items, .. } => {
+                    for i in items {
+                        let (path, f) = (i.to.clone(), place(&i.to)?);
+                        flags.push(FlagChange { path: path.clone(), before: i.now.flag as i8, after: tx.flag_of(&f)? });
+                        flags_at.get_or_insert(out.len());
+                        out.push(Fact::Label { path: path.clone(), slot: tx.label_of(&f)? });
+                        out.push(Fact::Caption { path: path.clone(), caption: tx.caption_of(&f)? });
+                        out.push(Fact::Score { path: path.clone(), score: tx.score_of(&f)? });
+                        out.push(Fact::Shortlist { path: path.clone(), on: tx.shortlisted(&f)? });
+                        for tag in i.was.tags.iter().chain(&i.now.tags).map(|t| &t.0).collect::<BTreeSet<_>>() {
+                            out.push(Fact::Tag { path: path.clone(), tag: tag.clone(), edit: tx.tag_edit_of(&f, tag)? });
+                        }
+                        let edit = tx.develop_params(&f)?.and_then(|j| serde_json::from_str::<Map<String, Value>>(&j).ok()).unwrap_or_default();
+                        out.push(Fact::Develop { path, edit });
+                    }
                 }
                 Op::SetExported { .. } | Op::Batch { .. } => {}
             }
@@ -1243,7 +1294,7 @@ mod tests {
         .unwrap();
         let names = |c: &Catalog| c.collections().unwrap().into_iter().map(|x| x.1).collect::<Vec<_>>();
         let flag = |c: &Catalog, p: &str| c.transaction(|tx| tx.flag_of(&fl(p))).unwrap();
-        let go = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: Some("Keepers".into()), hide_from: false, guard: vec![] };
+        let go = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: Some("Keepers".into()), hide_from: false, guard: vec![], hidden: vec![], arrange: None };
 
         let back = c.transaction(|tx| go.apply(tx, &by())).unwrap();
         assert!(!c.photo_exists(&fl(A)).unwrap() && !c.photo_exists(&fl(B)).unwrap(), "the rows left the old paths");
@@ -1267,16 +1318,16 @@ mod tests {
 
         // a photo row already at a new path fails the whole move and changes nothing
         c.transaction(|tx| tx.set_flag(&fl(b_new), -1, Actor::User, SeqId::next())).unwrap();
-        let both = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: None, hide_from: false, guard: vec![] };
+        let both = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec!["a.cr3".into(), "b.cr3".into()], to_name: None, hide_from: false, guard: vec![], hidden: vec![], arrange: None };
         assert!(c.transaction(|tx| both.apply(tx, &by())).is_err(), "a name clash is refused");
         assert!(c.photo_exists(&fl(A)).unwrap() && c.photo_exists(&fl(B)).unwrap() && !c.photo_exists(&fl(a_new)).unwrap(), "nothing moved");
         // a destination that is not there, with no name to register it under, is a conflict; so is a source that is not
-        let nowhere = Op::MoveFiles { from: COLL.into(), to: "C:/nowhere".into(), files: vec!["c.cr3".into()], to_name: None, hide_from: false, guard: vec![] };
+        let nowhere = Op::MoveFiles { from: COLL.into(), to: "C:/nowhere".into(), files: vec!["c.cr3".into()], to_name: None, hide_from: false, guard: vec![], hidden: vec![], arrange: None };
         assert!(c.transaction(|tx| nowhere.apply(tx, &by())).unwrap_err().downcast_ref::<Conflict>().is_some());
-        let lost = Op::MoveFiles { from: "C:/lost".into(), to: dest.into(), files: vec!["c.cr3".into()], to_name: None, hide_from: false, guard: vec![] };
+        let lost = Op::MoveFiles { from: "C:/lost".into(), to: dest.into(), files: vec!["c.cr3".into()], to_name: None, hide_from: false, guard: vec![], hidden: vec![], arrange: None };
         assert!(c.transaction(|tx| lost.apply(tx, &by())).unwrap_err().downcast_ref::<Conflict>().is_some());
         // no files is no change
-        let empty = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec![], to_name: None, hide_from: false, guard: vec![] };
+        let empty = Op::MoveFiles { from: COLL.into(), to: dest.into(), files: vec![], to_name: None, hide_from: false, guard: vec![], hidden: vec![], arrange: None };
         assert!(c.transaction(|tx| empty.apply(tx, &by())).unwrap().is_empty());
     }
 

@@ -591,6 +591,8 @@ function showGridMenu(x, y, g) {
     { label: `Keep ${flagWhat}`, act: "keep" },
     { label: `Reject ${flagWhat}`, act: "reject" },
     { label: "Clear flag", act: "unflag" },
+    { sep: true },
+    ...rotateMenuItems(words.photos, rotateOffline()),
   ];
   // One card selected: it can be named from here (a single photo too, JW 2026-11-08: "name stack should only be an option for one
   // stack (or one photo)"). Several selected: no name, a name belongs to one. Clicking a card's label names it as well.
@@ -624,6 +626,7 @@ function showGridMenu(x, y, g) {
   };
   const shortlistBtn = menu.querySelector('[data-mact="shortlist"]');
   if (shortlistBtn) shortlistBtn.onclick = () => { hideFrameMenu(); applyGridShortlist(); };
+  wireRotateMenu(menu, selectedPhotoPaths());
   menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(gridSelectedPaths()); };
   menu.querySelector('[data-mact="export"]').onclick = () => { hideFrameMenu(); openExportScreen("selected"); };
   menu.querySelector('[data-mact="remove"]').onclick = () => {

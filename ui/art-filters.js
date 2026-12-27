@@ -8,6 +8,7 @@ const ART_WORDS = {
   noneTip: "The photo with no art filter",
   strength: "Strength",
   apply: "Apply",
+  double: "Double-click to apply",
   close: "Close (Esc)",
   unknown: "This photo has a filter this version of Storylight does not have, so it is shown without it.",
 };
@@ -132,7 +133,7 @@ async function openArtFilters() {
   el.setAttribute("aria-label", ART_WORDS.name);
   el.innerHTML =
     `<div class="art-grid">` +
-    tiles.map((f) => `<button type="button" class="art-tile" data-id="${esc(f.id)}" title="${esc(f.words)}"><img alt="" class="art-wait"><span class="art-name">${esc(f.name)}</span></button>`).join("") +
+    tiles.map((f) => `<button type="button" class="art-tile" data-id="${esc(f.id)}" title="${esc(`${f.words.replace(/\.$/, "")}. ${ART_WORDS.double}`)}"><img alt="" class="art-wait"><span class="art-name">${esc(f.name)}</span></button>`).join("") +
     `</div><button type="button" class="btn art-close" title="${esc(ART_WORDS.close)}" aria-label="${esc(ART_WORDS.close)}">\u00d7</button>` +
     `<div class="art-panel" id="art-panel" hidden><span class="art-unknown" hidden>${esc(ART_WORDS.unknown)}</span>` +
     `<span class="art-controls"><label>${esc(ART_WORDS.strength)} <input type="range" id="art-strength" min="0" max="100" step="1"></label><span id="art-strength-val"></span>` +
@@ -142,9 +143,20 @@ async function openArtFilters() {
   document.body.classList.add("art-open");
   suspendViewportForOverlay(true, "art-filters", el);
   el.querySelector(".art-close").onclick = closeArtFilters;
-  el.querySelector(".art-grid").onclick = (e) => {
+  // A double click on one square is that square and Apply (#1167); what the photo already has, it only closes.
+  let clicked = null, sameSquare = false;
+  const grid = el.querySelector(".art-grid");
+  grid.onclick = (e) => {
     const t = e.target.closest(".art-tile");
-    if (t) artFilterPick(t.dataset.id);
+    if (!t) return;
+    sameSquare = clicked === t.dataset.id;
+    clicked = t.dataset.id;
+    artFilterPick(t.dataset.id);
+  };
+  grid.ondblclick = (e) => {
+    if (!e.target.closest(".art-tile") || !sameSquare) return;
+    if (el.querySelector("#art-apply").disabled) closeArtFilters();
+    else artFilterApply();
   };
   el.querySelector("#art-strength").oninput = (e) => {
     o.strength = +e.target.value;

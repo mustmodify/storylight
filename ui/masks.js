@@ -137,9 +137,6 @@ const MASK_WORDS = {
   aiBusy: "Finding it (see Tasks)...",
   backdropTip: "Smooth the backdrop (the wall and floor behind the subject): adds a mask of it, kept clear of the subject, with Smooth on, which flattens its creases and keeps its grain and cast shadows. A few seconds, once; change Smooth, Amount or Invert on the mask afterwards",
   backdropDone: "Smoothing the backdrop: the mask appears here when it is done",
-  aiDownload: (mb) => `Download the subject model (${mb} MB)?\n\nThe subject mask needs a model that is not installed. It is checked after it downloads, and its progress shows in the Tasks panel.`,
-  aiDownloading: "Downloading the subject model (see Tasks); choose Subject again when it is done",
-  aiSubjectDownload: (mb) => `Subject (download ${mb} MB)`,
   aiDone: "Making the mask: it appears here when it is done",
   addTip: "A mask that picks part of the picture by brightness, colour or place, with its own sliders",
   none: "No masks. Add one to change part of the picture by how bright or what colour it is, or where.",
@@ -956,7 +953,8 @@ function paintMasksPanel(host, masks, drill) {
     `<div class="mask-tiles-sub">${MASK_WORDS.tilesAi}</div><div class="mask-tiles mask-add">${MASK_TILES.filter((t) => t.ai && !t.face).map(tile).join("")}</div>` +
     `<div class="mask-tiles-sub">${MASK_WORDS.tilesFace}</div><div class="mask-tiles mask-add">${MASK_TILES.filter((t) => t.face).map(tile).join("")}</div>` +
     `<div class="mask-tiles-sub">${MASK_WORDS.tilesHand}</div><div class="mask-tiles mask-add">${MASK_TILES.filter((t) => !t.ai).map(tile).join("")}</div></div>`;
-  host.innerHTML = MASKS_LIST_FIRST ? list + tiles : tiles + list;
+  const card = downloadCardHtml("masks", ["regions", "subject"], { name: "Select with AI", when: "active" }); // #1169: at the top of the panel
+  host.innerHTML = card + (MASKS_LIST_FIRST ? list + tiles : tiles + list);
   wireMasksPanel(host);
   maskThumbsInto(host);
   maskCoverageSoon();
@@ -1098,33 +1096,19 @@ async function loadMaskModels() {
   return maskModels;
 }
 
-/// Say in the list what a choice would download first: the region model (fetched by itself on the first use, #1132), the subject's (asked for).
+/// What an AI tile needs downloaded before it can make its mask.
+function tileNeeds(id) {
+  return id === "backdrop" ? ["regions", "subject"] : id === "subject" ? ["subject"] : MASK_REGION_GROUPS.includes(id) ? ["regions"] : [];
+}
+
+/// Say in the list what a choice would download first.
 function paintAiList(host) {
   if (!maskModels) return;
-  const regions = maskModels.regions, subject = maskModels.subject;
   for (const t of host.querySelectorAll(".mask-tile[data-mask-ai]")) {
     const id = t.dataset.maskAi;
     const note = t.querySelector(".mask-tile-note");
-    if ((MASK_REGION_GROUPS.includes(id) || id === "backdrop") && regions && !regions.installed) {
-      if (note) note.textContent = MASK_WORDS.tileDownload(Math.round(regions.bytes / 1e6));
-    } else if ((id === "subject" || id === "backdrop") && subject && !subject.installed) {
-      if (note) note.textContent = MASK_WORDS.tileDownload(Math.round(subject.bytes / 1e6));
-    }
-  }
-}
-
-/// A press on Subject when its model is not installed: say how big it is and ask, then start the download.
-async function offerSubjectDownload() {
-  const m = maskModels && maskModels.subject;
-  if (!m) return false;
-  if (!(await askUser(MASK_WORDS.aiDownload(Math.round(m.bytes / 1e6)), { title: "Download the subject model", kind: "info", okLabel: "Download", cancelLabel: "Not now" }))) return false;
-  try {
-    await Bus.request("models.download.run", { id: "subject" });
-    showKeyHint(MASK_WORDS.aiDownloading);
-    return true;
-  } catch (err) {
-    showKeyHint(String((err && err.message) || err));
-    return false;
+    const bytes = tileNeeds(id).reduce((n, m) => n + (maskModels[m] && !maskModels[m].installed ? maskModels[m].bytes : 0), 0);
+    if (note && bytes) note.textContent = MASK_WORDS.tileDownload(Math.round(bytes / 1e6)); // a tile needing two shows the sum (#1169)
   }
 }
 
@@ -1224,17 +1208,22 @@ function wireMasksPanel(host) {
       const group = t.dataset.maskAi;
       const masks = developState.masks || [];
       if (masks.length >= MASK_MAX) return showKeyHint(MASK_WORDS.full);
-      if ((group === "subject" || group === "backdrop") && maskModels && maskModels.subject && !maskModels.subject.installed) {
-        offerSubjectDownload().then(() => loadMaskModels());
-        return;
-      }
-      renderMasksPanel.pendingFrom = masks.length; // when the mask arrives, the panel opens it
-      (group === "backdrop" ? addBackdropMask() : addAiMask(group)).then((ok) => { if (!ok) renderMasksPanel.pendingFrom = null; });
+      const ask = () => {
+        renderMasksPanel.pendingFrom = (developState.masks || []).length; // when the mask arrives, the panel opens it
+        return (group === "backdrop" ? addBackdropMask() : addAiMask(group)).then((ok) => { if (!ok) renderMasksPanel.pendingFrom = null; return refreshDownloads(); });
+      };
+      // the press is the yes (#1169): when something must be downloaded the card shows it, and Try again asks for this mask again
+      const needs = tileNeeds(group).filter((m) => maskModels && maskModels[m] && !maskModels[m].installed);
+      delete downloadState.refused.masks;
+      if (needs.length) downloadState.asked.masks = { name: t.querySelector(".mask-tile-word")?.textContent.trim() || group, ids: needs, again: ask };
+      else delete downloadState.asked.masks;
+      ask();
     };
   });
   if (host.querySelector(".mask-tile[data-mask-ai]")) {
     paintAiList(host);
-    loadMaskModels().then(() => paintAiList(host));
+    paintDownloadCards();
+    refreshDownloads();
   }
   host.querySelectorAll(".mask-tile[data-mask-new]").forEach((t) => {
     t.onclick = () => {

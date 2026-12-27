@@ -2,7 +2,7 @@
 // off the window thread and only when asked for. The lines shown are the lines the log holds: counts and block positions.
 const LOAD_CHECK_WORDS = {
   title: "Check how this photo loads",
-  intro: "Loads the photo many times, the current way and the old way, and counts wrong pixels. The result is also written to the log.",
+  intro: "Loads the photo many times, the current way and the old way, and counts wrong pixels. It also copies made-up noise in several ways; the lines “without storage usage” and “control” can fail on a faulty graphics card. The result is also written to the log.",
   running: "Checking… this can take a minute.",
   close: "Close",
   failed: (why) => `Not checked: ${why}`,

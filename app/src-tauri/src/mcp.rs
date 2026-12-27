@@ -4220,6 +4220,23 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             };
             Ok(text_reply(format!("{head} Per photo: the Light and Colour settings put on it and the residual (mean colour difference from the look; under 5 is a match):\n{body}")))
         }
+        "develop.rotate.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let way = text("direction").filter(|d| ["left", "right"].contains(d)).ok_or("direction is required: \"left\" or \"right\".")?;
+            let mut names = strings("filenames");
+            names.extend(text("filename").map(str::to_string));
+            if names.is_empty() {
+                return Err("filename or filenames is required: the photos to rotate (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let reply = bus_request(crate::commands::develop::ROTATE, json!({ "paths": paths, "direction": way, "actor": Actor::Assistant }))?;
+            let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(format!("Rotated {changed} photo(s) {way}. ONE undoable step in the library history (history_undo, no scope).")))
+        }
         "develop.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             // Copy and paste (#647): the settings of one photo, by group, onto a list of photos, as one change.
@@ -4408,6 +4425,51 @@ Before -> after:
             history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename"))
                 .and_then(|scope| history_step(&scope, spec.id == "history.redo", args.and_then(|a| a.get("step")).and_then(Value::as_i64)))
         }
+        "photo.export.estimate.get" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to estimate for (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let mut payload = json!({ "paths": paths, "actor": Actor::Assistant });
+            for k in ["long_edge", "high_quality"] {
+                if let Some(v) = args.and_then(|a| a.get(k)) {
+                    payload[k] = v.clone();
+                }
+            }
+            json_reply(&bus_request(spec.id, payload)?)
+        }
+        "develop.colormix.shares.get" => json_reply(&bus_request(spec.id, json!({ "actor": Actor::Assistant }))?),
+        "problem.report.run" => {
+            let mut payload = json!({ "actor": Actor::Assistant });
+            if let Some(path) = text("path") {
+                payload["path"] = json!(path);
+            }
+            let reply = bus_request(spec.id, payload)?;
+            let lead = match reply.pointer("/saved/path").and_then(Value::as_str) {
+                Some(p) => format!("Saved to {p}. Nothing was sent anywhere."),
+                None => "A preview: nothing was written. Give path (a new .zip outside the photos) to save it.".to_string(),
+            };
+            Ok(prepend_text(json_reply(&reply)?, &format!("{lead}\n")))
+        }
+        "update.notice.get" => {
+            let reply = bus_request(spec.id, json!({ "actor": Actor::Assistant }))?;
+            Ok(text_reply(match reply["version"].as_str() {
+                Some(v) => format!("Storylight {v} is out: {}. update_notice_close with version {v} hides the notice.", reply["url"].as_str().unwrap_or("")),
+                None => "No newer version is waiting to be shown.".to_string(),
+            }))
+        }
+        "update.notice.close" => {
+            let version = text("version").ok_or("version is required: the version the notice names (see update_notice_get).")?;
+            bus_request(spec.id, json!({ "version": version, "actor": Actor::Assistant }))?;
+            Ok(text_reply(format!("The notice for version {version} is hidden. A newer version shows it again.")))
+        }
+        // nothing is passed through: an arm is where a tool's ids are resolved and its Locked and argument checks made (#1173)
         other => Err(format!("{other} has no agent tool.")),
     }
 }
@@ -4423,8 +4485,11 @@ fn command_run(args: Option<&Value>) -> Result<Value, String> {
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("actor".into(), json!(Actor::Assistant));
     }
-    let reply = bus_request(spec.id, payload)?;
-    Ok(text_reply(serde_json::to_string_pretty(&reply).map_err(|e| e.to_string())?))
+    json_reply(&bus_request(spec.id, payload)?)
+}
+
+fn json_reply(v: &Value) -> Result<Value, String> {
+    Ok(text_reply(serde_json::to_string_pretty(v).map_err(|e| e.to_string())?))
 }
 
 /// Build the reply to one request, or `None` for a notification (which must
@@ -5515,6 +5580,141 @@ mod tests {
         assert_eq!(next_reply(&replies, std::time::Duration::from_secs(60)).unwrap()["id"], 9);
         drop(to_app);
         serving.join().unwrap();
+    }
+
+    /// #1173 (JW 2026-12-24: "MCP tools need to work"): five tools were listed and every call of them answered "has no agent tool". EVERY listed
+    /// tool is called here, against a small catalog of made-up pictures. The ones that change nothing are called with good arguments and must
+    /// answer; the others are called about things that are not there, which proves a handler takes them without changing anything.
+    #[test]
+    fn every_listed_tool_has_a_handler_and_the_read_only_ones_answer() {
+        let _engine = crate::export::engine_test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-every-tool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("photos").join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for (i, f) in ["a.jpg", "b.jpg"].iter().enumerate() {
+            image::RgbImage::from_fn(300, 200, |x, y| image::Rgb([x as u8, y as u8, 60 * i as u8])).save(coll.join(f)).unwrap();
+        }
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        // a library and an Export folder of the test's own: a tool that synchronizes or exports finds nothing of the machine's
+        let mut s = cat.settings();
+        s.folders = Some(vec![storylight_ingest::MediaResource::at(pathkey::canon_keep_case(&root.join("photos").to_string_lossy()))]);
+        s.export_folder = root.join("out").to_string_lossy().into_owned();
+        cat.save_settings(&s).unwrap();
+        let coll_path = pathkey::canon_keep_case(&coll.to_string_lossy());
+        let _turn = crate::commands::GLOBAL_BUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _lanes = crate::commands::init_on(storylight_bus::bus(), cat.clone());
+        struct Settled(String);
+        impl Drop for Settled {
+            fn drop(&mut self) {
+                storylight_bus::bus().wait_idle(std::time::Duration::from_secs(10));
+                crate::stacking::wait_idle(&self.0);
+            }
+        }
+        let _settled = Settled(coll_path.clone());
+        cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
+        cat.photo_add(&["a.jpg", "b.jpg"].map(|f| (format!("{coll_path}/{f}"), 1_700_000_000))).unwrap();
+        for f in ["a.jpg", "b.jpg"] {
+            cat.transaction(|tx| tx.set_exif(&pathkey::canon(&coll.join(f).to_string_lossy()), None, None, None, Some(300), Some(200))).unwrap();
+        }
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let (made, e) = call(&ctx, "stack_set", json!({"collection_id": cid, "filenames": ["a.jpg", "b.jpg"]}));
+        assert!(!e, "{made}");
+        let stack = cat.stacks_with_ids(cat.collection_row_for_uuid(&cid).unwrap().unwrap()).unwrap()[0].0.clone();
+
+        let one = json!({"collection_id": cid, "filename": "a.jpg"});
+        let whole = json!({"collection_id": cid});
+        // (tool, good arguments, what an expected refusal says: "" = it must answer)
+        let read: Vec<(&str, Value, &str)> = vec![
+            ("screen_get", json!({}), ""),
+            ("collection_list", json!({}), ""),
+            ("sheet_list", whole.clone(), ""),
+            ("capture_time_list", whole.clone(), ""),
+            ("sheet_get", whole.clone(), ""),
+            ("crop_get", one.clone(), ""),
+            ("photo_search", json!({"text": "a"}), ""),
+            ("stack_rank_get", json!({"stack_id": stack}), ""),
+            ("histogram_get", one.clone(), ""),
+            ("frame_metrics_get", one.clone(), ""),
+            ("develop_get", one.clone(), ""),
+            ("frame_analysis_get", one.clone(), ""),
+            ("frame_list", whole.clone(), ""),
+            ("frame_render", json!({"collection_id": cid, "filename": "a.jpg", "long_edge": 256}), ""),
+            ("history_list", json!({}), ""),
+            ("command_list", json!({}), ""),
+            ("units_convert", json!({"from": "long_edge", "to": "pixels", "points": [[0.5, 0.5]], "width": 300, "height": 200}), ""),
+            ("models_list", json!({}), ""),
+            ("photo_export_estimate_get", json!({"collection_id": cid, "filenames": ["a.jpg"], "long_edge": 100}), ""),
+            ("develop_colormix_shares_get", json!({}), "the app is not ready"),
+            ("update_notice_get", json!({}), ""),
+            ("problem_report_run", json!({}), ""),
+            ("develop_hue_get", json!({"collection_id": cid, "filename": "a.jpg", "x": 0.5, "y": 0.3}), ""),
+            ("develop_artfilter_list", json!({}), ""),
+            ("develop_vibe_list", json!({}), ""),
+            ("hdr_mosaic_get", json!({"merge": "no-such"}), "no mosaic"),
+        ];
+
+        // no tool that changes nothing is left out of the list above (the Cache is not a change)
+        use crate::commands::Store;
+        let quiet = |writes: &[Store]| writes.iter().all(|w| matches!(w, Store::Cache));
+        let named: std::collections::HashSet<&str> = read.iter().map(|r| r.0).collect();
+        for t in crate::commands::mcp_tools::TOOLS.iter().filter(|t| quiet(t.effects.writes)) {
+            assert!(named.contains(t.name), "{} changes nothing: add good arguments for it here", t.name);
+        }
+        for c in crate::commands::COMMANDS.iter().filter(|c| c.mcp.is_some() && quiet(c.effects.writes)) {
+            let tool = crate::commands::tool_name(c.id);
+            assert!(named.contains(tool.as_str()), "{tool} changes nothing: add good arguments for it here");
+        }
+
+        let ask = |name: &str, args: &Value| {
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+            respond(&msg, &ctx).unwrap()
+        };
+        let mut wrong = Vec::new();
+        for tool in raw_tools().as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let good = read.iter().find(|r| r.0 == name);
+            let args = good.map(|g| g.1.clone()).unwrap_or_else(|| {
+                let schema = &tool["inputSchema"];
+                let mut a = serde_json::Map::new();
+                for k in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    let v = match schema["properties"][k]["type"].as_str() {
+                        Some("array") => json!(["no-such"]),
+                        Some("integer" | "number") => json!(0),
+                        Some("boolean") => json!(false),
+                        Some("object") => json!({}),
+                        _ => json!("no-such"),
+                    };
+                    a.insert(k.to_string(), v);
+                }
+                Value::Object(a)
+            });
+            let reply = ask(name, &args);
+            let text = reply.to_string();
+            if text.contains("has no agent tool") || text.contains("Unknown tool") {
+                wrong.push(format!("{name}: no handler"));
+            } else if let Some((_, _, refusal)) = good {
+                let failed = reply.get("error").is_some() || reply["result"]["isError"] == json!(true);
+                if failed != !refusal.is_empty() || !text.contains(refusal) {
+                    wrong.push(format!("{name}: {}", text.chars().take(300).collect::<String>()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        // #1164: a turn of a real photo is made, and one with no way or no photo is refused
+        let (t, e) = call(&ctx, "develop_rotate_run", json!({"collection_id": cid, "filenames": ["a.jpg", "b.jpg"], "direction": "right"}));
+        assert!(!e && t.contains("Rotated 2 photo(s) right"), "{t}");
+        for bad in [json!({"collection_id": cid, "filename": "a.jpg"}), json!({"collection_id": cid, "direction": "left"}), json!({"collection_id": cid, "filename": "../a.jpg", "direction": "left"})] {
+            let (t, e) = call(&ctx, "develop_rotate_run", bad.clone());
+            assert!(e, "{bad}: {t}");
+        }
+        // the two notice tools answer in words
+        let (t, e) = call(&ctx, "update_notice_get", json!({}));
+        assert!(!e && t.contains("No newer version"), "{t}");
+        let (t, e) = call(&ctx, "update_notice_close", json!({"version": "9.9.9"}));
+        assert!(!e && t.contains("9.9.9"), "{t}");
     }
 
     /// Call a tool the way the relay does; the reply's text, and whether the

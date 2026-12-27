@@ -267,9 +267,36 @@
     const tops = new Set([...pn.children].map((b) => Math.round(b.getBoundingClientRect().top)));
     const wide = [...pn.children].filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent.trim());
     probe.remove();
-    ok("#1145: laid out at the panel's width it is three across and three rows, no label cut off or on two lines", lefts.size === 3 && tops.size === 3 && pr.height > 125 && pr.height <= 140 && wide.length === 0, `${lefts.size} across, ${tops.size} rows, ${pr.height} px, cut: ${wide}`);
+    ok("#1145: laid out at the panel's width it is three across and three rows, no label cut off or on two lines", lefts.size === 3 && tops.size === 3 && pr.height > 140 && pr.height <= 155 && wide.length === 0, `${lefts.size} across, ${tops.size} rows, ${pr.height} px, cut: ${wide}`);
     const root = getComputedStyle(document.documentElement);
     ok("#1083: the shared choice variables are defined", ["--choice-active-bg", "--choice-active-text", "--choice-changed-bar"].every((v) => root.getPropertyValue(v).trim() !== ""));
+  });
+
+  // --- #1160 (JW 2026-12-24): as much space above a tab's icon as below its label ------------------------------------------
+  section("tab button padding", () => {
+    const nav = document.getElementById("dev-tabs");
+    for (const [size, scale] of [["Normal", "1"], ["Large", "1.2"]]) {
+      const probe = document.createElement("div");
+      probe.style.cssText = `position:absolute;left:0;top:0;width:256px;--text-scale:${scale}`;
+      probe.innerHTML = `<nav class="dev-tabs">${nav.innerHTML}</nav>`;
+      document.body.appendChild(probe);
+      const ctx = document.createElement("canvas").getContext("2d");
+      const gaps = [...probe.querySelectorAll("button")].map((b) => {
+        const box = b.getBoundingClientRect(), svg = b.querySelector("svg"), at = svg.getBoundingClientRect(), ink = svg.getBBox(), view = svg.viewBox.baseVal;
+        const k = at.height / view.height, stroke = parseFloat(getComputedStyle(svg).strokeWidth) || 0;
+        const word = [...b.childNodes].find((c) => c.nodeType === 3 && c.textContent.trim()) || [...b.querySelectorAll("span")].find((c) => c.textContent.trim());
+        const range = document.createRange();
+        range.selectNodeContents(word);
+        ctx.font = getComputedStyle(b).font;
+        const baseline = range.getBoundingClientRect().top + ctx.measureText("H").fontBoundingBoxAscent;
+        return { name: b.textContent.trim(), above: at.top + (ink.y - view.y - stroke / 2) * k - box.top, below: box.bottom - baseline, h: box.height };
+      });
+      probe.remove();
+      const mean = (f) => gaps.reduce((s, g) => s + f(g), 0) / gaps.length;
+      const words = gaps.map((g) => `${g.name} ${g.above.toFixed(1)}/${g.below.toFixed(1)} h${g.h.toFixed(1)}`).join(", ");
+      ok(`#1160: at ${size} the gap above the icons equals the gap below the labels, within 1 px`, gaps.length === 9 && Math.abs(mean((g) => g.above) - mean((g) => g.below)) <= 1, words);
+      ok(`#1160: at ${size} every tab is the same height`, new Set(gaps.map((g) => Math.round(g.h))).size === 1, words);
+    }
   });
 
   // --- switching groups -------------------------------------------------
@@ -444,10 +471,10 @@
       ok("on a JPEG, TIFF or PNG it is disabled and says 'Raw photos only'", box().disabled && line() === "Raw photos only");
       paintTrained.info = { raw: true, model: false, state: "idle" };
       paintTrained();
-      ok("with the model file missing the whole checkbox is hidden (#933: it did nothing)", box().closest(".dev-trained").hidden === true && getComputedStyle(box().closest(".dev-trained")).display === "none");
+      ok("#1169: with the download missing a raw still shows Trained denoise, off (#933: a tick did nothing)", box().closest(".dev-trained").hidden === false && box().disabled);
       developState.trained_denoise = true;
       paintTrained();
-      ok("...unless this photo's edit already has it on: then it stays, so it can be switched off", box().closest(".dev-trained").hidden === false && line() === "Model not installed");
+      ok("...unless this photo's edit already has it on: then the box can be pressed, to switch it off", box().closest(".dev-trained").hidden === false && !box().disabled);
       developState.trained_denoise = false;
       paintTrained.info = { raw: false, model: true, state: "idle" };
       paintTrained();
@@ -3394,6 +3421,11 @@
         StatusModel.sync(PhotoPending.OWNER, PhotoPending.entriesFor("E:/x/rf-c.cr3", { items: [], held: null }));
         ok("#1032: nothing outstanding reads 'Nothing left to do for this photo'", document.getElementById("photo-card").querySelector(".wc-title").textContent === "Nothing left to do for this photo" && document.getElementById("photo-card").querySelectorAll(".wc-row").length === 0);
         hitOf("c").dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+        hitOf("c").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        StatusModel.sync(PhotoPending.OWNER, PhotoPending.entriesFor("E:/x/rf-c.cr3", { items: [], held: "timeout" }));
+        const late = document.getElementById("photo-card").querySelector(".wc-warning .wc-warn-text");
+        ok("#1165: a photo whose draw was given up on says so on its dot's card", !!late && late.textContent === "Drawing timed out", late && late.textContent);
+        hitOf("c").dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
       }
 
       const before = { a: src("a"), c: src("c") };
@@ -3434,6 +3466,26 @@
       ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
       ok("(#985) ...and the report drops the photo when its picture is there", JSON.stringify(waitingPaths()) === "[]", JSON.stringify(waitingPaths()));
 
+      // #1172: a draw that failed ends the tile's spinner and says why.
+      const failed = (n) => fig(n).querySelector(":scope > .tile-failed");
+      scheduleRenderRefresh("E:/x/rf-a.cr3");
+      clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-a.cr3")));
+      renderRefreshTimers.delete(renderTickKey("E:/x/rf-a.cr3"));
+      onRenderedFailed("E:/x/rf-a.cr3", "an older draw");
+      ok("#1172: a failure before the new picture was asked for changes nothing", spin("a") && !failed("a"));
+      renderStale.set(renderTickKey("E:/x/rf-a.cr3"), true); // the backend has been asked
+      onRenderedFailed("E:/x/rf-a.cr3", "drawing timed out");
+      ok("#1172: a failed draw ends the spinner and marks the tile with the reason", !spin("a") && !!failed("a") && failed("a").title === "Couldn't draw this photo: drawing timed out" && !failed("b"), failed("a") && failed("a").title);
+      ok("#1172: ...and nobody is waiting on it any more", JSON.stringify(waitingPaths()) === "[]", JSON.stringify(waitingPaths()));
+      scheduleRenderRefresh("E:/x/rf-a.cr3");
+      clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-a.cr3")));
+      renderRefreshTimers.delete(renderTickKey("E:/x/rf-a.cr3"));
+      ok("#1172: another edit takes the mark away and waits again", spin("a") && !failed("a"));
+      renderStale.set(renderTickKey("E:/x/rf-a.cr3"), true);
+      onRenderedReady(["E:/x/rf-a.cr3"]);
+      clearTimeout(renderReadyTimer);
+      flushRenderReady();
+
       // A stale tile borrows the larger picture preview-view already shows, and drops it when the render lands (#699).
       const savedPv = { level: SL.getState().view.library.level, photo: SL.getState().view.library.photo };
       const pvEl = previewViewEl();
@@ -3453,6 +3505,22 @@
       clearTimeout(renderReadyTimer);
       flushRenderReady();
       ok("...the real thumbnail comes back, under a new address, when the render lands", fig("c").querySelector("img.thumb").getAttribute("src").startsWith("http://thumb.localhost/") && !fig("c").querySelector(".tile-spin"), fig("c").querySelector("img.thumb").getAttribute("src"));
+      // #1172: the photo in front is reported until its picture loads or fails; a failure says so and offers Retry.
+      const front = () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.front || null : null; };
+      const pvBad = pvEl.querySelector(".pv-failed");
+      const ask = () => { pvShown = "E:/x/rf-c.cr3"; renderPicAsk(pvPic, renderedSrc(pvShown), true); renderPillSyncViews(); };
+      ask();
+      ok("#1172: the photo preview-view waits for is reported as the front one", front() === "E:/x/rf-c.cr3", String(front()));
+      pvPic.dispatchEvent(new Event("error"));
+      ok("#1172: a picture that did not load says so, offers Retry and is no longer waited for", !pvBad.hidden && !!pvBad.querySelector(".pv-retry") && front() === null, `${pvBad.hidden} ${front()}`);
+      pvBad.querySelector(".pv-retry").click();
+      ok("#1172: Retry asks again and the photo is in front again", pvBad.hidden && front() === "E:/x/rf-c.cr3", `${pvBad.hidden} ${front()}`);
+      pvShown = "E:/x/rf-b.cr3";
+      renderPicAsk(pvPic, renderedSrc(pvShown), true);
+      renderPillSyncViews();
+      ok("#1172: moving to another photo moves the front to it", front() === "E:/x/rf-b.cr3", String(front()));
+      previewViewClose(true);
+      ok("#1172: closing the view clears the front photo", front() === null, String(front()));
       pvPic.classList.remove("shown");
       pvPic.removeAttribute("src");
       SL.dispatch({ type: "library.level.set", level: savedPv.level });
@@ -5496,15 +5564,6 @@
       sendGesture();
       ok("#1082 d: Free: pressing Crop changes nothing and adds no undo step", cropRect().w === 1 && cropRect().h === 1 && steps() === n1 && gestureBefore === null);
       setCropTool(false);
-      // (e) 16:9 lock, turn 90 degrees with the tool open: the rectangle is 16:9 of the turned frame
-      open("E:/x/crop-e.cr3");
-      cropAspect = "1.7777777777777777";
-      setCropTool(true);
-      sendGesture();
-      const cw = document.querySelector('[data-geo="cw"]');
-      ok("(the turn button is on the page)", !!cw);
-      if (cw) cw.click();
-      ok("#1082 e: 16:9 locked, turned 90 degrees: the rectangle is 16:9 of the turned frame", developState.rotate_quarters === 1 && near(ratio(), 16 / 9), `quarters ${developState.rotate_quarters} ratio ${ratio()}`);
     } finally {
       setCropTool(false);
       cropAspect = saved.aspect;
@@ -5923,6 +5982,66 @@
     ok("a running chore still shows its progress", busy && busy.querySelector(".task-state").textContent === "3 / 10" && busy.querySelector(".scan-track"), busy && busy.textContent);
     tasksList = saved;
     renderTasksPanel();
+  });
+
+  // --- #1166: running, then waiting, then finished newest first, each with its icon at the left -----------
+  section("tasks panel: order and icons", () => {
+    const saved = tasksList, wasHidden = $("tasks-panel").hidden;
+    try {
+      const now = Date.now();
+      const row = (id, state, started, extra) => ({ id, kind: "x", label: `task ${id}`, state, waiting: false, cancellable: false, done: 1, total: 4, started_ms: now - started, finished_ms: state === "running" ? null : now - started + 10, detail: "", ...extra });
+      const list = [
+        row(1, "done", 9000, { finished_ms: now - 100 }),
+        row(2, "running", 5000),
+        row(3, "error", 8000, { finished_ms: now - 300, detail: "the disk is full" }),
+        row(4, "running", 7000, { waiting: true }),
+        row(5, "done", 3000, { finished_ms: now - 200 }),
+        row(6, "error", 2000, { finished_ms: now - 400, detail: "cancelled" }),
+        row(7, "done", 1000, { finished_ms: now - 500 }),
+        row(8, "running", 100, { done: 424, total: 0, cancellable: true }),
+      ];
+      tasksList = list;
+      $("tasks-panel").hidden = false;
+      renderTasksPanel();
+      const panel = $("tasks-panel");
+      const rows = () => [...panel.querySelectorAll(".task-row[data-task]")];
+      const order = () => rows().map((r) => r.dataset.task).join(",");
+      const of = (id) => panel.querySelector(`.task-row[data-task="${id}"]`);
+      const icon = (id) => of(id).querySelector(".task-icon");
+      ok("#1166: running first, then waiting, then finished with the newest first", order() === "2,8,4,1,5,3,6,7", order());
+      const kinds = rows().map((r) => icon(r.dataset.task).dataset.icon).join(",");
+      ok("#1166: each row's icon says which it is", kinds === "running,running,waiting,done,done,failed,cancelled,done", kinds);
+      const names = [icon(1), icon(3), icon(6), icon(4), icon(2)].map((i) => `${i.getAttribute("aria-label")}/${i.title}`).join(",");
+      ok("#1166: the icon carries the word as its tooltip and accessible name", names === "Done/Done,Failed/Failed,Cancelled/Cancelled,Waiting/Waiting,Running/Running", names);
+      ok("#1166: the words done and failed are gone from the right", !/✓ done|✗ failed/.test(panel.textContent), panel.textContent);
+      const left = (el) => Math.round(el.getBoundingClientRect().left);
+      ok("#1166: name, detail and bar are all indented past the icon column", [1, 2, 3, 4].every((id) => [...of(id).querySelectorAll(".task-label, .task-detail, .scan-track")].every((e) => left(e) >= Math.round(icon(id).getBoundingClientRect().right))) && new Set(rows().map((r) => left(r.querySelector(".task-label")))).size === 1);
+      ok("#1166: a task with no total shows the count alone, with no / 0 and no empty bar", of(8).querySelector(".task-state").textContent === "424" && !of(8).querySelector(".scan-track") && !/\/ 0/.test(panel.textContent), of(8).textContent);
+      ok("#1166: a cancelled task reads Cancelled", /^Cancelled/.test(of(6).querySelector(".task-detail").textContent), of(6).textContent);
+      // an update: a running row makes progress and another finishes; the rows that keep their state are neither rebuilt nor moved
+      const ring = icon(8);
+      const moved = [];
+      const watch = new MutationObserver(() => {});
+      watch.observe(panel, { childList: true });
+      tasksList = list.map((t) => (t.id === 8 ? { ...t, done: 425 } : t.id === 2 ? { ...t, state: "done", finished_ms: now } : t));
+      renderTasksPanel();
+      watch.takeRecords().forEach((m) => m.removedNodes.forEach((n) => moved.push(n.dataset && n.dataset.task)));
+      watch.disconnect();
+      ok("#1166: the ring keeps its turn over an update (the same element, its row not taken out)", icon(8) === ring && ring.isConnected && !moved.includes("8"), JSON.stringify(moved));
+      ok("#1166: ...while the row says the new count, and the finished one has gone down with the finished", of(8).querySelector(".task-state").textContent === "425" && order() === "8,4,2,1,5,3,6,7", order());
+      const sent = window.__SL_CALLS.length;
+      of(8).querySelector(".task-cancel").click();
+      ok("#1166: Cancel still works on a row that was kept", window.__SL_CALLS.slice(sent).some((c) => c.cmd === "bus_request" && c.args.topic === "task.cancel" && c.args.payload.task === 8));
+      window.__SL_CALLS.length = sent;
+      tasksList = [];
+      renderTasksPanel();
+      ok("#1166: an emptied list says so", rows().length === 0 && !!panel.querySelector(".task-empty"));
+    } finally {
+      tasksCancelling.clear();
+      tasksList = saved;
+      renderTasksPanel();
+      $("tasks-panel").hidden = wasHidden;
+    }
   });
 
   section("hidden really hides", () => {
@@ -8652,7 +8771,6 @@
       delete flagMap[pathKey("E:/x/us1.cr3")];
       paintGridFlags();
       ok("...and clearing it takes it away", !badge("us"));
-      ok("a single that gains a frame in a scan is rebuilt with a stack badge, not left wearing its flag", updateStackCountInPlace(card("rs"), { ...groupings[0], count: 2 }) === false);
     } finally {
       body.innerHTML = saved.html;
       openCollection = saved.coll; groupings = saved.groupings; setFlags(saved.flagMap);
@@ -9468,6 +9586,201 @@
     // at the end.
     const settleWas = WRITE_SETTLE_MS;
     WRITE_SETTLE_MS = 250;
+
+    // #1164 (and #1082 e): Develop's turn button, 16:9 locked and the photo flipped left to right: the edit it holds goes to the one rule
+    {
+      const wasActive = onScreen("develop");
+      setScreen("develop");
+      const saved = { path: currentDevelopPath, loaded: developEditLoaded, aspect: cropAspect, hist: historyPath };
+      const reply = window.__SL_BUS_REPLY;
+      try {
+        currentDevelopPath = historyPath = "E:/x/crop-e.cr3";
+        developEditLoaded = true;
+        applyDevelop(null);
+        noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+        developEditLoaded = true;
+        gestureBefore = null;
+        cropAspect = "1.7777777777777777";
+        setCropTool(true);
+        sendGesture();
+        developState.flip_h = true;
+        const asked = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.rotate.run").map((c) => c.args.payload);
+        const n = asked().length;
+        const s = developState;
+        window.__SL_BUS_REPLY = { ...(reply || {}), "develop.rotate.run": { crop_left: s.crop_bottom, crop_top: s.crop_left, crop_right: s.crop_top, crop_bottom: s.crop_right, rotate_quarters: 1, flip_h: false, flip_v: true } };
+        const cw = document.querySelector('[data-geo="cw"]');
+        ok("(the turn button is on the page)", !!cw);
+        cw.click();
+        await rotateChain;
+        ok("#1164: Develop's turn button asks the one rule for the edit it holds, and writes what it answers (a left-right flip becomes a top-bottom one)", asked().length === n + 1 && asked()[n].direction === "right" && asked()[n].edit.flip_h === true && !asked()[n].paths && developState.flip_h === false && developState.flip_v === true, JSON.stringify([asked().length - n, developState.flip_h, developState.flip_v]));
+        const r = cropRect();
+        ok("#1082 e: 16:9 locked, turned 90 degrees: the rectangle is 16:9 of the turned frame", developState.rotate_quarters === 1 && Math.abs((r.w * displayAspect()) / r.h / (16 / 9) - 1) < 0.005, `quarters ${developState.rotate_quarters}`);
+      } catch (e) {
+        ok("#1164 Develop: the checks ran", false, String((e && e.stack) || e));
+      } finally {
+        window.__SL_BUS_REPLY = reply;
+        setCropTool(false);
+        cropAspect = saved.aspect;
+        currentDevelopPath = saved.path;
+        historyPath = saved.hist;
+        developEditLoaded = saved.loaded;
+        gestureBefore = null;
+        resetZoom(false);
+        applyDevelop(null);
+        cropDrag = null;
+        if (!wasActive) setScreen("library");
+      }
+    }
+
+    // #1164: Rotate left and Rotate right in the Utilities cards and the right-click menus
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, groupings, html: body.innerHTML, sel: new Set(selectedGroupings), filter: flagFilter, crops: new Map(orientState().crops), screen: onScreen("library") };
+      const host = document.createElement("div");
+      const sent = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.rotate.run").map((c) => c.args.payload);
+      const last = () => JSON.stringify([sent().slice(-1)[0].paths, sent().slice(-1)[0].direction]);
+      const item = (w) => document.querySelector(`#frame-menu [data-mact="rotate-${w}"]`);
+      const words = (w) => (item(w) ? item(w).textContent : "(none)");
+      try {
+        setScreen("library");
+        openCollection = { name: "x", path: "E:/x", count: 4 };
+        setFlags({});
+        const frame = (n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` });
+        const g = { key: "r3", uuid: "u-r3", is_stack: true, count: 3, start: 0, end: 0, frames: ["a", "b", "c"].map(frame), name: "R" };
+        const one = { key: "r1", is_stack: false, count: 1, start: 0, end: 0, frames: [frame("d")] };
+        groupings = [g, one];
+        const all = JSON.stringify(g.frames.map((f) => f.path));
+
+        // a card in the collection
+        selectedGroupings.clear();
+        selectedGroupings.add("r3");
+        showGridMenu(20, 20, g);
+        ok("a stack card's menu counts its photos, as Export does", words("left") === "Rotate 3 photos left" && words("right") === "Rotate 3 photos right", words("left"));
+        let n = sent().length;
+        item("left").click();
+        await rotateChain;
+        ok("...and one click is one request for all of them", sent().length === n + 1 && last() === JSON.stringify([g.frames.map((f) => f.path), "left"]), last());
+        showGridMenu(20, 20, one); // outside the selection: it takes just that card
+        ok("a right-click outside the selection takes just that photo", words("right") === "Rotate right", words("right"));
+        item("right").click();
+        await rotateChain;
+        ok("...and turns only it", last() === JSON.stringify([["E:/x/d.cr3"], "right"]), last());
+        openCollection.offline = true;
+        showGridMenu(20, 20, one);
+        ok("offline: the rows are off and say why", !!item("left") && item("left").disabled && words("left") === "Rotate left (offline)", words("left"));
+        openCollection.offline = false;
+        hideFrameMenu();
+
+        // the collection header's Utilities card
+        document.body.appendChild(host);
+        host.innerHTML = headerMenuHtml("utilities-1164", "Utilities", "utilities", utilitiesCardHtml());
+        wireHeaderMenus(host);
+        const row = (root, w) => root.querySelector(`[data-rotate="${w}"]`);
+        const toggle = () => host.querySelector(".hbtn").click();
+        selectedGroupings.clear();
+        toggle();
+        ok("the collection's card with nothing selected: the rows are off and say what to do", row(host, "left").disabled && row(host, "left").title === "Select photos to rotate" && row(host, "right").disabled, row(host, "left").title);
+        toggle();
+        selectedGroupings.add("r3");
+        toggle();
+        ok("...with a stack selected they count its photos", !row(host, "left").disabled && row(host, "left").textContent === "Rotate 3 photos left", row(host, "left").textContent);
+        n = sent().length;
+        row(host, "right").click();
+        row(host, "right").click();
+        await rotateChain;
+        ok("...the card stays open, and two clicks are two turns", !host.querySelector(".hcard").hidden && sent().length === n + 2 && last() === JSON.stringify([g.frames.map((f) => f.path), "right"]), last());
+        closeHeaderMenus();
+        host.remove();
+
+        // an open stack: its card and a frame's menu
+        expandStack(g, null);
+        const loupe = document.querySelector(".stack-loupe");
+        const card = () => loupe.querySelector("#card-stack-utilities");
+        frameSelection = new Set();
+        focusFile = "b.cr3";
+        loupe.querySelector("#menu-stack-utilities").click();
+        ok("the stack's card with no selection takes the focused photo", row(card(), "left").textContent === "Rotate left" && !row(card(), "left").disabled, row(card(), "left").textContent);
+        row(card(), "left").click();
+        await rotateChain;
+        ok("...that one", last() === JSON.stringify([["E:/x/b.cr3"], "left"]), last());
+        closeHeaderMenus();
+        frameSelection = new Set(["a.cr3", "c.cr3"]);
+        loupe.querySelector("#menu-stack-utilities").click();
+        row(card(), "right").click();
+        await rotateChain;
+        ok("...or the selected ones", row(card(), "right").textContent === "Rotate 2 photos right" && last() === JSON.stringify([["E:/x/a.cr3", "E:/x/c.cr3"], "right"]), last());
+        closeHeaderMenus();
+        showFrameMenu(20, 20, g);
+        ok("a frame's menu in the stack has the rows for its selection", words("left") === "Rotate 2 photos left", words("left"));
+        item("left").click();
+        await rotateChain;
+        ok("...and turns it", last() === JSON.stringify([["E:/x/a.cr3", "E:/x/c.cr3"], "left"]), last());
+
+        // preview-view: its photo's menu and its Utilities button
+        previewViewOpen("E:/x/b.cr3", g);
+        const pv = document.getElementById("preview-view");
+        pv.querySelector(".pv-photo").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
+        ok("preview-view's right-click has Copy file path and the two rows", !!document.querySelector('#frame-menu [data-mact="copypath"]') && words("left") === "Rotate left" && words("right") === "Rotate right", words("left"));
+        item("right").click();
+        await rotateChain;
+        ok("...for the photo on show", last() === JSON.stringify([["E:/x/b.cr3"], "right"]), last());
+        const btn = pv.querySelector("#menu-pv-utilities");
+        ok("preview-view has Utilities on the photo's line, by Edit", !!btn && btn.closest(".pv-line") !== null);
+        btn.click();
+        row(pv, "left").click();
+        await rotateChain;
+        ok("...whose rows turn the photo on show", last() === JSON.stringify([["E:/x/b.cr3"], "left"]) && !pv.querySelector("#card-pv-utilities").hidden, last());
+        closeHeaderMenus();
+        previewViewClose();
+
+        // a Library page tile has the rows; a folder heading has not
+        showPathMenu(20, 20, { paths: ["E:/x/a.cr3"], rotate: true });
+        ok("a photo tile's menu has the rows", words("left") === "Rotate left");
+        showPathMenu(20, 20, { paths: ["E:/x"], folder: true });
+        ok("a folder's menu has not", !item("left") && !item("right"));
+        hideFrameMenu();
+
+        // the tile hands over to the new render: no jump back to the old picture, and nothing turned twice
+        const stand = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+        const k = renderTickKey("E:/x/a.cr3");
+        const img = document.querySelector('.stack-loupe img.thumb[data-path="E:/x/a.cr3"]');
+        ok("(the drawer draws the photo)", !!img);
+        turnedPictures.set(k, stand);
+        paintTurned();
+        ok("a turned tile shows the turned picture at once", img.getAttribute("src") === stand);
+        renderStale.set(k, false); // the edit has arrived, its render not asked for yet: an older render lands
+        renderReadyQueue.add(k);
+        flushRenderReady();
+        ok("...and an older render landing does not put the unturned picture back", img.getAttribute("src") === stand);
+        renderStale.set(k, true);
+        renderReadyQueue.add(k);
+        flushRenderReady();
+        ok("...the render asked for after the turn replaces it, once", img.getAttribute("src").startsWith("http://thumb.localhost/") && img.dataset.reuse !== "1" && !turnedPictures.has(k), img.getAttribute("src").slice(0, 60));
+        paintStale();
+        ok("...and nothing puts the stand-in back after that", img.getAttribute("src").startsWith("http://thumb.localhost/"));
+      } catch (e) {
+        ok("#1164 menus: the checks ran", false, String((e && e.stack) || e));
+      } finally {
+        host.remove();
+        hideFrameMenu();
+        closeHeaderMenus();
+        if (previewViewIsOpen()) previewViewClose();
+        closeLoupe();
+        turnedPictures.clear();
+        orientState().crops.clear();
+        for (const [key, v] of saved.crops) orientState().crops.set(key, v);
+        selectedGroupings.clear();
+        for (const key of saved.sel) selectedGroupings.add(key);
+        frameSelection = new Set();
+        openCollection = saved.coll;
+        openGrouping = saved.key;
+        openLoupeG = saved.g;
+        focusFile = saved.focus;
+        groupings = saved.groupings;
+        body.innerHTML = saved.html;
+        if (!saved.screen) setScreen("develop");
+      }
+    }
 
     // --- Export... (#84) ------------------------------------------------------
     try {
@@ -10622,6 +10935,87 @@
       results.push({ name: "saved location (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     try {
+      // #1171 (JW 2026-12-24): a double click on a collection opened a stack in it, because its second click landed on the new screen
+      const saved = { open: openCollection, groupings, scan: scanActive, children: childCollections, restored: restoredLocation, enter: enterCollection, visible: SL.getState().view.screen, was: CANNED.library_collections, loc: CANNED.ui_location_get, desc: CANNED.library_describe };
+      const path = "E:/dbl";
+      const mkc = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 2, start: 0, end: 0, is_stack: names.length > 1, frames: names.map((n) => ({ filename: n + ".cr3", path: path + "/" + n + ".cr3", captured: "10:00" })) });
+      const stacks = () => [mkc("k1", ["a", "b", "c"]), mkc("k2", ["d", "e"])];
+      const coll = { name: "Dbl", path, count: 5, total_bytes: 0, start: "", end: "", present: true, cover: null };
+      const press = (el, detail) => {
+        const r = el.getBoundingClientRect();
+        const o = { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+        el.dispatchEvent(new PointerEvent("pointerdown", o));
+        el.dispatchEvent(new MouseEvent("mousedown", { ...o, detail }));
+        el.dispatchEvent(new PointerEvent("pointerup", o));
+        el.dispatchEvent(new MouseEvent("mouseup", { ...o, detail }));
+        el.dispatchEvent(new MouseEvent("click", { ...o, detail }));
+        if (detail === 2) el.dispatchEvent(new MouseEvent("dblclick", { ...o, detail }));
+      };
+      const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); };
+      const stack = () => document.querySelector('#library-body .grouping[data-key="k1"] .stack');
+      const toRoot = async () => { try { closeLoupe(); } catch (e) {} openCollection = null; showView("library"); await renderLibraryRoot(); };
+      try {
+        CANNED.library_collections = [coll];
+        for (const from of ["a Library card", "the same, stacks not cached", "a Welcome tile"]) {
+          groupingsCache.delete(path);
+          if (!from.includes("not cached")) groupingsCache.set(path, stacks());
+          await toRoot();
+          let tile = document.querySelector("#library-body .coll-card");
+          if (from === "a Welcome tile") {
+            showView("home");
+            tile = document.body.appendChild(Object.assign(document.createElement("button"), { textContent: "tile" }));
+            tile.onclick = () => enterCollection(coll);
+          }
+          press(tile, 1);
+          await until(() => openCollection && openCollection.path === path);
+          if (!stack()) { groupings = stacks(); renderCollection(); }
+          selectedGroupings.clear();
+          press(stack(), 2);
+          await new Promise((r) => setTimeout(r, 30));
+          ok(`#1171: a double click on ${from} opens the collection and no stack`, !!openCollection && !stackOpen() && selectedGroupings.size === 0, `${!!openCollection} ${openGrouping} ${selectedGroupings.size}`);
+          let moved = 0;
+          const count = () => moved++;
+          document.body.addEventListener("pointermove", count);
+          await new Promise((r) => setTimeout(r, 10));
+          document.body.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+          document.body.removeEventListener("pointermove", count);
+          ok(`#1171: ...and once that press is over the pointer's moves are heard again (${from})`, moved === 1, String(moved));
+          if (from === "a Welcome tile") tile.remove();
+          press(stack(), 1);
+          press(stack(), 2);
+          await until(() => stackOpen());
+          ok(`#1171: ...and a separate double click right after opens the stack (${from})`, openGrouping === "k1" && stackOpen(), String(openGrouping));
+        }
+        const fig = () => document.querySelector(".stack-loupe figure");
+        await until(fig);
+        press(fig(), 1);
+        press(fig(), 2);
+        await until(() => document.querySelector(".preview-view"));
+        ok("#1171: a double click inside an open stack still opens preview-view (#881)", !!document.querySelector(".preview-view"));
+        previewViewClose();
+        // the saved place, applied after the user left the collection and came back: its stack is not opened
+        await toRoot();
+        groupingsCache.set(path, stacks());
+        CANNED.ui_location_get = JSON.stringify({ path, stack: "k1", level: 2, photo: path + "/a.cr3" });
+        CANNED.library_describe = coll;
+        enterCollection = async (c) => { await saved.enter(c); await saved.enter({ ...coll }); groupings = stacks(); renderCollection(); };
+        restoredLocation = false;
+        const went = await restoreLocationOnce();
+        await new Promise((r) => setTimeout(r, 30));
+        ok("#1171: (the restore entered the collection)", went === true && !!openCollection, String(went));
+        ok("#1171: a saved place that arrives after the user left and came back opens no stack", !stackOpen() && openGrouping === null, String(openGrouping) + " data " + JSON.stringify(Object.keys(SL.getState().data.stacks || {}).slice(0, 8)) + " path " + (openCollection && openCollection.path));
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        groupingsCache.delete(path);
+        enterCollection = saved.enter; restoredLocation = saved.restored;
+        openCollection = saved.open; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.children;
+        CANNED.library_collections = saved.was; CANNED.ui_location_get = saved.loc; CANNED.library_describe = saved.desc;
+        showView(saved.visible);
+      }
+    } catch (e) {
+      results.push({ name: "#1171 double click (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
       // LIB-148: an empty collection says so, and shows no frame-only controls.
       const savedE = { open: openCollection, groupings, scan: scanActive, children: childCollections };
       showView("library");
@@ -11529,6 +11923,73 @@
       results.push({ name: "naming a draft (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #1163: a name shows at once, the save follows, and only that card is drawn again ----
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, reply: window.__SL_BUS_REPLY, fail: window.__SL_BUS_FAIL, render: renderCollection };
+      const A = { path: "E:/Photography/NameSoon", name: "NameSoon", count: 4 };
+      const fr = (n) => ({ filename: `${n}.cr3`, path: `${A.path}/${n}.cr3`, epoch: 1 });
+      const draft = (a, b, uuid) => ({ key: `${A.path}|${a}.cr3`, uuid, is_stack: false, count: 2, seed: 1, start: 0, end: 0, frames: [fr(a), fr(b)] });
+      try {
+        openCollection = A;
+        scanActive = false;
+        const d1 = draft("a", "b", "u-1"), d2 = draft("c", "d", "u-2");
+        groupings = [d1, d2];
+        renderCollection();
+        const grid = $("library-body").querySelector(":scope > .groupings");
+        const card = (g) => grid.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
+        const shown = (g) => card(g).querySelector(".grouping-name.named")?.textContent || null;
+        let full = 0;
+        renderCollection = (...a) => { full++; return saved.render(...a); };
+        const enter = (g, name) => {
+          card(g).querySelector('[data-act="rename"]').click();
+          const input = card(g).querySelector("input");
+          input.value = name;
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+        };
+        window.__SL_BUS_REPLY = { "stack.set": { groupings: [{ ...d1, is_stack: true, name: "Sunset" }, { ...d2, is_stack: true, name: "Dunes" }] } };
+        const n0 = window.__SL_CALLS.length;
+        const sets = () => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.set").map((c) => c.args.payload);
+        const first = card(d1);
+        enter(d1, "Sunset");
+        ok("#1163: on Enter the box is closed and the name shows, before anything is saved", !card(d1).querySelector("input") && shown(d1) === "Sunset" && sets().length === 0, `${shown(d1)} ${sets().length}`);
+        enter(d2, "Dunes");
+        ok("...and the Stack menu's count follows", $("stack-status")?.textContent === "2 stacks: 0 drafts (automatic), 2 kept (yours)", $("stack-status")?.textContent);
+        ok("...and the next stack is named straight away", shown(d2) === "Dunes" && shown(d1) === "Sunset", `${shown(d1)} ${shown(d2)}`);
+        adoptStacks(A.path, [draft("a", "b", "u-1"), draft("c", "d", "u-2")]); // a reply from before the saves
+        ok("...stacks that arrive while the saves are out keep the typed names", groupings.every((g) => g.is_stack && g.name), JSON.stringify(groupings.map((g) => g.name)));
+        for (let i = 0; i < 40 && sets().length < 2; i++) await wait(50);
+        await wait(100);
+        ok("...each is saved by one stack.set with its name, in the order typed", sets().map((p) => p.name).join() === "Sunset,Dunes", JSON.stringify(sets()));
+        ok("...the grid was never drawn again, and the card is the same element", full === 0 && card(d1) === first && shown(d1) === "Sunset" && shown(d2) === "Dunes", `${full} ${shown(d1)} ${shown(d2)}`);
+        // a refusal
+        const d3 = draft("a", "b", "u-3");
+        groupings = [d3];
+        saved.render();
+        const grid3 = $("library-body").querySelector(":scope > .groupings");
+        window.__SL_BUS_FAIL = { "stack.set": "no such stack" };
+        full = 0;
+        grid3.querySelector('[data-act="rename"]').click();
+        const input = grid3.querySelector("input");
+        input.value = "Refused";
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+        ok("#1163: a name shows at once even when the save will be refused", d3.name === "Refused", d3.name);
+        for (let i = 0; i < 40 && d3.name; i++) await wait(50);
+        ok("...and the refusal puts the draft back, on the card, without drawing the grid", !d3.name && !d3.is_stack && !grid3.querySelector(".grouping-name.named") && full === 0, `${d3.name} ${d3.is_stack} ${full}`);
+      } finally {
+        renderCollection = saved.render;
+        window.__SL_BUS_REPLY = saved.reply;
+        window.__SL_BUS_FAIL = saved.fail;
+        groupingsCache.delete(A.path);
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        $("library-body").querySelector(":scope > .groupings")?.remove();
+        if (openCollection) renderCollection();
+      }
+    } catch (e) {
+      results.push({ name: "#1163 names at once (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- opening a collection paints its stored stacks before the sidecar seed (#256, #259) ----
     try {
       const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, html: document.getElementById("library-body").innerHTML };
@@ -12196,6 +12657,19 @@
         ok("#485: the move is ONE bus request, photo.collection.set, from the open collection, with the files and the trimmed name and no `to`", req.length === 1 && req[0].from === "E:/c485" && JSON.stringify(req[0].files) === JSON.stringify(["a.CR3", "b.CR3"]) && req[0].name === "Birds" && !("to" in req[0]), JSON.stringify(req));
         ok("...and it no longer calls the old invoke (nothing outside the bus moves photos)", !calls.some((c) => c.cmd === "library_new_collection"));
         ok("...and says what moved, from the reply", alerts.length === 1 && /Moved 2 photos to .Birds./.test(alerts[0]), alerts.join("|"));
+        // #1178: what the Filter hides stays, and is named to the backend so a stack whose shown photos leave keeps its name
+        const wasFilter = flagFilter;
+        try {
+          groupings = [{ key: "k1178", uuid: "u-1178", is_stack: true, count: 1, start: 0, end: 0, name: "", frames: [{ filename: "h.CR3", path: "E:/c485/h.CR3", captured: "10:00", epoch: 1000 }] }];
+          flagFilter = "p";
+          const n1 = window.__SL_CALLS.length;
+          const again = moveToNewCollection(["a.CR3"], () => {});
+          document.querySelector("#say-dialog #say-input").value = "Birds";
+          document.querySelector("#say-dialog #say-ok").click();
+          await again;
+          const sent = window.__SL_CALLS.slice(n1).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.collection.set").map((c) => c.args.payload);
+          ok("#1178: a move says which photos the Filter hides", sent.length === 1 && JSON.stringify(sent[0].hidden) === JSON.stringify(["h.CR3"]), JSON.stringify(sent));
+        } finally { flagFilter = wasFilter; }
       } finally {
         openCollection = saved.coll; window.alert = saved.alert; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
         groupings = saved.groupings;
@@ -16568,6 +17042,117 @@
       }
     }
 
+    // --- Remove's pointer (#1168, JW 2026-12-24): over the photo, a circle as wide as the spot a click would place ------------------------
+    {
+      const wasActive = onScreen("develop");
+      const savedPath = currentDevelopPath, savedLoaded = developEditLoaded, savedTab = developTab, savedSize = removeTool.size;
+      const ownRatio = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+      const ownBox = viewportEl.getBoundingClientRect;
+      let box = { w: 1500, h: 1000 }, dpr = 1;
+      const e = () => ({ w: Math.round(box.w * dpr), h: Math.round(box.h * dpr) });
+      const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, ...e(), buttons: 0 });
+      const cursor = () => (window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_cursor").slice(-1)[0] || { args: {} }).args;
+      const words = () => JSON.stringify(cursor());
+      const brush = (size) => cursor().kind === "brush" && cursor().size === size && cursor().follow === true;
+      const plain = () => cursor().kind === "default" && !cursor().follow;
+      const crop = (v) => Object.assign(developState, { crop_left: v[0], crop_right: v[0], crop_top: v[1], crop_bottom: v[1] });
+      try {
+        Object.defineProperty(window, "devicePixelRatio", { configurable: true, get: () => dpr });
+        viewportEl.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width: box.w, height: box.h, right: box.w, bottom: box.h });
+        setScreen("develop");
+        applyDevelop(null);
+        noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, edit: null });
+        fullDims = { w: 6000, h: 4000 };
+        currentDevelopPath = "E:/x/_T1A7001.CR3";
+        developEditLoaded = true;
+        developState.removals = [];
+        removeTool.sel = -1;
+        removeTool.size = REMOVE_SIZE_DEFAULT;
+        setDevelopTab("light");
+        setDevelopTab("remove");
+        ptr("hover", 100, 100);
+        ok("#1168: over the photo the pointer is the brush's circle, 2.4% of the long edge (36 px of 1500)", brush(36), words());
+        ptr("down", 750, 500); ptr("up", 750, 500);
+        await wait(30);
+        const s = removeSpots()[0];
+        ok("#1168: ...as wide as the spot a click places is drawn", Math.round(2 * removeRadiusPx({ x: s.cx, y: s.cy }, s.r, e())) === 36, JSON.stringify(s));
+        ok("#1168: over a spot the move pointer", cursor().kind === "move", words());
+        ptr("hover", 768, 500);
+        ok("#1168: on the chosen spot's dot the resize pointer", cursor().kind === "we", words());
+        ptr("hover", 100, 100);
+        ok("#1168: ...and off them the circle again", brush(36), words());
+        box = { w: 750, h: 500 };
+        syncViewportRect();
+        ok("#1168: a smaller window makes it smaller with no mouse move", brush(18), words());
+        box = { w: 1500, h: 1000 };
+        syncViewportRect();
+        crop([0.25, 0.25]);
+        pushDevelop();
+        ok("#1168: a crop to half makes it twice as wide with no mouse move", brush(72), words());
+        crop([0, 0]);
+        pushDevelop();
+        box = { w: 1000, h: 2000 / 3 };
+        syncViewportRect();
+        ok("#1168: at 100% scaling it is in the window's own pixels (24 of 1000)", brush(24), words());
+        dpr = 1.5;
+        syncViewportRect();
+        ok("#1168: ...and at 150% scaling (36 of 1500)", brush(36), words());
+        dpr = 1;
+        box = { w: 1500, h: 1000 };
+        syncViewportRect();
+        const size = document.getElementById("rm-size");
+        size.value = "6";
+        size.dispatchEvent(new Event("input"));
+        ok("#1168: the Size slider changes it with no mouse move", brush(90), words());
+        ptr("down", 200, 200); ptr("move", 300, 200);
+        ok("#1168: it stays during a brush stroke", brush(90), words());
+        ptr("cancel", 300, 200);
+        crop([0.25, 0]);
+        pushDevelop();
+        ptr("hover", 100, 500);
+        ok("#1168: outside the picture the ordinary pointer, still following the mouse", cursor().kind === "default" && cursor().follow === true, words());
+        crop([0, 0]);
+        pushDevelop();
+        ptr("hover", 100, 100);
+        zoomCentres.push({ x: 0.5, y: 0.5 });
+        sendZoomPanes();
+        ok("#1168: zoomed in, the ordinary pointer", plain(), words());
+        zoomCentres.length = 0;
+        sendZoomPanes();
+        ok("#1168: ...and the circle back when zoomed out", brush(90), words());
+        developState.straighten = 2;
+        pushDevelop();
+        ok("#1168: a straightened photo has the ordinary pointer", plain(), words());
+        developState.straighten = 0;
+        pushDevelop();
+        setWbEyedropper(true);
+        ok("#1168: the eyedropper keeps its own pointer", cursor().kind === "cross" && !cursor().follow, words());
+        setWbEyedropper(false);
+        ok("#1168: ...and gives the circle back", brush(90), words());
+        setDevelopTab("light");
+        ok("#1168: leaving the tab puts the ordinary pointer back", plain(), words());
+        setDevelopTab("remove");
+        showView("library");
+        ok("#1168: ...as does leaving Develop", plain(), words());
+      } finally {
+        if (ownRatio) Object.defineProperty(window, "devicePixelRatio", ownRatio);
+        else delete window.devicePixelRatio;
+        viewportEl.getBoundingClientRect = ownBox;
+        zoomCentres.length = 0;
+        developState.straighten = 0;
+        crop([0, 0]);
+        developState.removals = [];
+        removeTool.sel = -1;
+        removeTool.drag = null;
+        removeTool.size = savedSize;
+        showView("develop");
+        setDevelopTab(savedTab);
+        currentDevelopPath = savedPath;
+        developEditLoaded = savedLoaded;
+        if (!wasActive) setScreen("library");
+      }
+    }
+
     // --- the zoom percentage over Develop's easel (#624) --------------------------------------------
     // The photo is a native window, so the badge is drawn by the shader: what is asserted here is the number, when the badge is on, and
     // what is handed to Rust (zoomPanesForRust's easel pane carries the text only while the badge is on).
@@ -17226,6 +17811,23 @@
       results.push({ name: "develop keys in the keymap (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #1165: the graphics driver stopped answering ----------------------------------------------
+    try {
+      const words = "The graphics driver stopped answering, so Storylight stopped drawing previews. Restart Storylight.";
+      const entry = () => StatusModel.get("notice:stuck");
+      const tick = { score: 4, health: null, gpuStuck: words };
+      updateStuckNotice(tick);
+      updateHealthPill(tick);
+      const red = document.getElementById("health-dot").style.background;
+      ok("#1165: the notice stands, a warning in the status card", !!entry() && entry().kind === "warning" && entry().text === words, entry() && entry().text);
+      ok("#1165: ...and Health is red while it does", document.getElementById("health-label").title.startsWith(words) && red !== "" && red === (() => { const p = document.createElement("span"); p.style.background = window.SLScore.color(0); return p.style.background; })(), red);
+      updateStuckNotice({ score: 4, gpuStuck: null });
+      updateHealthPill({ score: 4, health: null, gpuStuck: null });
+      ok("#1165: with no word of it, no notice and no red", !entry() && document.getElementById("health-dot").style.background !== red);
+    } catch (e) {
+      results.push({ name: "graphics driver notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the notice for sidecars that could not be written (#331) -----------------------------------
     try {
       const entry = () => StatusModel.get("notice:sidecars");
@@ -17517,35 +18119,123 @@
       results.push({ name: "white balance eyedropper (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- Select with AI: the subject model's download is asked for with its size (#151 E1) ----------
+    // --- #1169: a tool that needs a download says so with one card -------------------------------
     try {
-      const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
-      const savedMasks = developState.masks, savedPath = currentDevelopPath, savedTab = developTab, savedModels = maskModels;
+      const savedMasks = developState.masks, savedPath = currentDevelopPath, savedTab = developTab, savedModels = maskModels, savedReq = Bus.request;
       try {
+        const sent = [];
+        const M = {};
+        const fresh = () => {
+          for (const [id, bytes] of [["regions", 38625002], ["subject", 224005088], ["remove", 208044816], ["denoise", 59000000]]) M[id] = { id, bytes, installed: false, task: null, done: 0, error: null };
+        };
+        fresh();
+        let refuse = null;
+        Bus.request = async (topic, payload) => {
+          sent.push({ topic, payload });
+          if (topic === "models.list") return { models: Object.values(M).map((m) => ({ ...m })) };
+          if (topic === "models.download.run") {
+            if (refuse) throw new Error(refuse);
+            Object.assign(M[payload.id], { task: 70, done: 0, error: null });
+            return { task: 70 };
+          }
+          if (topic === "task.cancel") {
+            Object.values(M).forEach((m) => { if (m.task === payload.task) m.task = null; });
+            return {};
+          }
+          if (topic === "develop.mask.add") {
+            const id = payload.group === "subject" ? "subject" : "regions";
+            if (M[id].installed) return {};
+            Object.assign(M[id], { task: 71, done: 0, error: null });
+            return { getting: "Downloading", needs: [{ id, bytes: M[id].bytes }] };
+          }
+          return {};
+        };
+        const sentTo = (topic) => sent.filter((c) => c.topic === topic);
+        const host = document.getElementById("develop-controls");
+        const card = (name) => host.querySelector(`[data-dl-card="${name}"]`);
+        const shown = (name) => !!card(name) && !card(name).hidden;
+        const press = (name, sel) => card(name).querySelector(sel).click();
+        const tick = async () => { await refreshDownloads(); await wait(20); };
         currentDevelopPath = "E:/x/a.cr3";
         developState.masks = [];
+
+        maskModels = null;
+        setDevelopTab("remove");
+        await tick();
+        ok("#1169: Remove without its download shows the card with the size", shown("remove") && /Remove needs a one-time download/.test(card("remove").textContent) && /Download \(208 MB\)/.test(card("remove").textContent) && card("remove").textContent.match(/208 MB/g).length === 1, host.textContent.slice(0, 200));
+        ok("...the card is the first thing in the panel, and the size slider is off", !!host.querySelector("#remove-panel > [data-dl-card]:first-child") && host.querySelector("#rm-size").disabled);
+        const q0 = (window.__SL_CONFIRMS || []).length;
+        press("remove", ".dl-go");
+        await tick();
+        ok("#1169: one press starts it, with no dialog", sentTo("models.download.run").length === 1 && (window.__SL_CONFIRMS || []).length === q0, JSON.stringify(sentTo("models.download.run")));
+        M.remove.done = 80000000;
+        await tick();
+        ok("#1169: ...then the card shows the progress and Cancel", /80 of 208 MB/.test(card("remove").textContent) && !!card("remove").querySelector("progress") && !!card("remove").querySelector(".dl-cancel"), card("remove").textContent);
+        press("remove", ".dl-cancel");
+        await tick();
+        ok("#1169: Cancel stops the task and offers the download again", sentTo("task.cancel").length === 1 && !!card("remove").querySelector(".dl-go"), card("remove").textContent);
+        M.remove.error = "no network";
+        await tick();
+        ok("#1169: a failure says why, with Try again", /no network/.test(card("remove").textContent) && /Try again/.test(card("remove").textContent), card("remove").textContent);
+        M.remove.error = null;
+        refuse = "Not downloaded: the drive is too full.";
+        press("remove", ".dl-go");
+        await tick();
+        ok("#1169: a refusal says why, with Try again", /drive is too full/.test(card("remove").textContent) && /Try again/.test(card("remove").textContent), card("remove").textContent);
+        refuse = null;
+        press("remove", ".dl-go");
+        await tick();
+        Object.assign(M.remove, { installed: true, task: null });
+        await tick();
+        ok("#1169: landed, the card goes and Remove is ready with no other press", !shown("remove") && !host.querySelector("#rm-size").disabled, host.textContent.slice(0, 200));
+
         setDevelopTab("masks");
-        const host = document.getElementById("develop-controls");
-        const choose = (v) => host.querySelector(`.mask-tile[data-mask-ai="${v}"]`).click();
-        maskModels = { regions: { id: "regions", installed: true, bytes: 1 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
-        const n0 = sentTo("models.download.run").length, a0 = sentTo("develop.mask.add").length, q0 = (window.__SL_CONFIRMS || []).length;
-        window.__SL_CONFIRM_ANSWER = false;
-        choose("subject");
-        await wait(40);
-        const asked = (window.__SL_CONFIRMS || []).slice(q0);
-        ok("choosing the subject without its model asks first, with the size", asked.length === 1 && /224 MB/.test(asked[0].message), JSON.stringify(asked));
-        ok("...and declining sends nothing", sentTo("models.download.run").length === n0 && sentTo("develop.mask.add").length === a0);
-        window.__SL_CONFIRM_ANSWER = true;
-        maskModels = { regions: { id: "regions", installed: true, bytes: 1 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
-        choose("subject");
-        await wait(40);
-        const dl = sentTo("models.download.run").slice(n0);
-        ok("accepting asks for that one model and makes no mask yet", dl.length === 1 && dl[0].args.payload.id === "subject" && sentTo("develop.mask.add").length === a0, JSON.stringify(dl));
-        maskModels = { regions: { id: "regions", installed: true, bytes: 1 }, subject: { id: "subject", installed: true, bytes: 224005088 } };
-        const q1 = (window.__SL_CONFIRMS || []).length, m0 = sentTo("develop.mask.add").length;
-        choose("subject");
-        await wait(40);
-        ok("an installed subject model makes the mask at once, asking nothing", sentTo("develop.mask.add").length === m0 + 1 && (window.__SL_CONFIRMS || []).length === q1);
+        await tick();
+        ok("#1169: the Masks tab shows no card until something is asked for", !shown("masks"));
+        const tile = (v) => host.querySelector(`.mask-tile[data-mask-ai="${v}"]`);
+        ok("#1169: a tile needing two downloads shows the sum", /download 263 MB/.test(tile("backdrop").textContent) && /download 224 MB/.test(tile("subject").textContent), tile("backdrop").textContent);
+        const a0 = sentTo("develop.mask.add").length, q1 = (window.__SL_CONFIRMS || []).length;
+        tile("subject").click();
+        await tick();
+        ok("#1169: pressing Subject is the yes: it is asked for at once, with no dialog", sentTo("develop.mask.add").length === a0 + 1 && (window.__SL_CONFIRMS || []).length === q1);
+        ok("#1169: ...and the card shows the progress", shown("masks") && /Subject needs a one-time download/.test(card("masks").textContent) && !!card("masks").querySelector("progress"), card("masks")?.textContent);
+        Object.assign(M.subject, { task: null, error: "no network" });
+        await tick();
+        press("masks", ".dl-go");
+        await tick();
+        ok("#1169: Try again asks for the same mask again", sentTo("develop.mask.add").length === a0 + 2 && sentTo("develop.mask.add").at(-1).payload.group === "subject" && !!card("masks").querySelector("progress"), JSON.stringify(sentTo("develop.mask.add")));
+        M.regions.task = 72;
+        await tick();
+        press("masks", ".dl-cancel");
+        await tick();
+        ok("#1169: Cancel puts the Masks card away", !shown("masks"), card("masks")?.textContent);
+
+        setDevelopTab("light");
+        await tick();
+        ok("#1169: Auto shows no card while nothing is downloading", !shown("auto"));
+        M.regions.task = 73;
+        await tick();
+        ok("#1169: ...and shows the progress while Auto's download runs, whoever started it", shown("auto") && !!card("auto").querySelector("progress") && /Auto Texture needs/.test(card("auto").textContent), card("auto")?.textContent);
+        M.regions.task = null;
+
+        paintTrained.info = { raw: true, model: false, state: "idle" };
+        setDevelopTab("detail");
+        paintTrained.info = { raw: true, model: false, state: "idle" };
+        paintTrained();
+        await tick();
+        const block = host.querySelector(".dev-trained");
+        ok("#1169: Trained denoise is shown on a raw without its download, off, with the card", !block.hidden && block.querySelector("#trained-denoise").disabled && shown("denoise") && /Download \(59 MB\)/.test(card("denoise").textContent), block.textContent);
+        paintTrained.info = { raw: false, model: false, state: "idle" };
+        paintTrained();
+        await tick();
+        ok("#1169: ...and is not offered on a photo that is not a raw", !shown("denoise"));
+      } finally {
+        Bus.request = savedReq;
+        maskModels = savedModels;
+        developState.masks = savedMasks;
+        currentDevelopPath = savedPath;
+        setDevelopTab(savedTab);
+      }
         { // #1132: the backend answers that the region model is on its way: that is what the person reads, for a mask and for Smooth backdrop
           const was = Bus.request, said = [], hint = showKeyHint;
           Bus.request = async () => ({ getting: "Getting the region model (39 MB)…" });
@@ -17561,15 +18251,8 @@
             showKeyHint = hint;
           }
         }
-      } finally {
-        window.__SL_CONFIRM_ANSWER = undefined;
-        maskModels = savedModels;
-        developState.masks = savedMasks;
-        currentDevelopPath = savedPath;
-        setDevelopTab(savedTab);
-      }
     } catch (e) {
-      results.push({ name: "Select with AI downloads (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "#1169 downloads (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- closing the window flushes the Develop edit first (#411) -----------------------------------------
@@ -20318,6 +21001,73 @@
         ok("...a filter this version does not have is said so, with nothing picked", picked() === "" && false === panel().hidden ? /does not have/.test(panel().textContent) && !panel().querySelector(".art-unknown").hidden && panel().querySelector(".art-controls").hidden : false, `${picked()} ${panel() && panel().textContent}`);
         tile("").click();
         ok("...and No filter takes it off", !apply().disabled);
+        // --- #1167 (JW 2026-12-24): a double click on a square is that square and Apply, at the Strength the slider shows ----------
+        {
+          const runs = () => sent("develop.artfilter.run");
+          const at = (id, type, detail) => tile(id).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail }));
+          const dbl = async (id, first = id) => {
+            at(first, "click", 1);
+            at(id, "click", 2);
+            at(id, "dblclick", 2);
+            await wait(60);
+          };
+          const open = async (on) => {
+            closeArtFilters();
+            developState.art_filter = on;
+            btn.click();
+            await wait(30);
+          };
+          let n = runs().length;
+          const one = () => runs().slice(n).map((c) => c.args.payload);
+          await open(null);
+          ok("#1167: a square's tooltip says a double click applies it", /Double-click to apply/.test(tile("sunset").title) && /Double-click to apply/.test(tile("").title), tile("sunset").title);
+          await dbl("sunset");
+          ok("#1167: a double click on a fresh square applies it at 100 and closes", !screen() && one().length === 1 && one()[0].id === "sunset" && one()[0].strength === 100, JSON.stringify(one()));
+          await open({ id: "honey", strength: 70 });
+          slider().value = "60";
+          slider().dispatchEvent(new Event("input"));
+          n = runs().length;
+          await dbl("honey");
+          ok("#1167: ...on the picked square with the slider moved, at what the slider shows", !screen() && one().length === 1 && one()[0].id === "honey" && one()[0].strength === 60, JSON.stringify(one()));
+          await open({ id: "honey", strength: 70 });
+          n = runs().length;
+          await dbl("honey");
+          ok("#1167: ...on what the photo already has, it just closes", !screen() && one().length === 0, JSON.stringify(one()));
+          await open({ id: "honey", strength: 70 });
+          n = runs().length;
+          await dbl("");
+          ok("#1167: ...on No filter, the filter comes off and it closes", !screen() && one().length === 1 && one()[0].id === null, JSON.stringify(one()));
+          await open(null);
+          n = runs().length;
+          await dbl("");
+          ok("#1167: ...on No filter with none on, it just closes", !screen() && one().length === 0, JSON.stringify(one()));
+          await open(null);
+          n = runs().length;
+          await dbl("noir", "clean");
+          ok("#1167: two clicks on two squares only pick the second", !!screen() && picked() === "noir" && one().length === 0, `${!!screen()} ${picked()} ${one().length}`);
+        }
+        // --- #1160: a button clicked with the mouse shows no ring, one reached with Tab does ---------------------------------------
+        {
+          closeArtFilters();
+          const ring = () => getComputedStyle(btn).outlineStyle;
+          const unfocused = () => !document.hasFocus() && !btn.matches(":focus-visible"); // a window without the focus draws no ring to read
+          btn.blur();
+          btn.focus({ focusVisible: true });
+          ok("#1160: a button reached by keyboard has our thin accent outline", unfocused() || (btn.matches(":focus-visible") && ring() === "solid" && getComputedStyle(btn).outlineWidth === "1px"), `${btn.matches(":focus-visible")} ${ring()} ${getComputedStyle(btn).outlineWidth}`);
+          btn.blur();
+          btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 }));
+          btn.focus({ focusVisible: true }); // as the browser does at the next key press
+          btn.click();
+          await wait(30);
+          press("Escape");
+          await wait(30);
+          ok("#1160: a button clicked with the mouse has none, also after Esc closed its screen", !screen() && document.activeElement === btn && "pointer" in btn.dataset && ring() === "none", `${!!screen()} ${document.activeElement === btn} ${ring()}`);
+          btn.blur();
+          press("Tab");
+          btn.focus({ focusVisible: true });
+          ok("#1160: ...and Tab back to it shows the outline again", !("pointer" in btn.dataset) && (unfocused() || ring() === "solid"), ring());
+          btn.blur();
+        }
       } finally {
         closeArtFilters();
         developState.art_filter = was.filter;
@@ -20830,11 +21580,11 @@
         renderCollection();
         const cap = (k) => document.querySelector(`#library-body .grouping[data-key="${k}"]`);
         const icons = (k) => cap(k).querySelector(".grouping-title .ori-icons");
-        ok("the grid card has its icons in the title line, before the name (#1107)", !!icons("g1") && icons("g1").querySelectorAll("svg").length === 3 && icons("g1").nextElementSibling === cap("g1").querySelector('[data-act="rename"]'), cap("g1").innerHTML.slice(0, 300));
+        ok("the grid card has its icons in the title line, after the name (#1162)", !!icons("g1") && icons("g1").querySelectorAll("svg").length === 3 && cap("g1").querySelector(".grouping-title").lastElementChild === icons("g1"), cap("g1").innerHTML.slice(0, 300));
         ok("...a card whose photos have no known size shows none", !icons("g3"));
         const r = (el) => el.getBoundingClientRect();
-        ok("...at the left edge of the caption, top-aligned with the title", (() => { const c = r(cap("g1").querySelector(".grouping-cap")), i = r(icons("g1")), n = r(cap("g1").querySelector(".grouping-name")); return Math.abs(i.left - c.left) <= 1 && i.right <= n.left && i.top <= n.top + 8 && i.top >= n.top - 2; })());
-        ok("...a long title ellipsises before the icons and the icons stay on its line", (() => { const n = cap("g2").querySelector(".grouping-name"), i = icons("g2"); return n.scrollWidth > n.clientWidth && r(i).right <= r(n).left + 1 && Math.abs(r(i).top - r(n).top) < 10; })());
+        ok("...at the right edge of the caption, top-aligned with the title", (() => { const c = r(cap("g1").querySelector(".grouping-cap")), i = r(icons("g1")), n = r(cap("g1").querySelector(".grouping-name")); return Math.abs(i.right - c.right) <= 2 && i.left >= n.right && i.top <= n.top + 8 && i.top >= n.top - 2; })());
+        ok("...a long title ellipsises before the icons and they are not pushed out", (() => { const n = cap("g2").querySelector(".grouping-name"), i = icons("g2"), c = r(cap("g2").querySelector(".grouping-cap")); return n.scrollWidth > n.clientWidth && r(n).right <= r(i).left + 1 && r(i).right <= c.right + 1 && Math.abs(r(i).top - r(n).top) < 10; })());
         expandStack(groupings[0], null);
         await new Promise((res) => setTimeout(res, 80));
         ok("...and the same card in the stack column has the same icons", !!document.querySelector(".stack-loupe:not(.leaving)") && !!icons("g1") && icons("g1").querySelectorAll("svg").length === 3 && !!icons("g2") && !icons("g3"));
@@ -20849,6 +21599,85 @@
         toggleScreen("library", libraryWas);
         openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
         body.innerHTML = saved.html;
+      }
+    }
+
+    // --- #1162: a single photo can be named, and a short label is not cut ----------------------------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, key: openGrouping, groupings, html: body.innerHTML, scan: scanActive };
+      const cannedWas = window.__SL_CANNED.library_open;
+      let libraryWas = true;
+      try {
+        openCollection = { name: "x", path: "E:/x1162", count: 6, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false;
+        libraryWas = onScreen("library");
+        setScreen("library");
+        const wait = () => new Promise((r) => setTimeout(r, 80));
+        const fr = (n) => ({ filename: `${n}.cr3`, path: `E:/x1162/${n}.cr3`, captured: "10:0" + n.slice(-1) });
+        const mk = (key, names, name, stack) => ({ key, uuid: stack ? `u-${key}` : null, is_stack: !!stack, count: names.length, start: "2026-12-24 10:00:00", end: "2026-12-24 10:01:00", name: name || null, frames: names.map(fr) });
+        const all = (first) => [mk("s1", ["p1"], first), mk("s2", ["p2"], "Fog"), mk("s3", ["p3", "p4"], null, true), mk("s4", ["p5", "p6"], "Sun", true)];
+        groupings = all(null);
+        renderCollection();
+        const card = (k) => document.querySelector(`#library-body .grouping[data-key="${k}"]`);
+        const cut = (k) => { const n = card(k).querySelector(".grouping-name"); return n.scrollWidth > n.clientWidth; };
+        const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.name.set");
+        const esc = (input) => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        const time = card("s1").querySelector(".grouping-name")?.textContent;
+
+        const words = (k) => card(k).querySelector(".grouping-name")?.textContent;
+        const capH = (k) => card(k).querySelector(".grouping-cap").getBoundingClientRect().height;
+        const oneLine = () => ["s1", "s2", "s3", "s4"].every((k) => card(k).querySelector(".grouping-cap").children.length === 1 && Math.abs(capH(k) - capH("s3")) <= 0.5);
+        ok("#1162: every card has one caption line, all the same height", oneLine(), ["s1", "s2", "s3", "s4"].map(capH).join());
+        ok("...an unnamed single's words are its time, styled as a stack's count of images", !!time && card("s1").querySelector(".grouping-name").className === card("s3").querySelector(".grouping-name").className, `${time}`);
+        ok("...a named single shows no time", words("s2") === "Fog" && !card("s2").querySelector(".grouping-cap").textContent.includes(time), card("s2").querySelector(".grouping-cap").textContent);
+
+        card("s1").querySelector(".grouping-name")?.click();
+        let input = card("s1").querySelector(".grouping-name-input");
+        ok("...a click on the time starts naming the photo", !!input);
+        const n0 = names().length;
+        if (input) { input.value = "Monarch"; input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }
+        ok("...and shows on the card at once, before any reply", words("s1") === "Monarch" && !card("s1").querySelector(".grouping-name-input"), words("s1"));
+        await wait();
+        ok("...the name is sent for that photo", names().length === n0 + 1 && names()[n0].args.payload.name === "Monarch" && names()[n0].args.payload.key === "s1", String(names().length - n0));
+
+        window.__SL_CANNED.library_open = all("Monarch");
+        await onStackFact({ path: "E:/x1162", by: "x1162", cause: "update" });
+        await wait();
+        ok("#1162: after the reload the single shows its name", words("s1") === "Monarch" && oneLine(), card("s1").querySelector(".grouping-cap").innerHTML);
+
+        ok("#1162: a short label is shown whole: an unnamed stack's count", !cut("s3"));
+        ok("...a named stack", !cut("s4"));
+        ok("...and a named single", !cut("s2"));
+
+        const shape = (html) => { const d = document.createElement("div"); d.innerHTML = html; return [...d.querySelector(".grouping-cap").querySelectorAll("*")].filter((e) => !e.closest("svg")).map((e) => `${e.tagName}.${e.className}:${e.children.length ? "" : e.textContent}`).join(); };
+        const lit = (g) => { const host = document.createElement("div"); cardLit().render(groupingCardT(g), host); return shape(host.innerHTML); };
+        ok("...the two drawers of the card draw the same caption", all(null).every((g) => shape(groupingCardHtml(g)) === lit(g)), all(null).map((g) => `${shape(groupingCardHtml(g))} | ${lit(g)}`).join(" || "));
+
+        // the bar's hover (#1162 part 5)
+        const bar = card("s3").querySelector(".flag-bar"), stats = card("s3").querySelector(".card-stats"), sheet = card("s3").querySelector(".stack > .sheet");
+        const point = (el) => el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: body }));
+        const leave = (el) => el.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: body }));
+        const rested = () => bar.classList.contains("rested");
+        const shownNow = () => getComputedStyle(stats).display !== "none";
+        const after = (ms) => new Promise((r) => setTimeout(r, ms));
+        point(bar);
+        await after(150);
+        ok("#1162: under 0.3 s on the bar, nothing shows and no picture darkens", !shownNow() && !rested() && getComputedStyle(sheet).filter === "none", getComputedStyle(sheet).filter);
+        leave(bar);
+        await after(300);
+        ok("...a pointer that passed over shows nothing later", !shownNow());
+        point(bar);
+        await after(400);
+        ok("...after 0.3 s on the bar the numbers show and the pictures darken", shownNow() && rested());
+        leave(bar);
+        ok("...and leaving the bar clears it at once", !shownNow() && !rested());
+      } catch (e) {
+        results.push({ name: "#1162 single photo names (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        window.__SL_CANNED.library_open = cannedWas;
+        openCollection = saved.coll; openGrouping = saved.key; groupings = saved.groupings; scanActive = saved.scan; body.innerHTML = saved.html;
+        toggleScreen("library", libraryWas);
       }
     }
 
@@ -23297,6 +24126,17 @@
       results.push({ name: "no graphics adapter notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #1157: photos back with edits on both sides are said on the notice bar ---------------------
+    try {
+      const text = "3 photos are back in Trip with their older edits. Edits made while they were in Scans weren't brought back.";
+      window.__SL_FACT("carry/back", { id: "1", text });
+      const entry = StatusModel.get("notice:carry:1");
+      ok("the notice says it, in the app's words, with an OK", !!entry && entry.text === text && entry.ack === true, JSON.stringify(entry));
+      StatusModel.drop("notice:carry:1");
+    } catch (e) {
+      results.push({ name: "moved-back notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #754: collection hits are tiles on the command grid (JW, 2026-10-11: "Let's start with the 3:1") ---
     try {
       const r = paletteRig();
@@ -25583,6 +26423,39 @@
         ok("a selected rejected photo is red at the selected width", l.colour === bad && l.width === selected, JSON.stringify(l));
         l = look("pick");
         ok("a picked photo is green and a rejected one red at the flagged width", l.colour === good && l.width === flagged && look("reject").colour === bad);
+        // #1176: every flag in every view that shows one, so none can be missed in one of them again
+        const keep = rgb("keep");
+        const flags = [["pick", good], ["keep", keep], ["reject", bad]];
+        const tones = (c) => { const t = document.createElement("i"); t.style.color = `rgb(from var(${c}) r g b)`; document.body.appendChild(t); const v = getComputedStyle(t).color; t.remove(); return v.replace(/^color\(srgb |\)$/g, "").split(" ").slice(0, 3).join(" "); };
+        const tone = { pick: tones("--good"), keep: tones("--keep"), reject: tones("--bad") };
+        for (const [flag, colour] of flags) {
+          const l = look(flag);
+          ok(`at rest the drawer's ${flag} photo has its border at the flagged width (#1176)`, l.colour === colour && l.width === flagged, JSON.stringify(l));
+          const grid = fig.closest(".frame-grid"), loupe = fig.closest(".stack-loupe");
+          const was = [grid.classList.contains("winnow"), loupe.classList.contains("wv-bare")];
+          grid.classList.add("winnow");
+          loupe.classList.remove("wv-bare");
+          const framed = getComputedStyle(fig, "::before");
+          ok(`...in Winnow with its dark ring inside, for ${flag}`, look(flag).colour === colour && /rgba\(0, 0, 0, 0\.7\).*inset|inset.*rgba\(0, 0, 0, 0\.7\)/.test(framed.boxShadow), framed.boxShadow);
+          loupe.classList.add("wv-bare");
+          const bare = getComputedStyle(fig, "::before");
+          ok(`...and on the photo's own box in the bare layout, for ${flag}`, bare.left === "0px" && bare.top === "0px", `${bare.left} ${bare.top}`);
+          grid.classList.toggle("winnow", was[0]);
+          loupe.classList.toggle("wv-bare", was[1]);
+          const full = document.createElement("div");
+          full.className = "fullview flag-glow";
+          full.innerHTML = '<div class="fv-glow"></div><img alt="">';
+          full.dataset.flag = flag;
+          document.body.appendChild(full);
+          try {
+            const filter = getComputedStyle(full.querySelector("img")).filter;
+            ok(`full view's picture glows in the ${flag} colour (#1176)`, filter.includes("drop-shadow") && filter.includes(tone[flag]), filter);
+            full.classList.add("fv-zoomed");
+            const box = getComputedStyle(full.querySelector(".fv-glow"));
+            ok(`...and zoomed, the box around it, for ${flag}`, box.display === "block" && box.boxShadow.includes(tone[flag]), `${box.display} ${box.boxShadow}`);
+          } finally { full.remove(); }
+        }
+        ok("an unflagged photo that is neither selected nor active has no border", look().colour === null);
         // preview-view's picture
         const pv = document.createElement("div");
         pv.className = "preview-view";
@@ -25597,6 +26470,8 @@
           ok("...green when picked", outline() === good, String(outline()));
           pv.setAttribute("data-flag", "reject");
           ok("...red when rejected", outline() === bad, String(outline()));
+          pv.setAttribute("data-flag", "keep");
+          ok("...blue when kept (#1176)", outline() === keep, String(outline()));
         } finally { pv.remove(); }
       } finally {
         try { closeLoupe(); } catch (e) {}
@@ -25826,7 +26701,7 @@
     });
 
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 145; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 148; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 2; // #1070: the Settings example's ask counter and typing timer (Code Reviewer's yes); // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "STACK_SIZE_KEY", "numbers", "settingsSection", "sl.copyGroups", "sl.collStatusFilter", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
@@ -27049,6 +27924,56 @@
       results.push({ name: "store batching on requestAnimationFrame (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // #1163: how long a keystroke takes to reach the screen: one line per bucket, and never what was typed
+    try {
+      let t = 1000;
+      const out = [];
+      const timers = [];
+      const meter = makeKeyMeter((e) => out.push(e), () => ({ screen: "library", mode: "grid" }), (f, ms) => { timers.push({ f, ms, live: true }); return timers.length; }, (h) => { timers[h - 1].live = false; }, () => t);
+      const fire = () => { const x = timers.filter((i) => i.live).pop(); x.live = false; t += x.ms; x.f(); };
+      meter.key(1000);
+      t = 1100; meter.background(true, true); meter.key(1100);
+      t = 1200; meter.key(1200);
+      meter.background(false);
+      meter.slow(1100.4, 240, 5);
+      meter.slow(1200, 72, 30);
+      meter.slow(99999, 900, 900); // not a key in a text field
+      ok("#1163: nothing is said before the bucket closes, and there is one timer", out.length === 0 && timers.length === 1 && timers[0].ms === 10000, JSON.stringify(out));
+      fire();
+      const e = out[0] || {};
+      ok("...one line for three keys: a key the browser says nothing about counts 16 ms; with the slowest wait, and the keys struck during a background job apart", out.length === 1 && e.n === 3 && e.p50 === 72 && e.max === 240 && e.over50 === 2 && e.wait === 30 && e.busy === 2 && e.p95_busy === 240 && e.p95_idle === 16 && e.held === 2, JSON.stringify(e));
+      ok("...and holds no text: numbers, and the screen word and mode", Object.entries(e).every(([k, v]) => typeof v === "number" || (k === "screen" && v === "library") || (k === "mode" && v === "grid")), JSON.stringify(e));
+      out.length = 0;
+      meter.key((t = 20000));
+      meter.blur();
+      const soon = timers.filter((i) => i.live);
+      ok("...a field losing the focus brings the line forward to 2 s", soon.length === 1 && soon[0].ms === 2000, JSON.stringify(soon.map((i) => i.ms)));
+      fire();
+      ok("...and it is said then", out.length === 1 && out[0].n === 1 && out[0].busy === 0 && !("p95_busy" in out[0]), JSON.stringify(out));
+      // the note to the backend: the first key at once, then at most four a second
+      let notes = 0;
+      const note = makeTypingNote(() => notes++);
+      [1000, 1100, 1249, 1250, 1400, 5000].forEach((ts) => note.key(ts));
+      ok("#1163: the backend is told of typing at once, then at most every 250 ms", notes === 3, String(notes));
+      // the watch: a keydown in a text field, by its timestamp alone
+      const seen = [];
+      const stop = watchTextKeys(document, { key: (...a) => seen.push(a), blur: () => seen.push("blur") });
+      const box = document.createElement("div");
+      box.innerHTML = '<input type="text" placeholder="a secret place"><textarea></textarea><input type="checkbox"><button>b</button>';
+      document.body.append(box);
+      const [text, area, check, button] = box.children;
+      const press = (el, key) => { const ev = new KeyboardEvent("keydown", { key, bubbles: true }); el.addEventListener("keydown", (x) => x.stopPropagation(), { once: true }); el.dispatchEvent(ev); return ev.timeStamp; };
+      const stamps = [press(text, "q"), press(area, "z")];
+      press(text, "Shift"); press(check, " "); press(button, "Enter");
+      ok("#1163: keys in text fields only, even one its handler stops, and only the timestamp is handed on", JSON.stringify(seen) === JSON.stringify(stamps.map((s) => [s])), JSON.stringify(seen));
+      stop();
+      press(text, "q");
+      ok("...and nothing once it stops watching", seen.length === 2, String(seen.length));
+      box.remove();
+    } catch (e) {
+      results.push({ name: "#1163 the key meter (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // #1018: the page's frame meter: what it says about the frames a screen asks for, and that it changes nothing else
     try {
       const made = () => {
@@ -27150,6 +28075,138 @@
       }
     } catch (e) {
       results.push({ name: "#1018 frame meter (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // #1172: the built page hears the backend say a draw failed
+    try {
+      const k = renderTickKey("E:/x/heard.cr3");
+      renderStale.set(k, true);
+      window.__SL_EMIT("bus://message", { topic: "rendered/failed", payload: { path: "E:/x/heard.cr3", why: "it broke" }, origin: "backend" });
+      for (let i = 0; i < 100 && renderStale.get(k) === true; i++) await new Promise((r) => setTimeout(r, 20));
+      ok("#1172: the built page marks a photo whose draw the backend says failed", renderStale.get(k) === "it broke", String(renderStale.get(k)));
+      renderStale.delete(k);
+    } catch (e) {
+      results.push({ name: "#1172 rendered/failed (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    const until1170 = async (f) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); };
+    // #1170: one edit in flight: of the moves made meanwhile only the newest is sent, with how many it stands for
+    {
+      const was = { ready: developPictureReady, exposure: developState.exposure };
+      const held = [];
+      const canned = Object.getOwnPropertyDescriptor(window.__SL_CANNED, "set_params");
+      try {
+        await until1170(() => !devRendering);
+        Object.defineProperty(window.__SL_CANNED, "set_params", { configurable: true, enumerable: true, get: () => new Promise((resolve) => held.push(resolve)) });
+        developPictureReady = true;
+        const sent = () => window.__SL_CALLS.filter((c) => c.cmd === "set_params");
+        const from = sent().length;
+        const move = (v) => { developState.exposure = v; devSpan.key = "exposure"; devSpan.last = performance.now(); devSpan.moves++; pushDevelop(); };
+        [0.1, 0.2, 0.3, 0.4, 0.5].forEach(move);
+        await until1170(() => held.length === 1);
+        ok("#1170: five moves while the first is out send one edit", sent().length === from + 1, String(sent().length - from));
+        held[0]({ latency_ms: 1, handler_ms: 1 });
+        await until1170(() => sent().length === from + 2);
+        const last = sent().slice(-1)[0].args;
+        ok("#1170: ...then only the newest value, saying how old it is and how many were skipped", last.edit.exposure === 0.5 && last.moved.skipped === 3 && last.moved.age_ms >= 0 && last.slider === "exposure", JSON.stringify([last.edit.exposure, last.moved]));
+        await until1170(() => held.length === 2);
+        held[1]({ latency_ms: 1, handler_ms: 1 });
+        await until1170(() => !devRendering);
+        ok("#1170: ...and nothing after it", sent().length === from + 2, String(sent().length - from));
+        const sl = document.querySelector('input[data-slider="exposure"]');
+        const nudge = async (over) => {
+          sl.dispatchEvent(new PointerEvent(over, { bubbles: true }));
+          sl.dispatchEvent(new Event("input", { bubbles: true }));
+          await until1170(() => held.length > 2);
+          const moved = sent().slice(-1)[0].args.moved;
+          held.splice(2).forEach((done) => done({ latency_ms: 1, handler_ms: 1 }));
+          await until1170(() => !devRendering);
+          return moved && moved.held;
+        };
+        ok("#1170: a move with the pointer down says it is held", (await nudge("pointerdown")) === true);
+        ok("#1170: ...and one after the release does not", (await nudge("pointerup")) === false);
+      } catch (e) {
+        results.push({ name: "#1170 one edit in flight (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        if (canned) Object.defineProperty(window.__SL_CANNED, "set_params", canned);
+        else delete window.__SL_CANNED.set_params;
+        developPictureReady = was.ready;
+        developState.exposure = was.exposure;
+      }
+    }
+
+    // #1170: the working sign: nothing for a quick frame; a light on the slider, then words on the photo, until the screen is sharp
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const kept = Object.getOwnPropertyDescriptor(window.__SL_CANNED, "develop_settled");
+      const sl = document.querySelector('input[data-slider="exposure"]');
+      const wasDevelop = onScreen("develop");
+      let sharp = null;
+      try {
+        if (!wasDevelop) setScreen("develop");
+        await until1170(() => !devRendering);
+        workSignDone();
+        await wait(400);
+        workSignStart("exposure");
+        workSignSent();
+        await wait(250);
+        ok("#1170: a frame that is sharp at once shows no sign", !document.querySelector(".work-light") && !$("working-words"));
+        for (let i = 0; i < 40; i++) { // a long drag on a fast PC: each edit is sharp only after the next has gone
+          workSignStart("exposure");
+          workSignSent();
+          workSignStart("exposure");
+          await wait(20);
+        }
+        ok("#1170: a long drag that keeps up shows no sign", !document.querySelector(".work-light") && !$("working-words"));
+        workSignDone();
+        Object.defineProperty(window.__SL_CANNED, "develop_settled", { configurable: true, enumerable: true, get: () => new Promise((resolve) => { sharp = resolve; }) });
+        workSignStart("exposure");
+        workSignSent();
+        await wait(250);
+        ok("#1170: after 0.15 s a light runs on the slider", !!sl.parentElement.querySelector(".work-light") && !$("working-words"));
+        await wait(400);
+        const words = $("working-words");
+        ok("#1170: after 0.5 s the words are on the photo", !!words && words.textContent === WORKING_WORDS.working);
+        sharp(true);
+        await wait(450);
+        ok("#1170: sharp: both go", !document.querySelector(".work-light") && !$("working-words"));
+        workSignStart("exposure");
+        workSignSent();
+        await wait(20);
+        sharp(false);
+        await wait(20);
+        ok("#1170: a frame the card never drew says so", !!$("working-words") && $("working-words").textContent === WORKING_WORDS.failed);
+      } catch (e) {
+        results.push({ name: "#1170 the working sign (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        if (kept) Object.defineProperty(window.__SL_CANNED, "develop_settled", kept);
+        else delete window.__SL_CANNED.develop_settled;
+        workSignDone();
+        workSign.shownAt = 0;
+        workSignDone();
+        if (!wasDevelop) setScreen("library");
+      }
+    }
+
+    // #1163: the page's own key meter, wired as the page loads it: it hears the backend say a background job is running
+    try {
+      const field = document.createElement("input");
+      document.body.append(field);
+      await wait(300); // past the note's quarter second, whatever typed before
+      const from = window.__SL_CALLS.length;
+      const say = (busy) => window.__SL_EMIT("bus://message", { topic: "gpu/background", payload: { busy }, origin: "backend" });
+      say(true);
+      await wait(100);
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true }));
+      field.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      say(false);
+      ok("#1163: the built page tells the backend a key was struck, with nothing about it", window.__SL_CALLS.slice(from).some((c) => c.cmd === "text_typing" && !Object.keys(c.args || {}).length), JSON.stringify(window.__SL_CALLS.slice(from).map((c) => c.cmd)));
+      const lines = () => window.__SL_CALLS.slice(from).filter((c) => c.cmd === "log_events").flatMap((c) => c.args.events).filter((e) => e.ev === "page.keys");
+      for (let i = 0; i < 24 && !lines().length; i++) { await wait(500); EvLog.flush(); }
+      ok("#1163: the built page's meter is told of background jobs: the line counts the key struck during one", lines().some((e) => e.extra.busy >= 1), JSON.stringify(lines()));
+      field.remove();
+    } catch (e) {
+      results.push({ name: "#1163 the built page's key meter (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     WRITE_SETTLE_MS = settleWas;

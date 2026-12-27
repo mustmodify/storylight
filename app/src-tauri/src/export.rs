@@ -43,8 +43,13 @@ static ENGINES_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 struct Gate {
     /// Who has the engine in hand: the thread and what it is doing.
     held: Option<(std::thread::ThreadId, &'static str)>,
+    /// Which take this is, so a guard given up on ([`abandon_engine_of`]) knows the gate is no longer its own.
+    token: u64,
+    /// The holder has had it so long that it may never give it back (#1165): a waiter that runs out of patience
+    /// makes an extra engine instead of failing.
+    suspect: bool,
 }
-static GATE: Mutex<Gate> = Mutex::new(Gate { held: None });
+static GATE: Mutex<Gate> = Mutex::new(Gate { held: None, token: 0, suspect: false });
 static GATE_FREE: Condvar = Condvar::new();
 /// A taker that has waited this long gets a plain "busy" error, never an endless wait.
 const GATE_WAIT_CAP: Duration = Duration::from_secs(30);
@@ -70,6 +75,10 @@ pub(crate) struct EngineGuard {
     vp: Option<Viewport>,
     /// Whether this guard holds the gate. A lane taker that ran out of patience holds an extra engine and not the gate.
     owns: bool,
+    /// The gate's token when it was taken (0 for an extra engine).
+    token: u64,
+    /// Says so in the log if the engine is not given back (#1165).
+    watch: Option<crate::draw_watch::Held>,
 }
 
 impl std::ops::Deref for EngineGuard {
@@ -85,27 +94,61 @@ impl std::ops::DerefMut for EngineGuard {
 }
 impl Drop for EngineGuard {
     fn drop(&mut self) {
+        self.watch = None;
+        let mine = self.still_mine();
         match self.vp.take() {
-            Some(vp) if self.owns => park(vp),
+            Some(vp) if mine => park(vp),
+            Some(vp) if self.owns => dropped("it was given up on: its draw did not come back in time (#1165)", &vp),
             Some(vp) => dropped("an extra engine made beside the held one, for a taker that could not wait", &vp),
             None => {}
         }
-        if self.owns {
+        if mine {
             open_gate();
         }
     }
 }
 impl EngineGuard {
+    /// Whether the gate is still held by this take.
+    fn still_mine(&self) -> bool {
+        self.owns && {
+            let g = GATE.lock().unwrap_or_else(|e| e.into_inner());
+            g.held.is_some() && g.token == self.token
+        }
+    }
+
     /// Hand the engine, still holding the photo `key`, to the window's keeper (full-view's next window reuses it); then the gate opens.
     fn keep_for_window(mut self, key: String) {
+        let mine = self.still_mine();
         if let Some(vp) = self.vp.take() {
-            if self.owns {
+            if mine {
                 keep_window_engine(key, vp);
             } else {
                 dropped("an extra engine made beside the held one, for a taker that could not wait", &vp);
             }
         }
     }
+}
+
+/// The draw on `thread` may never come back (#1165): waiters stop counting on getting the engine from it.
+pub(crate) fn suspect_engine_of(thread: std::thread::ThreadId) {
+    let mut g = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.held.is_some_and(|h| h.0 == thread) {
+        g.suspect = true;
+    }
+}
+
+/// Give up on the draw on `thread` (#1165): if it holds the engine, the gate opens and the next taker makes a new one.
+/// The thread keeps its engine and drops it if it ever comes back. True when it held the engine.
+pub(crate) fn abandon_engine_of(thread: std::thread::ThreadId) -> bool {
+    let mut g = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.held.is_some_and(|h| h.0 == thread) {
+        return false;
+    }
+    g.held = None;
+    g.suspect = false;
+    drop(g);
+    GATE_FREE.notify_all();
+    true
 }
 
 fn open_gate() {
@@ -115,7 +158,7 @@ fn open_gate() {
 
 /// Wait for the engine to be free, then be its holder. A taker that already holds it on this thread (Auto Texture inside Auto, an export inside a
 /// render) would wait on itself forever, so it is refused by name instead. A wait over [`GATE_LOG_MS`] is logged with both names.
-fn acquire(kind: &'static str) -> Result<bool, String> {
+fn acquire(kind: &'static str) -> Result<Option<u64>, String> {
     let me = std::thread::current().id();
     let t = Instant::now();
     let mut g = GATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -135,11 +178,15 @@ fn acquire(kind: &'static str) -> Result<bool, String> {
                 }
                 last_holder = held_kind;
                 let Some(left) = patience.checked_sub(t.elapsed()) else {
-                    if lane {
+                    if lane || g.suspect {
                         crate::applog::sys(&format!("offscreen engine: {kind}{} waited {} ms for {held_kind} and makes an extra engine rather than make JW wait", if on_lane { " (on the command lane)" } else { "" }, t.elapsed().as_millis()));
-                        return Ok(false);
+                        return Ok(None);
                     }
                     crate::applog::sys(&format!("offscreen engine: {kind} gave up after {} s waiting for {held_kind}", GATE_WAIT_CAP.as_secs()));
+                    // #1172: a picture on screen is not an export, and memory is not the reason
+                    if std::thread::current().name() == Some(crate::draw_watch::DRAW_THREAD) {
+                        return Err("the graphics engine is busy with another picture".to_string());
+                    }
                     return Err(format!("{NO_GRAPHICS}: the graphics engine is busy with {held_kind}"));
                 };
                 g = GATE_FREE.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
@@ -147,12 +194,15 @@ fn acquire(kind: &'static str) -> Result<bool, String> {
         }
     }
     g.held = Some((me, kind));
+    g.token += 1;
+    g.suspect = false;
+    let token = g.token;
     drop(g);
     let waited = t.elapsed();
     if waited.as_millis() >= GATE_LOG_MS {
         crate::applog::sys(&format!("offscreen engine: {kind} waited {} ms for {last_holder}", waited.as_millis()));
     }
-    Ok(true)
+    Ok(Some(token))
 }
 
 /// MB the engine's device holds, for the log ("?" when the driver does not say).
@@ -281,8 +331,12 @@ fn take_for(kind: &'static str, key: Option<&str>) -> Result<(EngineGuard, bool)
     assert_engine_lock_held();
     #[cfg(test)]
     trace("take_engine");
-    let owns = acquire(kind)?;
-    let mut guard = EngineGuard { vp: None, owns }; // opens the gate again on any way out below
+    crate::draw_watch::stage("waiting for the graphics engine");
+    let taken = acquire(kind)?;
+    let owns = taken.is_some();
+    // opens the gate again on any way out below
+    let mut guard = EngineGuard { vp: None, owns, token: taken.unwrap_or(0), watch: crate::draw_watch::held(kind) };
+    crate::draw_watch::stage("making the graphics engine");
     // both slots under both locks (KEPT first, as everywhere): a move from one to the other cannot be seen half done
     let (kept, parked) = if !owns {
         (None, None) // an extra engine: the held one stays where it is
@@ -1133,6 +1187,22 @@ fn with_photo_edit<T>(
     with_photo_as(None, cat, src, cancel, edit_override, work)
 }
 
+/// The photos whose next draw stops inside the engine until its sender is dropped or sends: a driver call that does
+/// not come back (#1165).
+#[cfg(test)]
+pub(crate) static HANG: Mutex<Vec<(String, std::sync::mpsc::Receiver<()>)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn test_hang(src: &str) {
+    let held = {
+        let mut hang = HANG.lock().unwrap_or_else(|e| e.into_inner());
+        hang.iter().position(|(p, _)| p == src).map(|i| hang.remove(i))
+    };
+    if let Some((_, rx)) = held {
+        let _ = rx.recv();
+    }
+}
+
 /// [`with_photo_edit`] for `who` (#1017): Auto passes `Some("auto")` and so reuses Develop's decode and, with ranked permits on, waits for its permit as
 /// the photo in Develop (place Now, ahead of every thumbnail). The permit is taken on this thread (Auto's own blocking thread, as `fill.rs` does), never
 /// on the window's or the page's.
@@ -1153,6 +1223,7 @@ fn with_photo_as<T>(
     // A profile only means something to a raw.
     let raw_photo = crate::decodes_as_raw(Path::new(src));
     let profile = edit.profile.clone().filter(|_| raw_photo);
+    crate::draw_watch::stage("decoding the photo");
     let (decoded, note) = decode_with(
         who,
         || crate::decodes::app_peek(src, profile.as_deref()),
@@ -1168,6 +1239,9 @@ fn with_photo_as<T>(
     })?;
     let mut vp = take_engine(if who.is_some() { "Auto" } else { "photo" }).map_err(Failure::Failed)?;
     vp.demosaic_method = storylight_pipeline::DemosaicMethod::Mhc; // a crop or a patch is measured as it always was
+    crate::draw_watch::stage("loading it on the graphics card");
+    #[cfg(test)]
+    test_hang(src);
     let done = (|| -> anyhow::Result<T> {
         match &decoded {
             Decoded::Raw(d) => vp.load_decoded(d)?,
@@ -1176,6 +1250,7 @@ fn with_photo_as<T>(
         // As Develop shows it: a raw's lens correction goes on too.
         vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for_choice(cat, src, edit.lens_correction)).flatten());
         crate::apply_edit(&mut vp, &edit);
+        crate::draw_watch::stage("drawing");
         work(&mut vp, &edit)
     })();
     drop(vp);

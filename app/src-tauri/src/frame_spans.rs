@@ -370,6 +370,7 @@ pub fn since_reply_ms() -> f32 {
 
 /// Write the roll-up if a second has passed since the last (called from the health monitor's tick).
 pub fn flush_if_due() {
+    crate::slider_timing::flush(); // #1170: a slider drag that is over
     static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     let now = Instant::now();
     let span = {

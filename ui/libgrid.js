@@ -180,7 +180,7 @@ function libraryGridMount({ wrap, scroller, list, showing, open }) {
     const c = list[Number(t.dataset.s)];
     if (!c) return;
     e.preventDefault();
-    if (t.classList.contains("lg-tile")) showPathMenu(e.clientX, e.clientY, { paths: [lists.get(Number(t.dataset.s))[Number(t.dataset.j)][0]], offline: !!c.offline });
+    if (t.classList.contains("lg-tile")) showPathMenu(e.clientX, e.clientY, { paths: [lists.get(Number(t.dataset.s))[Number(t.dataset.j)][0]], offline: !!c.offline, rotate: true });
     else showPathMenu(e.clientX, e.clientY, { paths: [c.path], folder: true, offline: !!c.offline });
   });
   update(true);

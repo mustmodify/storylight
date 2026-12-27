@@ -175,6 +175,86 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
 }
 
+/// Rotate left and Rotate right (#1164): the menus' rows, Develop's turn buttons and the assistant.
+pub const ROTATE: &str = "develop.rotate.run";
+
+/// An edit's geometry turned 90 degrees, as Develop's settings (the rule is [`storylight_pipeline::Turn`]).
+fn turned_keys(edit: &crate::DevelopEdit, dir: i32) -> Map<String, Value> {
+    let was = storylight_pipeline::Turn { crop: [edit.crop_left, edit.crop_top, edit.crop_right, edit.crop_bottom], quarters: edit.rotate_quarters, flip_h: edit.flip_h, flip_v: edit.flip_v };
+    let t = was.turned(dir);
+    let [l, top, r, b] = t.crop;
+    let all = normalize(&json!({ "crop_left": l, "crop_top": top, "crop_right": r, "crop_bottom": b, "rotate_quarters": t.quarters, "flip_h": t.flip_h, "flip_v": t.flip_v }));
+    ["crop_left", "crop_top", "crop_right", "crop_bottom", "rotate_quarters", "flip_h", "flip_v"].iter().filter_map(|k| all.get(*k).map(|v| (k.to_string(), v.clone()))).collect()
+}
+
+/// `{ paths, direction }`: each photo turns from its OWN stored edit, read inside the change, all as one step of the library history.
+/// `{ edit, direction }` answers that edit's turned geometry and writes nothing (Develop's buttons, which then save it as their own gesture).
+pub fn rotate(c: &Ctx) -> Result<Run, String> {
+    let payload = &c.msg.payload;
+    let dir = match payload.get("direction").and_then(Value::as_str) {
+        Some("right") => 1,
+        Some("left") => -1,
+        _ => return Err("direction is \"left\" or \"right\".".into()),
+    };
+    if let Some(edit) = payload.get("edit") {
+        let edit: crate::DevelopEdit = serde_json::from_value(edit.clone()).map_err(|e| format!("edit is not an edit: {e}"))?;
+        return Ok(Run::Done(Value::Object(turned_keys(&edit, dir))));
+    }
+    let paths: Vec<String> = payload
+        .get("paths")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .ok_or("paths is required (a list of photo paths)")?;
+    let actor = super::actor_of(payload);
+    let seq = SeqId::or_new(payload.get("seq").and_then(Value::as_str).and_then(SeqId::parse));
+    Ok(Run::Ops(Change {
+        build: Box::new(move |tx| {
+            let mut ops = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for path in &paths {
+                let key = pathkey::canon(path);
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                if !crate::commands::photo_known_tx(tx, path)? {
+                    anyhow::bail!("Not applied: {path} is not in the catalog.");
+                }
+                let row = tx.develop_params(&storylight_ingest::location::File::parse(path)?)?;
+                let first = row.is_none();
+                let stored = row.and_then(|j| serde_json::from_str::<Value>(&j).ok()).unwrap_or(Value::Null);
+                let now = normalize(&stored);
+                let edit: crate::DevelopEdit = serde_json::from_value(stored).unwrap_or_default();
+                let mut keys = turned_keys(&edit, dir);
+                keys.retain(|k, v| now.get(k) != Some(v));
+                // A photo's first edit takes the lens-correction setting as its own choice (#688), as every first edit does.
+                if first {
+                    keys.insert("lens_correction".into(), json!(tx.lens_correction_default()));
+                }
+                ops.push(Op::SetDevelop { path: key, keys });
+            }
+            Ok(ops)
+        }),
+        scope: history::LIBRARY.into(),
+        actor,
+        seq,
+        cause: "update",
+        label: Box::new(move |d| label_rotate(dir, d.facts.len(), actor)),
+        reply: Box::new(|_, d| Ok(json!({ "changed": d.facts.len() }))),
+    }))
+}
+
+/// "Rotate left", "Rotate 12 photos right", as the menus say it.
+fn label_rotate(dir: i32, n: usize, actor: Actor) -> String {
+    let way = if dir > 0 { "right" } else { "left" };
+    let what = if n == 1 { format!("Rotate {way}") } else { format!("Rotate {n} photos {way}") };
+    if actor == Actor::Assistant {
+        format!("Claude: {what}")
+    } else {
+        what
+    }
+}
+
 /// The setting groups a copy and paste works by (#647): name, label, and the settings in it. Every Develop setting is in
 /// one of them. Geometry (the crop and the turns) is not on unless asked for: the same crop on another photo is rarely wanted.
 pub const GROUPS: &[(&str, &str, &[&str])] = &[
@@ -1201,6 +1281,105 @@ mod tests {
 
 /// #79 slice 2: the colour mixer's 24 keys and colour grading's 14 are Develop settings like any other: known by name, in a group, ranged, shown with
 /// their defaults, and an edit only when they change the picture. Names and ranges are Lightroom's own units.
+#[cfg(test)]
+mod rotate_tests {
+    use super::*;
+    use crate::commands::{execute, find};
+    use storylight_bus::Message;
+
+    fn shoot(tag: &str, names: &[&str]) -> (Catalog, Vec<String>) {
+        let d = std::env::temp_dir().join(format!("sl-rotate-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
+        let paths = names
+            .iter()
+            .map(|name| {
+                std::fs::write(d.join(name), b"raw").unwrap();
+                let p = d.join(name).to_string_lossy().replace('\\', "/");
+                cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(6000), Some(4000))).unwrap();
+                p
+            })
+            .collect();
+        (cat, paths)
+    }
+
+    fn send(cat: &Catalog, id: &str, payload: Value) -> Result<Value, String> {
+        execute(find(id).unwrap(), cat, storylight_bus::bus(), &Message::backend(id, payload))
+    }
+
+    fn turn(cat: &Catalog, paths: &[String], way: &str) -> Value {
+        send(cat, ROTATE, json!({ "paths": paths, "direction": way })).unwrap()
+    }
+
+    fn set(cat: &Catalog, path: &str, settings: Value) {
+        send(cat, TOPIC, json!({ "paths": [path], "settings": settings })).unwrap();
+    }
+
+    fn edit(cat: &Catalog, path: &str) -> Map<String, Value> {
+        normalize(&cat.develop_get(path).unwrap().map_or(Value::Null, |(j, _)| serde_json::from_str(&j).unwrap()))
+    }
+
+    fn geometry(cat: &Catalog, path: &str) -> (i64, [f64; 4], bool, bool) {
+        let e = edit(cat, path);
+        let n = |k: &str| (e[k].as_f64().unwrap() * 1000.0).round() / 1000.0;
+        (e["rotate_quarters"].as_i64().unwrap(), [n("crop_left"), n("crop_top"), n("crop_right"), n("crop_bottom")], e["flip_h"].as_bool().unwrap(), e["flip_v"].as_bool().unwrap())
+    }
+
+    /// #1164: each photo turns from its OWN edit, the whole selection is one step, and one undo puts every photo back as it was.
+    #[test]
+    fn a_selection_turns_each_from_its_own_edit_in_one_step_and_one_undo_takes_it_back() {
+        let (cat, p) = shoot("mixed", &["plain.cr3", "turned.cr3", "flipped.cr3"]);
+        set(&cat, &p[1], json!({ "rotate_quarters": 3, "exposure": 0.5 }));
+        set(&cat, &p[2], json!({ "rotate_quarters": 1, "flip_h": true, "crop_left": 0.1, "crop_top": 0.2, "crop_right": 0.3, "straighten": 4.0 }));
+        let before: Vec<_> = p.iter().map(|p| edit(&cat, p)).collect();
+        let steps = || cat.history_list("library", 50).unwrap().len();
+        let was = steps();
+
+        assert_eq!(turn(&cat, &p, "right")["changed"], json!(3));
+        assert_eq!(steps(), was + 1, "one step for the whole selection");
+        assert_eq!(geometry(&cat, &p[0]).0, 1);
+        assert_eq!(geometry(&cat, &p[1]).0, 0, "from its own three");
+        assert_eq!(geometry(&cat, &p[2]), (2, [0.0, 0.1, 0.2, 0.3], false, true), "the crop turns with the picture and the flip changes axis");
+        assert_eq!((edit(&cat, &p[1])["exposure"].clone(), edit(&cat, &p[2])["straighten"].clone()), (json!(0.5), json!(4.0)), "nothing else moves");
+
+        super::history::step(&cat, history::LIBRARY, false, Actor::User).unwrap();
+        for (p, before) in p.iter().zip(&before) {
+            assert_eq!(&edit(&cat, p), before, "{p}");
+        }
+    }
+
+    /// #1164: four turns give back the exact edit, and left then right is nothing changed; two quick turns make 180 degrees.
+    #[test]
+    fn four_turns_and_left_then_right_change_nothing() {
+        let (cat, p) = shoot("four", &["a.cr3"]);
+        set(&cat, &p[0], json!({ "flip_v": true, "crop_left": 0.13, "crop_bottom": 0.07, "rotate_quarters": 2 }));
+        let before = edit(&cat, &p[0]);
+        turn(&cat, &p, "left");
+        turn(&cat, &p, "left");
+        assert_eq!(geometry(&cat, &p[0]).0, 0, "180 degrees");
+        turn(&cat, &p, "left");
+        turn(&cat, &p, "left");
+        assert_eq!(edit(&cat, &p[0]), before);
+        turn(&cat, &p, "left");
+        turn(&cat, &p, "right");
+        assert_eq!(edit(&cat, &p[0]), before);
+    }
+
+    /// #1164: Develop's buttons ask for the turned geometry of the edit they hold; nothing is written. A wrong direction or an unknown photo is
+    /// refused and changes nothing.
+    #[test]
+    fn an_edit_is_answered_turned_without_a_write_and_bad_requests_are_refused() {
+        let (cat, p) = shoot("ask", &["a.cr3"]);
+        let r = send(&cat, ROTATE, json!({ "edit": { "flip_h": true, "crop_left": 0.25, "rotate_quarters": 0 }, "direction": "left" })).unwrap();
+        assert_eq!((r["rotate_quarters"].clone(), r["flip_h"].clone(), r["flip_v"].clone(), r["crop_bottom"].clone()), (json!(3), json!(false), json!(true), json!(0.25)));
+        assert!(cat.develop_get(&p[0]).unwrap().is_none());
+        assert!(send(&cat, ROTATE, json!({ "paths": p, "direction": "up" })).unwrap_err().contains("left"));
+        assert!(send(&cat, ROTATE, json!({ "paths": [p[0], "Z:/nowhere/x.cr3"], "direction": "left" })).is_err());
+        assert!(cat.develop_get(&p[0]).unwrap().is_none(), "all or nothing");
+    }
+}
+
 #[cfg(test)]
 mod colour_mixer_tests {
     use super::*;

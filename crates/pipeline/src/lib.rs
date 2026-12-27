@@ -146,6 +146,26 @@ pub fn compose_quarter_turns(orientation: u32, quarters: i32) -> u32 {
     o
 }
 
+/// What a quarter turn of the picture changes in an edit (#1164): the crop's insets (left, top, right, bottom), the user's quarter turns and the two flips.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Turn {
+    pub crop: [f32; 4],
+    pub quarters: i32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+impl Turn {
+    /// The edit that shows the picture 90 degrees clockwise (`dir` > 0) or anticlockwise from what `self` shows. The one rule for Develop's
+    /// turn buttons and the Rotate rows of the menus.
+    pub fn turned(self, dir: i32) -> Turn {
+        let [l, t, r, b] = self.crop;
+        let crop = if dir > 0 { [b, l, t, r] } else { [t, r, b, l] };
+        // The flips are of the picture as turned, so a quarter turn of a flipped picture takes the flip to the other axis.
+        Turn { crop, quarters: (self.quarters + if dir > 0 { 1 } else { -1 }).rem_euclid(4), flip_h: self.flip_v, flip_v: self.flip_h }
+    }
+}
+
 /// The crop rect actually sampled, after straighten has been allowed to shrink
 /// it. Returned by [`PipelineParams::effective_crop`] so the shader, the
 /// letterbox maths and the UI all agree on one answer.
@@ -473,7 +493,7 @@ fn lr_table_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureVie
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::R32Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     queue.write_texture(
@@ -493,7 +513,7 @@ fn no_base_view(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let texel: [u16; 4] = [0xE3D0, 0, 0, 0x3C00];
@@ -519,7 +539,7 @@ fn deep_grain(table: noise::NoiseTable, amount: f32) -> noise::NoiseTable {
 /// A `w` x `h` Rgba16Uint texture for the cleaned camera RGB of the working image as half-float bit patterns (#1067): written a band at a time,
 /// read by `mix_develop_cs`. One mip.
 fn allocate_clean(device: &wgpu::Device, w: u32, h: u32) -> Option<wgpu::Texture> {
-    allocate_texture(device, "deep-clean-camera", w, h, 1, wgpu::TextureFormat::Rgba16Uint, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST).ok()
+    allocate_texture(device, "deep-clean-camera", w, h, 1, wgpu::TextureFormat::Rgba16Uint, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST).ok()
 }
 
 /// Build `texture`'s mip chain, levels 1..`levels`, each a box-downsample of
@@ -1942,9 +1962,10 @@ fn crop_worker() -> &'static std::sync::mpsc::Sender<CropJob> {
     })
 }
 
-/// A `w` x `h` Rgba16Float texture that can be copied from and to, read by a shader.
+/// A `w` x `h` Rgba16Float texture that can be copied from and to, read by a shader. It allows storage, which nothing
+/// binds: without it an Intel UHD 630 can lose blocks of what is copied in (#1161).
 fn fill_scratch(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::TextureFormat) -> Option<wgpu::Texture> {
-    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
     allocate_texture(device, label, w, h, 1, format, usage).ok()
 }
 
@@ -2949,6 +2970,12 @@ pub struct Viewport {
     /// the photo, not an edit, so it is not in `params`. The caller sets it after
     /// each open ([`Viewport::set_lens_correction`]); an open clears it.
     lens: Option<lens::LensCorrection>,
+    /// The share of the window's width and height the next frames are drawn at, then scaled up to it (#1170); 1 = full size. View
+    /// state for a drag on a slow card: only `render` (the window) reads it, never an export, a thumbnail, a tile or a measurement.
+    draft: f32,
+    drew_small: bool,
+    draft_target: Option<wgpu::Texture>,
+    upscale: Option<(wgpu::RenderPipeline, wgpu::Sampler)>,
     /// The zoom trail's panes (view state, not an edit). Empty = one pane
     /// showing the whole frame. Laid out by the UI (`develop.js`), which also
     /// hit-tests clicks against them.
@@ -3339,6 +3366,10 @@ impl Viewport {
             wb_lights: None,
             params: PipelineParams::default(),
             lens: None,
+            draft: 1.0,
+            drew_small: false,
+            draft_target: None,
+            upscale: None,
             panes: Vec::new(),
             adapter_info,
             is_software,
@@ -4161,7 +4192,7 @@ impl Viewport {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         self.queue.write_texture(
@@ -4953,6 +4984,17 @@ impl Viewport {
         self.device.poll(wgpu::PollType::Wait).map(|_| ()).map_err(|e| anyhow!("gpu poll failed: {e:?}"))
     }
 
+    /// Call `done` once the card has finished everything submitted so far (#1170). It is called from whichever thread next polls the
+    /// device ([`Viewport::poll_card`]); this never waits.
+    pub fn on_card_done(&self, done: Box<dyn FnOnce() + Send>) {
+        self.queue.on_submitted_work_done(done);
+    }
+
+    /// Run the callbacks of work the card has finished, without waiting for any that it has not.
+    pub fn poll_card(&self) {
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
     /// Render with current params. Returns CPU-side encode+submit time in ms
     /// (the latency the user feels between slider and screen, minus GPU time,
     /// which at this resolution is negligible).
@@ -5046,6 +5088,7 @@ impl Viewport {
         let mut enlarged: Vec<(usize, [f32; 4])> = Vec::new();
         // The draws that carry a badge, with the percent the page sent: the word after it is settled once the window is.
         let mut badged: Vec<(usize, String)> = Vec::new();
+        let mut magnified = false;
         for pane in &panes {
             let [rx, ry, rw, rh] = pane.rect;
             let (px, py) = ((rx * vw).round().max(0.0), (ry * vh).round().max(0.0));
@@ -5073,6 +5116,7 @@ impl Viewport {
             // the half-resolution image is being stretched, and the
             // full-resolution window takes over.
             let magnification = pw * scale.0 / (win[2] * frame_px).max(1e-6);
+            magnified |= magnification >= 1.0;
             if has_sensor && magnification > 1.0 {
                 enlarged.push((draws.len(), geometry.image_rect(win)));
             }
@@ -5126,9 +5170,21 @@ impl Viewport {
             uniform.badge = encode_badge(&text);
         }
 
+        // #1170: a smaller frame while a slider is dragged on a slow card. Never for a picture shown at or past its own pixels.
+        let draft = if magnified { 1.0 } else { self.draft };
+        self.drew_small = draft < 1.0;
+        let small = self.drew_small.then(|| self.draft_view(draft));
+        if draft < 1.0 {
+            for (rect, _, u) in &mut draws {
+                *rect = rect.map(|v| (v * draft).floor());
+                u.label[2] *= draft;
+                u.band = u.band.map(|v| v * draft);
+            }
+        }
+        let target = small.as_ref().unwrap_or(&view);
         let mut cleared = false;
         for ([px, py, pw, ph], (sx, sy), u) in &draws {
-            let (px, py, pw, ph, sx, sy) = (*px, *py, *pw, *ph, *sx, *sy);
+            let (px, py, pw, ph, sx, sy) = (*px, *py, (*pw).max(1.0), (*ph).max(1.0), *sx, *sy);
             self.write_params(orient, sx, sy, previewing, img_aspect, u);
             self.write_spot_guides(previewing);
             self.update_smooth();
@@ -5140,7 +5196,7 @@ impl Viewport {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("display"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
+                        view: target,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             // The first pass clears the whole surface (the gaps
@@ -5170,6 +5226,11 @@ impl Viewport {
             submit_ms += submit_start.elapsed().as_secs_f32() * 1000.0;
             cleared = true;
         }
+        if let Some(small) = &small {
+            let submit_start = Instant::now();
+            self.upscale_to(small, &view);
+            submit_ms += submit_start.elapsed().as_secs_f32() * 1000.0;
+        }
         self.clear_spot_guides(); // queue-ordered after the draws above: nothing else (an export, a thumbnail, the 100% window) ever sees them
         let present_start = Instant::now();
         if let Some(frame) = frame {
@@ -5178,6 +5239,83 @@ impl Viewport {
         let present_ms = present_start.elapsed().as_secs_f32() * 1000.0;
 
         Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0, acquire_ms, submit_ms, present_ms })
+    }
+
+    /// Draw the next frames at this share of the window's width and height (a quarter at least), scaled up (#1170). 1 = full size.
+    pub fn set_draft(&mut self, scale: f32) {
+        self.draft = scale.clamp(0.25, 1.0);
+    }
+
+    /// Whether the last frame `render` presented was a smaller one.
+    pub fn drew_small(&self) -> bool {
+        self.drew_small
+    }
+
+    /// The smaller target of this frame, made again only when its size or format changes.
+    fn draft_view(&mut self, scale: f32) -> wgpu::TextureView {
+        let mut config = self.config.clone();
+        config.width = ((config.width as f32 * scale) as u32).max(1);
+        config.height = ((config.height as f32 * scale) as u32).max(1);
+        let fits = self.draft_target.as_ref().is_some_and(|t| t.width() == config.width && t.height() == config.height && t.format() == config.format);
+        if !fits {
+            self.draft_target = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("draft-target"),
+                size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            }));
+        }
+        self.draft_target.as_ref().expect("just made").create_view(&Default::default())
+    }
+
+    /// The smaller frame stretched over the whole window.
+    fn upscale_to(&mut self, small: &wgpu::TextureView, view: &wgpu::TextureView) {
+        let (pipeline, sampler) = self.upscale.get_or_insert_with(|| {
+            let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("upscale"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/upscale.wgsl").into()) });
+            let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("upscale"),
+                layout: None,
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(self.config.format.into())] }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            });
+            let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+            (pipeline, sampler)
+        });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("upscale"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(small) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("upscale") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("upscale"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
     }
 
     /// Set the lens correction for the open photo (#604), from the profile its
@@ -5742,7 +5880,7 @@ impl Viewport {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba16Uint,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             }));
         }
@@ -6571,6 +6709,7 @@ mod tests {
 
     mod lens_correction;
     mod color_mixer_shares;
+    mod copy_usage;
     mod float_raw;
     mod load_check;
     mod look_fingerprint;
@@ -13218,6 +13357,48 @@ mod geometry_tests {
                     );
                 }
             }
+        }
+    }
+
+    /// #1164: a turned edit shows the picture turned, whatever crop, straighten and flips it has, for every EXIF orientation: each point of
+    /// the new frame reads the same pixel as the point it came from in the old one.
+    #[test]
+    fn a_turned_edit_shows_the_picture_turned_the_way_it_looks() {
+        let geometry = |t: Turn, straighten: f32, exif: u32| {
+            let [l, top, r, b] = t.crop;
+            let p = PipelineParams { crop_x: l, crop_y: top, crop_w: 1.0 - l - r, crop_h: 1.0 - top - b, straighten, rotate_quarters: t.quarters, flip_h: t.flip_h, flip_v: t.flip_v, ..PipelineParams::default() };
+            let o = compose_quarter_turns(exif, t.quarters);
+            let aspect = if o >= 5 { 2.0 / 3.0 } else { 3.0 / 2.0 };
+            FrameGeometry::new(&p, aspect, o, None)
+        };
+        let points = [[0.1, 0.2], [0.8, 0.3], [0.5, 0.5], [0.25, 0.9]];
+        for exif in 1..=8u32 {
+            for crop in [[0.0; 4], [0.1, 0.2, 0.3, 0.05]] {
+                for straighten in [0.0, 7.0] {
+                    for (flip_h, flip_v) in [(false, false), (true, false), (false, true), (true, true)] {
+                        for dir in [1, -1] {
+                            let was = Turn { crop, quarters: 0, flip_h, flip_v };
+                            let (old, new) = (geometry(was, straighten, exif), geometry(was.turned(dir), straighten, exif));
+                            for [x, y] in points {
+                                let moved = if dir > 0 { [1.0 - y, x] } else { [y, 1.0 - x] };
+                                let (a, b) = (old.to_image([x, y]), new.to_image(moved));
+                                assert!((a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4, "exif {exif} crop {crop:?} straighten {straighten} flips {flip_h}/{flip_v} dir {dir}: {a:?} != {b:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// #1164: four turns give back the edit exactly, and left then right changes nothing.
+    #[test]
+    fn four_turns_give_back_the_exact_edit() {
+        for (flip_h, flip_v) in [(false, false), (true, false), (false, true)] {
+            let was = Turn { crop: [0.1, 0.2, 0.3, 0.05], quarters: 3, flip_h, flip_v };
+            assert_eq!(was.turned(1).turned(1).turned(1).turned(1), was);
+            assert_eq!(was.turned(-1).turned(-1).turned(-1).turned(-1), was);
+            assert_eq!(was.turned(1).turned(-1), was);
         }
     }
 

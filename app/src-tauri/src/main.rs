@@ -8,8 +8,10 @@ mod applog;
 mod art_filter_tiles;
 mod art_filters;
 mod auto_pending;
+mod brush_cursor;
 mod bus_bridge;
 mod cache_keys;
+mod carry;
 mod coalesce;
 mod clipboard;
 mod deep_denoise;
@@ -17,6 +19,8 @@ mod deep_export;
 mod deep_feed;
 mod deep_worker;
 mod develop_input;
+mod background_gpu;
+mod draw_watch;
 mod commands;
 mod cutout;
 mod decodes;
@@ -61,6 +65,7 @@ mod home_mix;
 mod library_cmds;
 mod render;
 mod autoadd;
+mod slider_timing;
 mod splash;
 mod page_storage;
 mod spawn;
@@ -315,7 +320,15 @@ static VIEWPORT_CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 
 /// Cursor names the UI may ask for, paired with their Win32 ids. Index 0 is the
 /// default; an unknown name falls back to it.
-const CURSORS: [&str; 7] = ["default", "move", "ns", "we", "nwse", "nesw", "cross"];
+const CURSORS: [&str; 8] = ["default", "move", "ns", "we", "nwse", "nesw", "cross", "brush"];
+/// "brush" is no Windows pointer: a circle the size the page asked for, made off the window's thread ([`brush_cursor`]).
+const BRUSH_CURSOR: usize = 7;
+/// The page wants every mouse move over the photo (Remove's pointer changes over a spot, #1168).
+static CURSOR_FOLLOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The photo window, to post it "your pointer changed"; 0 until it is made.
+static CURSOR_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// That message (WM_APP + 1).
+const WM_CURSOR_CHANGED: u32 = 0x8001;
 
 fn cursor_id(idx: usize) -> windows::core::PCWSTR {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -327,7 +340,7 @@ fn cursor_id(idx: usize) -> windows::core::PCWSTR {
         3 => IDC_SIZEWE,
         4 => IDC_SIZENWSE,
         5 => IDC_SIZENESW,
-        6 => IDC_CROSS,
+        6 | BRUSH_CURSOR => IDC_CROSS, // the brush's own is drawn; this is what shows if Windows refuses it
         _ => IDC_ARROW,
     }
 }
@@ -335,9 +348,45 @@ fn cursor_id(idx: usize) -> windows::core::PCWSTR {
 /// Name the cursor shown over the photo. Cheap and idempotent — the UI calls it
 /// only when the zone under the pointer changes.
 #[tauri::command]
-fn set_viewport_cursor(kind: String) {
+fn set_viewport_cursor(kind: String, size: Option<u32>, follow: Option<bool>) {
+    use std::sync::atomic::Ordering::Relaxed;
     let idx = CURSORS.iter().position(|c| *c == kind).unwrap_or(0);
-    VIEWPORT_CURSOR.store(idx, std::sync::atomic::Ordering::Relaxed);
+    CURSOR_FOLLOWS.store(follow.unwrap_or(false), Relaxed);
+    VIEWPORT_CURSOR.store(idx, Relaxed);
+    if idx == BRUSH_CURSOR {
+        brush_cursor::want(size.unwrap_or(0), post_cursor_changed); // posts again when the new width is made
+    }
+    // Windows asks for the pointer only when the mouse moves: a size changed by a key or a resize is posted to the window.
+    post_cursor_changed();
+}
+
+/// Tell the photo window to set its pointer again (it does so only while the mouse is over it). Posted: nothing waits.
+fn post_cursor_changed() {
+    let hwnd = CURSOR_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
+    if hwnd != 0 {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), WM_CURSOR_CHANGED, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The pointer the page asked for, set now (on the photo window's thread).
+fn serve_cursor() {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor};
+    let idx = VIEWPORT_CURSOR.load(Relaxed);
+    if idx == BRUSH_CURSOR && brush_cursor::show() {
+        return;
+    }
+    if let Ok(c) = unsafe { LoadCursorW(None, cursor_id(idx)) } {
+        unsafe { SetCursor(Some(c)) };
+    }
+}
+
+/// Whether the mouse is over `hwnd` now (and not the page or a window above it).
+fn pointer_is_over(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, WindowFromPoint};
+    let mut at = Default::default();
+    unsafe { GetCursorPos(&mut at).is_ok() && WindowFromPoint(at) == hwnd }
 }
 
 /// A left-drag over the photo, forwarded to the front end.
@@ -462,7 +511,7 @@ fn viewport_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         // otherwise an idle mouse over the photo would fire an event per
         // mouse-move message for a front end with nothing to do with them.
         WM_MOUSEMOVE if lbutton_down(wp) => emit_pointer(hwnd, "move", lp, wp),
-        WM_MOUSEMOVE if CROP_TOOL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) => {
+        WM_MOUSEMOVE if CROP_TOOL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) || CURSOR_FOLLOWS.load(std::sync::atomic::Ordering::Relaxed) => {
             emit_pointer(hwnd, "hover", lp, wp)
         }
         // Otherwise a few a second, for the zoom percentage's quadrant (#624): the front end has nothing else to do with them.
@@ -471,13 +520,10 @@ fn viewport_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         // for. Returning TRUE is required: DefWindowProc would otherwise put the
         // class cursor straight back.
         WM_SETCURSOR if (lp.0 & 0xFFFF) as u16 == HTCLIENT => {
-            use windows::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor};
-            let idx = VIEWPORT_CURSOR.load(std::sync::atomic::Ordering::Relaxed);
-            if let Ok(c) = unsafe { LoadCursorW(None, cursor_id(idx)) } {
-                unsafe { SetCursor(Some(c)) };
-            }
+            serve_cursor();
             return LRESULT(1);
         }
+        WM_CURSOR_CHANGED if pointer_is_over(hwnd) => serve_cursor(),
         // "up" first: releasing capture sends WM_CAPTURECHANGED at once, and its
         // "cancel" must find the drag already finished.
         WM_LBUTTONUP => {
@@ -561,6 +607,7 @@ fn create_viewport_child(parent: HWND) -> anyhow::Result<HWND> {
             Some(hinstance.into()),
             None,
         )?;
+        CURSOR_WINDOW.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
         Ok(hwnd)
     }
 }
@@ -1684,11 +1731,19 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     }
 }
 
+/// Answered when the newest edit is on screen full size (the working sign, #1170); `false` if the card never drew it.
+#[tauri::command]
+async fn develop_settled(app: tauri::AppHandle) -> Result<bool, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.state::<AppState>().render.send(render::Msg::Settled(tx));
+    render::await_reply("develop_settled", rx).await
+}
+
 /// A slider edit, rendered on the render thread. Answers once the frame is
 /// drawn, with how long the render thread spent on it; the UI keeps one in
 /// flight and sends the latest when it returns (`pushDevelop`).
 #[tauri::command]
-async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<String>, spans: Option<frame_spans::PageSpans>) -> Result<RenderResult, String> {
+async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<String>, spans: Option<frame_spans::PageSpans>, moved: Option<slider_timing::Moved>) -> Result<RenderResult, String> {
     develop_input::note(); // #933: a deep-denoise tile starts no sooner than 500 ms after this
     let started = std::time::Instant::now();
     // #920: the page's account of the frame before (its slider-to-call time and round trip), counted with this frame's own stages
@@ -1699,7 +1754,11 @@ async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<Str
     let sent = std::time::Instant::now();
     let slider = slider.filter(|s| !s.is_empty() && s.len() <= 32).unwrap_or_else(|| "other".into());
     fills_job::sync_open(&edit.removals);
-    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx, sent, slider });
+    let held = moved.as_ref().is_some_and(|m| m.held);
+    if let Some(m) = moved.filter(|m| m.age_ms.is_finite()) {
+        slider_timing::sent(&slider, m.age_ms, m.skipped); // #1170
+    }
+    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx, sent, slider, held });
     let pre_ms = sent.saturating_duration_since(started).as_secs_f32() * 1000.0;
     let latency_ms = render::await_reply("set_params", rx).await?;
     let wake_ms = frame_spans::since_reply_ms();
@@ -2651,6 +2710,35 @@ fn thumb_ok(bytes: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
         .expect("static response parts")
 }
 
+/// The origins of the app's own page (Windows, and macOS's form).
+const PAGE_ORIGINS: [&str; 2] = ["http://tauri.localhost", "tauri://localhost"];
+
+/// Lets the app's own page read a picture's pixels with fetch (#1164: it turns a thumbnail at once on Rotate). Any other origin gets no
+/// header: thumbnails include Sensitive and Locked photos.
+fn readable_by_the_page(mut res: tauri::http::Response<Vec<u8>>, origin: Option<&tauri::http::HeaderValue>) -> tauri::http::Response<Vec<u8>> {
+    if let Some(origin) = origin.filter(|o| PAGE_ORIGINS.iter().any(|p| o.as_bytes() == p.as_bytes())) {
+        res.headers_mut().insert("Access-Control-Allow-Origin", origin.clone());
+    }
+    res.headers_mut().insert("Vary", tauri::http::HeaderValue::from_static("Origin"));
+    res
+}
+
+#[cfg(test)]
+mod picture_origin_tests {
+    #[test]
+    fn only_the_apps_own_page_may_read_a_pictures_pixels() {
+        let allowed = |origin: Option<&str>| {
+            let origin = origin.map(|o| tauri::http::HeaderValue::from_str(o).unwrap());
+            let res = super::readable_by_the_page(super::thumb_ok(vec![1]), origin.as_ref());
+            res.headers().get("Access-Control-Allow-Origin").map(|v| v.to_str().unwrap().to_string())
+        };
+        assert_eq!(allowed(Some("http://tauri.localhost")), Some("http://tauri.localhost".into()));
+        for foreign in [None, Some("null"), Some("https://example.com"), Some("http://tauri.localhost.example.com"), Some("http://localhost:1420")] {
+            assert_eq!(allowed(foreign), None, "{foreign:?}");
+        }
+    }
+}
+
 fn thumb_not_found() -> tauri::http::Response<Vec<u8>> {
     // Deliberately no Cache-Control: a thumb on a removable card must recover
     // after the card is re-inserted, not cache the failure.
@@ -2704,7 +2792,11 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         let Some(win) = win else { return thumb_not_found() };
         let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
         let c = cat.clone();
-        let made = tauri::async_runtime::spawn_blocking(move || rendered::render_window(&c, &path, win)).await;
+        let made = tauri::async_runtime::spawn_blocking(move || {
+            let p = path.clone();
+            fill::draw_for_view(&path, move || rendered::render_window(&c, &p, win))
+        })
+        .await;
         drop(permit);
         return match made {
             Ok(Ok(bytes)) => tauri::http::Response::builder()
@@ -2730,7 +2822,11 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     }
     let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
     let c = cat.clone();
-    let made = tauri::async_runtime::spawn_blocking(move || rendered::render(&c, &path, px)).await;
+    let made = tauri::async_runtime::spawn_blocking(move || {
+        let p = path.clone();
+        fill::draw_for_view(&path, move || rendered::render(&c, &p, px))
+    })
+    .await;
     drop(permit);
     match made {
         Ok(Ok((bytes, _))) => thumb_ok(bytes),
@@ -2771,7 +2867,27 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         return plain;
     }
     let bytes = plain.into_body();
-    match tauri::async_runtime::spawn_blocking(move || storylight_ingest::blurred_thumbnail(&bytes)).await {
+    let (bytes, kept) = match tauri::async_runtime::spawn_blocking(move || {
+        let kept = storylight_ingest::blurred_thumbnail_try(&bytes);
+        (bytes, kept)
+    })
+    .await
+    {
+        Ok(found) => found,
+        Err(_) => return thumb_not_found(),
+    };
+    if let Some(out) = kept {
+        return thumb_ok(out);
+    }
+    // making the copy waits its turn with the other pictures being made (#1177)
+    let path = tauri::Url::parse(uri).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "path").map(|(_, v)| v.into_owned()));
+    let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "thumb", path.as_deref()).await;
+    let made = tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        storylight_ingest::blurred_thumbnail(&bytes)
+    })
+    .await;
+    match made {
         Ok(Ok(out)) => thumb_ok(out),
         _ => thumb_not_found(),
     }
@@ -2799,8 +2915,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // Storylight's own picture first (#645): the tile made from the photo's render, as Develop
     // shows it, edits included. The camera's JPEG below is only the stand-in until one is drawn.
     if let Some(cat) = CATALOG.get() {
-        let (c, p) = (cat.clone(), path.clone());
-        if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::thumb(&c, &p, px)).await {
+        if let Some(bytes) = rendered::thumb_asked(cat.clone(), path.clone(), px).await {
             thumb_stats::note(thumb_stats::How::Rendered, t0);
             return thumb_ok(bytes);
         }
@@ -2990,16 +3105,20 @@ fn main() {
         // Rendered pictures for full-view: rendered://localhost/?path=&px= (rendered.rs).
         .register_asynchronous_uri_scheme_protocol("rendered", |ctx, request, responder| {
             let uri = request.uri().to_string();
+            let origin = request.headers().get("Origin").cloned();
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { rendered_response(&uri).await });
+                let res = if privacy::uri_refused(&app, &uri) { thumb_refused() } else { rendered_response(&uri).await };
+                responder.respond(readable_by_the_page(res, origin.as_ref()));
             });
         })
         .register_asynchronous_uri_scheme_protocol("thumb", |ctx, request, responder| {
             let uri = request.uri().to_string();
+            let origin = request.headers().get("Origin").cloned();
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { thumb_response(&uri).await });
+                let res = if privacy::uri_refused(&app, &uri) { thumb_refused() } else { thumb_response(&uri).await };
+                responder.respond(readable_by_the_page(res, origin.as_ref()));
             });
         })
         // #927: the webview has loaded index.html (the splash's own line follows: its first frame, after the page began)
@@ -3245,6 +3364,7 @@ fn main() {
             winnow_points,
             open_image,
             set_params,
+            develop_settled,
             set_lens_correction,
             trained_denoise_state,
             trained_denoise_cache,
@@ -3292,6 +3412,7 @@ fn main() {
             bus_bridge::bus_request,
             timing::timing_report,
             timing::long_frames_report,
+            develop_input::text_typing,
             timing::dev_long_frames,
             flight_trace::flight_traces_list,
             timing::inputs_report,

@@ -2,7 +2,10 @@
 //! (a slider, a pan, a zoom, the crop tool) never shares the GPU with a tile; the GPU time-slices in between, but the 512 px tile
 //! is waited out, not raced.
 //!
-//! One atomic and one function. [`note`] is a single relaxed store, called by the handlers that carry Develop input (it takes no lock and blocks
+//! Typing holds the same way (#1163): while keys arrive in a text field no background GPU job starts (the render fill, deep denoise, a
+//! fill redone), and they go on [`TYPING_QUIET_MS`] after the last key. A job already running finishes.
+//!
+//! Two atomics and one function. [`note`] is a single relaxed store, called by the handlers that carry Develop input (it takes no lock and blocks
 //! nothing, on the window's thread, the page's or the render thread's). [`wait_for_quiet`] is the ONE yield: a worker calls it before each
 //! tile. When #920's hold exists it replaces the body of this function, and nothing else changes.
 
@@ -15,6 +18,12 @@ pub const QUIET_MS: u64 = 500;
 
 /// How often a waiting worker looks again (and looks at its stop flag).
 const POLL_MS: u64 = 50;
+
+/// How long after the last keystroke in a text field background GPU work goes on (#1163): longer than the gaps of slow typing.
+pub const TYPING_QUIET_MS: u64 = 1500;
+
+/// The same clock at the last keystroke in a text field; 0 = none yet.
+static LAST_KEY_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Milliseconds on the app's own clock at the last input; 0 = none yet. The clock starts at 1 ms so that "never" and "at once" differ.
 static LAST_INPUT_MS: AtomicU64 = AtomicU64::new(0);
@@ -37,20 +46,46 @@ pub fn remaining_ms(now: u64, last: u64, quiet: u64) -> u64 {
     (last + quiet).saturating_sub(now)
 }
 
-/// THE yield. Blocks the calling WORKER thread (never a window, page or render thread) until Develop has been quiet for [`QUIET_MS`]. Returns
+/// The page heard a keystroke in a text field. One relaxed store.
+pub fn note_key() {
+    LAST_KEY_MS.store(now_ms(), Ordering::Relaxed);
+}
+
+/// The page's note that a key was struck in a text field (ui/key-paint.js sends it at most four times a second). Off the window thread.
+#[tauri::command(async)]
+pub fn text_typing() {
+    note_key();
+}
+
+/// How much longer background work waits for typing to stop; 0 when nobody is typing.
+pub fn typing_left_ms() -> u64 {
+    remaining_ms(now_ms(), LAST_KEY_MS.load(Ordering::Relaxed), TYPING_QUIET_MS)
+}
+
+/// How much longer a background job waits: the later of Develop's quiet time and the typing's.
+fn left_ms(now: u64, last: u64, quiet: u64, last_key: u64) -> u64 {
+    remaining_ms(now, last, quiet).max(remaining_ms(now, last_key, TYPING_QUIET_MS))
+}
+
+/// THE yield. Blocks the calling WORKER thread (never a window, page or render thread) until Develop has been quiet for [`QUIET_MS`] and typing for [`TYPING_QUIET_MS`]. Returns
 /// false at once if `stop` says to stop, true when a tile may start.
 #[allow(dead_code)] // the deep-denoise worker (S4) calls it
 pub fn wait_for_quiet(stop: &dyn Fn() -> bool) -> bool {
-    wait_for_quiet_with(&now_ms, &|| LAST_INPUT_MS.load(Ordering::Relaxed), &|ms| std::thread::sleep(Duration::from_millis(ms)), stop, QUIET_MS)
+    wait_while(&|| left_ms(now_ms(), LAST_INPUT_MS.load(Ordering::Relaxed), QUIET_MS, LAST_KEY_MS.load(Ordering::Relaxed)), &|ms| std::thread::sleep(Duration::from_millis(ms)), stop)
 }
 
 /// [`wait_for_quiet`] with its clock, its input time, its sleep and its quiet time passed in, for tests.
+#[cfg(test)]
 pub fn wait_for_quiet_with(now: &dyn Fn() -> u64, last: &dyn Fn() -> u64, sleep: &dyn Fn(u64), stop: &dyn Fn() -> bool, quiet: u64) -> bool {
+    wait_while(&|| remaining_ms(now(), last(), quiet), sleep, stop)
+}
+
+fn wait_while(left: &dyn Fn() -> u64, sleep: &dyn Fn(u64), stop: &dyn Fn() -> bool) -> bool {
     loop {
         if stop() {
             return false;
         }
-        let left = remaining_ms(now(), last(), quiet);
+        let left = left();
         if left == 0 {
             return true;
         }
@@ -100,6 +135,16 @@ mod tests {
         assert!(clock.get() >= last.get() + 500, "the tile starts only 500 ms after the LAST input: clock {} last {}", clock.get(), last.get());
         assert!(slept.get() >= 700, "100 ms ago + the 200 ms already waited + a fresh 500: slept {}", slept.get());
         assert!(sleeps.get() >= 14, "it looks again every 50 ms at most, not in one long sleep: {}", sleeps.get());
+    }
+
+    /// #1163: typing holds background work too, for its own, longer, quiet time.
+    #[test]
+    fn a_job_waits_for_whichever_of_develop_and_typing_ends_later() {
+        assert_eq!(left_ms(10_000, 0, 500, 0), 0, "neither");
+        assert_eq!(left_ms(10_000, 0, 500, 9_900), TYPING_QUIET_MS - 100, "a key 100 ms ago, no Develop input");
+        assert_eq!(left_ms(10_000, 9_900, 500, 0), 400, "Develop input alone, as before");
+        assert_eq!(left_ms(10_000, 9_900, 500, 9_800), TYPING_QUIET_MS - 200, "both: the later end");
+        assert_eq!(left_ms(20_000, 9_900, 500, 9_800), 0, "both long ago");
     }
 
     #[test]

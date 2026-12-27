@@ -25,6 +25,7 @@ pub mod statuses;
 pub mod receipts;
 use statuses::NEW_IMPORT_STATUS;
 pub use statuses::{CollectionStatus, StatusEdit, STATUS_COLORS, STATUS_NAME_MAX};
+mod carry;
 mod missing;
 mod sync;
 mod media_resources;
@@ -76,6 +77,8 @@ fn lens_snapshot(existing: Option<&str>, new_json: &str, setting: bool, carry: b
 }
 pub use sync::SyncReport;
 pub mod change_key;
+mod move_stacks;
+pub use move_stacks::{Arrangement, PlacedStack};
 pub mod ops;
 mod remove;
 pub use remove::{Removed, RemovedListed, RemovedPhoto, RemovedRow};
@@ -84,6 +87,7 @@ pub mod writer;
 pub mod xmp;
 
 pub use change_key::ChangeKey;
+pub use carry::{CarriedRun, CarryItem, CarryPlan, CarryStack, Develop, MovedBack, Personal};
 pub use ops::{Conflict, Fact, FlagChange, Op, StackKinds, StackName, PrevMsg, TagEdit, MAX_HAND_SCORE};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
@@ -464,6 +468,14 @@ impl std::fmt::Display for SeqId {
     }
 }
 
+/// What a loose photo's file name is marked with in its own name's key (`names`, scope `grouping`): Windows allows `*` in no file name (#1162).
+pub const LOOSE: char = '*';
+
+/// The key a single photo's own name is stored under: `<collection dir>|*<file>`.
+pub(crate) fn own_name_key(dir: &str, file: &str) -> String {
+    format!("{}|{LOOSE}{file}", pathkey::canon(dir))
+}
+
 /// How many undoable changes each history scope keeps (newest win). Not a JW
 /// decision — a bound so the table cannot grow forever; raise it freely.
 pub const HISTORY_CAP: i64 = 500;
@@ -777,14 +789,16 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
-    pub fn move_photos(&self, from: &str, to: &str, files: &[String]) -> Result<()> {
+    ///
+    /// `named` are the photos whose stack's name goes with them (#1178); [`Op::MoveFiles`] handles the stacks themselves.
+    pub fn move_photos(&self, from: &str, to: &str, files: &[String], named: &[String]) -> Result<()> {
         let (from, to) = (pathkey::canon_keep_case(from), pathkey::canon_keep_case(to));
         let dest_id: i64 = self
             .tx
             .query_row("SELECT id FROM collections WHERE path=?1 COLLATE NOCASE", [&to], |r| r.get(0))
             .optional()?
             .context("the destination collection is not registered")?;
-        Catalog::rekey_photos_tx(&self.tx, &from, &to, dest_id, files)
+        Catalog::rekey_photos_tx(&self.tx, &from, &to, dest_id, files, named)
     }
 
     /// Is the photo on its collection's shortlist (#839)?
@@ -3196,6 +3210,15 @@ impl Catalog {
         Ok(v)
     }
 
+    /// The changes of `scope`'s applied steps that name something, newest first (#1162). Only those rows are read and parsed:
+    /// this is asked on every open of some collections, and a step over a whole shoot is a big row (500 of them took 100 ms).
+    pub fn history_naming(&self, scope: &str) -> Result<Vec<Op>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(r#"SELECT op FROM history WHERE scope=?1 AND undone=0 AND instr(op, '"op":"set_name"') > 0 ORDER BY id DESC"#)?;
+        let rows = st.query_map([scope], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.iter().map(|op| Ok(serde_json::from_str(op)?)).collect()
+    }
+
     /// The mosaic of an HDR merge (#626 4c-2): the row the merge made, if it has one.
     pub fn hdr_mosaic_get(&self, merge: &str) -> Result<Option<HdrMosaicRow>> {
         Ok(self
@@ -4214,7 +4237,7 @@ impl Catalog {
     /// from `source_path` into it, with everything the catalog keyed by their
     /// path: the photo rows (flag, label, capture time), develop edits and
     /// recents, re-keyed from the old path to the new one. They leave the
-    /// source's stacks; in the new collection they have no entry, so it is
+    /// source's stacks (a move the user makes is [`Op::MoveFiles`], which takes the stacks along); in the new collection they have no entry, so it is
     /// grouped fresh when opened. One transaction: a clash (a photo row
     /// already at a new path) fails the whole move and changes nothing.
     /// Returns the new collection's id. Moving the files on disk is the
@@ -4236,7 +4259,7 @@ impl Catalog {
             params![dest_path, name],
         )?;
         let dest_id: i64 = tx.query_row("SELECT id FROM collections WHERE path=?1", [&dest_path], |r| r.get(0))?;
-        Self::rekey_photos_tx(&tx, &source_path, &dest_path, dest_id, files)?;
+        Self::rekey_photos_tx(&tx, &source_path, &dest_path, dest_id, files, &[])?;
         tx.commit()?;
         Ok(dest_id)
     }
@@ -4244,7 +4267,7 @@ impl Catalog {
     /// The photos' rows and everything keyed by their path, moved from `source_path` to `dest_path` (already a row, `dest_id`).
     /// Shared by [`Catalog::collection_adopt_files`] and [`CatalogTx::move_photos`] (#55). A photo row already at a new path
     /// fails the whole thing: the caller's transaction rolls back.
-    fn rekey_photos_tx(tx: &rusqlite::Transaction, source_path: &str, dest_path: &str, dest_id: i64, files: &[String]) -> Result<()> {
+    fn rekey_photos_tx(tx: &rusqlite::Transaction, source_path: &str, dest_path: &str, dest_id: i64, files: &[String], named: &[String]) -> Result<()> {
         let src_id: Option<i64> = tx
             .query_row("SELECT id FROM collections WHERE path=?1", [&source_path], |r| r.get(0))
             .optional()?;
@@ -4301,11 +4324,33 @@ impl Catalog {
                    prev=replace(prev, ?3, ?4) WHERE scope=?1",
                 params![format!("image:{old}"), format!("image:{new}"), q_old, q_new],
             )?;
-            tx.execute(
-                "UPDATE history SET op=replace(op, ?1, ?2), inverse=replace(inverse, ?1, ?2), prev=replace(prev, ?1, ?2)
-                 WHERE scope='library' AND (instr(op, ?1) > 0 OR instr(inverse, ?1) > 0 OR instr(prev, ?1) > 0)",
-                params![q_old, q_new],
-            )?;
+            // Its own name too (#1174), with that name's conflict mark and the steps that gave it, so they still undo.
+            let (own_old, own_new) = (own_name_key(source_path, f), own_name_key(dest_path, f));
+            let (mark_old, mark_new) = (ChangeKey::name(&own_old), ChangeKey::name(&own_new));
+            tx.execute("UPDATE OR REPLACE names SET key=?2 WHERE scope='grouping' AND key=?1", params![own_old, own_new])?;
+            tx.execute("UPDATE OR IGNORE last_change SET path=?2 WHERE path=?1", params![mark_old.as_str(), mark_new.as_str()])?;
+            let mut words = vec![
+                (q_old, q_new),
+                (format!("\"{own_old}\""), format!("\"{own_new}\"")),
+                (format!("\"{}\"", mark_old.as_str()), format!("\"{}\"", mark_new.as_str())),
+            ];
+            // A stack's name is stored under its anchor photo too (#1178): it goes when the stack's name does.
+            if named.contains(f) {
+                let key = |dir: &str| format!("{}|{f}", pathkey::canon(dir));
+                let (old, new) = (key(source_path), key(dest_path));
+                let (mark_old, mark_new) = (ChangeKey::name(&old), ChangeKey::name(&new));
+                tx.execute("UPDATE OR REPLACE names SET key=?2 WHERE scope='grouping' AND key=?1", params![old, new])?;
+                tx.execute("UPDATE OR IGNORE last_change SET path=?2 WHERE path=?1", params![mark_old.as_str(), mark_new.as_str()])?;
+                words.push((format!("\"{old}\""), format!("\"{new}\"")));
+                words.push((format!("\"{}\"", mark_old.as_str()), format!("\"{}\"", mark_new.as_str())));
+            }
+            for (q_old, q_new) in words {
+                tx.execute(
+                    "UPDATE history SET op=replace(op, ?1, ?2), inverse=replace(inverse, ?1, ?2), prev=replace(prev, ?1, ?2)
+                     WHERE scope='library' AND (instr(op, ?1) > 0 OR instr(inverse, ?1) > 0 OR instr(prev, ?1) > 0)",
+                    params![q_old, q_new],
+                )?;
+            }
             // The source's cover must not name a photo that is no longer there.
             if let Some(src) = src_id {
                 tx.execute(
@@ -5811,6 +5856,32 @@ mod open_copy_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_naming_gives_the_applied_naming_steps_newest_first() {
+        let root = std::env::temp_dir().join(format!("sl-history-naming-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (cat, _) = super::Catalog::open_at(&root.join("c.slcat"), None).unwrap();
+        let name = |k: &str| super::Op::SetName { scope: "grouping".into(), key: k.into(), name: None, stack: None };
+        let flag = super::Op::SetFlag { path: "c:/shoot/a.cr3".into(), flag: 1 };
+        let ids: Vec<i64> = cat
+            .transaction(|tx| {
+                [name("c:/shoot|a.cr3"), flag.clone(), super::Op::Batch { ops: vec![flag.clone(), name("c:/shoot|b.cr3")] }, name("c:/shoot|c.cr3")]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, op)| {
+                        let json = serde_json::to_string(op)?;
+                        tx.history_push(&super::NewHistory { scope: "library".into(), msg_id: format!("m{i}"), topic: "t".into(), actor: "user".into(), label: "l".into(), op: json.clone(), inverse: json, prev: "[]".into() })
+                    })
+                    .collect()
+            })
+            .unwrap();
+        cat.transaction(|tx| tx.history_set_state(ids[3], true)).unwrap();
+        let got = cat.history_naming("library").unwrap();
+        assert_eq!(got, vec![super::Op::Batch { ops: vec![flag, name("c:/shoot|b.cr3")] }, name("c:/shoot|a.cr3")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #1141: a photo's undo orders its own steps and the library's by time, so a clock set back between two pushes must not put the second before the first.
     #[test]
     fn a_step_pushed_after_the_clock_went_back_is_still_the_later_one() {

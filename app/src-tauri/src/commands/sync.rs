@@ -123,6 +123,12 @@ pub fn sync_folders(cat: &Catalog, targets: Vec<Target>, cancel: &AtomicBool, pr
     Ok(out)
 }
 
+/// [`sync_folders`], then what moved photos keep (#1157): the listings it took say what has gone.
+pub fn sync_and_carry(cat: &Catalog, targets: Vec<Target>, cancel: &AtomicBool, progress: &mut dyn FnMut(usize, usize)) -> Result<(Vec<FolderReport>, crate::carry::Carried), String> {
+    let reports = sync_folders(cat, targets, cancel, progress)?;
+    Ok((reports, crate::carry::run(cat)))
+}
+
 /// One listed folder's new folders only (#1138, Settings' "Add new folders automatically"): Synchronize's walk and rules for it, adding what is not a
 /// collection yet. Returns (folders checked, folders added).
 pub fn add_new(cat: &Catalog, settings: &Settings, path: &str) -> Result<(usize, usize), String> {
@@ -160,12 +166,15 @@ pub fn run(ctx: &Ctx) -> Result<Run, String> {
         let cancel = CancelFlag::default();
         tasks::register_cancel(task, cancel.clone());
         let flag = cancel.shared();
-        let reports = sync_folders(&cat, targets, &flag, &mut |done, total| {
+        let (reports, carried) = sync_and_carry(&cat, targets, &flag, &mut |done, total| {
             tasks::set_total(task, total);
             tasks::progress(task, done);
         })
         .map_err(anyhow::Error::msg)?;
-        let text = folders_text(&reports);
+        let mut text = folders_text(&reports);
+        if let Some(line) = carried.line() {
+            text = format!("{text}; {line}");
+        }
         crate::applog::proc(&format!("synchronize: {text}"));
         if reports.iter().any(|f| f.report.as_ref().is_some_and(|r| r.cancelled)) || flag.load(Ordering::Relaxed) {
             return Err(storylight_pipeline::Cancelled.into());

@@ -193,7 +193,7 @@ fn a_cover_cannot_point_at_a_photo_of_another_collection_and_a_move_that_clears_
     let e = apply(&Op::SetCover { collection: SRC.into(), cover: Some(format!("{DST}/a.cr3")) }).unwrap_err();
     assert!(e.downcast_ref::<Conflict>().is_some(), "a cover in another collection must be a Conflict, got {e:#}");
     // a move of the cover photo clears the cover and publishes that
-    let go = Op::MoveFiles { from: SRC.into(), to: DST.into(), files: files(&["a.cr3"]), to_name: Some("Moved".into()), hide_from: false, guard: vec![] };
+    let go = Op::MoveFiles { from: SRC.into(), to: DST.into(), files: files(&["a.cr3"]), to_name: Some("Moved".into()), hide_from: false, guard: vec![], hidden: vec![], arrange: None };
     let facts = cat
         .transaction(|tx| {
             let (fwd, back) = go.apply_recorded(tx, &by)?;
@@ -267,4 +267,43 @@ fn a_moved_photo_is_marked_for_its_sidecar_at_the_new_place() {
     let dirty = cat.sidecar_dirty().unwrap();
     assert!(dirty.iter().any(|p| p.eq_ignore_ascii_case(&new)) && !dirty.iter().any(|p| p.eq_ignore_ascii_case(&old)), "{dirty:?}");
     assert_eq!(cat.photo_edited_at(&storylight_ingest::location::File::parse(&new).unwrap()).unwrap(), before, "a move is not an edit");
+}
+
+/// #1174: a single photo's own name (a `names` row under `<folder>|*<file>`) moves with it, with its conflict mark and the step that gave it, so it still undoes.
+#[test]
+fn adopting_carries_a_photos_own_name() {
+    let cat = seeded("ownname");
+    let (old, new) = (format!("{SRC}|*a.cr3"), format!("{DST}|*a.cr3"));
+    cat.set_name("grouping", &old, Some("Monarch")).unwrap();
+    let step = |name: &str| format!(r#"{{"op":"set_name","scope":"grouping","key":"{old}","name":{name},"stack":null}}"#);
+    cat.transaction(|tx| {
+        tx.set_last_change(&storylight_catalog::ChangeKey::name(&old), "name", "m1")?;
+        tx.history_push(&NewHistory {
+            scope: "library".into(),
+            msg_id: "m1".into(),
+            topic: "stack.name.set".into(),
+            actor: "user".into(),
+            label: "Rename".into(),
+            op: step("\"Monarch\""),
+            inverse: step("null"),
+            prev: format!(r#"[{{"key":"name:{old}","field":"name","msg":null}}]"#),
+        })?;
+        Ok(())
+    })
+    .unwrap();
+
+    cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
+
+    let names = cat.names("grouping").unwrap();
+    assert_eq!(names.get(&new).map(String::as_str), Some("Monarch"), "{names:?}");
+    assert!(!names.contains_key(&old), "{names:?}");
+    cat.transaction(|tx| {
+        assert_eq!(tx.last_change(&storylight_catalog::ChangeKey::name(&new), "name")?.as_deref(), Some("m1"));
+        Ok(())
+    })
+    .unwrap();
+    let lib = cat.history_list("library", 10).unwrap();
+    let kept = format!("{} {}", serde_json::to_string(&lib[0].op).unwrap(), serde_json::to_string(&lib[0].inverse).unwrap());
+    assert!(kept.matches(&new).count() == 2 && !kept.contains(&old), "{kept}");
+    assert_eq!(lib[0].prev[0].key.as_str(), format!("name:{new}"));
 }

@@ -1,10 +1,12 @@
 //! `stack.name.set` — name (or clear the name of) a grouping: a stack or a single.
 //!
 //! Request payload: `{ "key": "<collection dir>|<anchor filename>", "name":
-//! "…" (empty clears), "actor"?: "user" }`. The name lives in two places — the
-//! `names` table keyed by grouping key, and, when the anchor is in a stack, that
-//! stack's own `name` (the home screen reads it). Both old values are recorded,
-//! so an undo puts both back. Publishes `stack.changed` for the collection.
+//! "…" (empty clears), "actor"?: "user" }`. A stack's name lives in two places,
+//! the `names` table keyed by grouping key and the stack's own `name` (the home
+//! screen reads it). A loose photo's lives in the `names` table under
+//! [`loose_key`], a key no stack is named by, so a stack's name never lands on a
+//! photo that leaves it (#309, #1162). Old values are recorded, so an undo puts
+//! them back. Publishes `stack.changed` for the collection.
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
@@ -16,6 +18,14 @@ use crate::commands::{apply_change, Change, Run};
 pub const TOPIC: &str = "stack.name.set";
 /// The `names` table scope groupings are named in (library_cmds' SCOPE).
 pub const SCOPE: &str = "grouping";
+
+/// What a loose photo's file name is marked with in its name's key; the catalog's moves carry such a row (#1174).
+pub use storylight_catalog::LOOSE;
+
+/// The key a loose photo's own name is stored under: `<collection dir>|*<file>`.
+pub fn loose_key(key: &str) -> Option<String> {
+    key.rsplit_once('|').map(|(dir, file)| format!("{dir}|{LOOSE}{file}"))
+}
 
 /// Parse the request into the change it asks for.
 pub fn run(msg: &Message) -> Result<Run, String> {
@@ -29,7 +39,9 @@ pub fn run(msg: &Message) -> Result<Run, String> {
 }
 
 /// The change: the grouping's stored name, and the name of the stack its anchor
-/// sits in (found inside the transaction, so it is the stack as it is now).
+/// sits in (found inside the transaction, so it is the stack as it is now). For a
+/// photo in no stack, the photo's own name, and the row an older build wrote for
+/// it under the plain key goes, or a cleared name would come back from it.
 fn change(key: String, name: Option<String>, actor: Actor) -> Change {
     let (k, n, shown) = (key.clone(), name.clone(), name.clone());
     Change {
@@ -38,12 +50,12 @@ fn change(key: String, name: Option<String>, actor: Actor) -> Change {
                 Some((dir, anchor)) => tx.stack_by_member(dir, anchor)?,
                 None => None,
             };
-            Ok(vec![Op::SetName {
-                scope: SCOPE.into(),
-                key: k,
-                name: n.clone(),
-                stack: stack.map(|(uuid, _)| StackName { uuid, name: n }),
-            }])
+            let set = |key, name, stack| Op::SetName { scope: SCOPE.into(), key, name, stack };
+            Ok(match (stack, loose_key(&k)) {
+                (Some((uuid, _)), _) => vec![set(k, n.clone(), Some(StackName { uuid, name: n }))],
+                (None, Some(own)) => vec![set(own, n, None), set(k, None, None)],
+                (None, None) => vec![set(k, n, None)],
+            })
         }),
         scope: history::LIBRARY.into(),
         actor,
@@ -80,7 +92,7 @@ mod tests {
             json!({"key": r"E:\Photography\Shoot\|a.cr3", "name": "Sunset"}),
         );
         crate::commands::execute(crate::commands::find(TOPIC).unwrap(), &cat, storylight_bus::bus(), &msg).unwrap();
-        assert_eq!(cat.names(SCOPE).unwrap().into_iter().collect::<Vec<_>>(), vec![("e:/photography/shoot|a.cr3".to_string(), "Sunset".to_string())]);
+        assert_eq!(cat.names(SCOPE).unwrap().into_iter().collect::<Vec<_>>(), vec![("e:/photography/shoot|*a.cr3".to_string(), "Sunset".to_string())]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

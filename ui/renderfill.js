@@ -76,6 +76,7 @@ function flushRenderReady() {
   renderReadyTimer = null;
   const ready = renderReadyQueue;
   renderReadyQueue = new Set();
+  settleTurned(ready); // (#1164: an older render must not put a turned tile back)
   if (!ready.size) return;
   const repainted = new Map();
   document.querySelectorAll("img.thumb").forEach((img) => {
@@ -99,7 +100,8 @@ function flushRenderReady() {
   // An edited photo's render landing is the case that was slow to show (#699): the spinner goes, the log says how many
   // tiles took it.
   for (const k of ready) {
-    if (renderStale.get(k) === true) {
+    if (typeof renderStale.get(k) === "string") renderStale.delete(k); // it was drawn after all
+    else if (renderStale.get(k) === true) {
       renderStale.delete(k);
       slog(`render ready after an edit: ${repainted.get(k) || 0} tile(s) repainted for ${k.split("/").pop()}`, "info");
     }
@@ -107,6 +109,15 @@ function flushRenderReady() {
   paintStale();
   paintStandins();
   renderPillSyncViews(); // the photo's render is no longer out of date: its pill goes (#837)
+}
+
+/// The backend could not draw this photo (#1172): a tile waiting for it says so. An edit not yet asked for (false) keeps waiting.
+function onRenderedFailed(path, why) {
+  const k = renderTickKey(path);
+  if (renderStale.get(k) !== true) return;
+  renderStale.set(k, why || "drawing failed");
+  paintStale();
+  renderPillSyncViews();
 }
 
 /// Ask the backend to draw what the open collection is missing, and learn what it already has.
@@ -132,7 +143,15 @@ const renderRefreshTimers = new Map();
 /// so an older render that lands first does not clear the spinner.
 // (renderStale, the photos whose render is out of date, is data.marks.stale)
 
-function setTileSpin(host, on, path) {
+function setTileSpin(host, on, path, why) {
+  let bad = host.querySelector(":scope > .tile-failed");
+  if (why && !bad) {
+    bad = document.createElement("span");
+    bad.className = "tile-failed";
+    bad.textContent = "!";
+    host.appendChild(bad);
+  } else if (!why && bad) bad.remove();
+  if (why && bad) bad.title = `Couldn't draw this photo: ${why}`;
   let spin = host.querySelector(":scope > .tile-spin");
   if (on && !spin) {
     spin = document.createElement("span");
@@ -152,11 +171,23 @@ function reportVisibleWaits() {
   const spinning = [...document.querySelectorAll(".tile-spin, .render-pill.on")].map((e) => e.dataset.path);
   const hdr = typeof hdrState !== "undefined" && hdrState.preview.status === "running" && hdrState.merge.status === "idle" ? hdrState.sources.map((s) => s.path) : [];
   const all = [...new Set([...spinning, ...hdr].filter(Boolean))].sort();
-  const key = JSON.stringify(all);
+  const front = frontWait();
+  const key = JSON.stringify(front ? [all, front] : all);
   const root = document.documentElement;
   if ((root.dataset.visibleWaits || "[]") === key) return;
   root.dataset.visibleWaits = key;
-  if (window.Bus) window.Bus.publish("attention/waiting", { paths: all });
+  if (window.Bus) window.Bus.publish("attention/waiting", { paths: all, front });
+}
+
+/// The photo full view or preview-view is waiting to show (#1172): from the ask until its picture loads or fails, however long, and
+/// gone when the view closes or moves on. The backend draws it before anything else.
+function frontWait() {
+  const fv = document.getElementById("fullview");
+  if (fv && typeof fullViewIsOpen === "function" && fullViewIsOpen()) {
+    return fvShown && (renderPicPending(fv.querySelector(".fv-pic")) || (fullView && fullView.deepLoading)) ? fvShown : null;
+  }
+  const pv = document.getElementById("preview-view");
+  return pv && typeof previewView !== "undefined" && previewView && pvShown && renderPicPending(pv.querySelector(".pv-pic")) ? pvShown : null;
 }
 
 /// A stale tile borrows a larger picture of its photo that is already in the page (#699): the preview-view's, which
@@ -176,12 +207,19 @@ function borrowLargerPicture() {
 
 /// Show the spinner on every tile of a stale photo: the drawer's frames, and a stack's cover (its top sheet).
 function paintStale(root = document) {
+  paintTurned();
   borrowLargerPicture();
-  root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => setTileSpin(fig, renderStale.has(renderTickKey(fig.dataset.path)), fig.dataset.path));
+  // a stale entry is false (not asked yet), true (asked) or why its draw failed (#1172)
+  const paint = (host, path) => {
+    const v = renderStale.get(renderTickKey(path));
+    const why = typeof v === "string" ? v : "";
+    setTileSpin(host, v !== undefined && !why, path, why);
+  };
+  root.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => paint(fig, fig.dataset.path));
   root.querySelectorAll("#library-body .grouping .stack").forEach((stack) => {
     const imgs = stack.querySelectorAll("img.thumb[data-path]");
     const top = imgs[imgs.length - 1];
-    if (top) setTileSpin(stack, renderStale.has(renderTickKey(top.dataset.path)), top.dataset.path);
+    if (top) paint(stack, top.dataset.path);
   });
   // every spinner on the page, whichever part of it was just painted
   reportVisibleWaits();
@@ -251,7 +289,7 @@ const renderPicPending = (pic) => !!pic && !!pic.dataset.asked && pic.dataset.lo
 /// moment none of those holds, and gives up (hides, and says why in the log) after renderPillGiveUpMs.
 function renderPillSync(root, pic, path, visible, deep, host) {
   if (!root || !pic) return;
-  const want = () => visible && !!path && (renderPicPending(pic) || renderStale.has(renderTickKey(path)) || !!deep);
+  const want = () => visible && !!path && (renderPicPending(pic) || typeof renderStale.get(renderTickKey(path)) === "boolean" || !!deep);
   const st = root._renderPill || (root._renderPill = { show: 0, giveUp: 0, gaveUp: false });
   const paint = (on) => {
     let pill = (host || root).querySelector(":scope > .render-pill");
@@ -297,6 +335,7 @@ function renderPillSync(root, pic, path, visible, deep, host) {
 
 /// Sync the pill of the full view and of the preview view (each is a no-op when it is not on screen).
 function renderPillSyncViews() {
+  reportVisibleWaits(); // the photo in front may have changed, whatever the pill does (#1172)
   const fv = document.getElementById("fullview");
   if (fv) renderPillSync(fv, fv.querySelector(".fv-pic"), fvShown, fullViewIsOpen(), !!(fullView && fullView.deepLoading), fv);
   const pv = document.getElementById("preview-view");
@@ -305,6 +344,7 @@ function renderPillSyncViews() {
 
 if (window.Bus) {
   window.Bus.on("rendered/ready", (p) => p && p.path && onRenderedReady([p.path]));
+  window.Bus.on("rendered/failed", (p) => p && p.path && onRenderedFailed(p.path, p.why));
   window.Bus.on("develop.saved", (p) => p && p.path && scheduleRenderRefresh(p.path));
   window.Bus.on("develop.changed", (p) => p && p.path && scheduleRenderRefresh(p.path));
 }

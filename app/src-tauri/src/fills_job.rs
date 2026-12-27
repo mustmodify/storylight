@@ -71,7 +71,8 @@ pub fn availability_in(dirs: &[std::path::PathBuf]) -> Result<(), String> {
     if dirs.iter().any(|d| d.join(DML_FILE).is_file() || d.join(CPU_FILE).is_file()) {
         Ok(())
     } else {
-        Err("Remove needs the removal model, which is not installed. It is a download (models_download_run with id remove, or Settings > Models).".to_string())
+        let mb = storylight_vision::models::find("remove").map_or(0, |m| m.total_bytes()) as f64 / 1e6;
+        Err(format!("Remove needs the removal model, a {mb:.0} MB download (models_download_run with id remove)."))
     }
 }
 

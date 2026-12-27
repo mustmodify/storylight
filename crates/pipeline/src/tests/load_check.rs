@@ -52,7 +52,7 @@ fn the_first_picture_draws_the_same_bytes_as_an_8_bit_texture_did() {
         assert!(vp.showing_preview());
         vp.render().expect("render");
         let now = vp.read_offscreen().expect("read");
-        let old = load_check::preview_through_texture(&vp, &rgba, w, h).expect("old");
+        let old = load_check::preview_through_texture(&vp, &rgba, w, h, wgpu::TextureUsages::empty()).expect("old");
         let view = old.create_view(&Default::default());
         vp.preview_bind_group = Some(vp.display_bind(&view, &view, &vp.no_detail, &vp.no_base));
         vp.render().expect("render");
@@ -60,6 +60,18 @@ fn the_first_picture_draws_the_same_bytes_as_an_8_bit_texture_did() {
         assert!(now.iter().any(|&v| v > 100), "something is drawn");
         let worst = now.iter().zip(&was).map(|(&a, &b)| (a as i32 - b as i32).abs()).max().unwrap_or(0);
         assert!(worst <= allowed, "{w}x{h} in {win:?}: {worst} codes from the old texture");
+    }
+}
+
+/// The noise (#1161) is the two sizes, each copied without storage usage and with it, and it differs from load to load: a
+/// texture left holding the last load's pixels would be counted.
+#[test]
+fn the_check_copies_noise_without_and_with_storage_usage() {
+    for ((w, h), pair) in load_check::NOISE.iter().zip(load_check::WAYS[4..].chunks(2)) {
+        assert_eq!(pair, [format!("noise {w}x{h}, copied without storage usage"), format!("noise {w}x{h}, copied with storage usage")]);
+        let (a, b) = (load_check::noise(*w, *h, 0), load_check::noise(*w, *h, 1));
+        assert_eq!(a.len(), (w * h * 4) as usize);
+        assert!(a.iter().zip(&b).filter(|(x, y)| x != y).count() > a.len() / 2);
     }
 }
 
@@ -142,7 +154,7 @@ fn upload_timing() {
             runs[2]
         };
         let mp = (w * h) as f32 / 1e6;
-        let old = time(&mut || drop(load_check::preview_through_texture(&vp, &rgba, w, h).expect("old")));
+        let old = time(&mut || drop(load_check::preview_through_texture(&vp, &rgba, w, h, wgpu::TextureUsages::empty()).expect("old")));
         let new = time(&mut || drop(vp.upload_preview(&rgba, w, h).expect("new")));
         let mib = |bytes: u32| (w * h) as f64 * bytes as f64 / (1 << 20) as f64;
         println!("first picture {mp:.0} MP: old {:.0} ms on the thread, {:.0} ms done, texture {:.0} MiB | new {:.0} ms, {:.0} ms, {:.0} MiB", old.0, old.1, mib(4), new.0, new.1, mib(8));
@@ -151,4 +163,70 @@ fn upload_timing() {
         let new = time(&mut || vp.convert_into(&texture, &d).expect("new"));
         println!("working image {mp:.0} MP: old {:.0} ms on the thread, {:.0} ms done | new {:.0} ms, {:.0} ms", old.0, old.1, new.0, new.1);
     }
+}
+
+/// #1170: a slider's frame at full, half and quarter size, until the card has drawn it. Numbers to read, not a check.
+#[test]
+#[ignore]
+fn drag_size_timing() {
+    let (iw, ih) = (6000u32, 4000u32);
+    let rgba: Vec<u8> = noise16((iw * ih * 4) as usize).iter().map(|&v| (v >> 8) as u8).collect();
+    let d = image(Samples::Rgba8(rgba), iw, ih);
+    let Some(mut vp) = test_viewport(64, 64) else {
+        crate::tests::no_gpu("GPU window");
+        return;
+    };
+    println!("adapter: {}", vp.adapter_info);
+    vp.load_decoded_image(&d).expect("load");
+    vp.resize(3200, 2000);
+    for scale in [1.0f32, 0.5, 0.25] {
+        vp.set_draft(scale);
+        for (name, detail, noise) in [("exposure", false, false), ("all detail sliders", true, false), ("noise reduction moving", true, true)] {
+            if detail {
+                (vp.params.texture, vp.params.clarity, vp.params.dehaze, vp.params.sharpen_amount) = (0.5, 0.5, 0.3, 0.8);
+                (vp.params.highlights, vp.params.shadows) = (-0.5, 0.5);
+            }
+            let mut ms: Vec<f32> = (0..9)
+                .map(|i| {
+                    vp.device.poll(wgpu::PollType::Wait).expect("poll");
+                    vp.params.exposure_ev = 0.01 * i as f32;
+                    vp.params.noise_luminance = if noise { 0.3 + 0.01 * i as f32 } else { 0.0 };
+                    let t = Instant::now();
+                    vp.render().expect("render");
+                    vp.device.poll(wgpu::PollType::Wait).expect("poll");
+                    t.elapsed().as_secs_f32() * 1000.0
+                })
+                .collect();
+            ms.sort_by(f32::total_cmp);
+            println!("{scale} of 3200x2000 {name}: median {:.1} ms, worst {:.1} ms", ms[4], ms[8]);
+        }
+        (vp.params.texture, vp.params.clarity, vp.params.dehaze, vp.params.sharpen_amount) = (0.0, 0.0, 0.0, 0.0);
+        (vp.params.highlights, vp.params.shadows) = (0.0, 0.0);
+    }
+}
+
+/// #1170: a smaller drag frame is the same picture scaled up over the whole window, and a picture shown at or past its own pixels is
+/// drawn full size whatever was asked.
+#[test]
+fn a_smaller_frame_is_the_same_picture_and_never_a_zoomed_one() {
+    let Ok(mut vp) = Viewport::new_offscreen(200, 200, wgpu::TextureFormat::Rgba8Unorm) else {
+        crate::tests::no_gpu("GPU adapter");
+        return;
+    };
+    let rgba: Vec<u8> = (0..800u32 * 800).flat_map(|i| [(i % 800 * 255 / 800) as u8, (i / 800 * 255 / 800) as u8, 90, 255]).collect();
+    vp.load_decoded_image(&image(Samples::Rgba8(rgba), 800, 800)).expect("load");
+    vp.render().expect("render");
+    assert!(!vp.drew_small());
+    let full = vp.read_offscreen().expect("read");
+    vp.set_draft(0.5);
+    vp.render().expect("render");
+    assert!(vp.drew_small());
+    let small = vp.read_offscreen().expect("read");
+    assert!(vp.lost().is_none(), "{:?}", vp.lost());
+    let apart: u64 = full.iter().zip(&small).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+    assert_eq!(small.len(), full.len());
+    assert!(apart / (full.len() as u64) < 3, "the same picture, {} levels apart on average", apart / full.len() as u64);
+    vp.panes = vec![Pane { window: [0.0, 0.0, 0.2, 0.2], ..Pane::FULL }];
+    vp.render().expect("render");
+    assert!(!vp.drew_small(), "160 pixels of the photo over 200: past its own pixels");
 }

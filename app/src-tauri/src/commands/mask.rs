@@ -184,8 +184,10 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
     // #1132: a region group without the model is made when the model has been downloaded
     let asked = p.get("group").and_then(Value::as_str).unwrap_or_default();
     let by_region = asked != "subject" && !storylight_library::face_parts::is_group(asked) && storylight_library::ai_mask::check_group(asked).is_ok();
-    if by_region && crate::commands::photo_known(c.cat, &path).map_err(|e| e.to_string())? {
-        if let Some(later) = crate::region_model::defer(c, std::slice::from_ref(&path)) {
+    // #1169: and a subject mask the same way, behind its own download
+    let needs: &[&'static str] = if asked == "subject" { &["subject"] } else if by_region { &["regions"] } else { &[] };
+    if !needs.is_empty() && crate::commands::photo_known(c.cat, &path).map_err(|e| e.to_string())? {
+        if let Some(later) = crate::region_model::defer_for(c, std::slice::from_ref(&path), needs) {
             return later;
         }
     }

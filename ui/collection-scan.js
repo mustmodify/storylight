@@ -200,6 +200,8 @@ const samePath = (a, b) =>
 function adoptStacks(path, stacks) {
   const here = !!openCollection && samePath(openCollection.path, path);
   const next = here && scanActive ? reconcileMidScan(groupings, stacks) : stacks;
+  // a name typed and not yet saved (#1163) is not undone by stacks read before the save
+  for (const g of next) if (naming.saving.has(g.key)) Object.assign(g, { name: naming.saving.get(g.key).name, is_stack: true });
   groupingsCache.set(path, next);
   if (here) groupings = next;
   return here;
@@ -533,9 +535,8 @@ async function stackUpdate({ uuid = null, images = null, keepLoupe = false }) {
 /// edit (the scan stands aside and the stacks it streamed are reconciled), and filed under the collection that was
 /// open when the name was typed, not the one open when the reply came. Returns whether that collection is still the
 /// one on screen (then `groupings` is the new state and the caller paints).
-async function keepDraftNamed(g, name) {
-  if (!openCollection) return false;
-  const path = openCollection.path;
+async function keepDraftNamed(g, name, path = openCollection && openCollection.path) {
+  if (!path) return false;
   const release = await holdBackground(path);
   try {
     const persisted = await stackRequest({ path, uuid: g.uuid, images: g.frames.map((f) => f.filename), key: g.key, name });
@@ -543,6 +544,42 @@ async function keepDraftNamed(g, name) {
   } finally {
     release();
   }
+}
+
+// Names typed on a draft whose save has not answered (#1163). `saving`: key -> { name, was }, `was` what the card showed before the first of
+// them. `chain`: the end of those saves, so they go one at a time, in the order typed.
+// loose: a queue or set of work in flight: bookkeeping, not state
+const naming = { saving: new Map(), chain: Promise.resolve() };
+
+/// Whether naming `g` is the act of keeping a draft (#321), its first save still out included.
+const namesADraft = (g) => !!g.uuid && (!g.is_stack || naming.saving.has(g.key));
+
+/// Name a draft (#1163): the name is on the screen when this returns, and the save follows as a side effect. `paint()` draws what shows the
+/// name. A refusal puts back what was there before, and says so. Resolves when this save is over.
+function nameDraft(g, name, paint) {
+  if (!openCollection) return naming.chain;
+  const path = openCollection.path;
+  const was = naming.saving.get(g.key)?.was || { name: g.name, is_stack: g.is_stack };
+  const mine = { name, was };
+  naming.saving.set(g.key, mine);
+  Object.assign(g, { name, is_stack: true });
+  paint();
+  naming.chain = naming.chain.then(async () => {
+    try {
+      await keepDraftNamed(g, name, path); // the card already shows what the reply says: nothing to draw again
+      if (naming.saving.get(g.key) === mine) naming.saving.delete(g.key);
+      slog(`draft promoted to stack: ${name} (${g.frames.length} frames)`);
+    } catch (e) {
+      if (naming.saving.get(g.key) === mine) {
+        naming.saving.delete(g.key);
+        const shown = openCollection && samePath(openCollection.path, path) ? groupings.filter((x) => x.key === g.key) : [];
+        for (const x of [g, ...shown]) Object.assign(x, mine.was);
+        paint();
+      }
+      slog(`promote to stack failed, name put back: ${e}`, "error");
+    }
+  });
+  return naming.chain;
 }
 
 /// Merge the groupings named by `keys` into one. The survivor keeps its stack

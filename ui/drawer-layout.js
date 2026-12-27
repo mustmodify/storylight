@@ -121,12 +121,24 @@ function paintViewCard() {
 /// The Utilities card of the stack drawer (#672): Winnow, like the W key, and Dissolve stack, for a stack that has
 /// a uuid (a kept stack and an automatic one both have one; a loose photo has not).
 function stackUtilitiesCardHtml(g) {
-  return `<button type="button" class="btn hrow-btn" data-act="auto-stack" title="Auto on every frame of the stack, one set of values for all of them so the frames do not flicker against each other (white balance is left alone; Ctrl+Z undoes it)">Auto: whole stack</button>` +
+  return rotateRowsHtml("stack") + `<button type="button" class="btn hrow-btn" data-act="auto-stack" title="Auto on every frame of the stack, one set of values for all of them so the frames do not flicker against each other (white balance is left alone; Ctrl+Z undoes it)">Auto: whole stack</button>` +
     `<button type="button" class="btn hrow-btn" data-act="auto-selected" title="Auto on the selected frames, each its own values (white balance is left alone; Ctrl+Z undoes it)">Auto: selected photos</button>` +
     `<label class="hrow auto-fix-strength" title="${esc(AUTO_WORDS.strengthTitle)}">${esc(AUTO_WORDS.strength)} <input type="range" data-util="auto-strength" min="0" max="100" step="5" value="${autoFixStrength}"> <output data-util="auto-strength-out">${autoFixStrength}%</output></label>` +
     (g.uuid
       ? `<button type="button" class="btn hrow-btn" data-act="dissolve" title="Break this stack apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve stack</button>`
       : "");
+}
+
+/// The Utilities card of the Grid and Bento views (#1164): the rotate rows and the collection's own rows.
+function gridUtilitiesCardHtml() {
+  return rotateRowsHtml("stack") + `<button type="button" class="btn hrow-btn" data-act="export-photos">Export photos…</button><button type="button" class="btn hrow-btn" data-act="reveal-collection">Show in Explorer</button>` + privacyRowsHostHtml("");
+}
+
+function wireGridUtilities(loupe) {
+  const c = openCollection;
+  loupe.querySelector('[data-act="export-photos"]').onclick = () => { closeHeaderMenus(); openExportScreen(); };
+  loupe.querySelector('[data-act="reveal-collection"]').onclick = () => invoke("ingest_reveal", { path: c.path });
+  loadPrivacyRows(c);
 }
 
 /// How far the right edge of `els` (the photos or tiles of a screen) ends from the right edge of `box`: where the
@@ -1079,6 +1091,7 @@ function expandStack(g0, stackEl, keep) {
         ${headerMenuHtml("view-stack", "View", "view", viewCardHtml({ size: loupeSize, winnow: winnowState.on }))}
         <span style="flex:1"></span>
         ${headerMenuHtml("stack-utilities", "Utilities", "utilities", stackUtilitiesCardHtml(g))}`}
+        ${synth ? `<span style="flex:1"></span>${headerMenuHtml("grid-utilities", "Utilities", "utilities", gridUtilitiesCardHtml())}` : ""}
       </div>
     </header>
     <div class="loupe-scroll"></div>
@@ -1110,6 +1123,7 @@ function expandStack(g0, stackEl, keep) {
   loupe.querySelector('[data-act="close-stack"]').onclick = () => closeLoupeByUser(); // #899: the X left of the » closes the stack outright, from preview-view too
   loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupeByUser());
   wireHeaderMenus(loupe);
+  if (synth) wireGridUtilities(loupe);
   // the Filter is the collection's single flag filter, in a stack's header as in the Grid view's (#956): a Filter that hides photos says so in the header
   loupe.querySelector("#card-filter-grid").onchange = () => {
     setFlagFilter(filterOfCard(loupe.querySelector("#card-filter-grid")));

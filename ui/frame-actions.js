@@ -146,16 +146,17 @@ function gridSelectedPaths() {
 
 /// A one-item right-click menu (#916): "Copy file path" on the preview-view's photo and on the Collections view's photos, "Copy folder path" on its
 /// collection cards. It is the #frame-menu node, so it is dismissed as the others are.
-function showPathMenu(x, y, { paths, folder = false, offline = false }) {
+function showPathMenu(x, y, { paths, folder = false, offline = false, rotate = false }) {
   hideFrameMenu();
   const menu = document.createElement("div");
   menu.id = "frame-menu";
   menu.className = "ctx-menu";
   const label = folder ? `Copy folder path${offline ? " (offline)" : ""}` : copyPathLabel(paths.length, offline);
-  menu.innerHTML = ctxItemHtml({ label, act: "copypath" });
+  menu.innerHTML = [{ label, act: "copypath" }, ...(rotate ? [{ sep: true }, ...rotateMenuItems(paths.length, offline)] : [])].map(ctxItemHtml).join("");
   document.body.appendChild(menu);
   placePopup(menu, { x, y });
   menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(paths, { folder }); };
+  wireRotateMenu(menu, paths);
 }
 
 /// What "copy path" copies (#916): the selection (selected photos, else the photos of the selected stacks), else the photo preview-view shows, else
@@ -186,6 +187,8 @@ function showFrameMenu(x, y, g) {
     { label: copyPathLabel(n, openCollection && openCollection.offline), act: "copypath" },
     { label: `Export ${plural(n, "photo")}…`, act: "export" }, // #1043
     { sep: true },
+    ...rotateMenuItems(rotateTargets("stack").length, rotateOffline()),
+    { sep: true },
     { label: n === 1 ? "Edit this photo" : "Edit first selected", act: "edit" },
     { label: "Clear selection", act: "clear" },
     ...removeMenuItems(n),
@@ -210,6 +213,7 @@ function showFrameMenu(x, y, g) {
       renderCollection(stackOpen());
     }
   };
+  wireRotateMenu(menu, rotateTargets("stack"));
   menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyShortlist(); };
   menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(drawerSelectedPaths()); };
   menu.querySelector('[data-mact="export"]').onclick = () => { hideFrameMenu(); openExportScreen("selected"); };
@@ -258,10 +262,13 @@ async function moveToNewCollection(files, afterMove) {
   const name = await askName(`Name the new collection (${n} photos):`, "");
   if (!name || !name.trim()) return;
   const path = openCollection.path; // the user may leave while the move runs
+  // The photos the Filter hides stay (#1042); said so a stack whose shown photos all leave keeps its name (#1178).
+  const hidden = [];
+  for (const g of groupings) for (const f of g.frames || []) if (!framePassesFilter(flagFilter, f.path)) hidden.push(f.filename);
   ownMoves++; // its own fact is not a reason to read again: this repaints itself below
   try {
     // One request, one history step (#485): `photo.collection.set` with a name and no `to` makes the collection; Ctrl+Z moves them back
-    const reply = await Bus.request("photo.collection.set", { from: path, files, name: name.trim() });
+    const reply = await Bus.request("photo.collection.set", { from: path, files, name: name.trim(), ...(hidden.length ? { hidden } : {}) });
     const c = reply.collection;
     if (afterMove) afterMove();
     // The frames left this collection; refresh it if it is still the one open.
@@ -873,29 +880,24 @@ function beginGroupingRename(g, root) {
   // Enter, Esc and the blur of the input being removed all end the edit: the first
   // one counts, as in the drawer's rename (#326).
   let settled = false;
-  const commit = async (save) => {
+  // Nothing here waits (#1163): the box closes and the name shows now, this card alone is drawn, and the save follows.
+  const commit = (save) => {
     if (settled) return;
     settled = true;
     holder.style.display = "";
     input.remove();
-    if (save) {
-      const name = input.value.trim();
-      if (name === (g.name || "")) {
-        // unchanged: nothing to send
-      } else if (name && !g.is_stack && g.uuid) {
-        // Naming a draft is the act of keeping it: one request records the name and marks the stack kept (an
-        // actor:user edit promotes draft -> kept, so re-clustering won't dissolve it).
-        try {
-          await keepDraftNamed(g, name);
-          slog(`draft promoted to stack: ${name} (${g.frames.length} frames)`);
-        } catch (e) {
-          slog(`promote to stack failed: ${e}`, "error");
-        }
-      } else {
-        renameGrouping(g, name, () => renderCollection(openGrouping !== null));
-      }
+    if (!save) return;
+    const name = input.value.trim();
+    if (name === (g.name || "")) return; // unchanged: nothing to send
+    const paint = () => paintGroupingCard(g.key);
+    if (name && namesADraft(g)) {
+      // Naming a draft is the act of keeping it: one request records the name and marks the stack kept (an
+      // actor:user edit promotes draft -> kept, so re-clustering won't dissolve it).
+      nameDraft(g, name, paint);
+    } else {
+      renameGrouping(g, name, paint);
+      paint();
     }
-    renderCollection(openGrouping !== null); // a stack open (this card is in the stack column): it stays open (#876)
   };
   // Whatever consumes a key stops it: the document's Enter (edit/open) and Escape (close the stack) are not for the rename's keys (#876).
   input.onkeydown = (e) => {
@@ -949,25 +951,23 @@ function beginLoupeRename(g, loupe) {
   };
 
   let settled = false;
-  const commit = async (save) => {
+  const commit = (save) => {
     if (settled) return;
     settled = true;
-    if (save) {
-      const name = input.value.trim();
-      try {
-        if (name && !g.is_stack && g.uuid) {
-          // Naming a draft keeps it, in one request (see keepDraftNamed).
-          await keepDraftNamed(g, name);
-          g.name = name;
-        } else {
-          renameGrouping(g, name, repaintTitle);
-        }
-        slog(`stack renamed: ${name || "(cleared)"}`);
-      } catch (e) {
-        slog(`stack rename failed: ${e}`, "error");
-      }
+    const name = input.value.trim();
+    restoreTitle((save && name) || (!save && g.name) || timeRange(g.start, g.end));
+    if (!save) return;
+    const paint = () => {
+      paintGroupingCard(g.key);
+      repaintTitle();
+    };
+    if (name && namesADraft(g)) {
+      nameDraft(g, name, paint); // keeps the draft, in one request (see keepDraftNamed)
+    } else {
+      renameGrouping(g, name, paint);
+      paint();
     }
-    restoreTitle(g.name || timeRange(g.start, g.end));
+    slog(`stack renamed: ${name || "(cleared)"}`);
   };
 
   input.onkeydown = (e) => {

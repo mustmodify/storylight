@@ -134,7 +134,7 @@ pub async fn ensure(cat: Arc<Catalog>, path: String, params: Option<lib::Stackin
         {
             let cat = done_cat.clone();
             move || {
-                let complete = crate::library_cmds::completed_stacking(&done_cat, &done_path);
+                let (complete, _carrying) = completed_and_carry(done_cat.clone(), &done_path);
                 // a folder that is already grouped is looked at once per version of the subject rule (#1031)
                 if complete.is_some() {
                     crate::library_cmds::subject_merge_on_open(cat, done_path);
@@ -145,6 +145,17 @@ pub async fn ensure(cat: Arc<Catalog>, path: String, params: Option<lib::Stackin
         move |job| crate::library_cmds::scan_job(cat, path, params, job),
     )
     .await
+}
+
+/// The "is grouping complete" check of a folder being opened, and when it is, what moved photos keep (#1157): the listing just
+/// taken may say where they went. That runs on a worker of its own, so the folder opens now. Blocking.
+pub(crate) fn completed_and_carry(
+    cat: std::sync::Arc<storylight_catalog::Catalog>,
+    path: &str,
+) -> (Option<Vec<lib::Grouping>>, Option<tauri::async_runtime::JoinHandle<crate::carry::Carried>>) {
+    let complete = crate::library_cmds::completed_stacking(&cat, path);
+    let carrying = complete.is_some().then(|| tauri::async_runtime::spawn_blocking(move || crate::carry::run(&cat)));
+    (complete, carrying)
 }
 
 /// `ensure` with the two things that touch disk handed in, so the joining, the numbering and the facts can be tested alone:

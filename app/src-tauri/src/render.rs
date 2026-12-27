@@ -145,6 +145,18 @@ pub trait Target {
     fn resize(&mut self, w: u32, h: u32);
     /// Draw a frame; answers how its time split (#920).
     fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit>;
+    /// Call `done` once the card has finished what [`Target::render`] submitted (#1170), without waiting. A target with no card
+    /// finishes at once.
+    fn card_done(&mut self, done: Box<dyn FnOnce() + Send>) {
+        done()
+    }
+    /// Run the callbacks of work the card has finished, without waiting.
+    fn poll_card(&mut self) {}
+    /// Draw the next frames at this share of the size (#1170); 1 = full size.
+    fn set_draft(&mut self, _scale: f32) {}
+    fn drew_small(&self) -> bool {
+        false
+    }
     fn clear(&mut self);
     fn showing_preview(&self) -> bool;
     /// Err: the picture was not taken (why, naming no file); nothing of it is on screen.
@@ -219,6 +231,18 @@ impl Target for Viewport {
     fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit> {
         self.demosaic_method = if DEVELOP_RCD.load(Relaxed) { storylight_pipeline::DemosaicMethod::Rcd } else { storylight_pipeline::DemosaicMethod::Mhc };
         Viewport::render(self).map(|s| crate::frame_spans::DrawSplit::from_stats(&s))
+    }
+    fn card_done(&mut self, done: Box<dyn FnOnce() + Send>) {
+        self.on_card_done(done)
+    }
+    fn set_draft(&mut self, scale: f32) {
+        Viewport::set_draft(self, scale)
+    }
+    fn drew_small(&self) -> bool {
+        Viewport::drew_small(self)
+    }
+    fn poll_card(&mut self) {
+        Viewport::poll_card(self)
     }
     fn clear(&mut self) {
         Viewport::clear(self)
@@ -369,7 +393,9 @@ pub enum Msg<T: Target> {
     },
     /// A slider edit; answered with the render's milliseconds. `sent` is when the command handed it over (the queue wait is read from
     /// it) and `slider` the control that moved, for the slow-frame line (#920).
-    Params { edit: DevelopEdit, reply: Reply<f32>, sent: Instant, slider: String },
+    Params { edit: DevelopEdit, reply: Reply<f32>, sent: Instant, slider: String, held: bool },
+    /// Answered when the newest edit is on screen full size; `false` if it was given up on (#1170).
+    Settled(Reply<bool>),
     CropTool { active: bool, guide: Option<u32> },
     /// The photo's lens correction on or off (#688): the profile to correct with, or none.
     Lens { lens: Option<LensProfile> },
@@ -585,6 +611,21 @@ const REPLACED_RECENTLY: Duration = Duration::from_secs(30);
 const IDLE_CHECK: Duration = Duration::from_secs(2);
 /// How often a thread with a histogram read out looks for its answer (the worker that waits on the GPU cannot wake it).
 const HIST_POLL: Duration = Duration::from_millis(2);
+/// How often a thread with a slider's frame on the card looks whether it has finished (#1170).
+const CARD_POLL: Duration = Duration::from_millis(4);
+/// A frame that took longer than this on the card makes the next edit's answer wait for the card (#1170), so the page, which keeps one
+/// edit in flight, holds the newest value until the card is free. Under it an edit is answered at submit, as before.
+const CARD_SLOW: Duration = Duration::from_millis(33);
+/// While a slider is held, a full frame that takes longer than this on the card is drawn at half size, and longer than four times it at
+/// a quarter (#1170).
+const DRAFT_FROM: Duration = Duration::from_millis(150);
+/// A smaller frame with no edit after it for this long is drawn again at full size, whether or not the page saw the release (#1170).
+const DRAFT_IDLE: Duration = Duration::from_millis(300);
+/// A frame the card has not finished after this long is not waited for any more (#1165).
+#[cfg(not(test))]
+const CARD_GIVE_UP: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const CARD_GIVE_UP: Duration = Duration::from_secs(1);
 /// How long the thread waits for a message while the deep-denoised picture has more to take in (a band a frame, or the window made again after a
 /// move of Amount) before it draws that frame itself (#1067).
 const DEEP_FRAME: Duration = Duration::from_millis(16);
@@ -708,6 +749,172 @@ struct Pending<T: Target> {
     dirty: bool,
 }
 
+/// The answers of edits whose frame is on the card, with what each is answered.
+type HeldReplies = std::sync::Arc<std::sync::Mutex<Vec<(Reply<f32>, Result<f32, String>)>>>;
+
+/// Frames on the card (#1170). Nothing here waits for it: the card's callback answers, and the thread only looks, without blocking,
+/// while a frame is out.
+#[derive(Default)]
+struct Card {
+    out: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// How long the last finished frame was on the card, in microseconds.
+    last_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    held: HeldReplies,
+    /// When the newest frame out was submitted, and on which target.
+    since: Option<(Instant, u64)>,
+    /// How long the last finished full-size frame was on the card, in microseconds.
+    full_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The size chosen for the drag now going on: chosen once, so it never goes back and forth.
+    drag: Option<f32>,
+    /// The frame on screen is a smaller one, and since when the card has had nothing to do.
+    small: bool,
+    settled: Option<Instant>,
+    /// Who waits to hear that an edit is on screen full size (the page's working sign), with the count of drawn changes it asked at.
+    waiting: Vec<(u64, Reply<bool>)>,
+    /// The count of drawn changes the frame being submitted holds, and the highest one a finished full-size frame held.
+    edits: u64,
+    sharp: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The target the batch now being applied draws on (the keeper's count of replacements).
+    epoch: u64,
+}
+
+fn answer_held(held: &HeldReplies) -> usize {
+    let held = std::mem::take(&mut *held.lock().unwrap_or_else(|e| e.into_inner()));
+    let n = held.len();
+    if n > 0 {
+        crate::frame_spans::stamp_reply();
+    }
+    for (reply, answer) in held {
+        let _ = reply.send(answer);
+    }
+    n
+}
+
+impl Card {
+    fn busy(&self) -> bool {
+        self.out.load(SeqCst) > 0
+    }
+
+    /// The size to draw an edit at: smaller only while a slider is held and the last full frame was slow. Noise reduction is worked
+    /// out on the whole working image, so a smaller frame would not be faster.
+    fn draft_for(&mut self, held: bool, slider: &str, (w, h): (u32, u32)) -> f32 {
+        if !held {
+            self.drag = None;
+            return 1.0;
+        }
+        if slider.starts_with("noise") {
+            return 1.0;
+        }
+        if let Some(scale) = self.drag {
+            return scale;
+        }
+        let full = Duration::from_micros(self.full_us.load(SeqCst));
+        if full.is_zero() {
+            return 1.0; // nothing measured yet: decided on a later move
+        }
+        let scale = if full > DRAFT_FROM * 4 { 0.25 } else if full > DRAFT_FROM { 0.5 } else { 1.0 };
+        if scale < 1.0 {
+            let (sw, sh) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+            applog::proc(&format!("drag draws at {sw}x{sh} of {w}x{h}: the last full draw took {} ms", full.as_millis()));
+        }
+        self.drag = Some(scale);
+        scale
+    }
+
+    /// Tell whoever waits that the screen is up to date (or, `false`, that it will not be).
+    fn answer_waiting(&mut self, drawn: bool) {
+        for (_, w) in self.waiting.drain(..) {
+            let _ = w.send(Ok(drawn));
+        }
+    }
+
+    /// Answer those whose edit a full-size frame has shown; all of them once no frame is out and the one there is not a smaller one.
+    /// Newer edits still on the card do not hold back an older one, or a long drag on a fast card would look unfinished.
+    fn answer_if_sharp(&mut self) {
+        if !self.busy() && !self.small {
+            return self.answer_waiting(true);
+        }
+        let sharp = self.sharp.load(SeqCst);
+        let mut i = 0;
+        while i < self.waiting.len() {
+            if self.waiting[i].0 <= sharp {
+                let _ = self.waiting.swap_remove(i).1.send(Ok(true));
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// How long the thread may sleep before a smaller frame is due to be drawn full size; starts the wait once the card is free.
+    fn sharpen_in(&mut self) -> Option<Duration> {
+        if !self.small || self.busy() {
+            self.settled = None;
+            return None;
+        }
+        Some(DRAFT_IDLE.saturating_sub(self.settled.get_or_insert_with(Instant::now).elapsed()))
+    }
+
+    /// No edit for a while after a smaller frame: the same picture at full size. The drag, if it goes on, is decided afresh.
+    fn sharpen<T: Target>(&mut self, target: Option<&mut T>) {
+        (self.small, self.settled, self.drag) = (false, None, None);
+        let Some(t) = target else { return };
+        match t.render() {
+            Ok(_) => self.submitted(t, Vec::new(), Ok(0.0)),
+            Err(e) => {
+                applog::warn("render", &format!("render failed: {e}"));
+                self.answer_waiting(false);
+            }
+        }
+    }
+
+    /// An edit's frame has been submitted: answer now, or when the card has drawn it, if it was slow on the last one.
+    fn submitted<T: Target>(&mut self, t: &mut T, replies: Vec<Reply<f32>>, answer: Result<f32, String>) {
+        let slow = Duration::from_micros(self.last_us.load(SeqCst)) > CARD_SLOW;
+        if slow {
+            self.held.lock().unwrap_or_else(|e| e.into_inner()).extend(replies.into_iter().map(|r| (r, answer.clone())));
+        } else {
+            crate::frame_spans::stamp_reply();
+            for r in replies {
+                let _ = r.send(answer.clone());
+            }
+        }
+        let submitted = Instant::now();
+        self.since = Some((submitted, self.epoch));
+        self.out.fetch_add(1, SeqCst);
+        self.small = t.drew_small();
+        self.settled = None;
+        let (out, last_us, held, timing) = (self.out.clone(), self.last_us.clone(), self.held.clone(), crate::slider_timing::drawn());
+        let full_us = (!self.small).then(|| (self.full_us.clone(), self.sharp.clone(), self.edits));
+        t.card_done(Box::new(move || {
+            let us = submitted.elapsed().as_micros() as u64;
+            last_us.store(us, SeqCst);
+            if let Some((full, sharp, edits)) = full_us {
+                full.store(us, SeqCst);
+                sharp.fetch_max(edits, SeqCst);
+            }
+            if out.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)) == Ok(1) {
+                answer_held(&held);
+            }
+            if let Some(done) = timing {
+                done();
+            }
+        }));
+    }
+
+    /// Stop waiting for a frame that is not coming: the target it was on is gone, or it has been too long.
+    fn give_up(&mut self, epoch: u64) {
+        let Some((since, on)) = self.since.filter(|_| self.busy()) else { return };
+        if on == epoch && since.elapsed() < CARD_GIVE_UP {
+            return;
+        }
+        self.out.store(0, SeqCst);
+        let n = answer_held(&self.held);
+        self.small = false;
+        self.answer_waiting(false);
+        applog::warn("render", &format!("the graphics card has not finished a frame after {} s{}; {n} waiting edit(s) answered without it", since.elapsed().as_secs(), if on == epoch { "" } else { " and its device was replaced" }));
+    }
+}
+
 /// What the thread remembers between batches, besides the target.
 /// One histogram read that has been started and not yet answered (#1024).
 struct HistRead<T: Target> {
@@ -790,6 +997,8 @@ struct State<T: Target> {
     blank_shown: Option<Instant>,
     /// The deep-denoised working image has been announced to the fills job for the photo now open (once per photo; reset when it is not in use).
     deep_announced: bool,
+    /// Frames on the card (#1170).
+    card: Card,
 }
 
 fn run<T, M, P, R>(rx: Receiver<Msg<T>>, make: M, mut place: P, reset: R)
@@ -814,15 +1023,28 @@ where
     };
     crate::frame_spans::calibrate_cycles(); // before the first message, so none pays for it (#1006)
     k.ensure();
-    let mut s: State<T> = State { hist: HistState::new(), edits: 0, loaded_gen: 0, blank_shown: None, deep_announced: false };
+    let mut s: State<T> = State { hist: HistState::new(), edits: 0, loaded_gen: 0, blank_shown: None, deep_announced: false, card: Card::default() };
     let mut carry: Option<Msg<T>> = None;
     let mut prio = RenderPrio::new(); // #1028
     loop {
         let first = match carry.take() {
             Some(m) => m,
-            None => match rx.recv_timeout(if s.hist.inflight.is_some() { HIST_POLL } else if k.target.as_ref().is_some_and(|t| t.deep_wants_frame()) { DEEP_FRAME } else { IDLE_CHECK }) {
+            None => match { s.card.answer_if_sharp(); &rx }.recv_timeout(s.card.sharpen_in().unwrap_or(Duration::MAX).min(if s.card.busy() { CARD_POLL } else if s.hist.inflight.is_some() { HIST_POLL } else if k.target.as_ref().is_some_and(|t| t.deep_wants_frame()) { DEEP_FRAME } else { IDLE_CHECK })) {
                 Ok(m) => m,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !s.card.busy() && s.card.settled.is_some_and(|at| at.elapsed() >= DRAFT_IDLE) {
+                        s.card.sharpen(k.target.as_mut());
+                        hist_turn(&mut k, &mut s, &rx, &mut carry);
+                        continue;
+                    }
+                    if s.card.busy() {
+                        if let Some(t) = k.target.as_mut() {
+                            t.poll_card();
+                        }
+                        s.card.give_up(k.replaced);
+                        hist_turn(&mut k, &mut s, &rx, &mut carry);
+                        continue;
+                    }
                     // #1067: bands are still going in, or Amount has been left where it is: the next frame is this thread's own
                     if k.target.as_ref().is_some_and(|t| t.deep_wants_frame()) {
                         carry = Some(Msg::Redraw);
@@ -851,6 +1073,7 @@ where
         // #1028: the thread's priority for this batch, decided before it runs (a panic inside it cannot leave the level wrong).
         prio.set(render_level(RENDER_ABOVE.load(Relaxed), crate::splash::is_up(), batch.iter().any(|m| matches!(m, Msg::Load { .. }))));
         let painting = storylight_flight::span("viewport.batch", "render"); // the flight recorder (#763)
+        s.card.epoch = k.replaced;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             apply_batch(batch, &mut k.target, &mut place, &mut k.size, &mut s, &mut quit)
         }));
@@ -870,6 +1093,7 @@ where
         if quit {
             return;
         }
+        s.card.give_up(k.replaced); // a thread kept busy by messages still notices
         hist_turn(&mut k, &mut s, &rx, &mut carry);
     }
 }
@@ -959,6 +1183,7 @@ fn msg_kind<T: Target>(m: &Msg<T>) -> usize {
         Msg::Redraw => "redraw",
         Msg::Load { .. } => "load",
         Msg::Params { .. } => "params",
+        Msg::Settled(_) => "settled",
         Msg::CropTool { .. } => "crop_tool",
         Msg::Lens { .. } => "lens",
         Msg::MaskOverlay(_) => "mask_overlay",
@@ -1011,6 +1236,7 @@ fn apply_batch<T, P>(
     // the oldest edit of the batch has waited longest; the last one's slider names the frame (#920)
     let mut oldest_sent: Option<Instant> = None;
     let mut slider = String::new();
+    let mut held = false;
     let mut blanked = false;
     for (i, msg) in batch.into_iter().enumerate() {
         // #1006: how long each kind of message holds this thread (a drop at the end of the turn, `continue` and the early return included)
@@ -1097,7 +1323,8 @@ fn apply_batch<T, P>(
                     }
                 }
             }
-            Msg::Params { edit, reply, sent, slider: name } => {
+            Msg::Settled(reply) => s.card.waiting.push((s.edits, reply)),
+            Msg::Params { edit, reply, sent, slider: name, held: down } => {
                 let Some(t) = target.as_mut() else {
                     let _ = reply.send(Err("viewport not ready".into()));
                     continue;
@@ -1106,6 +1333,7 @@ fn apply_batch<T, P>(
                 oldest_sent = Some(oldest_sent.map_or(sent, |o| o.min(sent)));
                 if Some(i) == last_params {
                     slider = name;
+                    held = down;
                     t.apply(&edit);
                     p.dirty = true;
                 }
@@ -1144,7 +1372,8 @@ fn apply_batch<T, P>(
                 // Here, not in the command: an open queued ahead of this
                 // closes the tool, and this must land after it.
                 CROP_TOOL_ACTIVE.store(active, Relaxed);
-                if !active {
+                // the crop tool's own pointer goes with it; Remove's, which the page holds (CURSOR_FOLLOWS), stays
+                if !active && !crate::CURSOR_FOLLOWS.load(Relaxed) {
                     VIEWPORT_CURSOR.store(0, Relaxed);
                 }
                 if let Some(t) = target.as_mut() {
@@ -1217,7 +1446,15 @@ fn apply_batch<T, P>(
     let draw_start = Instant::now();
     let mut draw = crate::frame_spans::DrawSplit::default();
     let rendered: Result<(), String> = match (p.dirty, target.as_mut()) {
-        (true, Some(t)) => t.render().map(|d| draw = d).map_err(|e| e.to_string()),
+        (true, Some(t)) => {
+            if !p.params.is_empty() {
+                t.set_draft(s.card.draft_for(held, &slider, *size));
+            }
+            let drawn = t.render().map(|d| draw = d).map_err(|e| e.to_string());
+            t.set_draft(1.0);
+            s.card.small = t.drew_small();
+            drawn
+        }
         _ => Ok(()),
     };
     if let Err(e) = &rendered {
@@ -1258,9 +1495,18 @@ fn apply_batch<T, P>(
             );
         }
     }
-    crate::frame_spans::stamp_reply();
-    for r in p.params {
-        let _ = r.send(rendered.clone().map(|_| ms));
+    // #1170: an edit's frame is timed on the card, and on a slow one answered when the card has drawn it
+    match target.as_mut() {
+        Some(t) if rendered.is_ok() && !p.params.is_empty() => {
+            s.card.edits = s.edits;
+            s.card.submitted(t, p.params, Ok(ms))
+        }
+        _ => {
+            crate::frame_spans::stamp_reply();
+            for r in p.params {
+                let _ = r.send(rendered.clone().map(|_| ms));
+            }
+        }
     }
     answer_tiles(target, tiles);
     // #1144: after the frame and the tiles, so the edit put back is the newest one
@@ -1361,12 +1607,20 @@ mod tests {
         lost: Arc<std::sync::atomic::AtomicBool>,
         /// What a test does to the histogram reads (#1024).
         hold: Arc<Hold>,
+        /// The size the next frame is to be drawn at (#1170).
+        draft: f32,
     }
 
     /// The histogram reads of a [`Fake`]: with `park` set a started read is not answered until the test completes it, the way the GPU
     /// answers later; `starts` counts reads started, `open` and `most_open` how many were out at once.
     #[derive(Default)]
     struct Hold {
+        /// #1170: the fake card finishes nothing while set; the frames out, and how often the thread looked.
+        card_held: std::sync::atomic::AtomicBool,
+        card: std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+        polls: std::sync::atomic::AtomicUsize,
+        /// The size each frame was drawn at.
+        drawn: std::sync::Mutex<Vec<f32>>,
         park: std::sync::atomic::AtomicBool,
         parked: Mutex<Vec<Box<dyn FnOnce(anyhow::Result<u32>) + Send>>>,
         starts: std::sync::atomic::AtomicUsize,
@@ -1398,6 +1652,7 @@ mod tests {
         fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit> {
             std::thread::sleep(Duration::from_millis(self.render_ms));
             self.log.push("render");
+            self.hold.drawn.lock().unwrap().push(self.draft);
             Ok(Default::default())
         }
         fn clear(&mut self) {
@@ -1503,6 +1758,26 @@ mod tests {
             }
             Ok(())
         }
+        fn set_draft(&mut self, scale: f32) {
+            self.draft = scale;
+        }
+        fn drew_small(&self) -> bool {
+            self.hold.drawn.lock().unwrap().last().is_some_and(|s| *s < 1.0)
+        }
+        fn card_done(&mut self, done: Box<dyn FnOnce() + Send>) {
+            if self.hold.card_held.load(SeqCst) {
+                self.hold.card.lock().unwrap().push(done);
+            } else {
+                done()
+            }
+        }
+        fn poll_card(&mut self) {
+            self.hold.polls.fetch_add(1, SeqCst);
+            if !self.hold.card_held.load(SeqCst) {
+                let done: Vec<_> = self.hold.card.lock().unwrap().drain(..).collect();
+                done.into_iter().for_each(|d| d());
+            }
+        }
         fn histogram_give_up(&self) -> Duration {
             match self.hold.give_up_ms.load(SeqCst) {
                 0 => HIST_GIVE_UP,
@@ -1556,13 +1831,13 @@ mod tests {
                         // Made, but already erroring (a failed configure).
                         l.push(format!("make broken {w}x{h}"));
                         lost2.store(true, SeqCst);
-                        return Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone(), exposure: 0.0 });
+                        return Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone(), exposure: 0.0, draft: 1.0 });
                     }
                     _ => {}
                 }
                 l.push(format!("make {w}x{h}"));
                 lost2.store(false, SeqCst);
-                Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone(), exposure: 0.0 })
+                Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone(), hold: hold.clone(), exposure: 0.0, draft: 1.0 })
             },
             |_, _, w, h| (w as u32, h as u32),
             {
@@ -1645,10 +1920,129 @@ mod tests {
         DevelopEdit { exposure, ..Default::default() }
     }
 
+    /// #1170: under 33 ms an edit is answered at submit; after a slow frame it waits for the card; a frame that never comes back is
+    /// given up; and the thread only looks at the card while a frame is out.
+    #[test]
+    fn a_slow_card_holds_the_next_answer_until_it_has_drawn() {
+        let hold = Arc::new(Hold::default());
+        let ((r, _log), _lost) = start_with_hold(0, &[], hold.clone());
+        let answered = |rx: &mut oneshot::Receiver<Result<f32, String>>, ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            loop {
+                match rx.try_recv() {
+                    Ok(_) => return true,
+                    Err(oneshot::error::TryRecvError::Empty) if Instant::now() < until => std::thread::sleep(Duration::from_millis(2)),
+                    _ => return false,
+                }
+            }
+        };
+        hold.card_held.store(true, SeqCst);
+        assert!(answered(&mut params(&r, 1.0), 500), "nothing is known to be slow: answered at submit, the frame still out");
+        std::thread::sleep(Duration::from_millis(60));
+        hold.card_held.store(false, SeqCst); // it took over 33 ms
+        std::thread::sleep(Duration::from_millis(50));
+        hold.card_held.store(true, SeqCst);
+        let mut second = params(&r, 2.0);
+        assert!(!answered(&mut second, 150), "after a slow frame the answer waits for the card");
+        hold.card_held.store(false, SeqCst);
+        assert!(answered(&mut second, 500), "and comes when it has drawn");
+        assert!(answered(&mut params(&r, 3.0), 500), "held until a frame that is done at once");
+        std::thread::sleep(Duration::from_millis(50));
+        hold.card_held.store(true, SeqCst);
+        assert!(answered(&mut params(&r, 4.0), 500), "a fast card again: answered at submit, as before");
+        std::thread::sleep(Duration::from_millis(100));
+        hold.card_held.store(false, SeqCst); // slow once more
+        std::thread::sleep(Duration::from_millis(50));
+        let polls = hold.polls.load(SeqCst);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(hold.polls.load(SeqCst), polls, "no frame out: the thread does not look");
+        hold.card_held.store(true, SeqCst);
+        let mut lost = params(&r, 5.0);
+        assert!(!answered(&mut lost, 300));
+        assert!(answered(&mut lost, 3000), "a frame that never comes back is given up");
+    }
+
+    /// #1170: an edit that has been drawn is settled even while a newer one is still on the card.
+    #[test]
+    fn a_newer_frame_on_the_card_does_not_hold_back_an_older_edit() {
+        let hold = Arc::new(Hold::default());
+        let ((r, _log), _lost) = start_with_hold(0, &[], hold.clone());
+        hold.card_held.store(true, SeqCst);
+        drag(&r, 0.1, "exposure", false);
+        let (tx, mut first) = oneshot::channel();
+        r.send(Msg::Settled(tx));
+        drag(&r, 0.2, "exposure", false);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(matches!(first.try_recv(), Err(oneshot::error::TryRecvError::Empty)), "nothing is drawn yet");
+        let done = hold.card.lock().unwrap().remove(0);
+        done(); // the card has drawn the first; the second is still on it
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(first.try_recv().expect("answered"), Ok(true));
+    }
+
     fn params(r: &Render<Fake>, exposure: f32) -> oneshot::Receiver<Result<f32, String>> {
         let (tx, rx) = oneshot::channel();
-        r.send(Msg::Params { edit: edit(exposure), reply: tx, sent: Instant::now(), slider: "exposure".into() });
+        r.send(Msg::Params { edit: edit(exposure), reply: tx, sent: Instant::now(), slider: "exposure".into(), held: false });
         rx
+    }
+
+    fn drag(r: &Render<Fake>, exposure: f32, slider: &str, held: bool) {
+        let (tx, mut rx) = oneshot::channel();
+        r.send(Msg::Params { edit: edit(exposure), reply: tx, sent: Instant::now(), slider: slider.into(), held });
+        let until = Instant::now() + Duration::from_secs(5);
+        while matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// #1170: while a slider is held, a card whose full frame is over 150 ms draws half size, and the picture comes back full size by
+    /// itself when no edit follows; keys, noise reduction and a fast card are always full size.
+    #[test]
+    fn a_held_slider_on_a_slow_card_draws_small_and_comes_back_sharp() {
+        let hold = Arc::new(Hold::default());
+        let ((r, _log), _lost) = start_with_hold(0, &[], hold.clone());
+        let drawn = || std::mem::take(&mut *hold.drawn.lock().unwrap());
+        let rest = || std::thread::sleep(Duration::from_millis(500));
+        drag(&r, 0.1, "exposure", true);
+        drag(&r, 0.2, "exposure", true);
+        rest();
+        assert!(drawn().iter().all(|s| *s == 1.0), "a fast card: full size, always");
+        // a full frame that is 200 ms on the card
+        hold.card_held.store(true, SeqCst);
+        drag(&r, 0.3, "exposure", false);
+        std::thread::sleep(Duration::from_millis(200));
+        hold.card_held.store(false, SeqCst);
+        rest();
+        drawn();
+        drag(&r, 0.4, "exposure", false);
+        assert_eq!(drawn(), [1.0], "a key or the wheel: full size");
+        // that one was quick again, so measure a slow one once more
+        hold.card_held.store(true, SeqCst);
+        drag(&r, 0.5, "exposure", false);
+        std::thread::sleep(Duration::from_millis(200));
+        hold.card_held.store(false, SeqCst);
+        rest();
+        drawn();
+        drag(&r, 0.6, "noise_luminance", true);
+        assert_eq!(drawn(), [1.0], "noise reduction is not faster small");
+        hold.card_held.store(true, SeqCst);
+        drag(&r, 0.7, "exposure", false);
+        std::thread::sleep(Duration::from_millis(200));
+        hold.card_held.store(false, SeqCst);
+        rest();
+        drawn();
+        drag(&r, 0.8, "exposure", true);
+        drag(&r, 0.9, "exposure", true);
+        assert_eq!(drawn(), [0.5, 0.5], "held: half size, and it stays so");
+        let (tx, mut sharp) = oneshot::channel();
+        r.send(Msg::Settled(tx));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(matches!(sharp.try_recv(), Err(oneshot::error::TryRecvError::Empty)), "a smaller picture is up: not settled");
+        rest();
+        assert_eq!(sharp.try_recv().expect("answered"), Ok(true), "settled once it is drawn full size");
+        assert_eq!(drawn(), [1.0], "no edit since: drawn again at full size, with no word from the page");
+        rest();
+        assert!(drawn().is_empty(), "once");
     }
 
     fn histogram(r: &Render<Fake>) -> oneshot::Receiver<Result<u32, String>> {

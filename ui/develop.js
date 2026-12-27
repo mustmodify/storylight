@@ -639,16 +639,27 @@ function fitCropToLock(own = true) {
   return true;
 }
 
-/// Rotate the crop with the picture. Turning the photo 90° clockwise makes the
-/// old left edge the new top edge, so the insets cycle (l,t,r,b) -> (b,l,t,r).
-function rotateGeometry(dir) {
-  const { crop_left: l, crop_top: t, crop_right: r, crop_bottom: b } = developState;
-  if (dir > 0) {
-    Object.assign(developState, { crop_left: b, crop_top: l, crop_right: t, crop_bottom: r });
-  } else {
-    Object.assign(developState, { crop_left: t, crop_top: r, crop_right: b, crop_bottom: l });
-  }
-  developState.rotate_quarters = (((developState.rotate_quarters + dir) % 4) + 4) % 4;
+/// A turn button: the crop, the turns and the flips turn with the picture by the backend's one rule (`develop.rotate.run`, #1164),
+/// then it is Develop's own gesture: its undo entry, its render, its save. One turn at a time, so two quick clicks make 180 degrees.
+function turnDevelop(way) {
+  const path = currentDevelopPath;
+  return inTurn(async () => {
+    if (path !== currentDevelopPath) return;
+    let turned;
+    try {
+      turned = await window.Bus.request("develop.rotate.run", { edit: { ...developState }, direction: way });
+    } catch (e) {
+      slog(`rotate: ${e}`, "warn");
+      return;
+    }
+    if (path !== currentDevelopPath) return;
+    commitUndoSnapshot({ ...developState });
+    Object.assign(developState, turned);
+    if (cropToolOn) fitCropToLock(false); // the turned rectangle keeps the ratio (#1082)
+    resetZoom();
+    pushDevelop();
+    saveDevelop();
+  });
 }
 
 function resetGeometry() {
@@ -692,7 +703,7 @@ function autoEdited() {
 }
 
 function autoExtrasHtml() {
-  return `<div class="dev-auto" id="dev-auto" hidden>
+  return `${downloadCardHtml("auto", ["regions"], { name: "Auto Texture", when: "active" })}<div class="dev-auto" id="dev-auto" hidden>
       <div class="dev-auto-note" id="dev-auto-note"></div>
       <div class="dev-auto-shown" id="dev-auto-shown" hidden></div>
     </div>`;
@@ -730,6 +741,7 @@ function toggleAutoShown() {
 
 function wireAuto(host) {
   paintAuto();
+  paintDownloadCards();
 }
 
 /// The card's one Strength, released after Auto ran on this photo (#1068): the proposal goes on the sliders at that strength, as one undo step; the answer comes
@@ -770,6 +782,7 @@ function setWbEyedropper(on) {
   if (b) b.classList.toggle("on", on);
   setWbNote(on ? "Click something that should be neutral." : "");
   setViewportCursor(on ? "cross" : "default");
+  if (typeof removeCursor === "function") removeCursor();
 }
 
 function onWbPointer(e) {
@@ -823,6 +836,7 @@ async function setCropTool(on) {
   } catch (e) {
     if (!String(e).includes("viewport not ready")) slog(`crop tool: ${e}`, "warn");
   }
+  if (typeof removeCursor === "function") removeCursor();
 }
 
 /// Live size and shape of the crop, in real output pixels. Reports the whole
@@ -983,6 +997,7 @@ function trainedExtrasHtml() {
       <label title="Cleans noise with a trained model. Runs in the background."><input type="checkbox" id="trained-denoise"> Trained denoise</label>
       <div class="dev-note">Cleans noise with a trained model. Runs in the background.</div>
       <div class="dev-note" id="trained-line"></div>
+      ${downloadCardHtml("denoise", ["denoise"], { name: "Trained denoise" })}
       ${rowHtml(r)}
     </div>`;
 }
@@ -991,15 +1006,18 @@ function paintTrained() {
   const box = document.getElementById("trained-denoise");
   if (!box) return;
   const on = !!developState.trained_denoise;
-  const why = !paintTrained.info.raw ? "Raw photos only" : !paintTrained.info.model ? "Model not installed" : "";
+  const why = !paintTrained.info.raw ? "Raw photos only" : "";
   box.checked = on;
-  box.disabled = !!why && !on;
+  box.disabled = (!!why || !paintTrained.info.model) && !on;
   const amount = box.closest(".dev-trained")?.querySelector('[data-k="trained_denoise_amount"]');
   if (amount) amount.hidden = !on; // Amount is for the cleaned picture: nothing to mix while the box is not ticked (#1067)
-  // The whole block is hidden while the model file is not on this machine (JW ticked it with no model and nothing happened); it comes back by itself
-  // once the model is bundled (the backend then says model: true). A photo whose saved edit already has it ON keeps it, so it can be switched off.
+  // Shown on a raw whether or not its download is here: without it the box is off and the card under it offers the download (#1169).
   const block = box.closest(".dev-trained");
-  if (block) block.hidden = !paintTrained.info.model && !on;
+  if (block) block.hidden = !paintTrained.info.raw && !paintTrained.info.model && !on;
+  const card = block?.querySelector("[data-dl-card]");
+  if (card) card.dataset.dlOff = paintTrained.info.raw && !paintTrained.info.model ? "" : "1";
+  paintDownloadCards();
+  if (!paintTrained.info.model && paintTrained.info.raw && !maskModels) refreshDownloads();
   const line = document.getElementById("trained-line");
   if (!line) return;
   const states = { working: "Working on it…", waiting: "Waiting its turn…", ready: "Done", idle: why || "Starting…" };
@@ -1110,12 +1128,10 @@ function wireGeometry(host) {
   updateCropReadout();
   host.querySelectorAll("[data-geo]").forEach((b) => {
     b.onclick = () => {
-      commitUndoSnapshot({ ...developState });
       const a = b.dataset.geo;
-      if (a === "cw" || a === "ccw") {
-        rotateGeometry(a === "cw" ? 1 : -1);
-        if (cropToolOn) fitCropToLock(false); // the turned rectangle keeps the ratio (#1082)
-      } else if (a === "fliph") developState.flip_h = !developState.flip_h;
+      if (a === "cw" || a === "ccw") return turnDevelop(a === "cw" ? "right" : "left");
+      commitUndoSnapshot({ ...developState });
+      if (a === "fliph") developState.flip_h = !developState.flip_h;
       else if (a === "flipv") developState.flip_v = !developState.flip_v;
       else if (a === "reset") resetGeometry();
       // A turn or a reset changes the frame's shape, which every zoom window
@@ -1243,10 +1259,13 @@ const ZONE_CURSOR = {
 };
 // loose: the cursor last set on the viewport, to skip a repeat write
 let lastCursor = "";
-function setViewportCursor(kind) {
-  if (kind === lastCursor) return; // one call per zone change, not per mouse move
-  lastCursor = kind;
-  invoke("set_viewport_cursor", { kind }).catch(() => {});
+/// `size`: the diameter of a "brush" circle. `follow`: every mouse move over the photo is wanted (Remove's pointer, #1168).
+function setViewportCursor(kind, size, follow) {
+  const args = { kind, ...(size ? { size } : {}), ...(follow ? { follow } : {}) };
+  const key = JSON.stringify(args);
+  if (key === lastCursor) return; // one call per zone change, not per mouse move
+  lastCursor = key;
+  invoke("set_viewport_cursor", args).catch(() => {});
 }
 
 function onViewportPointer(e) {
@@ -1507,6 +1526,7 @@ function zoomPanesForRust() {
 
 function sendZoomPanes() {
   zoomBadgeCheck(); // a zoom, a resize or a new photo changed the percent: the badge shows (a pan did not)
+  if (typeof removeCursor === "function") removeCursor();
   if (zoomSendQueued) return;
   zoomSendQueued = true;
   requestAnimationFrame(() => {
@@ -2573,8 +2593,13 @@ function buildDevelopPanel() {
         devSpan.at = performance.now(); // #920: when, and which control, the next frame is for
         devSpan.key = k;
       }
+      devSpan.last = performance.now(); // #1170: the newest move, and how many the next send stands for
+      devSpan.moves++;
       pushDevelop();
     });
+    // #1170: only a held pointer is a drag (a key or the wheel is not): a slow card may draw those frames smaller.
+    sl.addEventListener("pointerdown", () => { devSpan.held = true; });
+    for (const over of ["pointerup", "pointercancel", "lostpointercapture", "change", "blur"]) sl.addEventListener(over, () => { devSpan.held = false; });
     // Persist on release only — input fires per drag pixel, change once.
     sl.addEventListener("change", () => {
       commitUndoSnapshot(dragUndoSnapshot);
@@ -2833,6 +2858,7 @@ function markEditLoaded() {
     if (dragUndoSnapshot) dragUndoSnapshot = { ...developState };
   }
   developEditLoaded = true;
+  if (typeof removeCursor === "function") removeCursor(); // Remove's pointer waits for the edit (#1168)
 }
 
 /// Put an open reply's stored edit (or one that arrived while it was in
@@ -3101,7 +3127,7 @@ let devRendering = false;
 // loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let devPending = false;
 // The frame spans (#920): when and which control first moved since the last frame was sent, and the last frame's own times, which go with the next set_params.
-const devSpan = { at: 0, key: "", prev: null };
+const devSpan = { at: 0, key: "", prev: null, last: 0, moves: 0, held: false };
 const BEFORE_WORDS = {
   note: "Before: the photo without any edit. Move a slider to see your edit again.",
   hidden: (tab) => `${tab} changes are hidden. Utilities > Show ${tab} changes puts them back.`,
@@ -3127,6 +3153,7 @@ function developBeforeToggle() {
   if (onScreen("develop") && developEditLoaded && !cropToolOn) setBeforeAll(!beforeAll);
 }
 async function pushDevelop(opts) {
+  if (typeof removeCursor === "function") removeCursor(); // a crop, a straighten or a turn changes the brush's size on screen (#1168)
   // an edit made while Before shows turns it off first, so the picture it makes is never made blind (#1092); a re-send of a frame already decided (keep) leaves it
   if (beforeAll && !(opts && opts.keep)) {
     beforeAll = false;
@@ -3160,7 +3187,10 @@ async function pushDevelop(opts) {
     devSpan.prev = null;
     // effectiveEdit(), not developState: a group being held back renders at its
     // defaults while the sliders keep showing what they are set to.
-    const res = await invoke("set_params", { edit: effectiveEdit(), slider, spans });
+    const moved = devSpan.moves ? { age_ms: t0 - devSpan.last, skipped: devSpan.moves - 1, held: devSpan.held } : null; // #1170
+    devSpan.moves = 0;
+    workSignStart(slider);
+    const res = await invoke("set_params", { edit: effectiveEdit(), slider, spans, moved });
     const roundTrip = performance.now() - t0;
     const handlerMs = Number(res.handler_ms);
     if (Number.isFinite(handlerMs)) devSpan.prev = { input_ms: t0 - inputAt, rt_ms: roundTrip, handler_ms: handlerMs };
@@ -3169,6 +3199,7 @@ async function pushDevelop(opts) {
     if (!String(e).includes("viewport not ready")) statsEl.textContent = `Render failed: ${e}`;
   } finally {
     devRendering = false;
+    workSignSent();
     if (devPending) {
       devPending = false;
       pushDevelop({ keep: true });

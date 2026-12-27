@@ -202,13 +202,17 @@ function groupingInnerT(g) {
   const sheets = stackCardSheets(g);
   const seed = g.seed;
   const dngCover = isDngPath(sheets[sheets.length - 1]) ? html`<span class="dng-badge" title="Adobe DNG file">DNG</span>` : nothing;
+  const isStack = isStackTile(g);
+  const tr = timeRange(g.start, g.end);
+  // One caption line (#1162), as groupingInnerHtml draws it.
   const label = g.name
     ? html`<span class="grouping-name named">${g.name}</span>`
-    : g.count > 1
+    : isStack
       ? html`<span class="grouping-name unnamed" title="Draft stack — naming it keeps it">${plural(unitCount(g.frames), "image")}</span>`
-      : nothing;
-  const tr = timeRange(g.start, g.end);
-  const isStack = isStackTile(g);
+      : tr
+        ? html`<span class="grouping-name unnamed">${tr}</span>`
+        : nothing;
+  const why = isStack ? "" : cantDevelopWhy(g);
   const c = stackFlagCounts(g);
   const badge = stackBadge(c);
   return html`
@@ -221,8 +225,7 @@ function groupingInnerT(g) {
       </div>
       ${isStack ? html`<div class="flag-bar">${stackBarT(c)}</div>` : nothing}
       <div class="grouping-cap">
-        <div class="grouping-title">${orientIconsT(g)}<span data-act="rename">${label}</span>${isStack && g.name ? html`<span class="grouping-count">(${plural(unitCount(g.frames), "photo")})</span>` : nothing}</div>
-        ${isStack ? nothing : html`<small>${tr}</small>`}
+        <div class="grouping-title"><span data-act="rename">${label}</span>${isStack && g.name ? html`<span class="grouping-count">(${plural(unitCount(g.frames), "photo")})</span>` : nothing}${why ? html`<span class="cant-develop" title=${why}>Can't develop this camera yet</span>` : nothing}${orientIconsT(g)}</div>
       </div>`;
 }
 

@@ -616,6 +616,7 @@ function updateHealthPill(h) {
       `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.disk_free)} · Graphics memory ${grade(m && m.vram_pressure)}` +
       (freezeLine(h && h.lastFreeze) ? `\n${freezeLine(h.lastFreeze)}` : "");
   }
+  if (label && h && h.gpuStuck) label.title = `${h.gpuStuck}\n${label.title}`;
   if (score == null) {
     // Nothing readable (e.g. every subsystem Unknown) — neutral placeholder.
     num.textContent = "—";
@@ -624,7 +625,7 @@ function updateHealthPill(h) {
     return;
   }
   num.textContent = `${formatScore(score)} / 4`;
-  const c = window.SLScore.color(score);
+  const c = window.SLScore.color(h.gpuStuck ? 0 : score); // red while the graphics driver is not answering (#1165)
   dot.style.background = c;
   pill.style.borderColor = c;
 }
@@ -671,6 +672,11 @@ function updateRedNotice(h, now = Date.now()) {
   setNotice("red", on && redNoticeDismissed === null, RED_NOTICE_TEXT[reason] || "", RED_NOTICE_ACTIONS, { reason });
 }
 listen("health://tick", (ev) => updateRedNotice(ev.payload));
+// The graphics driver stopped answering and previews are no longer drawn (#1165): the backend's words, while it stands
+function updateStuckNotice(h) {
+  setNotice("stuck", !!(h && h.gpuStuck), h && h.gpuStuck, []);
+}
+listen("health://tick", (ev) => updateStuckNotice(ev.payload));
 
 // Sidecars Storylight could not write (a locked card, a read-only share): Lightroom will not see those picks
 // and edits until it can, so say so (#331). The backend announces the count when it changes, with up to three
@@ -700,6 +706,8 @@ Bus.on("library/folders.added", (p) => {
 });
 // The viewport can't be made because the computer has no usable graphics adapter (#1087): say so, in the app's words, not a blank Develop.
 Bus.on("render/unavailable", (p) => setNotice("gpu", !!(p && p.message), p && p.message, []));
+// Photos moved back with edits on both sides (#1157): the app's words, until OK. It says each photo once.
+Bus.on("carry/back", (p) => { if (p && p.text) setNotice(`carry:${p.id}`, true, p.text, [], { ack: true }); });
 // A request the app refused for the photos it named (a bare file name, a photo it does not know): say so, naming the entry.
 Bus.on("request/refused", (p) => {
   if (p && p.error) showKeyHint(p.error);
@@ -837,6 +845,15 @@ $("health-pill")?.addEventListener("click", () => {
   if ($("health-dropdown").hidden) openHealthDropdown();
   else closeHealthDropdown();
 });
+// A button the mouse pressed shows no focus ring (#1160), also after a key press has made the browser draw one; Tab brings the rings back.
+window.addEventListener("pointerdown", (e) => {
+  const b = e.target && e.target.closest && e.target.closest("button");
+  if (b) b.dataset.pointer = "";
+}, true);
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Tab") for (const b of document.querySelectorAll("button[data-pointer]")) delete b.dataset.pointer;
+}, true);
+
 // Close on an outside click or Esc (the Tasks panel closes the same way).
 document.addEventListener("pointerdown", (e) => {
   const dd = $("health-dropdown");
@@ -894,6 +911,7 @@ function showView(name) {
   if (name === "library" && typeof remeasureStackColumnIfStale === "function") remeasureStackColumnIfStale(); // a resize while it was hidden (#844)
   if (name === "develop") syncViewportRect();
   else invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+  if (name !== "develop" && typeof removeCursor === "function") removeCursor(); // leaving Develop: the photo window gets the ordinary pointer (#1168)
   // Develop always opens on a full easel — coming back by the tab, without
   // reopening the photo, included (JW 2026-08-23).
   resetZoom();
@@ -3039,6 +3057,7 @@ function hideViewportStill() {
 }
 
 function syncViewportRect() {
+  if (typeof removeCursor === "function") removeCursor(); // a resize or leaving Develop (#1168)
   if (!onScreen("develop")) {
     hideViewportStill();
     return;
@@ -3237,40 +3256,100 @@ function renderTasksButton() {
   if (panel && !panel.hidden) renderTasksPanel();
 }
 
+/// The icons of the panel's left column (#1166): the word each carries as its tooltip and accessible name, and its glyph.
+const TASK_ICONS = {
+  running: ["Running", ""],
+  waiting: ["Waiting", ""],
+  done: ["Done", "\u2713"],
+  failed: ["Failed", "\u2715"],
+  cancelled: ["Cancelled", "\u2013"],
+};
+const taskIcon = (t) => (t.state === "running" ? (t.waiting ? "waiting" : "running") : t.state === "done" ? "done" : t.detail === "cancelled" ? "cancelled" : "failed");
+/// Running first, then waiting, both in the order they started (so rows don't swap places while they work), then the finished, newest first.
+const taskRank = (t) => (t.state !== "running" ? 2 : t.waiting ? 1 : 0);
+const tasksInOrder = (list) => [...list].sort((a, b) => taskRank(a) - taskRank(b) || (taskRank(a) === 2 ? (b.finished_ms || 0) - (a.finished_ms || 0) : a.started_ms - b.started_ms) || a.id - b.id);
+
+/// What a task's row says beside its icon.
+function taskBody(t) {
+  const pct = t.total ? Math.round((t.done / t.total) * 100) : 0;
+  const secs = (((t.finished_ms || Date.now()) - t.started_ms) / 1000).toFixed(1);
+  // A chore the throttle is holding at red hasn't started its work: say
+  // it is waiting and why, rather than "running 0 / N" (tasks.rs `waiting`).
+  const waiting = t.state === "running" && t.waiting;
+  // a task with no total shows what it has counted, alone
+  const count = waiting ? "waiting" : t.state !== "running" ? "" : t.total ? `${t.done} / ${t.total}` : t.done ? String(t.done) : "";
+  const body = waiting
+    ? `<div class="task-detail">${esc(machineWaitLine() || "Waiting until the machine is less busy")} · ${secs}s</div>`
+    : t.state === "running"
+      ? (t.total ? `<div class="scan-track"><div class="scan-fill" style="width:${pct}%"></div></div>` : "")
+      : `<div class="task-detail">${esc(taskIcon(t) === "cancelled" ? "Cancelled" : t.detail || "")} · ${secs}s</div>`;
+  // A running task that can be stopped has a Cancel button (task.cancel, #588 4b). It reads "Cancelling..." once
+  // pressed, until the task ends and the row changes.
+  const cancel = t.state === "running" && t.cancellable
+    ? `<button type="button" class="task-cancel link" data-task="${t.id}"${tasksCancelling.has(t.id) ? " disabled" : ""}>${tasksCancelling.has(t.id) ? "Cancelling..." : "Cancel"}</button>`
+    : "";
+  return `<div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${count}</span>${cancel}</div>${body}`;
+}
+
+/// The panel is drawn again several times a second while anything works, so a row is kept and only what changed in it is changed: a
+/// rebuilt (or moved) ring starts its turn again (SHL-35).
 function renderTasksPanel() {
   const panel = $("tasks-panel");
   if (!panel) return;
+  const have = new Map([...panel.children].map((el) => [el.dataset.key, el]));
+  const wanted = tasksInOrder(tasksList).map((t) => {
+    const key = `t${t.id}`;
+    let row = have.get(key);
+    if (!row) {
+      row = document.createElement("div");
+      row.dataset.key = key;
+      row.dataset.task = t.id;
+      row.innerHTML = `<span class="task-icon" role="img"></span><div class="task-main"></div>`;
+    }
+    const kind = taskIcon(t);
+    const [icon, main] = row.children;
+    if (icon.dataset.icon !== kind) {
+      icon.dataset.icon = kind;
+      icon.title = TASK_ICONS[kind][0];
+      icon.setAttribute("aria-label", TASK_ICONS[kind][0]);
+      icon.textContent = TASK_ICONS[kind][1];
+    }
+    const cls = `task-row ${t.state}${kind === "waiting" ? " waiting" : ""}`;
+    if (row.className !== cls) row.className = cls;
+    const body = taskBody(t);
+    if (main._html !== body) main.innerHTML = main._html = body;
+    return row;
+  });
   const freeze = freezeLine(lastHealthTick && lastHealthTick.lastFreeze);
-  const freezeRow = freeze ? `<div class="task-row done"><div class="task-top"><span class="task-label">${esc(freeze)}</span></div></div>` : "";
-  const rows = [...tasksList]
-    .sort((a, b) => b.started_ms - a.started_ms)
-    .map((t) => {
-      const pct = t.total ? Math.round((t.done / t.total) * 100) : 0;
-      const secs = (((t.finished_ms || Date.now()) - t.started_ms) / 1000).toFixed(1);
-      // A chore the throttle is holding at red hasn't started its work: say
-      // it is waiting and why, rather than "running 0 / N" (tasks.rs `waiting`).
-      const waiting = t.state === "running" && t.waiting;
-      const state = waiting
-        ? "waiting"
-        : t.state === "running" ? `${t.done} / ${t.total}` : t.state === "done" ? "✓ done" : "✗ failed";
-      const body = waiting
-        ? `<div class="task-detail">${esc(machineWaitLine() || "Waiting until the machine is less busy")} · ${secs}s</div>`
-        : t.state === "running"
-          ? `<div class="scan-track"><div class="scan-fill" style="width:${pct}%"></div></div>`
-          : `<div class="task-detail">${esc(t.detail || "")} · ${secs}s</div>`;
-      // A running task that can be stopped has a Cancel button (task.cancel, #588 4b). It reads "Cancelling..." once
-      // pressed, until the task ends and the row changes.
-      const cancel = t.state === "running" && t.cancellable
-        ? `<button type="button" class="task-cancel link" data-task="${t.id}"${tasksCancelling.has(t.id) ? " disabled" : ""}>${tasksCancelling.has(t.id) ? "Cancelling..." : "Cancel"}</button>`
-        : "";
-      return `<div class="task-row ${t.state}${waiting ? " waiting" : ""}">
-        <div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${state}</span>${cancel}</div>
-        ${body}</div>`;
-    })
-    .join("") + freezeRow; // at the bottom: the rows above it keep their places (the no-jump rule, #960)
-  panel.innerHTML = rows || `<div class="task-empty">No background tasks yet this session.</div>`;
-  panel.querySelectorAll(".task-cancel").forEach((b) => (b.onclick = () => cancelTask(Number(b.dataset.task))));
+  if (freeze) {
+    const row = have.get("freeze") || document.createElement("div");
+    row.dataset.key = "freeze";
+    row.className = "task-row done";
+    const html = `<span class="task-icon"></span><div class="task-main"><div class="task-top"><span class="task-label">${esc(freeze)}</span></div></div>`;
+    if (row._html !== html) row.innerHTML = row._html = html;
+    wanted.push(row); // at the bottom: the rows above it keep their places (the no-jump rule, #960)
+  }
+  if (!wanted.length) {
+    const empty = document.createElement("div");
+    empty.className = "task-empty";
+    empty.textContent = "No background tasks yet this session.";
+    panel.replaceChildren(empty);
+    return;
+  }
+  const keep = new Set(wanted);
+  [...panel.children].forEach((el) => keep.has(el) || el.remove());
+  // placed from the last up, so a row that keeps its neighbour below is never taken out of the page
+  let below = null;
+  for (let i = wanted.length - 1; i >= 0; i--) {
+    const row = wanted[i];
+    if (row.parentNode !== panel || row.nextSibling !== below) panel.insertBefore(row, below);
+    below = row;
+  }
 }
+$("tasks-panel") && $("tasks-panel").addEventListener("click", (e) => {
+  const b = e.target.closest(".task-cancel");
+  if (b) cancelTask(Number(b.dataset.task));
+});
 
 listen("tasks://changed", (ev) => {
   tasksList = ev.payload || [];

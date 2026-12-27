@@ -12,7 +12,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("bus_publish", "hands a message to the bus in the order the UI sent it"),
     ("bus_request", "queues a request in the order the UI sent it (P then X); nothing waits for the reply"),
     ("library_pause_background", "publishes pause/resume in order; reordered, a scan could stay paused"),
-    ("set_viewport_cursor", "one atomic store"),
+    ("set_viewport_cursor", "atomic stores, a send to the pointer's own thread and a posted message; nothing waits"),
     // The viewport: each sends one message to the render thread (render.rs),
     // in the order the UI sent them, and returns; the thread does the drawing.
     ("set_viewport_rect", "sends to the render thread in order (the last rectangle must win)"),

@@ -162,7 +162,7 @@ function stackStatusText(total, drafts, kept) {
 }
 
 function utilitiesCardHtml() {
-  return `<button type="button" class="btn hrow-btn" id="export-photos">Export photos…</button><button type="button" class="btn hrow-btn" id="reveal-collection">Show in Explorer</button>` + privacyRowsHostHtml();
+  return rotateRowsHtml("collection") + `<button type="button" class="btn hrow-btn" id="export-photos">Export photos…</button><button type="button" class="btn hrow-btn" id="reveal-collection">Show in Explorer</button>` + privacyRowsHostHtml();
 }
 
 /// The Import screen's Utilities card (#675): look for camera cards again.
@@ -302,6 +302,7 @@ function wireHeaderMenus(root) {
       closeHeaderMenus();
       if (!wasOpen) {
         card.hidden = false;
+        paintRotateRows(card);
         placeHeaderCard(card);
         btn.setAttribute("aria-expanded", "true");
         SL.dispatch({ type: "library.menu.set", id: card.id.replace(/^card-/, "") });

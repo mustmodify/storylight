@@ -27,7 +27,8 @@ use crate::{pathkey, write_atomic};
 /// 6: raised on 12-23 for #1129 (the installer carries DXC: covers and previews drawn with FXC, which may have the film-scan dots, are drawn once more).
 /// 7: raised on 12-24 for #1146 (Saturation -100 is grey in the darkest pixels of a raw too, which kept their colour).
 /// 8: raised on 12-24 for #1158 (pictures drawn on an Intel UHD 630 could be saved speckled; no look change, they are drawn once more).
-pub const RENDER_VERSION: u32 = 8;
+/// 9: raised on 12-24 for #1161 (the same PC: raws' and removed spots' copies could come out wrong too; no look change).
+pub const RENDER_VERSION: u32 = 9;
 
 /// The look fingerprint (#1038): for each synthetic frame and edit of the tests named at [`RENDER_VERSION`], a hash of the picture it draws (8-bit,
 /// as [`look_hash`] makes it). A picture that changes with no change to this table is a look change that did not raise [`RENDER_VERSION`]. Update the

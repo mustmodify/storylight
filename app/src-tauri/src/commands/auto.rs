@@ -402,6 +402,11 @@ fn record(cat: &storylight_catalog::Catalog, rows: Vec<AutoRun>) {
 
 /// The photos of `paths` that have no edit of their own yet. A photo the user has edited (or that came with an edit, from a Lightroom
 /// sidecar) keeps it: Auto on import never writes over what someone chose (#794 S4).
+/// An emptied edit (`{}`, what an undone carry leaves, #1157) is no edit.
+pub(crate) fn has_stored_edit(cat: &storylight_catalog::Catalog, path: &str) -> bool {
+    cat.develop_get(path).ok().flatten().is_some_and(|(json, _)| json.trim() != "{}")
+}
+
 fn without_edits(paths: Vec<String>, has_edit: impl Fn(&str) -> bool) -> Vec<String> {
     paths.into_iter().filter(|p| !has_edit(p)).collect()
 }
@@ -443,7 +448,7 @@ impl Imported {
 }
 
 fn apply_to_import_on(cat: &storylight_catalog::Catalog, name: &str, paths: Vec<String>, sliders: bool, wb: bool, cancel: &CancelFlag, tick: &mut dyn FnMut(usize)) -> Result<Imported, String> {
-    let has_edit = |p: &str| cat.develop_get(p).ok().flatten().is_some();
+    let has_edit = |p: &str| has_stored_edit(cat, p);
     let (paths, rest) = raws_and_rest(&paths); // #1143
     for path in &rest {
         crate::auto_pending::skip_path(path); // nothing is coming for it (#995)
@@ -1043,6 +1048,16 @@ mod tests {
 
     /// #794 S4: a photo that already has an edit keeps it; Auto on import goes only on the ones without.
     #[test]
+    fn a_real_edit_is_an_edit_to_auto_on_import() {
+        let dir = std::env::temp_dir().join(format!("sl-auto-emptied-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.db"), None).unwrap();
+        cat.develop_set("c:/shoot/b.cr3", r#"{"exposure":1.0}"#).unwrap();
+        assert!(!has_stored_edit(&cat, "c:/shoot/a.cr3"), "no row");
+        assert!(has_stored_edit(&cat, "c:/shoot/b.cr3"));
+    }
+
+    #[test]
     fn auto_on_import_leaves_a_photo_that_has_an_edit_alone() {
         let edited: std::collections::HashSet<&str> = ["b.cr3", "d.cr3"].into();
         let all: Vec<String> = ["a.cr3", "b.cr3", "c.cr3", "d.cr3"].iter().map(|s| s.to_string()).collect();
@@ -1436,7 +1451,7 @@ mod tests {
         let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
         let _lane = init_on(bus, cat.clone());
         let reply = bus.call(Message::backend("develop.auto.run", json!({ "paths": paths })), std::time::Duration::from_secs(30)).unwrap();
-        assert_eq!(reply["getting"], json!("Getting the region model (39 MB)…"), "{reply}");
+        assert_eq!(reply["getting"], json!("Downloading what this needs (39 MB)…"), "{reply}");
         assert!(reply.get("task").is_none(), "no render to wait for: {reply}");
         for p in &paths {
             let stored: Value = serde_json::from_str(&cat.develop_get(p).unwrap().unwrap().0).unwrap();

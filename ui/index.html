@@ -208,6 +208,13 @@
     #viewport { background: #101012; min-width: 0; }
     #viewport-still { position: fixed; z-index: 30; object-fit: contain; background: #101012; pointer-events: none; }
     #viewport-still[hidden] { display: none; }
+    /* The working sign (#1170): transform and opacity only, so it moves while the card is busy. */
+    .control { position: relative; }
+    .work-light { position: absolute; height: 2px; overflow: hidden; pointer-events: none; }
+    .work-light i { display: block; width: 25%; height: 100%; background: #f4f4f6; animation: work-sweep .8s ease-in-out infinite alternate; }
+    @keyframes work-sweep { from { transform: translateX(0); } to { transform: translateX(300%); } }
+    #working-words { position: fixed; z-index: 40; transform: translate(-50%, -50%); padding: 10px 20px; border-radius: 8px; background: #1b1b1f; color: #f4f4f6; font-weight: 700; font-size: calc(28px * var(--text-scale)); white-space: nowrap; pointer-events: none; }
+    @media (prefers-reduced-motion: reduce) { .work-light i { animation: none; width: 100%; opacity: .7; } }
     /* Art filters (#1145): a screen of squares over the whole window, and the picked one's Strength and Apply in a panel at the bottom centre (the notice
        bar's place and width, in the plain raised colour); a notice then stacks above the panel. */
     .art-filters { position: fixed; inset: 0; z-index: calc(var(--z-popover) + 1); background: #101012; display: flex; flex-direction: column; }
@@ -242,6 +249,10 @@
       padding: 8px 12px; font: inherit; font-weight: 600; cursor: pointer;
     }
     button.primary:hover { filter: brightness(1.08); }
+    /* The focus ring (#1160, JW 12-24): our thin accent outline for someone moving by keyboard, none on a button the mouse pressed (ui/main.js marks
+       it: the browser would draw its ring there at the next key press). `:where` keeps both weak, so a button's own outline wins. */
+    :where(button:not([data-pointer])):focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+    :where(button[data-pointer]):focus-visible { outline: none; }
     button.primary:disabled { opacity: .45; cursor: default; filter: none; }
     /* #1147: the top of Develop's panel is the same on every tab: a tab too long for the window scrolls, it does not squeeze these, and the
        scrollbar's place is kept so none of them changes width when it comes and goes */
@@ -589,9 +600,9 @@
        alone on a stretched second row, which reads as a mistake. Equal columns
        make it a deliberate block, and at 300 px each cell still fits "Detail". */
     /* Develop's groups and Art filters: three across, three rows (#1145), an icon above each label (#1083). */
-    .dev-tabs { display: grid; grid-template-columns: repeat(3, 1fr); grid-auto-rows: minmax(42.5px, auto); gap: 4px; }
+    .dev-tabs { display: grid; grid-template-columns: repeat(3, 1fr); grid-auto-rows: minmax(47.5px, auto); gap: 4px; }
     .dev-tabs button {
-      padding: 1px 2px 5px; font: inherit; font-size: calc(12px * var(--text-scale)); line-height: 1.25; white-space: nowrap;
+      padding: 6px 2px 5px; font: inherit; font-size: calc(12px * var(--text-scale)); line-height: 1.25; white-space: nowrap;
       display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
     }
     .dev-tabs button svg { width: 16px; height: 16px; flex: none; }
@@ -1031,6 +1042,9 @@
     .stack:hover .sheet { transform: rotate(var(--a)) translateY(-2px) scale(1.01); }
     /* A cover still showing the camera's picture, not Storylight's render (#645): the same dot. */
     .tile-spin { position: absolute; left: 8px; top: 8px; z-index: 60; width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; box-shadow: 0 0 0 2px rgba(0,0,0,.45); animation: palette-spin .8s linear infinite; pointer-events: none; }
+    .tile-failed { position: absolute; left: 8px; top: 8px; z-index: 61; width: 16px; height: 16px; border-radius: 50%; background: #f0b060; color: #1a1408; font-weight: 700; font-size: calc(12px * var(--text-scale)); line-height: 16px; text-align: center; box-shadow: 0 0 0 2px rgba(0,0,0,.45); }
+    .pv-failed { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 8px; background: rgba(19,19,21,.9); color: #f0b060; white-space: nowrap; }
+    .pv-failed[hidden] { display: none; }
     .stack.standin::after { content: ""; position: absolute; right: 8px; bottom: 8px; z-index: 50; width: 9px; height: 9px; border-radius: 50%; background: #e0a43a; box-shadow: 0 0 0 2px rgba(0,0,0,.55); pointer-events: none; }
     .orient-warning { position: fixed; z-index: var(--z-drag); pointer-events: none; color: var(--accent); filter: drop-shadow(0 2px 4px #000); }
     .orient-warning svg { display: block; fill: rgba(19,19,21,.8); stroke: currentColor; stroke-width: 2; }
@@ -1084,8 +1098,9 @@
     .card-stats .kp { color: var(--keep); }
     .card-stats .rj { color: var(--bad); }
     .card-stats.tight .st-head, .card-stats.tight .st-ori { display: none; }
-    .grouping:has(> .flag-bar:hover) .card-stats { display: flex; }
-    .grouping:has(> .flag-bar:hover) .stack > .sheet { filter: brightness(.25); }
+    /* .rested: the pointer has been on the bar for 0.3 s (#1162, ui/stack-cards.js); a pointer passing over changes nothing */
+    .grouping:has(> .flag-bar.rested) .card-stats { display: flex; }
+    .grouping:has(> .flag-bar.rested) .stack > .sheet { filter: brightness(.25); }
     .flag-bar i.pk { background: var(--good); }
     .flag-bar i.kp { background: var(--keep); }
     .flag-bar i.rj { background: var(--bad); }
@@ -1178,10 +1193,10 @@
     .stack-loupe.wv-bare .frame-grid.winnow figure .tile-line { left: 0; right: 0; bottom: 0; padding: 0 6px; background: linear-gradient(transparent, rgba(0,0,0,.6)); opacity: 0; transition: opacity .15s; pointer-events: none; }
     .stack-loupe.wv-bare .frame-grid.winnow figure:hover .tile-line { opacity: .9; }
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before, .stack-loupe.wv-bare .frame-grid.winnow figure.focus::before,
-    .stack-loupe.wv-bare .frame-grid.winnow figure.pick::before, .stack-loupe.wv-bare .frame-grid.winnow figure.reject::before { left: 0; top: 0; right: 0; bottom: 0; }
+    .stack-loupe.wv-bare .frame-grid.winnow figure.pick::before, .stack-loupe.wv-bare .frame-grid.winnow figure.keep::before, .stack-loupe.wv-bare .frame-grid.winnow figure.reject::before { left: 0; top: 0; right: 0; bottom: 0; }
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before { background-position: 0 0; background-size: 100% 100%; background-origin: padding-box; }
-    /* #914 note 3: a pick or a reject has a 1px dark ring just inside its border, so the green and the red read on a light photo as well as a dark one */
-    .stack-loupe .frame-grid.winnow figure.pick::before, .stack-loupe .frame-grid.winnow figure.reject::before { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .7); }
+    /* #914 note 3: a flagged photo has a 1px dark ring just inside its border, so the green, the blue and the red read on a light photo as well as a dark one */
+    .stack-loupe .frame-grid.winnow figure.pick::before, .stack-loupe .frame-grid.winnow figure.keep::before, .stack-loupe .frame-grid.winnow figure.reject::before { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .7); }
     /* The overlays take no room: the counts at the top left, the controls at the top right and the page arrows at the bottom
        right, the last two fading out when the pointer has been still (.wv-idle). */
     .wv-counts { position: fixed; left: 14px; top: 10px; max-width: calc(100vw - 340px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; z-index: calc(var(--z-drawer) + 10); font-size: calc(12px * var(--text-scale)); color: rgba(255,255,255,.62); pointer-events: none;
@@ -1256,6 +1271,7 @@
        drawn pixels, so the letterbox is left alone and the photo's own pixels are untouched.
        Both full-view and preview-view, when the setting is on (flagGlowPaint). */
     .flag-glow[data-flag="pick"] img { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--good) 50%, transparent)) drop-shadow(0 0 22px color-mix(in srgb, var(--good) 50%, transparent)); }
+    .flag-glow[data-flag="keep"] img { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--keep) 50%, transparent)) drop-shadow(0 0 22px color-mix(in srgb, var(--keep) 50%, transparent)); }
     .flag-glow[data-flag="reject"] img { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--bad) 50%, transparent)) drop-shadow(0 0 22px color-mix(in srgb, var(--bad) 50%, transparent)); }
     /* Zoom (#605): the stage holds the pictures and is scaled and moved as a whole. A drop-shadow of
        the scaled stage would be as large as the zoom, so while zoomed the glow is a box the size of
@@ -1264,6 +1280,7 @@
     .fullview { touch-action: none; }
     .fullview .fv-glow { position: absolute; pointer-events: none; display: none; }
     .fullview.fv-zoomed.flag-glow[data-flag="pick"] .fv-glow { display: block; box-shadow: 0 0 10px color-mix(in srgb, var(--good) 50%, transparent), 0 0 22px color-mix(in srgb, var(--good) 50%, transparent); }
+    .fullview.fv-zoomed.flag-glow[data-flag="keep"] .fv-glow { display: block; box-shadow: 0 0 10px color-mix(in srgb, var(--keep) 50%, transparent), 0 0 22px color-mix(in srgb, var(--keep) 50%, transparent); }
     .fullview.fv-zoomed.flag-glow[data-flag="reject"] .fv-glow { display: block; box-shadow: 0 0 10px color-mix(in srgb, var(--bad) 50%, transparent), 0 0 22px color-mix(in srgb, var(--bad) 50%, transparent); }
     .fullview .fv-stage { position: absolute; inset: 0; transform-origin: 0 0; }
     .fullview.fv-zoomed[data-flag] img { filter: none; }
@@ -1330,8 +1347,9 @@
     .preview-view .pv-pic { opacity: 0; }
     .preview-view .pv-pic.shown { opacity: 1; }
     /* The shown photo is the active one (#719, #731): a 2px outline with a 2px gap on the picture's own box, green for a
-       pick, red for a reject, none when unflagged (the trophy has no colour of its own, #782). */
+       pick, blue for a keep, red for a reject, none when unflagged (the trophy has no colour of its own, #782). */
     .preview-view[data-flag="pick"] .pv-photo { outline: var(--photo-border-w-active) solid var(--good); outline-offset: 2px; }
+    .preview-view[data-flag="keep"] .pv-photo { outline: var(--photo-border-w-active) solid var(--keep); outline-offset: 2px; }
     .preview-view[data-flag="reject"] .pv-photo { outline: var(--photo-border-w-active) solid var(--bad); outline-offset: 2px; }
     /* #914 note 2: the line under the photo (name, place in the stack, caption, flag control, Edit) */
     .preview-view .pv-line { position: absolute; display: flex; align-items: center; gap: 14px; min-width: 0; font-size: calc(var(--pv-fs, 13px) * var(--text-scale)); color: var(--text); }
@@ -1405,13 +1423,16 @@
     .grouping-name.named { font-weight: 600; }
     .grouping-name.unnamed { color: var(--dim); }
     .grouping-cap small { display: block; color: var(--faint); font-variant-numeric: tabular-nums; }
-    /* The title's line (#875): the name keeps the left and ellipsises before the icons; the icons are top-aligned and sit at the right edge. */
-    .grouping-title { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+    /* The one caption line (#875, #1162): the words keep the left and ellipsise before the icons; the icons are top-aligned at the right edge. */
+    .grouping-title { display: flex; align-items: flex-start; gap: 6px; min-width: 0; min-height: calc(19px * var(--text-scale) + 2px); }
     .grouping-title > [data-act="rename"] { flex: 0 1 auto; min-width: 0; }
+    /* a single with no name and no capture time has no words: its blank line is still there to click (#1162) */
+    .grouping-title > [data-act="rename"]:empty { flex: 1 1 auto; align-self: stretch; min-height: 17px; cursor: text; }
     .grouping-count { flex: none; white-space: nowrap; color: var(--dim); font-variant-numeric: tabular-nums; }
-    .grouping-title .grouping-name { display: block; max-width: 100%; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .grouping-title .grouping-name { display: block; max-width: calc(100% + 5px); box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .grouping-title .grouping-name-input { flex: 1 1 auto; width: auto; min-width: 0; }
-    .ori-icons { flex: none; display: flex; gap: 3px; margin-right: 1px; padding-top: 3px; color: var(--faint); }
+    .grouping-title > .cant-develop { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: calc(12px * var(--text-scale)); }
+    .ori-icons { margin-left: auto; flex: none; display: flex; gap: 3px; margin-right: 1px; padding-top: 3px; color: var(--faint); }
     .ori-icons .ori { display: block; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.1; }
     .grouping-name-input {
       font: calc(14px * var(--text-scale)) "Segoe UI", system-ui, sans-serif; width: 100%;
@@ -1699,7 +1720,15 @@
       background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
       box-shadow: 0 16px 40px rgba(0,0,0,.55); padding: 8px;
     }
-    .task-row { padding: 9px 10px; border-radius: 7px; }
+    .task-row { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 9px; padding: 9px 10px; border-radius: 7px; }
+    /* #1166: the status column at the left, on the name's line */
+    .task-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 1lh; font-weight: 700; }
+    .task-icon[data-icon="running"]::before, .task-icon[data-icon="waiting"]::before { content: ""; box-sizing: border-box; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--accent); }
+    .task-icon[data-icon="running"]::before { border-top-color: transparent; animation: task-spin 0.9s linear infinite; }
+    .task-icon[data-icon="waiting"]::before { border-color: var(--dim); }
+    .task-icon[data-icon="done"] { color: var(--good); }
+    .task-icon[data-icon="failed"] { color: var(--bad); }
+    .task-icon[data-icon="cancelled"] { color: var(--dim); }
     .task-row + .task-row { margin-top: 2px; }
     .task-row:hover { background: var(--raised); }
     .task-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
@@ -1707,8 +1736,6 @@
     .task-state { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
     .task-cancel { margin-left: 10px; font-size: calc(12px * var(--text-scale)); cursor: pointer; }
     .task-cancel:disabled { opacity: .55; cursor: default; }
-    .task-row.done .task-state { color: var(--good); }
-    .task-row.error .task-state { color: var(--bad); }
     .task-row .scan-track { margin-top: 6px; }
     .task-detail { color: var(--dim); font-size: calc(12px * var(--text-scale)); margin-top: 3px; }
     .task-empty { color: var(--dim); padding: 16px; text-align: center; }
@@ -1998,7 +2025,16 @@
     .mask-drill .mask-line { flex-wrap: wrap; gap: 6px 12px; }
     .mask-drill select { max-width: 100%; }
     .rm-panel { display: flex; flex-direction: column; gap: 10px; }
-    .rm-help, .rm-none, .rm-model { margin: 0; font-size: calc(12px * var(--text-scale)); line-height: 1.4; color: var(--muted, #999); }
+    /* the download card (#1169, STYLE.md): one raised card for every tool that needs a download */
+.dl-card { display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+.dl-card[hidden] { display: none; }
+.dl-title { font-weight: 600; }
+.dl-line, .dl-why { font-size: calc(12px * var(--text-scale)); color: var(--muted, #999); }
+.dl-why { color: var(--danger, #e66); }
+.dl-card progress { width: 100%; }
+.dl-line { display: flex; justify-content: space-between; align-items: center; }
+.dl-go { width: 100%; }
+.rm-help, .rm-none { margin: 0; font-size: calc(12px * var(--text-scale)); line-height: 1.4; color: var(--muted, #999); }
     .rm-size { display: flex; align-items: center; gap: 8px; font-size: calc(12px * var(--text-scale)); }
     .rm-size input { flex: 1; }
     .rm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -2331,7 +2367,7 @@
     .stack-loupe .frame-grid figure.keep { --photo-border: var(--keep); }
     .stack-loupe .frame-grid figure.reject { --photo-border: var(--bad); }
     .stack-loupe .frame-grid figure.selected::before, .stack-loupe .frame-grid figure.focus::before,
-    .stack-loupe .frame-grid figure.pick::before, .stack-loupe .frame-grid figure.reject::before {
+    .stack-loupe .frame-grid figure.pick::before, .stack-loupe .frame-grid figure.keep::before, .stack-loupe .frame-grid figure.reject::before {
       /* the border's inner edge is always 2px from the photo box: its outer edge is 2px less its width from the box's edge */
       content: ""; position: absolute; left: calc(var(--photo-inset) - 2px - var(--bw) + var(--pb-x, 0px)); top: calc(var(--photo-inset) - 2px - var(--bw) + var(--pb-y, 0px)); right: calc(var(--photo-inset) - 2px - var(--bw) + var(--pb-x, 0px)); bottom: calc(var(--tile-line) + var(--photo-inset) - 2px - var(--bw) + var(--pb-y, 0px)); z-index: 4; pointer-events: none;
       border: var(--bw) solid var(--photo-border); border-radius: calc(var(--bw) + 4px);
@@ -2823,8 +2859,8 @@
             <div class="checkline">
               <input type="checkbox" id="show-flag-in-preview" />
               <label for="show-flag-in-preview" style="margin:0">Show flag in preview
-                <small>A soft green or red glow around the big photo in full-view and the preview-view, so a pick or a
-                  reject shows on the picture itself. It is never shown in Develop.</small>
+                <small>A soft green, blue or red glow around the big photo in full-view and the preview-view, so a flag
+                  shows on the picture itself. It is never shown in Develop.</small>
               </label>
             </div>
             <h3 id="coll-status-heading">Collection statuses</h3>
@@ -2875,7 +2911,7 @@
               <div class="dest" style="margin:0 0 6px">The border drawn round a photo in the stack drawer, the frame column and Winnow. The palette sets the same values: <code>/border active 3</code>.</div>
               <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="border-flagged">Flagged photo</label>
                 <input type="number" id="border-flagged" min="1" max="4" step="1" /> <span class="unit">px</span>
-                <small>The border of a picked or rejected photo that is neither selected nor active. 1-4.</small></div>
+                <small>The border of a picked, kept or rejected photo that is neither selected nor active. 1-4.</small></div>
               <p class="field-error" data-error="border_flagged" hidden></p>
               <div class="border-setting inline-setting sub-setting" data-under="photo-borders-head"><label for="border-selected">Selected photo</label>
                 <input type="number" id="border-selected" min="1" max="4" step="1" /> <span class="unit">px</span>
@@ -3161,7 +3197,9 @@
   <script src="./bus.js"></script>
   <script src="./places.js"></script>
   <script src="./evlog.js"></script>
+  <script src="./key-paint.js"></script>
   <script src="./diag.js"></script>
+  <script src="./second-click.js"></script>
   <!-- the store and the navigation come first: main.js and the rest ask them (onScreen, SL) from timers and IPC replies that can arrive between two scripts -->
   <script src="./state/transforms.js"></script>
   <script src="./state/reconcile.js"></script>
@@ -3180,6 +3218,7 @@
   <script src="./stack-column.js"></script>
   <script src="./drawer-layout.js"></script>
   <script src="./frame-flags.js"></script>
+  <script src="./rotate.js"></script>
   <script src="./frame-actions.js"></script>
   <script src="./open-photo.js"></script>
   <script src="./home.js"></script>
@@ -3212,11 +3251,13 @@
   <script src="./palette-words.js"></script>
   <script src="./palette.js"></script>
   <script src="./develop.js"></script>
+  <script src="./working-sign.js"></script>
   <script src="./paste.js"></script>
   <script src="./toolrow.js"></script>
   <script src="./libgrid.js"></script>
   <script src="./masks.js"></script>
   <script src="./remove.js"></script>
+    <script src="./download-card.js"></script>
   <script src="./vibes.js"></script>
   <script src="./art-filters.js"></script>
   <script src="./analysis.js"></script>

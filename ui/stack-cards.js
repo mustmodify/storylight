@@ -98,9 +98,23 @@ function fitCardStats(card) {
   box.classList.remove("tight");
   if (box.scrollHeight > box.clientHeight) box.classList.add("tight");
 }
-document.addEventListener("mouseover", (e) => {
+/// The bar's numbers and the darkened pictures come only after the pointer has rested on the bar (#1162, JW: "You have to be there for
+/// 0.3s before it starts"), and go as soon as it leaves. The bar keeps its own timer and class, so a redrawn card starts clean.
+const BAR_HOVER_MS = 300;
+/// The bar the pointer just came onto or left, or null (a move within one bar is neither).
+function barCrossed(e) {
   const bar = e.target.closest && e.target.closest(".grouping > .flag-bar");
-  if (bar) fitCardStats(bar.parentElement);
+  return bar && !bar.contains(e.relatedTarget) ? bar : null;
+}
+document.addEventListener("mouseover", (e) => {
+  const bar = barCrossed(e);
+  if (bar) bar.restTimer = setTimeout(() => { bar.classList.add("rested"); fitCardStats(bar.parentElement); }, BAR_HOVER_MS);
+});
+document.addEventListener("mouseout", (e) => {
+  const bar = barCrossed(e);
+  if (!bar) return;
+  clearTimeout(bar.restTimer);
+  bar.classList.remove("rested");
 });
 
 /// The HDR badge on a stack tile (the open drawer has its own, per bracket): one
@@ -157,9 +171,13 @@ const isStackTile = (g) => g.count > 1 || g.hidden > 0;
 const stackSig = (g) => `${g.hidden || 0}/${(g.frames || []).length}`;
 
 /// A single photo's note when a decode refused its camera (#1087): the engine's sentence is the tooltip, the words are short.
-function cantDevelopHtml(g) {
+function cantDevelopWhy(g) {
   const p = g.frames.length === 1 && SL.getState().data.photos[SLState.keyOf(g.frames[0].path)];
-  return p && p.undevelopable ? ` <span class="cant-develop" title="${esc(p.undevelopable)}">Can't develop this camera yet</span>` : "";
+  return (p && p.undevelopable) || "";
+}
+function cantDevelopHtml(g) {
+  const why = cantDevelopWhy(g);
+  return why ? `<span class="cant-develop" title="${esc(why)}">Can't develop this camera yet</span>` : "";
 }
 
 function groupingInnerHtml(g) {
@@ -168,15 +186,17 @@ function groupingInnerHtml(g) {
   const stack = stackSheets(sheets, g.seed);
   // The cover is the last sheet (on top): a DNG cover says so, like its frame in the drawer.
   const dngCover = isDngPath(sheets[sheets.length - 1]) ? `<span class="dng-badge" title="Adobe DNG file">DNG</span>` : "";
-  // A stack shows its count as the label (naming one keeps it); a single image
-  // needs no "1 image" label.
+  // One caption line on every card (#1162): the words (the name; else a stack's count, which naming keeps, or a single photo's time,
+  // which only holds the place of a name), then the orientation icons at the right edge.
+  const isStack = isStackTile(g);
   const label = g.name
     ? `<span class="grouping-name named">${esc(g.name)}</span>`
-    : g.count > 1
+    : isStack
       ? `<span class="grouping-name unnamed" title="Draft stack — naming it keeps it">${plural(unitCount(g.frames), "image")}</span>`
-      : "";
+      : timeRange(g.start, g.end)
+        ? `<span class="grouping-name unnamed">${esc(timeRange(g.start, g.end))}</span>`
+        : "";
   const tr = timeRange(g.start, g.end);
-  const isStack = isStackTile(g);
   const c = stackFlagCounts(g);
   const badge = stackBadge(c);
   const count = isStack && g.name ? `<span class="grouping-count">(${plural(unitCount(g.frames), "photo")})</span>` : "";
@@ -190,8 +210,7 @@ function groupingInnerHtml(g) {
       </div>
       ${isStack ? `<div class="flag-bar">${stackBarHtml(c)}</div>` : ""}
       <div class="grouping-cap">
-        <div class="grouping-title">${orientIconsHtml(g)}<span data-act="rename">${label}</span>${count}</div>
-        ${isStack ? "" : `<small>${esc(tr) + cantDevelopHtml(g)}</small>`}
+        <div class="grouping-title"><span data-act="rename">${label}</span>${count}${isStack ? "" : cantDevelopHtml(g)}${orientIconsHtml(g)}</div>
       </div>`;
 }
 
@@ -314,24 +333,6 @@ function collapseInto(source, target) {
   }
 }
 
-/// Update just an existing stack's counts in place — no thumbnail reload, no
-/// pulse. Used when a stack grows during a scan: the frames joining came from
-/// off-screen (the scan buffer), so there is nothing to animate flying in and a
-/// full rebuild would only flash. Returns false when the DOM shape must change
-/// (a singleton gaining its first count badge), so the caller rebuilds instead.
-function updateStackCountInPlace(el, g) {
-  const small = el.querySelector(".grouping-cap small");
-  if (!small) return false;
-  const badge = el.querySelector(".stack .count");
-  if (g.count > 1 && (!badge || badge.dataset.single)) return false; // needs a count badge (a single's flag badge is not one)
-  if (badge && !badge.dataset.single) badge.textContent = g.count;
-  const nameEl = el.querySelector(".grouping-cap .grouping-name.unnamed");
-  if (nameEl && !g.name) nameEl.textContent = `${g.count} image${g.count === 1 ? "" : "s"}`;
-  const tr = timeRange(g.start, g.end);
-  small.textContent = `${tr ? tr + " · " : ""}${g.count} photo${g.count === 1 ? "" : "s"}`;
-  return true;
-}
-
 /// Apply one streaming snapshot to the live grid without reflowing it.
 function applyPartialLive(next0) {
   const next = visibleStacks(next0, flagFilter);
@@ -381,12 +382,8 @@ function applyPartialLive(next0) {
       if (changed) {
         best.dataset.key = g.key;
         best.__frames = fs;
-        // Frames joined from the scan (off-screen) — bump the count in place, no
-        // pulse, no thumbnail reload. Only rebuild if the DOM shape must change.
-        if (!updateStackCountInPlace(best, g)) {
-          best.innerHTML = groupingInnerHtml(g);
-          touched.push(g);
-        }
+        best.innerHTML = groupingInnerHtml(g);
+        touched.push(g);
         best.dataset.sig = stackSig(g);
       }
       // Other on-screen stacks that fed frames into g are being merged into it —
@@ -664,6 +661,24 @@ function memoCardT(g) {
   const tpl = groupingCardT(g);
   cardMemo.set(g.key, { g, q, ex, filter: flagFilter, epoch, oe, entries: frames.map((f) => photos[SLState.keyOf(f.path)]), tpl });
   return tpl;
+}
+
+/// One stack's name changed (#1163): draw its card again, and no other.
+function paintGroupingCard(key) {
+  if (!openCollection) return;
+  const status = $("stack-status"); // the Stack menu's count of drafts and kept stacks
+  if (status) status.textContent = stackStatusText(groupings.length, groupings.filter((g) => !g.is_stack).length, groupings.filter((g) => g.is_stack).length);
+  const grid = $("library-body").querySelector(":scope > .groupings");
+  const card = grid && grid.querySelector(`:scope > .grouping[data-key="${CSS.escape(key)}"]`);
+  const g = groupings.find((x) => x.key === key);
+  if (!card || !g) return;
+  cardMemo.delete(key); // the same stack object with another name
+  if (grid.__lit && !scanActive) return renderGridCards(grid, visibleStacks(groupings, flagFilter), new Set([key]));
+  card.insertAdjacentHTML("afterend", groupingCardHtml(g)); // the streaming code's cards are its own markup
+  const next = card.nextElementSibling;
+  card.remove();
+  wireGrouping(g, next);
+  paintMuted();
 }
 
 function renderGridCards(grid, shown, only = null) {

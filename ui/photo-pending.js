@@ -20,18 +20,19 @@ const PhotoPending = (() => {
   const TITLE = "Still to do for this photo";
   const TITLE_NONE = "Nothing left to do for this photo";
   /// Why work is held, in the card's warning section.
-  const WHY = { health: "Waiting: the computer is busy", place: "Waiting: photos on screen go first" };
+  const WHY = { health: "Waiting: the computer is busy", place: "Waiting: photos on screen go first", timeout: "Drawing timed out" };
 
   let token = 0; // the hover in force: an answer that comes back after the pointer moved on is dropped
 
   /// The model entries for an answer `{ items: [{ kind, state }], held }` about `path`.
   function entriesFor(path, answer) {
     const items = (answer && answer.items) || [];
-    const out = [{ id: `pp:${path}:title`, kind: "task", text: items.length ? TITLE : TITLE_NONE, state: "running", photo: path }];
+    const late = !!answer && answer.held === "timeout"; // its draw was given up on (#1165): said with or without other work left
+    const out = [{ id: `pp:${path}:title`, kind: "task", text: items.length || late ? TITLE : TITLE_NONE, state: "running", photo: path }];
     for (const it of items) {
       out.push({ id: `pp:${path}:${it.kind}`, kind: "step", text: LABELS[it.kind] || it.kind, state: it.state === "running" ? "running" : "waiting", photo: path });
     }
-    if (items.length && answer && WHY[answer.held]) out.push({ id: `pp:${path}:held`, kind: "warning", text: WHY[answer.held], state: "running", photo: path });
+    if ((items.length || late) && answer && WHY[answer.held]) out.push({ id: `pp:${path}:held`, kind: "warning", text: WHY[answer.held], state: "running", photo: path });
     return out;
   }
 

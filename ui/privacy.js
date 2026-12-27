@@ -75,8 +75,8 @@ function wireViewCollections(root) {
 // ------------------------------------------------------------------ the collection's Utilities card
 
 /// The place in a collection's Utilities card where the privacy rows go (filled by [`loadPrivacyRows`] once the backend has answered).
-function privacyRowsHostHtml() {
-  return `<div id="privacy-rows"></div>`;
+function privacyRowsHostHtml(id = "privacy-rows") {
+  return `<div${id ? ` id="${id}"` : ""} class="privacy-rows"></div>`;
 }
 
 /// The last component of a path, for "from <parent>".
@@ -114,7 +114,7 @@ function privacyRowsHtml(info) {
 
 /// Fill the open collection's privacy rows and wire them.
 async function loadPrivacyRows(c) {
-  if (!document.getElementById("privacy-rows")) return;
+  if (!document.querySelector("#privacy-rows, .privacy-rows")) return;
   let info;
   try {
     info = await invoke("collection_privacy_get", { path: c.path });
@@ -122,13 +122,18 @@ async function loadPrivacyRows(c) {
     slog(`collection_privacy_get failed: ${e}`, "error");
     return;
   }
-  const host = document.getElementById("privacy-rows"); // the header may have been drawn again meanwhile
-  if (!host || !openCollection || openCollection.path !== c.path) return;
+  const hosts = document.querySelectorAll("#privacy-rows, .privacy-rows"); // the headers may have been drawn again meanwhile
+  if (!hosts.length || !openCollection || openCollection.path !== c.path) return;
+  hosts.forEach((host) => paintPrivacyHost(c, host, info));
+}
+
+/// One card's privacy rows: the collection header's, or the Grid view's.
+function paintPrivacyHost(c, host, info) {
   host.innerHTML = privacyRowsHtml(info);
   host.querySelectorAll("input[data-privacy]").forEach((box) => {
     box.onchange = () => onPrivacyBox(c, box);
   });
-  const relock = document.getElementById("relock-collection");
+  const relock = host.querySelector("#relock-collection");
   if (relock) {
     relock.onclick = async () => {
       try {

@@ -390,6 +390,8 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
                 "waitLine": health.wait_line(),
                 // the last time the screen froze over 2 s, kept 10 minutes (#960): {ms, endedMs} or null
                 "lastFreeze": freeze_field(),
+                // the graphics driver stopped answering and the render fill has stopped (#1165): the notice's words, or null
+                "gpuStuck": crate::fill::stopped_notice(),
             }),
         );
 

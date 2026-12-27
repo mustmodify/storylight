@@ -1260,12 +1260,22 @@ pub fn thumbnail_cache_carry(from: &Path, to: &Path) {
     }
 }
 
+/// Where the blurred copy of `plain` is kept: the folder, and the file in it.
+fn blurred_at(plain: &[u8]) -> (PathBuf, PathBuf) {
+    let dir = thumb_cache_dir().join("blur");
+    let file = dir.join(format!("{}.jpg", blake3::hash(plain).to_hex()));
+    (dir, file)
+}
+
+/// The kept blurred copy of `plain`, if there is one: a read, nothing is made.
+pub fn blurred_thumbnail_try(plain: &[u8]) -> Option<Vec<u8>> {
+    fs::read(blurred_at(plain).1).ok()
+}
+
 /// The blurred copy of a thumbnail's JPEG bytes (#707): the Sensitive set shows covers and thumbnails blurred. Kept beside the plain ones
 /// (`thumbs/blur/<hash of the plain bytes>.jpg`), so it is made once and goes stale with the plain thumbnail it came from.
 pub fn blurred_thumbnail(plain: &[u8]) -> Result<Vec<u8>> {
-    let dir = thumb_cache_dir().join("blur");
-    let key = blake3::hash(plain).to_hex().to_string();
-    let file = dir.join(format!("{key}.jpg"));
+    let (dir, file) = blurred_at(plain);
     if let Ok(hit) = fs::read(&file) {
         return Ok(hit);
     }

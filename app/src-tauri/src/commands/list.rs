@@ -219,6 +219,13 @@ const DEVELOP_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"One photo within the collection (or use filenames)."},"filenames":{"type":"array","items":{"type":"string"},"description":"Several photos within the collection: the same settings on each, as one undoable step (or use filename)."},"settings":{"type":"object","description":"Develop settings by name (the list is filled in when tools are listed)."},"flatten":{"type":"string","description":"The id of one of the photo's masks to FLATTEN: its components are baked into ONE stored raster component (its selection at the picture's shape, 1024 px on the long side), as one undoable step, so a mask over the limit of 16 components fits. Use it with filename, instead of settings. A mask that reads the photo's colours (a brightness or colour range) cannot be flattened."},"copy_from":{"type":"string","description":"COPY AND PASTE: a photo whose settings go onto `filenames` (instead of settings). Which settings: `groups`."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","hsl","grading","detail","effects","art_filter","geometry","masks"]},"description":"With copy_from: the setting groups to carry. Default light, colour, hsl, grading, detail, effects, art_filter; geometry (the crop, straighten, turns, flips) and masks only when named."},"mode":{"type":"string","enum":["set","add"],"description":"\"set\" (default): put these values on each photo. \"add\": add these numbers to each photo's own values, clamped to each slider's range."}},"required":["collection_id"],"additionalProperties":false}"#,
 };
 
+const ROTATE_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos to turn."},"edit":{"type":"object","description":"Instead of paths: an edit whose turned geometry is answered; nothing is written."},"direction":{"type":"string","enum":["left","right"]},"actor":{"type":"string"}},"required":["direction"]}"#;
+
+const ROTATE_AGENT: Agent = Agent {
+    about: "Rotate photos 90 degrees left (anticlockwise) or right (clockwise), as the person sees each picture, whatever turn, flip, straighten or crop it already has; the crop turns with it. Each photo turns from its own current turn. ONE undoable step in the library history (history_undo, no scope). The photo's file is not touched. Changes the user's edit - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"One photo within the collection (or use filenames)."},"filenames":{"type":"array","items":{"type":"string"},"description":"Several photos within the collection, turned as one undoable step (or use filename)."},"direction":{"type":"string","enum":["left","right"]}},"required":["collection_id","direction"],"additionalProperties":false}"#,
+};
+
 const WB_EYEDROPPER_AGENT: Agent = Agent {
     about: "White balance eyedropper: set a photo's Temp and Tint from a spot that should be neutral (a white dress, a grey card, a wall). Pass `x` and `y`, the spot's position as LONG-EDGE PROPORTIONS of the full-size photo (the photo's LONG side is 1.0 and the short side its fraction: on a 3:2 landscape x runs 0 to 1 and y 0 to 0.666667, on a portrait the other way; from the top-left of the upright, uncropped photo; give 6 or more decimals for pixel-exact work); crop_get reports its box in them, and units_convert brings in other units. The spot is a small patch, read before any white balance; clipped and black pixels are ignored. The reply gives the Temp and Tint it set and the ones the photo had. Refused, with the reason, if the spot is too dark, clipped, or a strong colour rather than a grey or white (pick another spot). ONE undoable step in that photo's own Develop history (history_undo with collection_id + filename). Changes the user's edit - use it only when they asked. Other settings are untouched; if the photo is open in Develop, reopen it to see the change.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo within the collection."},"filenames":{"type":"array","items":{"type":"string"},"description":"The same as filename: a list of ONE photo."},"x":{"type":"number","description":"Across: a long-edge proportion (the photo's long side is 1.0), from the left (upright, uncropped photo; 6 or more decimals for pixel-exact work)."},"y":{"type":"number","description":"Down: a long-edge proportion (the same unit; a landscape's y runs 0 to its short-side fraction), from the top."}},"required":["collection_id","filename","x","y"],"additionalProperties":false}"#,
@@ -379,7 +386,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "photo.collection.set",
         label: "Move photos to a collection",
         bindings: &[],
-        params: r#"{"type":"object","properties":{"from":{"type":"string","description":"The collection folder the photos are in."},"to":{"type":"string","description":"The collection folder to move them to (a folder that is not a collection yet is registered, as `name`). Leave it out, with a `name`, to move them into a NEW collection in the folder the import template chooses."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["from","files"]}"#,
+        params: r#"{"type":"object","properties":{"from":{"type":"string","description":"The collection folder the photos are in."},"to":{"type":"string","description":"The collection folder to move them to (a folder that is not a collection yet is registered, as `name`). Leave it out, with a `name`, to move them into a NEW collection in the folder the import template chooses."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames."},"hidden":{"type":"array","items":{"type":"string"},"description":"Bare filenames a filter hides, which stay: a stack all of whose other photos move keeps its name in both places. Leave it out to move by stacks alone."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["from","files"]}"#,
         enabled: always,
         run: |c| photo_collection::run(c),
         mcp: Some(PHOTO_COLLECTION_AGENT),
@@ -600,6 +607,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::run,
         mcp: Some(DEVELOP_AGENT),
+        effects: Effects::EDIT_STEP,
+    },
+    CommandSpec {
+        id: "develop.rotate.run",
+        label: "Rotate",
+        bindings: &[],
+        params: ROTATE_PARAMS,
+        enabled: always,
+        run: develop::rotate,
+        mcp: Some(ROTATE_AGENT),
         effects: Effects::EDIT_STEP,
     },
     CommandSpec {

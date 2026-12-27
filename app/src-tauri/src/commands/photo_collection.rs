@@ -1,6 +1,6 @@
 //! `photo.collection.set` — move photos to another collection, on disk and in the catalog (#55).
 //!
-//! `photo.collection.set { from, to, files, name?, actor? }`: `from` and `to` are collection folders, `files` bare
+//! `photo.collection.set { from, to, files, hidden?, name?, actor? }` (`hidden`: the photos the Filter hides, which stay; stacks go along, #1178):: `from` and `to` are collection folders, `files` bare
 //! filenames. The photos' files (and the sidecars they own) move from one folder to the other, and the catalog re-keys
 //! everything it holds for them (flags, labels, scores, edits, history). It is one step in the library history; undo moves
 //! the files back and redo moves them again. The UI's "new collection from these photos" goes through the same code.
@@ -243,6 +243,8 @@ pub struct Plan<'a> {
     pub from: &'a str,
     pub to: &'a str,
     pub files: &'a [String],
+    /// The photos of `from` the Filter hides, which stay (#1178).
+    pub hidden: &'a [String],
     /// Registers `to` under this name when it is not a collection yet.
     pub to_name: Option<&'a str>,
     pub actor: Actor,
@@ -268,6 +270,8 @@ pub fn perform(cat: &Catalog, p: &Plan, disk: &Disk) -> Result<Vec<String>, Stri
         to_name: p.to_name.map(str::to_string),
         hide_from: false,
         guard,
+        hidden: p.hidden.to_vec(),
+        arrange: None,
     };
     // record_change, not apply_change: the disk half of an undo reads the entry's Op as the MoveFiles itself (step_disk), and apply_change wraps
     // its Ops in a Batch.
@@ -332,7 +336,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     let Some(to) = c.msg.payload.get("to").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
         // No `to`: a NEW collection, named `name`, in a folder the import template chooses (#485: "Move to a new collection")
         let name = c.msg.payload.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or("to or name is required: the collection to move them to, or the name of a new one")?;
-        let by = crate::library_cmds::MoveBy { actor: super::actor_of(&c.msg.payload), msg_id: c.msg.id.clone() };
+        let by = crate::library_cmds::MoveBy { actor: super::actor_of(&c.msg.payload), msg_id: c.msg.id.clone(), hidden: strings(&c.msg.payload, "hidden") };
         let col = crate::library_cmds::new_collection_request(c.cat, from, &files, name, &by)?;
         publish_changed(from, &col.path, &files);
         return Ok(Run::Done(json!({ "count": col.count, "from": from, "to": col.path, "name": col.name, "collection": col, "actor": by.actor })));
@@ -355,7 +359,8 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     let to_name = (!live(to)?).then(|| name.map(str::to_string).unwrap_or_else(|| storylight_ingest::pathkey::display_name(to).to_string()));
     let actor = super::actor_of(&c.msg.payload);
     let label = crate::library_cmds::move_label(files.len(), &name.map(str::to_string).unwrap_or_else(|| storylight_ingest::pathkey::display_name(to).to_string()), actor);
-    let left = perform(c.cat, &Plan { from, to, files: &files, to_name: to_name.as_deref(), actor, label, msg_id: &c.msg.id }, &real_disk())?;
+    let hidden = strings(&c.msg.payload, "hidden");
+    let left = perform(c.cat, &Plan { from, to, files: &files, hidden: &hidden, to_name: to_name.as_deref(), actor, label, msg_id: &c.msg.id }, &real_disk())?;
     Ok(Run::Done(json!({ "count": files.len(), "from": from, "to": to, "left_in_source": left, "actor": actor })))
 }
 
@@ -498,7 +503,7 @@ mod tests {
         let bytes = std::fs::read(a.join("IMG_1.CR3")).unwrap();
         let (fa, fb) = (a.to_string_lossy().replace('\\', "/"), b.to_string_lossy().replace('\\', "/"));
         let files = vec!["IMG_1.CR3".to_string()];
-        let plan = |msg: &'static str| Plan { from: &fa, to: &fb, files: &files, to_name: None, actor: Actor::User, label: "Move".into(), msg_id: msg };
+        let plan = |msg: &'static str| Plan { from: &fa, to: &fb, files: &files, hidden: &[], to_name: None, actor: Actor::User, label: "Move".into(), msg_id: msg };
         let left = perform(&cat, &plan("m1"), &disk).unwrap();
         assert!(left.is_empty());
         assert_eq!(ls(&b), vec!["IMG_1.CR3", "IMG_1.xmp"]);
@@ -520,7 +525,7 @@ mod tests {
         let nobin = |_: &Path| -> Result<(), String> { Err("this drive has no Recycle Bin".into()) };
         let disk2 = Disk { recycler: &nobin, same_volume: Some(false) };
         let files2 = vec!["IMG_3.CR3".to_string()];
-        let left = perform(&cat, &Plan { from: &fa, to: &fb, files: &files2, to_name: None, actor: Actor::User, label: "Move".into(), msg_id: "m2" }, &disk2).unwrap();
+        let left = perform(&cat, &Plan { from: &fa, to: &fb, files: &files2, hidden: &[], to_name: None, actor: Actor::User, label: "Move".into(), msg_id: "m2" }, &disk2).unwrap();
         assert_eq!(left, vec!["IMG_3.CR3".to_string()]);
         assert!(a.join("IMG_3.CR3").exists() && b.join("IMG_3.CR3").exists(), "both copies exist");
     }
@@ -568,13 +573,142 @@ mod tests {
         let disk = Disk { recycler: &late, same_volume: Some(false) };
         let (fa, fb) = (a.to_string_lossy().replace('\\', "/"), b.to_string_lossy().replace('\\', "/"));
         let files = vec!["IMG_1.CR3".to_string()];
-        perform(&cat, &Plan { from: &fa, to: &fb, files: &files, to_name: None, actor: Actor::User, label: "Move".into(), msg_id: "m1" }, &disk).unwrap();
+        perform(&cat, &Plan { from: &fa, to: &fb, files: &files, hidden: &[], to_name: None, actor: Actor::User, label: "Move".into(), msg_id: "m1" }, &disk).unwrap();
         assert_eq!(ls(&a), vec!["IMG_2.CR3", "IMG_3.CR3"], "no orphan sidecar is left in the source");
         assert_eq!(ls(&b), vec!["IMG_1.CR3", "IMG_1.xmp"]);
         // a stray sidecar of a photo that is still here is not touched
         std::fs::write(a.join("IMG_2.xmp"), b"keep").unwrap();
         let two = vec!["IMG_3.CR3".to_string()];
-        perform(&cat, &Plan { from: &fa, to: &fb, files: &two, to_name: None, actor: Actor::User, label: "Move".into(), msg_id: "m2" }, &disk).unwrap();
+        perform(&cat, &Plan { from: &fa, to: &fb, files: &two, hidden: &[], to_name: None, actor: Actor::User, label: "Move".into(), msg_id: "m2" }, &disk).unwrap();
         assert!(a.join("IMG_2.xmp").is_file(), "IMG_2 is still in the source, so is its sidecar");
+    }
+
+    // ---- #1178: stacks arrive whole ----
+
+    /// (uuid, name, draft, files in order) of each stack of `dir`, by first file.
+    fn stacks(cat: &Catalog, dir: &Path) -> Vec<(String, Option<String>, bool, Vec<String>)> {
+        let path = pathkey::canon_keep_case(&dir.to_string_lossy());
+        let mut v: Vec<_> = cat
+            .transaction(|tx| {
+                let coll = tx.collection_row(&path)?;
+                tx.stack_uuids(coll)?.iter().map(|u| tx.stack_snap(u).map(|s| s.unwrap())).collect::<anyhow::Result<Vec<_>>>()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.uuid, s.name, s.draft, s.files))
+            .collect();
+        v.sort_by(|x, y| x.3.iter().min().cmp(&y.3.iter().min()));
+        v
+    }
+
+    fn files(n: &[u32]) -> Vec<String> {
+        n.iter().map(|i| format!("IMG_{i}.CR3")).collect()
+    }
+
+    /// `setup` with nine raws, each with a row in the catalog.
+    fn nine(tag: &str) -> (Root, Catalog, PathBuf, PathBuf, String, String) {
+        let (root, cat, a, b) = setup(tag);
+        for i in 1..=9u32 {
+            std::fs::write(a.join(format!("IMG_{i}.CR3")), vec![i as u8; 2048]).unwrap();
+            let path = pathkey::canon(&a.join(format!("IMG_{i}.CR3")).to_string_lossy());
+            cat.transaction(|tx| tx.load_image(&path, Some(1_700_000_000 + i as i64 * 3600))).unwrap();
+        }
+        let (fa, fb) = (a.to_string_lossy().replace('\\', "/"), b.to_string_lossy().replace('\\', "/"));
+        (root, cat, a, b, fa, fb)
+    }
+
+    fn stack(cat: &Catalog, dir: &Path, n: &[u32], actor: Actor) -> String {
+        let path = pathkey::canon_keep_case(&dir.to_string_lossy());
+        cat.transaction(|tx| tx.update_stack(None, Some(&files(n)), actor, Some(&path))).unwrap().unwrap()
+    }
+
+    fn name(cat: &Catalog, dir: &Path, anchor: u32, name: &str) {
+        let key = format!("{}|IMG_{anchor}.CR3", pathkey::canon(&dir.to_string_lossy()));
+        send(cat, "stack.name.set", json!({ "key": key, "name": name })).unwrap();
+    }
+
+    fn step(cat: &Catalog, redo: bool) {
+        let r = send(cat, if redo { "history.redo" } else { "history.undo" }, json!({ "scope": "library" })).unwrap();
+        assert_eq!(r["status"], "applied", "{r}");
+    }
+
+    /// A kept named stack, a draft, and a reordered one all move: the same stacks there (id, name, draft, order), and the
+    /// same again after a scan, an undo and a redo.
+    #[test]
+    fn whole_stacks_arrive_as_they_were_and_undo_and_redo_keep_them() {
+        let (_root, cat, a, b, fa, fb) = nine("whole");
+        stack(&cat, &a, &[1, 2], Actor::User);
+        name(&cat, &a, 1, "Herons");
+        stack(&cat, &a, &[3, 4], Actor::Algorithm);
+        let u = stack(&cat, &a, &[5, 6, 7], Actor::User);
+        cat.transaction(|tx| tx.update_stack(Some(&u), Some(&files(&[7, 5, 6])), Actor::User, None)).unwrap();
+        let before = stacks(&cat, &a);
+        assert_eq!(before.len(), 3);
+
+        send(&cat, SET, json!({ "from": fa, "to": fb, "files": files(&[1, 2, 3, 4, 5, 6, 7]) })).unwrap();
+        assert_eq!(stacks(&cat, &b), before, "the same stacks arrive");
+        assert!(stacks(&cat, &a).is_empty());
+        let names = cat.names("grouping").unwrap();
+        assert_eq!(names.get(&format!("{}|IMG_1.CR3", pathkey::canon(&fb))).map(String::as_str), Some("Herons"), "{names:?}");
+
+        crate::library_cmds::scan_now(&cat, &fb, None).unwrap();
+        let kept = |v: &[(String, Option<String>, bool, Vec<String>)]| v.iter().filter(|s| !s.2).cloned().collect::<Vec<_>>();
+        assert_eq!(kept(&stacks(&cat, &b)), kept(&before), "a scan leaves the kept ones alone");
+
+        step(&cat, false);
+        assert_eq!(stacks(&cat, &a), before, "undo puts them back exactly");
+        assert!(stacks(&cat, &b).is_empty());
+        step(&cat, true);
+        assert_eq!(kept(&stacks(&cat, &b)), kept(&before), "redo moves them again");
+    }
+
+    /// Every shown photo of a named stack moves while the Filter hides some: the moved ones arrive as that stack, the
+    /// hidden ones stay under the same name, and undo makes it one stack again.
+    #[test]
+    fn when_only_hidden_photos_stay_the_name_goes_along_and_stays() {
+        let (_root, cat, a, b, fa, fb) = nine("hidden");
+        let u = stack(&cat, &a, &[1, 2, 3, 4], Actor::User);
+        name(&cat, &a, 1, "Herons");
+        let before = stacks(&cat, &a);
+        send(&cat, SET, json!({ "from": fa, "to": fb, "files": files(&[1, 2]), "hidden": files(&[3, 4]) })).unwrap();
+        let there = stacks(&cat, &b);
+        assert_eq!(there, vec![(u.clone(), Some("Herons".into()), false, files(&[1, 2]))]);
+        let left = stacks(&cat, &a);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!((left[0].1.as_deref(), &left[0].3), (Some("Herons"), &files(&[3, 4])));
+        step(&cat, false);
+        assert_eq!(stacks(&cat, &a), before);
+        assert!(stacks(&cat, &b).is_empty());
+        step(&cat, true);
+        assert_eq!(stacks(&cat, &b), there);
+        assert_eq!(stacks(&cat, &a), left);
+        // one hidden photo left behind is a single
+        step(&cat, false);
+        send(&cat, SET, json!({ "from": fa, "to": fb, "files": files(&[1, 2, 3]), "hidden": files(&[4]) })).unwrap();
+        assert!(stacks(&cat, &a).is_empty());
+        assert_eq!(stacks(&cat, &b), vec![(u, Some("Herons".into()), false, files(&[1, 2, 3]))]);
+        step(&cat, false);
+        assert_eq!(stacks(&cat, &a), before);
+    }
+
+    /// Only some of the shown photos move: they arrive as one unnamed stack in order, and the name stays behind.
+    #[test]
+    fn some_of_the_shown_photos_arrive_as_a_stack_and_the_name_stays() {
+        let (_root, cat, a, b, fa, fb) = nine("some");
+        let u = stack(&cat, &a, &[1, 2, 3, 4], Actor::User);
+        name(&cat, &a, 1, "Herons");
+        let before = stacks(&cat, &a);
+        send(&cat, SET, json!({ "from": fa, "to": fb, "files": files(&[1, 2]) })).unwrap();
+        let there = stacks(&cat, &b);
+        assert_eq!(there.len(), 1, "{there:?}");
+        assert_eq!((there[0].1.as_deref(), there[0].2, &there[0].3), (None, false, &files(&[1, 2])));
+        assert_ne!(there[0].0, u);
+        assert_eq!(stacks(&cat, &a), vec![(u, Some("Herons".into()), false, files(&[3, 4]))]);
+        assert!(cat.names("grouping").unwrap().keys().all(|k| !k.starts_with(&format!("{}|", pathkey::canon(&fb)))), "no name went");
+        step(&cat, false);
+        assert_eq!(stacks(&cat, &a), before);
+        assert!(stacks(&cat, &b).is_empty());
+        step(&cat, true);
+        assert_eq!(stacks(&cat, &b), there, "redo gives the same stack");
     }
 }

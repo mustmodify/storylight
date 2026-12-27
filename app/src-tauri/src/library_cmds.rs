@@ -73,10 +73,10 @@ pub fn library_collections(
         return Err(format!("unknown collection set: {set}"));
     }
     let all = cat.0.collection_privacy_all().map_err(err)?;
-    let entries = top_entries(&cat.0, &set)?;
+    let described = top_described(&cat.0, &set)?;
     let now = std::time::Instant::now();
     let reach = crate::reach::Reach::new(&cat.0);
-    let tiles = dated_by_exif(&cat.0, crate::reach::collections_described(&cat.0, &entries))
+    let tiles = described
         .into_iter()
         .map(|c| {
             let p = all.get(&ing::pathkey::canon(&c.path)).cloned().unwrap_or_default();
@@ -89,6 +89,24 @@ pub fn library_collections(
         })
         .collect();
     Ok(tiles)
+}
+
+/// The collections of `set`'s top level as their cards say them: dated by their photos, newest first. A listed folder's card is its
+/// loose photos' alone (#1128, #1171): with none (they were moved or removed) it has no card, and its dates are not its folders'.
+fn top_described(cat: &storylight_catalog::Catalog, set: &str) -> Result<Vec<lib::Collection>, String> {
+    let entries = top_entries(cat, set)?;
+    let listed = crate::privacy::listed_folders(&cat.settings(), &cat.collection_privacy_all().map_err(err)?);
+    let is_listed = |c: &lib::Collection| listed.contains(&ing::pathkey::canon(&c.path));
+    let mut out = dated_by_exif(cat, crate::reach::collections_described(cat, &entries));
+    out.retain(|c| c.count > 0 || !is_listed(c));
+    for c in out.iter_mut().filter(|c| is_listed(c)) {
+        let taken: Vec<i64> = cat.images_of(&c.path).map_err(err)?.into_iter().filter_map(|i| i.captured_at).collect();
+        if let (Some(lo), Some(hi)) = (taken.iter().min(), taken.iter().max()) {
+            (c.start, c.end) = (fmt_local(*lo), fmt_local(*hi));
+        }
+    }
+    out.sort_by(|a, b| b.start.cmp(&a.start));
+    Ok(out)
 }
 
 /// The rows of `set`'s top level, as (folder, name, cover): what `library_collections` draws.
@@ -794,12 +812,13 @@ fn stacks_without(cat: &storylight_catalog::Catalog, path: &str, gone: &std::col
     }
     // An image in no stack is unstacked — still in the collection, shown as a
     // singleton stack rather than dropped.
+    let loose = loose_names(cat, path, imgs.iter().map(|i| i.filename.to_lowercase()).filter(|f| !stacked.contains(f)).collect())?;
     for img in &imgs {
         if !stacked.contains(&img.filename.to_ascii_lowercase()) && !gone.contains(&img.filename.to_lowercase()) {
             if let Some(g) = lib::grouping_from_stored(
                 path,
                 vec![frame_of(path, &img.filename, img.captured_at, img.mtime)],
-                None,
+                loose.get(&img.filename.to_lowercase()).cloned(),
                 false,
                 None,
             ) {
@@ -809,10 +828,51 @@ fn stacks_without(cat: &storylight_catalog::Catalog, path: &str, gone: &std::col
     }
     let positions = cat.positions_of(path).map_err(err)?;
     let entered = cat.entered_files(path).map_err(err)?;
-    // Splits, merges, stacks and names are all in the stored stacks (a rename writes the stack's own name), so nothing is
-    // re-applied by file: a name stored under a photo's key (`names`, keyed folder|first file) followed that photo to
-    // wherever it went, onto a loose photo or another stack (#309).
+    // Splits, merges and stacks' names are all in the stored stacks (a rename writes the stack's own name), so nothing is
+    // re-applied to them by file: a name stored under a photo's key (`names`, keyed folder|first file) followed that photo to
+    // wherever it went, onto a loose photo or another stack (#309). A loose photo's own name is read by [`loose_names`].
     Ok(arrange(out, &positions, &entered))
+}
+
+/// The names of the loose photos among `files` (lower case) in the collection `path` (#1162): each photo's own name, else a row
+/// an older build wrote under the plain `folder|file` key, only where the history shows it was written for a loose photo (the
+/// same key named a stack too, and that name is not the photo's: #309). The history is read only when such a row is there.
+fn loose_names(
+    cat: &storylight_catalog::Catalog,
+    path: &str,
+    files: std::collections::HashSet<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut out = std::collections::HashMap::new();
+    let mut old: std::collections::HashMap<String, (String, String)> = Default::default(); // plain key -> (file, name)
+    let prefix = format!("{}|", ing::pathkey::canon(path));
+    for (key, name) in cat.names(SCOPE).map_err(err)? {
+        let Some(rest) = key.strip_prefix(&prefix) else { continue };
+        match rest.strip_prefix(crate::commands::name::LOOSE) {
+            Some(file) if files.contains(&file.to_lowercase()) => {
+                out.insert(file.to_lowercase(), name);
+            }
+            None if files.contains(&rest.to_lowercase()) => {
+                old.insert(key.clone(), (rest.to_lowercase(), name));
+            }
+            _ => {}
+        }
+    }
+    old.retain(|_, (file, _)| !out.contains_key(file));
+    if old.is_empty() {
+        return Ok(out);
+    }
+    for step in cat.history_naming(crate::commands::history::LIBRARY).map_err(err)? {
+        for op in step.flat() {
+            let storylight_catalog::Op::SetName { key, stack, .. } = op else { continue };
+            // the newest step that named the key decides
+            if let Some((file, name)) = old.remove(key) {
+                if stack.is_none() {
+                    out.insert(file, name);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Open a collection from persisted state (the fast path). Empty vec when it has
@@ -912,11 +972,20 @@ pub(crate) fn scan_now(
     };
     let decorated = apply_stored(groupings, &path, &deco);
     let (result, _stored) = persist_and_read(cat, &path, decorated, &attempted, false);
+    let result = after_carry(cat, &path, result); // #1157: this scan may have found where moved photos went
     crate::bus_bridge::publish(
         "scan/done",
         serde_json::json!({ "path": path, "name": name, "stacks": result.len() }),
     );
     Ok(result)
+}
+
+/// Carry what moved photos keep (#1157), and read the stacks again when that changed anything here. Blocking.
+fn after_carry(cat: &storylight_catalog::Catalog, path: &str, read: Vec<lib::Grouping>) -> Vec<lib::Grouping> {
+    if crate::carry::run(cat).kept == 0 {
+        return read;
+    }
+    shown_stacks(cat, path).unwrap_or(read)
 }
 
 /// One grouping job for `path`, run by the owner (`crate::stacking`) as job number `job` (#168). Off the UI thread, on the
@@ -1196,7 +1265,8 @@ pub(crate) async fn scan_job(
     let path_p = path.clone();
     let final_result = match tauri::async_runtime::spawn_blocking(move || {
         grow_stacks_made_mid_scan(&cat_p, &path_p, &stacks_before, &clusters);
-        persist_and_read(&cat_p, &path_p, decorated, &attempted, true).0
+        let result = persist_and_read(&cat_p, &path_p, decorated, &attempted, true).0;
+        after_carry(&cat_p, &path_p, result)
     })
     .await
     {
@@ -2685,13 +2755,15 @@ pub fn start_walk(cat: std::sync::Arc<storylight_catalog::Catalog>, root: String
 pub(crate) struct MoveBy {
     pub actor: storylight_catalog::Actor,
     pub msg_id: String,
+    /// The photos of the source the Filter hides, which stay (#1178).
+    pub hidden: Vec<String>,
 }
 
 impl MoveBy {
     /// A person's move with an id of its own (what the tests and the old invoke used).
     pub fn user() -> Self {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        Self { actor: storylight_catalog::Actor::User, msg_id: format!("ui-move-{n}") }
+        Self { actor: storylight_catalog::Actor::User, msg_id: format!("ui-move-{n}"), hidden: Vec::new() }
     }
 }
 
@@ -2833,6 +2905,7 @@ fn move_to_new_collection(
         from: &from,
         to: &to,
         files,
+        hidden: &by.hidden,
         to_name: Some(name),
         actor: by.actor,
         label: move_label(files.len(), name, by.actor),
@@ -3679,6 +3752,27 @@ mod new_collection_tests {
         assert_eq!(names(&src), vec!["IMG_0003.CR3"]);
     }
 
+    /// #1178: the app's own way, a NEW collection: a stack goes along with its name, also when the Filter hides one of it.
+    #[test]
+    fn a_stack_goes_to_the_new_collection_under_its_name() {
+        let (_root, cat, src) = request_world("stack1178");
+        let sp = storylight_catalog::pathkey::canon_keep_case(&src.to_string_lossy());
+        let all = ["IMG_0001.CR3".to_string(), "IMG_0002.CR3".to_string(), "IMG_0003.CR3".to_string()];
+        for (i, f) in all.iter().enumerate() {
+            let p = storylight_catalog::pathkey::canon(&src.join(f).to_string_lossy());
+            cat.transaction(|tx| tx.load_image(&p, Some(1_700_000_000 + i as i64))).unwrap();
+        }
+        cat.stack_create(&sp, &all, Some("Herons")).unwrap();
+        let r = send(&cat, "photo.collection.set", serde_json::json!({ "from": sp, "files": two(), "hidden": ["IMG_0003.CR3"], "name": "Birds" })).unwrap();
+        let there = cat.stacks_for(&storylight_catalog::pathkey::canon_keep_case(r["to"].as_str().unwrap())).unwrap();
+        assert_eq!(there.iter().map(|s| (s.name.as_deref(), s.files.len())).collect::<Vec<_>>(), vec![(Some("Herons"), 2)]);
+        assert!(cat.stacks_for(&sp).unwrap().is_empty(), "the one hidden photo left is a single");
+        let u = send(&cat, "history.undo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(u["status"], "applied", "{u}");
+        let back = cat.stacks_for(&sp).unwrap();
+        assert_eq!(back.iter().map(|s| (s.name.as_deref(), s.files.len())).collect::<Vec<_>>(), vec![(Some("Herons"), 3)]);
+    }
+
     #[test]
     fn an_undo_leaves_a_new_folder_that_something_else_is_in_and_refuses_a_file_that_changed_or_went_naming_it() {
         let (_root, cat, src) = request_world("undo485b");
@@ -4394,6 +4488,32 @@ mod tile_dates_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// #1171 (JW's screenshot): a listed folder whose own photos are gone showed a card at "0 photos", dated by its folders' photos.
+    #[test]
+    fn a_listed_folders_card_is_its_loose_photos_alone() {
+        let base = std::env::temp_dir().join(format!("sl-listed-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pictures = base.join("Pictures");
+        std::fs::create_dir_all(pictures.join("Trip")).unwrap();
+        for f in ["loose.cr3", "Trip/a.cr3"] {
+            std::fs::write(pictures.join(f), b"raw").unwrap();
+        }
+        let key = |p: &std::path::Path| ing::pathkey::canon(&p.to_string_lossy());
+        let (cat, _) = storylight_catalog::Catalog::open_at(&base.join("c.slcat"), None).unwrap();
+        let listed = ing::MediaResource { path: key(&pictures), ..Default::default() };
+        cat.save_settings(&ing::Settings { folders: Some(vec![listed]), ..Default::default() }.normalized()).unwrap();
+        cat.walk_register(&pictures, true, true, &|| false).unwrap();
+        let at = |f: &str, t: i64| storylight_catalog::LoadedImage { path: key(&pictures.join(f)), captured_at: Some(t) };
+        let (old, new) = (1_000_000_000, 1_700_000_000);
+        cat.load_images(&[at("loose.cr3", new), at("Trip/a.cr3", old)]).unwrap();
+        let card = |cat: &storylight_catalog::Catalog| top_described(cat, "library").unwrap().into_iter().find(|c| c.name == "Pictures");
+        let shown = card(&cat).expect("a card while it has loose photos");
+        assert_eq!((shown.count, shown.start, shown.end), (1, fmt_local(new), fmt_local(new)), "its own photo's date, not the older one inside Trip");
+        std::fs::remove_file(pictures.join("loose.cr3")).unwrap();
+        assert!(card(&cat).is_none(), "no loose photos, no card");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// #1128: the rule is "the topmost folders that hold photos, never counting the listed folder", not one level deep. With the import template's
     /// year folders (Pictures/2026/Some event): a year holding no photos is no collection, so "Some event" is at the top level; a year holding photos
     /// of its own ("2025") is at the top level, and its event is inside it.
@@ -4564,6 +4684,102 @@ mod stack_name_tests {
         assert_eq!(by_first("a.cr3").name, None, "a loose photo is not named by a stale name stored under its file");
         assert_eq!(by_first("b.cr3").name.as_deref(), Some("Sunset"), "the stack keeps its own name");
         assert_eq!(by_first("d.cr3").name, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn shoot(tag: &str) -> (std::path::PathBuf, Catalog, String) {
+        let root = std::env::temp_dir().join(format!("sl-loose-name-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        let dir = root.join("shoot").to_string_lossy().replace('\\', "/");
+        cat.collection_add(&dir, "shoot", "registered").unwrap();
+        let rows: Vec<ExifRow> = ["a.cr3", "b.cr3", "c.cr3", "d.cr3"]
+            .iter()
+            .map(|f| ExifRow { path: format!("{dir}/{f}"), model: None, exif_json: None, captured_at: Some(1000), width: None, height: None })
+            .collect();
+        cat.set_exif_rows(&rows).unwrap();
+        // c and d are a stack (a folder shows nothing before it has been grouped); a and b are loose
+        cat.replace_draft_stacks(&dir, &[NewDraftStack { name: None, files: vec!["c.cr3".into(), "d.cr3".into()] }]).unwrap();
+        (root, cat, dir)
+    }
+
+    fn shown_name(cat: &Catalog, dir: &str, file: &str) -> Option<String> {
+        let out = open_stacks(cat, dir).unwrap();
+        out.iter().find(|g| g.frames.iter().any(|x| x.filename.eq_ignore_ascii_case(file))).unwrap().name.clone()
+    }
+
+    fn undo(cat: &Catalog, redo: bool) {
+        crate::commands::history::step(cat, crate::commands::history::LIBRARY, redo, storylight_catalog::Actor::User).unwrap();
+    }
+
+    /// #1162 (JW 12-24): a single photo's name is still there on the next read and after a restart, and undoes.
+    #[test]
+    fn a_loose_photos_name_stays() {
+        let (root, cat, dir) = shoot("stays");
+        let key = lib::grouping_key(&dir, "a.cr3");
+        let rename = |cat: &Catalog, id: &str, n: Option<&str>| crate::commands::name::rename(cat, id, &key, n, storylight_catalog::Actor::User).unwrap();
+        assert!(rename(&cat, "n1", Some("Monarch")));
+        assert_eq!(shown_name(&cat, &dir, "a.cr3").as_deref(), Some("Monarch"));
+        assert_eq!(shown_name(&cat, &dir, "b.cr3"), None);
+        drop(cat);
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        assert_eq!(shown_name(&cat, &dir, "a.cr3").as_deref(), Some("Monarch"), "after a restart");
+        undo(&cat, false);
+        assert_eq!(shown_name(&cat, &dir, "a.cr3"), None, "undone");
+        undo(&cat, true);
+        assert_eq!(shown_name(&cat, &dir, "a.cr3").as_deref(), Some("Monarch"), "redone");
+        assert!(rename(&cat, "n2", None), "cleared");
+        assert_eq!(shown_name(&cat, &dir, "a.cr3"), None);
+        undo(&cat, false);
+        assert_eq!(shown_name(&cat, &dir, "a.cr3").as_deref(), Some("Monarch"), "the clear undone");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The row an older build wrote for a loose photo (plain `folder|file` key, no stack in the history).
+    fn old_loose_name(cat: &Catalog, key: &str, name: &str) {
+        use storylight_catalog::{ops::By, Actor, Op, SeqId};
+        crate::commands::record_change(cat, crate::commands::name::TOPIC, "old", crate::commands::history::LIBRARY, Actor::User, |tx| {
+            let forward = Op::SetName { scope: SCOPE.into(), key: key.into(), name: Some(name.into()), stack: None };
+            let inverse = forward.apply(tx, &By { actor: Actor::User, seq: SeqId::next() })?;
+            Ok(((), Some(crate::commands::Recorded { forward, inverse, label: format!("Rename to {name}") })))
+        })
+        .unwrap();
+    }
+
+    /// #1162: names already typed for single photos come back, and can be changed, cleared and undone. A row the history does
+    /// not show as a loose photo's is left alone (#309).
+    #[test]
+    fn names_already_typed_for_loose_photos_come_back() {
+        let (root, cat, dir) = shoot("old");
+        let (a, b) = (lib::grouping_key(&dir, "a.cr3"), lib::grouping_key(&dir, "b.cr3"));
+        old_loose_name(&cat, &a, "Monarch");
+        cat.set_name(SCOPE, &b, Some("Nobody knows whose")).unwrap();
+        assert_eq!(shown_name(&cat, &dir, "a.cr3").as_deref(), Some("Monarch"));
+        assert_eq!(shown_name(&cat, &dir, "b.cr3"), None);
+        let rename = |id: &str, n: Option<&str>| crate::commands::name::rename(&cat, id, &a, n, storylight_catalog::Actor::User).unwrap();
+        rename("n1", Some("Goldenrod"));
+        assert_eq!(shown_name(&cat, &dir, "a.cr3").as_deref(), Some("Goldenrod"));
+        rename("n2", None);
+        assert_eq!(shown_name(&cat, &dir, "a.cr3"), None, "cleared: the old name does not come back");
+        undo(&cat, false);
+        undo(&cat, false);
+        assert_eq!(shown_name(&cat, &dir, "a.cr3").as_deref(), Some("Monarch"), "back to the old name");
+        undo(&cat, false);
+        assert_eq!(shown_name(&cat, &dir, "a.cr3"), None, "the old rename still undoes");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #309 with #1162: a name given to a stack stays with the stack; its first photo, taken out, is unnamed.
+    #[test]
+    fn a_stacks_name_given_by_command_does_not_land_on_a_photo_that_leaves_it() {
+        let (root, cat, dir) = shoot("leaves");
+        cat.replace_draft_stacks(&dir, &[NewDraftStack { name: None, files: vec!["a.cr3".into(), "b.cr3".into()] }]).unwrap();
+        let key = lib::grouping_key(&dir, "a.cr3");
+        crate::commands::name::rename(&cat, "n1", &key, Some("Sunset"), storylight_catalog::Actor::User).unwrap();
+        cat.replace_draft_stacks(&dir, &[NewDraftStack { name: Some("Sunset".into()), files: vec!["b.cr3".into(), "c.cr3".into()] }]).unwrap();
+        assert_eq!(shown_name(&cat, &dir, "a.cr3"), None);
+        assert_eq!(shown_name(&cat, &dir, "b.cr3").as_deref(), Some("Sunset"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

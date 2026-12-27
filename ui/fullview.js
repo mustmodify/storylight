@@ -749,6 +749,7 @@ function fullViewClose(focus = true) {
     el.querySelector(".fv-pct").classList.remove("on");
     el.querySelector(".fv-stage").style.transform = "";
   }
+  renderPillSyncViews(); // nothing is in front here any more (#1172)
   applyBodyClasses();
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (focus && panel) {

@@ -190,6 +190,8 @@ struct Focus {
     /// The photos the page shows a hole for (a spinner, the Rendering pill, the HDR preview being made): the user is visibly waiting on
     /// them (#985, from `attention/waiting`). Kept across `attention/set` messages, which do not carry it.
     waiting: HashSet<String>,
+    /// The photo full view or preview-view is waiting to show (#1172, `front` of `attention/waiting`); it goes before everything.
+    front: Option<String>,
     /// In Develop or an open stack: the photos around the one in front, each with its step in the wanted order (0 = the very next), so a
     /// decode for one of them ranks as Next (#987 B3, read only by the ranked permit).
     next: HashMap<String, u64>,
@@ -319,10 +321,11 @@ pub fn permit_rank(photo: Option<&str>) -> (storylight_metrics::place::Place, u6
 fn ladder(f: &Focus, k: &str, collection: &str, in_open: bool, assistant: bool) -> (storylight_metrics::place::Place, u64) {
     use storylight_metrics::place::{place_from, Facts, Place};
     let open = f.open.contains(k);
+    let front = f.front.as_deref() == Some(k);
     let tile = f.visible.get(k).copied();
     let step = f.next.get(k).copied();
     let facts = Facts {
-        now: f.waiting.contains(k) || (f.develop && open),
+        now: front || f.waiting.contains(k) || (f.develop && open),
         on_screen: open || tile.is_some(),
         next: step.is_some(),
         assistant_call: assistant && crate::mcp_calls::waits_on(k, collection),
@@ -331,7 +334,8 @@ fn ladder(f: &Focus, k: &str, collection: &str, in_open: bool, assistant: bool) 
     };
     let place = place_from(&facts);
     let order = match place {
-        Place::Now => 0,
+        Place::Now if front => storylight_metrics::place::FRONT_ORDER,
+        Place::Now => storylight_metrics::place::FRONT_ORDER + 1,
         Place::OnScreen if open => 0,
         Place::OnScreen => 1 + tile.unwrap_or(0),
         Place::Next => step.unwrap_or(0),
@@ -492,6 +496,7 @@ fn set_focus(payload: &serde_json::Value) -> bool {
         None => focus.as_ref().and_then(|f| f.collection.clone()),
     };
     let waiting = focus.as_ref().map(|f| f.waiting.clone()).unwrap_or_default();
+    let front = focus.as_ref().and_then(|f| f.front.clone());
     let mut around = HashMap::new();
     if matches!(screen, Some("develop") | Some("stack")) {
         let seq = payload.get("sequence").map(|l| list(l)).unwrap_or_default();
@@ -501,7 +506,7 @@ fn set_focus(payload: &serde_json::Value) -> bool {
             }
         }
     }
-    let next = Focus { open, visible, collection, develop: screen == Some("develop"), waiting, next: around };
+    let next = Focus { open, visible, collection, develop: screen == Some("develop"), waiting, front, next: around };
     let changed = focus.as_ref().map_or(true, |f| *f != next);
     *focus = Some(next);
     changed
@@ -512,8 +517,10 @@ fn set_waiting(payload: &serde_json::Value) -> bool {
     let waiting: HashSet<String> = payload.get("paths").and_then(|a| a.as_array()).map(|v| v.iter().filter_map(|p| p.as_str()).map(canon).collect()).unwrap_or_default();
     let mut focus = lock(&FOCUS);
     let f = focus.get_or_insert_with(Focus::default);
-    let changed = f.waiting != waiting;
+    let front = payload.get("front").and_then(|p| p.as_str()).map(canon);
+    let changed = f.waiting != waiting || f.front != front;
     f.waiting = waiting;
+    f.front = front;
     changed
 }
 
@@ -605,7 +612,11 @@ pub fn pending_for(path: &str) -> serde_json::Value {
     // is, and only if the Words model is installed and the stored record has no current embedding. The record is read only then (one small file).
     let analysing = p.is_some_and(|p| p.queued.is_some_and(|w| w.subjects) || p.running.is_some_and(|w| w.subjects));
     let embedding_needed = analysing && lib::clip_embedding_needed(std::path::Path::new(path));
-    pending_json(p, crate::fill::queued(path), embedding_needed, crate::auto_pending::is_pending(path))
+    let mut answer = pending_json(p, crate::fill::queued(path), embedding_needed, crate::auto_pending::is_pending(path));
+    if crate::fill::timed_out(path) {
+        answer["held"] = "timeout".into(); // its picture's draw was given up on (#1165)
+    }
+    answer
 }
 
 /// The answer's JSON from what the queue holds for the photo, whether the render fill has its picture to draw, whether its search embedding is still
@@ -2129,6 +2140,7 @@ mod tests {
             collection: coll.map(|s| s.to_string()),
             develop,
             waiting: Default::default(),
+            front: None,
             next: Default::default(),
         };
         let develop = focus(true, &["c:/a/3.cr3"], &[], Some("c:/a"));
@@ -2149,7 +2161,7 @@ mod tests {
     #[test]
     fn an_outstanding_assistant_call_gives_its_photos_place_four() {
         use storylight_metrics::place::Place;
-        let focus = Focus { open: ["c:/a3work/a/1.cr3".to_string()].into(), visible: Default::default(), collection: Some("c:/a3work/a".into()), develop: false, waiting: Default::default(), next: Default::default() };
+        let focus = Focus { open: ["c:/a3work/a/1.cr3".to_string()].into(), visible: Default::default(), collection: Some("c:/a3work/a".into()), develop: false, waiting: Default::default(), front: None, next: Default::default() };
         assert_eq!(shadow_place_in(&focus, "photo", "c:/a3work/b/7.cr3", "c:/a3work/b"), Place::Elsewhere, "before any call");
         let conn = crate::mcp_calls::new_conn();
         let call = crate::mcp_calls::begin_with(conn, crate::mcp_calls::Subject { collection: Some("c:/a3work/b".into()), photos: ["c:/a3work/b/7.cr3".to_string()].into() });
@@ -2213,16 +2225,31 @@ mod tests {
         assert_eq!(shadow_place("photo", "c:/a/7.cr3", "c:/a"), Some(Place::ThisCollection), "the hole is gone");
     }
 
+    /// #1172: `front` of `attention/waiting` is the one photo that ranks first; it stays across a screen report and goes when the next
+    /// waiting report leaves it out (the view closed, or moved to another photo).
+    #[test]
+    fn the_front_photo_ranks_first_until_the_report_drops_it() {
+        use storylight_metrics::place::Place::Now;
+        let _own = lock(&FOCUS_TEST);
+        set_focus(&json!({ "screen": "library", "collection": "C:/a", "open": ["C:/a/1.cr3"], "visible": [] }));
+        assert!(set_waiting(&json!({ "paths": ["C:/a/2.cr3"], "front": "C:/a/1.cr3" })));
+        set_focus(&json!({ "screen": "library", "collection": "C:/a", "open": ["C:/a/1.cr3"], "visible": [] }));
+        assert_eq!((permit_rank(Some("c:\\a\\1.CR3")), permit_rank(Some("C:/a/2.cr3"))), ((Now, 0), (Now, 1)));
+        assert!(set_waiting(&json!({ "paths": ["C:/a/2.cr3"] })), "a dropped front is a change");
+        assert_ne!(permit_rank(Some("C:/a/1.cr3")).0, Now, "it has left the front");
+        set_waiting(&json!({ "paths": [] }));
+    }
+
     /// #987: where a request for a permit stands, read from the page's report.
     #[test]
-    fn a_request_for_a_permit_ranks_by_where_its_photo_is() {
+    fn a_request_for_a_permit_ranks_by_where_its_photo_is_and_the_front_one_first() {
         use storylight_metrics::place::Place::*;
         let _own = lock(&FOCUS_TEST);
         *lock(&FOCUS) = None;
         assert_eq!(permit_rank(Some("C:/a/1.cr3")), (Upkeep, u64::MAX), "before the page reports: all alike, so arrival order");
         set_focus(&json!({ "screen": "library", "collection": "C:/a", "open": ["C:/a/1.cr3"], "visible": ["C:/a/5.cr3", "C:/a/6.cr3"] }));
         set_waiting(&json!({ "paths": ["C:/z/9.cr3"] }));
-        assert_eq!(permit_rank(Some("C:\\z\\9.CR3")), (Now, 0), "a hole on screen waits for it");
+        assert_eq!(permit_rank(Some("C:\\z\\9.CR3")), (Now, 1), "a hole on screen waits for it");
         assert_eq!(permit_rank(Some("c:/a/1.cr3")), (OnScreen, 0), "the open stack first");
         assert_eq!(permit_rank(Some("C:/a/5.cr3")), (OnScreen, 1), "then the tiles in view, in tile order");
         assert_eq!(permit_rank(Some("C:/a/6.cr3")), (OnScreen, 2));
@@ -2232,7 +2259,7 @@ mod tests {
         assert_eq!(permit_rank(None), (Upkeep, u64::MAX));
         set_waiting(&json!({ "paths": [] }));
         set_focus(&json!({ "screen": "develop", "current": "C:/a/3.cr3", "sequence": ["C:/a/3.cr3"], "index": 0 }));
-        assert_eq!(permit_rank(Some("C:/a/3.cr3")), (Now, 0), "the photo in front");
+        assert_eq!(permit_rank(Some("C:/a/3.cr3")), (Now, 1), "the photo in Develop");
     }
 
     /// #987 B3: the photos around the one in Develop rank as Next, ahead of the rest of the open collection.
@@ -2261,6 +2288,7 @@ mod tests {
             collection: Some(k("c:/a3rank/a")),
             develop: false,
             waiting: [k("c:/a3rank/a/8.cr3")].into(),
+            front: None,
             next: [(k("c:/a3rank/a/2.cr3"), 0), (k("c:/a3rank/a/3.cr3"), 1)].into(),
         }
     }

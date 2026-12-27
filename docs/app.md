@@ -355,7 +355,10 @@ and the colour-label edge (#111) stay on the photo, and the grid's stack cards k
 toggles a card and moves the anchor; Shift-click adds every card from the anchor to the one clicked, in the order the grid shows
 them (the flag filter and the sort count), either way round; Shift-click with no anchor is a plain click. The grid's right-click
 menu has "Move N photos to a new collection…", N counting the photos inside the selected stacks (the drawer's frame menu has the
-same action, one name prompt, one task); it runs `library_new_collection` with the file names.
+same action, one name prompt, one task); it sends `photo.collection.set` with the file names, and the names of the photos the
+Filter hides, which stay. Stacks go along (#1178): a stack whose photos all move keeps its members, order, name and draft or kept
+state; one whose shown photos all move keeps its name, and the hidden ones stay behind under it too (one left is a single); one
+only some of the shown photos were taken from arrives unnamed, and the name stays. Undo and redo do the same in one step.
 
 **Reordering the grid** (#131/#140): dragging a stack to the outer fifth of
 another card, or into the gap beside it, shows an insertion bar and moves it

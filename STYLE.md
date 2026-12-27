@@ -164,7 +164,7 @@ is the first user; a vibe applied to a stack or a paste to the selection call th
 ## Photo borders (JW, 2026-10-04, #719)
 
 One rule for every photo tile (the stack drawer, Winnow, preview-view, the grid's stack cards): the only colours are red
-(rejected) and green (picked), from the flag only, and gold (`--accent`) only for the ACTIVE photo when it is unflagged (#782); the trophy
+(rejected), blue (kept, `--keep`) and green (picked), from the flag only, and gold (`--accent`) only for the ACTIVE photo when it is unflagged (#782); the trophy
 has no colour of its own and a selection shows by the wash and the width; otherwise no border. 2px on the active photo, 1px on every other bordered one, nothing thicker, no growth on hover, no outline, ring or shadow
 besides it; always a 2px gap between the photo and its border (the photo is inset 4px in its tile). The file name, the trophy and
 the pick or reject icon go in a line UNDER the photo (name left, icons right, 14px), not over it. The full rule, and what it
@@ -177,14 +177,20 @@ left beside the photo at the pane's full height holds a 220px column and its 16p
 the photo, and the two are centred as one group. Top to bottom: the file name and the trophy, the caption, dim details (when,
 exposure, lens), the flag control. **Under**: otherwise the info sits under the photo at its width (220px at least), in three
 lines (name and trophy; the caption, one line with an ellipsis; the flag control) and no details. There is no flag icon and no
-panel border: the photo alone has a 2px outline with a 2px gap when it is picked or rejected, and none when it is
+panel border: the photo alone has a 2px outline with a 2px gap when it is picked, kept or rejected, and none when it is
 unflagged (this replaces the gold of "Photo borders" for this one photo). Edit stays the round button at the pane's lower right.
 
-- **The flag control** is one button that says the state in words (Picked green, Rejected red, Unflagged dim) with a chevron.
+- **The flag control** is one button that says the state in words (Picked green, Kept blue, Rejected red, Unflagged dim) with a chevron.
   A click opens Pick, Reject, Unflag with their keys right-aligned, read from the keymap; the keys show only while it is open.
 - **The caption reads as text, not a box**: the body font, a faint dotted underline, a text cursor. A click (or Enter) edits it
   in place with 6px 8px padding at the same font size; past 15 characters the one-line input becomes a growing textarea.
   Enter saves (Shift+Enter is a new line), a blur saves, Esc cancels. With no caption it shows "3 of 27", dim, never saved.
+
+## A tool that needs a download (#1169, JW 2026-12-24)
+
+One rule for every tool: **the size is shown before the press; one press starts it; there is no second question; what was asked for carries on by itself when it lands.** Say "download", not "model".
+
+One piece, the download card (`ui/download-card.js`), used by all of them: at the top of the tool's panel, a raised card with the tool's name and "needs a one-time download", and a full-width primary button with the size, "Download (208 MB)". Pressed, it shows a progress bar, "80 of 208 MB" and Cancel. A failure or refusal shows the reason and "Try again". Landed, the card goes and the tool is ready. It reads `models.list`, so it is right whoever started the download. The controls that cannot work without the download are off below the card. Do not add a tool's own download button or dialog.
 
 ## Modals, dropdowns & the drawer
 

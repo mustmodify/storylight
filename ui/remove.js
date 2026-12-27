@@ -23,9 +23,6 @@ const REMOVE_WORDS = {
   paused: "Zoom out and set Straighten to 0 to place spots.",
   full: `A photo takes up to ${REMOVE_MAX} spots.`,
   none: "No spots yet.",
-  modelNeed: (mb) => `Remove needs its model (${mb} MB, downloaded once). Spots are kept but nothing is filled until it is installed.`,
-  download: "Download",
-  downloading: "Downloading the Remove model…",
   count: (n) => `${n} of ${REMOVE_MAX} spots`,
   clear: "Clear all",
   cleared: (n) => `Cleared ${n} spot${n === 1 ? "" : "s"} (Ctrl+Z brings ${n === 1 ? "it" : "them"} back)`,
@@ -56,6 +53,7 @@ function removeActive() {
 
 /// Tell the render thread which outlines to draw (none unless the Remove tab is open). Cheap and idempotent: the command only queues a message.
 function removeGuides() {
+  removeCursor(); // the chosen spot, a gesture or the tab changed: what is under the pointer may have too
   const open = onScreen("develop") && developTab === "remove" && !!currentDevelopPath;
   const spots = open ? removeShown() : [];
   const sel = open && removeTool.sel >= 0 && removeTool.sel < spots.length ? removeTool.sel : null;
@@ -147,6 +145,7 @@ function removeHit(p, e) {
 }
 
 function onRemovePointer(e) {
+  if (e.kind === "down" && removeNeedsDownload()) return;
   const p = { x: e.x, y: e.y };
   const list = removeSpots();
   if (e.kind === "down") {
@@ -286,16 +285,69 @@ function removeClearAll() {
   showKeyHint(REMOVE_WORDS.cleared(n));
 }
 
+// ---- what the pointer looks like over the photo (#1168) -------------------------------------------------------------------------------------------------
+// The photo is a native window, so Rust serves the pointer (set_viewport_cursor); the circle is a real pointer of that size, which the system moves
+// without a redraw.
+
+/// The photo window's size in its own pixels, as its pointer events give it; the last event's while the page has no box to measure.
+function removeViewport() {
+  const r = viewportEl.getBoundingClientRect();
+  if (r.width > 0 && r.height > 0) return { w: Math.round(r.width * devicePixelRatio), h: Math.round(r.height * devicePixelRatio) };
+  return removeTool.point;
+}
+
+/// Whether the client pixel `p` is on the picture, not on the dark round it.
+function removeOnPicture(p, e) {
+  const { sx, sy } = maskFrameFit(e);
+  return Math.abs(p.x / e.w - 0.5) <= sx / 2 && Math.abs(p.y / e.h - 0.5) <= sy / 2;
+}
+
+/// The pointer for where the mouse last was, as `set_viewport_cursor` takes it; null while the tool has no say.
+function removeCursorWanted() {
+  if (!(removeActive() || removeTool.drag) || removeNeedsDownload()) return null;
+  const e = removeViewport(), p = removeTool.point, d = removeTool.drag;
+  if (d && d.mode !== "stroke") return { kind: d.mode === "resize" ? "we" : "move" };
+  if (p && e && !d) {
+    const list = removeSpots(), s = list[removeTool.sel];
+    if (s && s.kind === "circle") {
+      const h = removeHandle(s, e);
+      if (Math.hypot(h.x - p.x, h.y - p.y) <= REMOVE_GRAB_PX) return { kind: "we" };
+    }
+    if (removeHit(p, e) >= 0) return { kind: "move" };
+    if (!removeOnPicture(p, e)) return { kind: "default" };
+  }
+  if (!e) return null;
+  return { kind: "brush", size: Math.round(2 * removeRadiusPx({ x: 0.5, y: 0.5 }, removeTool.size / 2, e)) };
+}
+
+/// Bring the pointer up to date. Called wherever what decides it changes, so it follows without a mouse move.
+function removeCursor() {
+  const want = removeCursorWanted();
+  if (want) {
+    removeTool.holds = true;
+    setViewportCursor(want.kind, want.size, true); // follow: every mouse move comes to the page while the tool has the pointer
+  } else if (removeTool.holds) {
+    removeTool.holds = false;
+    setViewportCursor(wbEyedropperOn ? "cross" : "default");
+  }
+}
+
 // ---- the panel -----------------------------------------------------------------------------------------------------------------------------------------
 
 function removeSpotLabel(s, i) {
   return `Spot ${i + 1} · ${s.kind === "circle" ? "circle" : "brush stroke"}`;
 }
 
+/// Remove cannot place or move a spot until its download is there (#1169); spots already in the edit stay listed and can be taken away.
+function removeNeedsDownload() {
+  const m = typeof maskModels !== "undefined" && maskModels ? maskModels.remove : null;
+  return !!m && !m.installed;
+}
+
 function renderRemovePanel(host) {
   if (!host) return;
   const spots = removeSpots();
-  const model = typeof maskModels !== "undefined" && maskModels ? maskModels.remove : null;
+  const missing = removeNeedsDownload();
   const sizePct = (removeTool.size * 100).toFixed(1);
   const rows = spots
     .map(
@@ -305,11 +357,9 @@ function renderRemovePanel(host) {
     .join("");
   host.innerHTML =
     `<div class="rm-panel" id="remove-panel">` +
+    downloadCardHtml("remove", ["remove"], { name: "Remove" }) +
     `<p class="rm-help">${removeActive() ? REMOVE_WORDS.help : REMOVE_WORDS.paused}</p>` +
-    `<label class="rm-size">Size <input type="range" id="rm-size" min="0.4" max="12" step="0.1" value="${sizePct}"><output id="rm-size-out">${sizePct}%</output></label>` +
-    (model && !model.installed
-      ? `<p class="rm-model" id="rm-model">${REMOVE_WORDS.modelNeed(Math.round(model.bytes / 1e6))} <button class="btn small" id="rm-download">${REMOVE_WORDS.download}</button></p>`
-      : "") +
+    `<label class="rm-size">Size <input type="range" id="rm-size" min="0.4" max="12" step="0.1" value="${sizePct}"${missing ? " disabled" : ""}><output id="rm-size-out">${sizePct}%</output></label>` +
     (spots.length ? `<ol class="rm-list">${rows}</ol>` : `<p class="rm-none">${REMOVE_WORDS.none}</p>`) +
     `<div class="rm-foot"><span id="rm-count">${REMOVE_WORDS.count(spots.length)}</span><button class="btn small" id="rm-clear"${spots.length ? "" : " disabled"}>${REMOVE_WORDS.clear}</button></div>` +
     `</div>`;
@@ -318,6 +368,7 @@ function renderRemovePanel(host) {
     size.oninput = () => {
       removeTool.size = Math.max(0.004, Math.min(0.12, parseFloat(size.value) / 100));
       host.querySelector("#rm-size-out").textContent = `${(removeTool.size * 100).toFixed(1)}%`;
+      removeCursor();
     };
   host.querySelectorAll("[data-rm-pick]").forEach((b) => {
     b.onclick = () => {
@@ -329,22 +380,11 @@ function renderRemovePanel(host) {
   host.querySelectorAll("[data-rm-del]").forEach((b) => (b.onclick = () => removeDelete(+b.dataset.rmDel)));
   const clear = host.querySelector("#rm-clear");
   if (clear) clear.onclick = () => removeClearAll();
-  const dl = host.querySelector("#rm-download");
-  if (dl) dl.onclick = () => removeOfferModel();
-}
-
-/// The Download button: ask first (the size), then the same command the AI masks' models use.
-async function removeOfferModel() {
-  const m = typeof maskModels !== "undefined" && maskModels ? maskModels.remove : null;
-  if (!m) return false;
-  if (!(await askUser(REMOVE_WORDS.modelNeed(Math.round(m.bytes / 1e6)), { title: "Download the Remove model", kind: "info", okLabel: REMOVE_WORDS.download, cancelLabel: "Not now" }))) return false;
-  try {
-    await Bus.request("models.download.run", { id: "remove" });
-    showKeyHint(REMOVE_WORDS.downloading);
-    return true;
-  } catch (err) {
-    showKeyHint(String((err && err.message) || err));
-    return false;
+  paintDownloadCards();
+  removeCursor(); // the tab opened, or its download landed
+  if (!renderRemovePanel.reading) {
+    renderRemovePanel.reading = true;
+    refreshDownloads().finally(() => (renderRemovePanel.reading = false));
   }
 }
 
@@ -362,7 +402,12 @@ removeTool.size = REMOVE_SIZE_DEFAULT;
 removeTool.from = "light";
 removeTool.path = null;
 
+removeTool.point = null;
+removeTool.holds = false;
 listen("viewport://pointer", (ev) => {
-  if (removeActive() || removeTool.drag) onRemovePointer(ev.payload);
+  const e = ev.payload;
+  if (e.kind !== "cancel") removeTool.point = { x: e.x, y: e.y, w: e.w, h: e.h };
+  if (removeActive() || removeTool.drag) onRemovePointer(e);
+  removeCursor();
 });
 window.addEventListener("keydown", onRemoveKey, true);

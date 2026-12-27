@@ -378,6 +378,7 @@ impl Resources for Real {
     }
 
     fn denoise(&mut self, tile: &[f32]) -> Result<Vec<f32>> {
+        let _gpu = crate::background_gpu::running(); // #1163
         if self.den.is_none() {
             let wb = self.engine()?.as_shot_wb().ok_or_else(|| anyhow!("the raw has no white balance"))?;
             let model = self.model.clone().ok_or_else(|| anyhow!("no model file"))?;

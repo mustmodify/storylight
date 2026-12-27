@@ -83,7 +83,7 @@ async function restoreLocationOnce() {
     if (wentElsewhere()) return true; // the user moved on while the lock was asked about: the saved place does not pull them back (#851)
     await enterCollection(c);
     slog(`restored last location: ${c.name}`);
-    if (onScreen("library") && openCollection && openCollection.path === c.path && !stackOpen()) { // a stack the user opened meanwhile is theirs: the saved one does not toggle it shut or switch it (#851)
+    if (onScreen("library") && openCollection === c && !stackOpen()) { // the visit this restore began, not a later one (#1171); a stack the user opened meanwhile is theirs (#851)
       const plan = SLState.restore.plan(saved, SL.getState().data);
       try {
         applyRestorePlan(plan);

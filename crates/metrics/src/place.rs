@@ -299,14 +299,20 @@ pub struct Waiter {
 /// A waiter this old goes next whatever its place: nothing waits for ever behind better-placed work.
 pub const STARVED_AFTER_MS: u64 = 10_000;
 
+/// The `order` within [`Place::Now`] of the one photo in front (full view, preview-view): it alone goes before starved waiters (#1172).
+pub const FRONT_ORDER: u64 = 0;
+
 /// Which waiter gets the permit that just freed: the one in the best place, within a place the lower `order`, then the earlier arrival. A
 /// waiter passed over `cap` times, or waiting [`STARVED_AFTER_MS`], goes first (the earliest of those), so a steady stream of better-placed
 /// requests cannot hold one back for ever; a `cap` of 0 sends every waiter first-come first-served, as the plain queue does. The index of the
-/// waiter picked; `None` when no one waits.
+/// waiter picked; `None` when no one waits. The photo in front (`Now` with [`FRONT_ORDER`]) goes before the starved ones: when every
+/// draw is slow they are all starved, and the front photo would take its turn behind photos long left. Other `Now` waiters do not: scrolled
+/// thumbnails are `Now` too, and would starve the rest for as long as the scrolling lasts.
 pub fn next_waiter(waiters: &[Waiter], cap: u32) -> Option<usize> {
     let starved = |x: &Waiter| x.passed_over >= cap || x.waited_ms >= STARVED_AFTER_MS;
     let first = |it: &mut dyn Iterator<Item = (usize, &Waiter)>, key: &dyn Fn(&Waiter) -> (Place, u64, u64)| it.min_by_key(|(_, x)| key(x)).map(|(i, _)| i);
-    first(&mut waiters.iter().enumerate().filter(|(_, x)| starved(x)), &|x| (Place::Now, 0, x.arrival))
+    first(&mut waiters.iter().enumerate().filter(|(_, x)| cap > 0 && x.place == Place::Now && x.order == FRONT_ORDER), &|x| (Place::Now, 0, x.arrival))
+        .or_else(|| first(&mut waiters.iter().enumerate().filter(|(_, x)| starved(x)), &|x| (Place::Now, 0, x.arrival)))
         .or_else(|| first(&mut waiters.iter().enumerate(), &|x| (x.place, x.order, x.arrival)))
 }
 
@@ -513,6 +519,24 @@ mod tests {
 
     fn w(place: Place, order: u64, arrival: u64) -> Waiter {
         Waiter { place, order, arrival, passed_over: 0, waited_ms: 0 }
+    }
+
+    /// #1172: ten photos asked for and left, all waiting past the starving age, then one opened: it goes next.
+    #[test]
+    fn the_photo_in_front_goes_before_the_starved_ones() {
+        let mut q: Vec<Waiter> = (0..10).map(|i| Waiter { waited_ms: 60_000, ..w(Place::OnScreen, 0, i) }).collect();
+        q.push(w(Place::Now, FRONT_ORDER, 10));
+        assert_eq!(next_waiter(&q, PASS_OVER_CAP), Some(10));
+        q.iter_mut().for_each(|x| x.passed_over = PASS_OVER_CAP);
+        assert_eq!(next_waiter(&q, PASS_OVER_CAP), Some(10), "with every waiter past the cap too");
+    }
+
+    /// #1172: only the front one does that. Other `Now` requests (tiles scrolled past) leave a starved background one its turn.
+    #[test]
+    fn a_starved_background_request_still_goes_while_now_requests_keep_coming() {
+        let starved = Waiter { waited_ms: STARVED_AFTER_MS, ..w(Place::Upkeep, u64::MAX, 0) };
+        let q = [starved, w(Place::Now, FRONT_ORDER + 1, 1), w(Place::Now, FRONT_ORDER + 1, 2)];
+        assert_eq!(next_waiter(&q, PASS_OVER_CAP), Some(0));
     }
 
     #[test]

@@ -48,13 +48,24 @@ pub fn refusal(bytes: u64, free: Option<u64>) -> Option<String> {
     })
 }
 
+/// How a model's download stands, for the screen's card: its running task and the bytes done, or why the last one did not land.
+fn download_state(flights: &Flights, id: &str) -> (Option<u64>, u64, Option<String>) {
+    let task = flights.task(id);
+    let done = task.and_then(|t| tasks::list().iter().find(|x| x.id == t).map(|x| x.done as u64 * 1024)).unwrap_or(0);
+    (task, done, flights.failure(id))
+}
+
 /// Is the model installed in a folder the lookups search?
 fn installed(m: &Model) -> bool {
     storylight_library::subjects::model_dirs().iter().any(|d| m.present(d))
 }
 
 fn model_json(m: &Model) -> Value {
+    let (task, done, error) = download_state(&FLIGHTS, m.id);
     json!({
+        "task": task,
+        "done": done,
+        "error": error,
         "id": m.id,
         "what": m.what,
         "bytes": m.total_bytes(),
@@ -77,12 +88,25 @@ pub fn list(_c: &Ctx) -> Result<Run, String> {
 pub(crate) type Then = Box<dyn FnOnce() + Send>;
 
 /// The downloads under way: one per model, each with its task and what waits for it (#1132). A second request for a model joins the first.
+/// Beside them, why each model's last download failed or was refused, for the screen's card (#1169); a new start forgets it.
 #[derive(Default)]
-pub(crate) struct Flights(Mutex<BTreeMap<&'static str, (u64, Vec<Then>)>>);
+pub(crate) struct Flights(Mutex<BTreeMap<&'static str, (u64, Vec<Then>)>>, Mutex<BTreeMap<&'static str, String>>);
 
 impl Flights {
     pub(crate) const fn new() -> Flights {
-        Flights(Mutex::new(BTreeMap::new()))
+        Flights(Mutex::new(BTreeMap::new()), Mutex::new(BTreeMap::new()))
+    }
+
+    pub(crate) fn task(&self, id: &str) -> Option<u64> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(id).map(|(task, _)| *task)
+    }
+
+    pub(crate) fn fail(&self, id: &'static str, why: String) {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).insert(id, why);
+    }
+
+    pub(crate) fn failure(&self, id: &str) -> Option<String> {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
     }
 
     /// The task fetching `id`, started by `start` if there is none. `start` runs under the lock, so its job cannot land before it is listed.
@@ -92,7 +116,8 @@ impl Flights {
             waiting.extend(then);
             return Ok(*task);
         }
-        let task = start()?;
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let task = start().inspect_err(|why| self.fail(id, why.clone()))?;
         flights.insert(id, (task, then.into_iter().collect()));
         Ok(task)
     }
@@ -114,13 +139,15 @@ struct Ending(&'static str, bool);
 impl Drop for Ending {
     fn drop(&mut self) {
         FLIGHTS.ended(self.0, self.1);
+        crate::bus_bridge::publish(CHANGED, json!({ "id": self.0 }));
     }
 }
 
 /// Start (or join) the download of model `id`, and run `then` when it has landed. Refused when the drive is too full.
 pub(crate) fn fetch(id: &str, then: Option<Then>) -> Result<u64, String> {
     let model: &'static Model = models::find(id).ok_or_else(|| format!("There is no model called \"{id}\"."))?;
-    FLIGHTS.join(model.id, then, || {
+    let mut started = false;
+    let task = FLIGHTS.join(model.id, then, || {
         // a test downloads nothing
         if cfg!(test) {
             return Err(format!("{} is not downloaded in a test", model.id));
@@ -137,6 +164,7 @@ pub(crate) fn fetch(id: &str, then: Option<Then>) -> Result<u64, String> {
             total: (model.total_bytes() / 1024).max(1) as usize,
             writes_disk: false,
         };
+        started = true;
         Ok(tasks::spawn_job_task(spec, move |task| {
             let mut ending = Ending(model.id, false);
             let cancel = storylight_pipeline::CancelFlag::default();
@@ -148,7 +176,6 @@ pub(crate) fn fetch(id: &str, then: Option<Then>) -> Result<u64, String> {
             match r {
                 Ok(()) => {
                     ending.1 = true;
-                    crate::bus_bridge::publish(CHANGED, json!({ "id": model.id }));
                     if model.id == "describe" {
                         // the one-time embedding of every analysed photo starts on its own (#790)
                         crate::resume::backfill_after_download();
@@ -156,10 +183,18 @@ pub(crate) fn fetch(id: &str, then: Option<Then>) -> Result<u64, String> {
                     Ok(dir.to_string_lossy().into_owned())
                 }
                 Err(e) if e.is::<models::Cancelled>() => Err(storylight_pipeline::Cancelled.into()),
-                Err(e) => Err(e),
+                Err(e) => {
+                    FLIGHTS.fail(model.id, e.to_string());
+                    Err(e)
+                }
             }
         }))
-    })
+    });
+    // every open screen hears of a download, whoever asked for it (#1169)
+    if started || task.is_err() {
+        crate::bus_bridge::publish(CHANGED, json!({ "id": model.id }));
+    }
+    task
 }
 
 pub fn download(c: &Ctx) -> Result<Run, String> {
@@ -201,6 +236,19 @@ mod tests {
         assert_eq!((starts.load(Ordering::SeqCst), ran.load(Ordering::SeqCst)), (2, 3), "a failed download does nothing that waited");
         assert!(flights.join("subject", None, || Err("full".into())).is_err());
         assert_eq!(flights.join("subject", None, || Ok(1)), Ok(1), "a refused start is not remembered");
+    }
+
+    /// #1169: the card reads how a download stands from the list: its task while it runs, the reason when it did not land, and neither after a new start.
+    #[test]
+    fn a_download_says_its_task_and_why_it_failed() {
+        let flights = Flights::new();
+        assert!(flights.join("remove", None, || Err("the drive is full".into())).is_err());
+        assert_eq!(download_state(&flights, "remove"), (None, 0, Some("the drive is full".into())), "a refusal is kept");
+        flights.join("remove", None, || Ok(9)).unwrap();
+        assert_eq!(download_state(&flights, "remove"), (Some(9), 0, None), "a new start forgets it");
+        flights.fail("remove", "no network".into());
+        flights.ended("remove", false);
+        assert_eq!(download_state(&flights, "remove"), (None, 0, Some("no network".into())));
     }
 
     #[test]

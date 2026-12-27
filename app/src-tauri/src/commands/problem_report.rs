@@ -145,6 +145,18 @@ pub fn replacer_for(cat: &Catalog, settings: &Settings, home: Option<&str>) -> R
     Ok(r)
 }
 
+/// The Locked collections' folders and names, hidden like the Sensitive ones.
+fn hide_locked(cat: &Catalog, r: &mut Replacer) -> Result<(), String> {
+    let privacy = cat.collection_privacy_all().map_err(|e| format!("The report was not made: the list of Locked collections could not be read ({e})."))?;
+    for (path, name, _, _) in cat.collections().map_err(|e| format!("The report was not made: the collections could not be read ({e})."))? {
+        if privacy.get(&pathkey::canon(&path)).is_some_and(|p| p.locked) {
+            r.add_private_path(&path);
+            r.add_private_name(&name);
+        }
+    }
+    Ok(())
+}
+
 /// The Sensitive folders the settings list (the writable folder's and each read-in-place one's).
 fn sensitive_folders(s: &Settings) -> Vec<String> {
     let mut v = Vec::new();
@@ -498,7 +510,11 @@ fn preview_json(r: &Report, suggested: &str) -> Value {
 /// `problem.report.run`: see the module. Off the command lane (it reads the logs); the zip is made on this request's own thread, never the page's.
 pub fn save(c: &Ctx) -> Result<Run, String> {
     let settings = c.cat.settings();
-    let replacer = replacer_for(c.cat, &settings, home().as_deref())?;
+    let mut replacer = replacer_for(c.cat, &settings, home().as_deref())?;
+    // A Locked collection is shown to Claude by its name and nothing more (#707): a report Claude asks for holds none of its names, open or not.
+    if c.msg.payload.get("actor").and_then(Value::as_str) == Some("assistant") {
+        hide_locked(c.cat, &mut replacer)?;
+    }
     let now = chrono::Local::now();
     let saved = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     let report = build(&Inputs {
@@ -711,6 +727,12 @@ mod tests {
         assert!(files.iter().any(|f| f.0 == "info.txt") && files.iter().any(|f| f.0 == "README.txt"));
         assert!(files.iter().all(|f| !String::from_utf8_lossy(&f.1).to_lowercase().contains("tucked away")));
         assert!(send(json!({ "path": out.to_string_lossy() })).unwrap_err().contains("already exists"), "a second save refuses");
+        // #1173: a Locked collection's names are in the person's own report, and in none that Claude asks for
+        cat.set_collection_lock(&key(&open), Some("a-hash")).unwrap();
+        fs::write(d.join("logs").join("storylight-2026-12-17.log"), format!("opened {}/IMG_8.CR3\n", open.to_string_lossy())).unwrap();
+        let has = |v: &Value| v.to_string().to_lowercase().contains("open trip");
+        assert!(has(&send(json!({})).unwrap()), "the person's own preview");
+        assert!(!has(&send(json!({ "actor": "assistant" })).unwrap()), "Claude's");
         let _ = fs::remove_dir_all(&d);
     }
 }

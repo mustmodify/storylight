@@ -82,10 +82,7 @@ pub fn has_current(cat: &Catalog, path: &str) -> bool {
 /// it, so a tile never goes back to the camera's picture while an edit's render is drawn. None
 /// when no render exists yet (the caller shows the camera's picture as a stand-in).
 pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
-    if crate::missing::is_gone_file(cat, path) {
-        return None; // no old picture stands in for a file that has gone (#1157)
-    }
-    let from = |key: &str| -> Option<Vec<u8>> {
+    tile_from(cat, path, |key| {
         if let Some(bytes) = rendered_try(&thumb_key(key, px)) {
             return Some(bytes);
         }
@@ -93,14 +90,59 @@ pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
             // Only the tile Develop gave (#699) exists for this key: serve it at this size, and keep nothing,
             // so the render's own picture, when it lands, is not shadowed by a copy made from the tile.
             let tile = rendered_try(&thumb_key(key, RENDER_THUMB_PX))?;
+            #[cfg(test)]
+            let _counted = making::count(path);
             let img = image::load_from_memory(&tile).ok()?.to_rgb8();
             return thumb_jpeg(img.as_raw(), img.width(), img.height(), px);
         };
+        #[cfg(test)]
+        let _counted = making::count(path);
         let img = image::load_from_memory(&big).ok()?.to_rgb8();
         let small = thumb_jpeg(img.as_raw(), img.width(), img.height(), px)?;
         rendered_put(&thumb_key(key, px), &small);
         Some(small)
-    };
+    })
+}
+
+/// What a tile request finds without making anything.
+enum Kept {
+    Ready(Vec<u8>),
+    ToMake,
+}
+
+/// Whether [`thumb`] would answer from a kept tile or have to make one. Reads at most a small file.
+fn thumb_kept(cat: &Catalog, path: &str, px: u32) -> Option<Kept> {
+    tile_from(cat, path, |key| {
+        if let Some(bytes) = rendered_try(&thumb_key(key, px)) {
+            return Some(Kept::Ready(bytes));
+        }
+        (rendered_has(key) || rendered_has(&thumb_key(key, RENDER_THUMB_PX))).then_some(Kept::ToMake)
+    })
+}
+
+/// [`thumb`] as the page asks for it (#1177): a kept tile is answered at once. Making one decodes and shrinks a whole 2560 px picture, so it
+/// waits for a decode permit, on-screen photos first (#987): hundreds asked for at once would otherwise take the memory and the processor.
+pub async fn thumb_asked(cat: std::sync::Arc<Catalog>, path: String, px: u32) -> Option<Vec<u8>> {
+    let (c, p) = (cat.clone(), path.clone());
+    if let Kept::Ready(bytes) = tauri::async_runtime::spawn_blocking(move || thumb_kept(&c, &p, px)).await.ok()?? {
+        return Some(bytes);
+    }
+    let permit = crate::tasks::acquire_as(crate::tasks::Resource::GpuDecode, "thumb", Some(&path)).await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit; // held by the thread that does the work, until it is done
+        let _low = crate::splash::LowWhileSplash::new();
+        thumb(&cat, &path, px) // looks for the kept tile again, so two requests for one tile mostly make it once
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Which picture a tile of `path` is made from, tried with `from` in turn: the render of the photo as it is now, then an older one.
+fn tile_from<T>(cat: &Catalog, path: &str, from: impl Fn(&str) -> Option<T>) -> Option<T> {
+    if crate::missing::is_gone_file(cat, path) {
+        return None; // no old picture stands in for a file that has gone (#1157)
+    }
     if let Some(bytes) = key_for(cat, path, LONG_EDGE).and_then(|k| from(&k)) {
         return Some(bytes);
     }
@@ -115,6 +157,11 @@ pub fn thumb(cat: &Catalog, path: &str, px: u32) -> Option<Vec<u8>> {
 fn failed_draws() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
     static FAILED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
     FAILED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A draw of `path` was given up on (#1165): it failed, as one that returned an error did.
+pub(crate) fn mark_failed(path: &str) {
+    failed_draws().insert(storylight_ingest::pathkey::canon(path));
 }
 
 /// What a photo's picture says when its file has gone from a folder that is there.
@@ -306,8 +353,44 @@ fn draw(cat: &Catalog, path: &str, long_edge: u32) -> Result<(Vec<u8>, bool), St
     Ok((bytes, false))
 }
 
+/// How many of the burst test's tiles are being made now, and the most at once.
+#[cfg(test)]
+mod making {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    pub const SHRINK_PHOTO: &str = "shrink1177_";
+    static NOW: AtomicUsize = AtomicUsize::new(0);
+    static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+    pub struct Counted(bool);
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            if self.0 {
+                NOW.fetch_sub(1, SeqCst);
+            }
+        }
+    }
+
+    pub fn count(path: &str) -> Counted {
+        let ours = path.contains(SHRINK_PHOTO);
+        if ours {
+            PEAK.fetch_max(NOW.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(5)); // long enough that unbounded makers would pile up
+        }
+        Counted(ours)
+    }
+
+    pub fn reset() {
+        PEAK.store(0, SeqCst);
+    }
+
+    pub fn peak() -> usize {
+        PEAK.load(SeqCst)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::making::SHRINK_PHOTO;
     use super::*;
     use std::sync::Arc;
     use storylight_ingest::pathkey;
@@ -355,6 +438,55 @@ mod tests {
         std::fs::rename(coll.join("a.png"), root.join("a.png")).unwrap();
         assert_eq!(render(&cat, &a, LONG_EDGE).unwrap_err(), "This file isn't in Shoot any more.");
         assert!(thumb(&cat, &a, 256).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1177: a big view asks for hundreds of tiles that aren't kept at its size. Each is made from the 2560 px picture, so only as many as there
+    /// are decode permits are made at once; all are answered; and a tile already kept waits for none of them.
+    #[test]
+    fn many_tiles_asked_at_once_are_made_a_few_at_a_time_and_a_kept_one_waits_for_nothing() {
+        const ASKED: usize = 500;
+        let (root, cat, coll) = fixture("shrinkmany");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        let big = root.join("big.png");
+        picture(&big, 600, 400);
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::open(&big).unwrap().write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        let photos: Vec<String> = (0..=ASKED)
+            .map(|n| {
+                let p = coll.join(format!("{SHRINK_PHOTO}{n}.png"));
+                std::fs::write(&p, b"a photo").unwrap();
+                let p = p.to_string_lossy().into_owned();
+                put_current_for_test(&cat, &p, jpeg.get_ref());
+                p
+            })
+            .collect();
+        let (kept, photos) = photos.split_first().unwrap();
+        let kept = kept.clone();
+        assert!(thumb(&cat, &kept, 200).is_some(), "made and kept before the burst");
+        making::reset();
+
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+        rt.block_on(async {
+            // every permit a tile on this drive could use is taken, so nothing can be made yet
+            let mut held = Vec::new();
+            while let Ok(permit) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), crate::tasks::acquire_as(crate::tasks::Resource::GpuDecode, "thumb", Some(&kept))).await
+            {
+                held.push(permit);
+                assert!(held.len() <= crate::tasks::DECODE_CEILING);
+            }
+            let asked: Vec<_> = photos.iter().map(|p| tokio::spawn(thumb_asked(cat.clone(), p.clone(), 200))).collect();
+            let hit = tokio::time::timeout(std::time::Duration::from_secs(5), thumb_asked(cat.clone(), kept.clone(), 200)).await;
+            assert!(hit.expect("a kept tile needs no permit").is_some());
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await; // the others have had time to start, if nothing held them
+            assert_eq!(making::peak(), 0, "none is made while every permit is taken");
+            drop(held);
+            for a in asked {
+                assert!(a.await.unwrap().is_some(), "every tile asked for is answered");
+            }
+        });
+        assert!((1..=crate::tasks::DECODE_CEILING).contains(&making::peak()), "made at once: {}", making::peak());
         let _ = std::fs::remove_dir_all(&root);
     }
 
