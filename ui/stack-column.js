@@ -112,8 +112,6 @@ function applyBodyClasses() {
   // the photo pane is on screen (#1159): the frame column's drag handle, fixed on the body, shows only then, not over Settings, Develop or Home
   // with the photo still open behind them
   cl.toggle("pv-onscreen", v.level === 3 && SL.getState().view.screen === "library" && !(v.winnow && v.winnow.on));
-  // the stack's head button is ✕ (close the stack) and, in preview-view, » (close the photo; the stack stays), #881
-  for (const b of document.querySelectorAll('.stack-loupe [data-act="back"]')) b.title = v.level === 3 ? "Expand: close the photo (Esc)" : "Close the stack (Esc)";
   cl.toggle("fullview-open", !!v.full);
   cl.toggle("winnow-view", !!(v.winnow && v.winnow.on) && SL.getState().view.screen === "library"); // only while the library is the screen: Develop, Settings, Home... keep their header (#846); Winnow stays on underneath and returns on Back
   cl.toggle("stack-col", !!stackCol);

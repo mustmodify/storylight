@@ -2330,7 +2330,9 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
 /// thirty-two vec4s (the HSL and grading rows, `hsl_grade::HslGrade::rows`, are eleven of them, after the sharpening row; the last five are the lens
 /// correction, `lens::LensCorrection::rows`).
-const PARAMS_FLOATS: usize = 96 + hsl_grade::ROW_FLOATS;
+const PARAMS_FLOATS: usize = 100 + hsl_grade::ROW_FLOATS;
+/// What shows around the photo and between panes, linear: Develop's own dark grey, unless a background colour is chosen (#1185).
+pub const SURROUND: [f32; 3] = [0.055, 0.055, 0.062];
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -2973,6 +2975,7 @@ pub struct Viewport {
     /// The share of the window's width and height the next frames are drawn at, then scaled up to it (#1170); 1 = full size. View
     /// state for a drag on a slow card: only `render` (the window) reads it, never an export, a thumbnail, a tile or a measurement.
     draft: f32,
+    surround: [f32; 3],
     drew_small: bool,
     draft_target: Option<wgpu::Texture>,
     upscale: Option<(wgpu::RenderPipeline, wgpu::Sampler)>,
@@ -3367,6 +3370,7 @@ impl Viewport {
             params: PipelineParams::default(),
             lens: None,
             draft: 1.0,
+            surround: SURROUND,
             drew_small: false,
             draft_target: None,
             upscale: None,
@@ -5202,7 +5206,7 @@ impl Viewport {
                             // The first pass clears the whole surface (the gaps
                             // between panes included); later ones draw over it.
                             load: if !cleared {
-                                wgpu::LoadOp::Clear(wgpu::Color { r: 0.055, g: 0.055, b: 0.062, a: 1.0 })
+                                wgpu::LoadOp::Clear(wgpu::Color { r: self.surround[0].into(), g: self.surround[1].into(), b: self.surround[2].into(), a: 1.0 })
                             } else {
                                 wgpu::LoadOp::Load
                             },
@@ -5239,6 +5243,11 @@ impl Viewport {
         let present_ms = present_start.elapsed().as_secs_f32() * 1000.0;
 
         Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0, acquire_ms, submit_ms, present_ms })
+    }
+
+    /// The colour around the photo and between panes, linear; None = [`SURROUND`] (#1185). Drawn from the next frame.
+    pub fn set_surround(&mut self, color: Option<[f32; 3]>) {
+        self.surround = color.unwrap_or(SURROUND);
     }
 
     /// Draw the next frames at this share of the window's width and height (a quarter at least), scaled up (#1170). 1 = full size.
@@ -6101,7 +6110,7 @@ impl Viewport {
                     | ((self.image.as_ref().is_some_and(|i| i.base_look) as i32) << 5),
             )
         };
-        let data: [f32; PARAMS_FLOATS - lens::LENS_FLOATS - 4 - hsl_grade::ROW_FLOATS] = [
+        let data: [f32; PARAMS_FLOATS - lens::LENS_FLOATS - 8 - hsl_grade::ROW_FLOATS] = [
             // ev_contrast
             p.exposure_ev, p.contrast, sx, sy,
             // orient_wb_sat
@@ -6142,7 +6151,7 @@ impl Viewport {
         // finished JPEG, which a profile must not touch.
         // HSL and colour grading (#79): eleven rows after the sharpening one, before the lens rows.
         let mut data = [data.as_slice(), &p.hsl_grade().rows(), &lens::LensCorrection::rows(if preview { None } else { self.lens.as_ref() })].concat();
-        data.resize(PARAMS_FLOATS - 4, 0.0);
+        data.resize(PARAMS_FLOATS - 8, 0.0);
         // masks: how many, and the one drawn as an overlay (the camera's own preview has neither)
         let mask_count = if preview { 0 } else { self.masks.len().min(masks::MAX_MASKS) };
         // z, w: the picture's EXIF orientation and its aspect so oriented, the space the gradients are in:
@@ -6157,6 +6166,8 @@ impl Viewport {
             None => (1.0, 1.5),
         };
         data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * (self.mask_overlay_style | if self.mask_overlay != 0 && self.mask_fade_for == self.mask_overlay { masks::OVERLAY_FADE } else { 0 })) as f32 + 65536.0 * self.band_overlay as f32 }, exif, exif_aspect]);
+        let [r, g, b] = self.surround;
+        data.extend_from_slice(&[r, g, b, 0.0]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
         self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack_tiered(&self.masks, &self.raster_hi)));
     }
@@ -6480,31 +6491,8 @@ fn cfa_quad_offsets(cfa: &rawler::CFA) -> ((u32, u32), (u32, u32)) {
     (r_off, b_off)
 }
 
-/// The rectangle `[x, y, w, h]` of a sensor plane that is the picture: the
-/// camera's default crop (`crop_area`), else the active area (the sensor without
-/// its masked optical-black border), else the whole plane. That is the frame
-/// Lightroom shows (8192x5464 on an R5, not the 8352x5586 plane). Clamped into the
-/// plane and made an even SIZE (the half-size demosaic works on 2x2 quads); an odd
-/// ORIGIN is kept and the colour pattern shifted to it ([`rawler::CFA::shift`]),
-/// so the frame is exactly the camera's. A degenerate rectangle is the whole plane.
-pub(crate) fn visible_rect_of(
-    crop: Option<rawler::imgop::Rect>,
-    active: Option<rawler::imgop::Rect>,
-    fw: usize,
-    fh: usize,
-) -> [usize; 4] {
-    let whole = [0, 0, fw & !1, fh & !1];
-    let Some(r) = crop.or(active) else { return whole };
-    let x = r.p.x.min(fw.saturating_sub(2));
-    let y = r.p.y.min(fh.saturating_sub(2));
-    let w = r.d.w.min(fw - x) & !1;
-    let h = r.d.h.min(fh - y) & !1;
-    if w < 2 || h < 2 {
-        whole
-    } else {
-        [x, y, w, h]
-    }
-}
+/// Which rectangle of a sensor plane is the picture: ingest's rule, one for the stored size and the working image (#1190).
+pub(crate) use storylight_ingest::capture::picture_rect as visible_rect_of;
 
 /// [`visible_rect_of`] for a decoded raw.
 pub fn visible_rect(raw: &rawler::RawImage) -> [usize; 4] {
@@ -12200,6 +12188,28 @@ mod tests {
         // Too long: cut at LABEL_MAX, never spilling past two floats.
         let [_, b] = encode_label("1234567890123456");
         assert_eq!(codes(b), vec![7, 8, 9, 0, 1, 2]);
+    }
+
+    /// #1185: what is around the photo takes the chosen colour, in the letterbox and where nothing is drawn, and goes back to Develop's own grey.
+    #[test]
+    fn the_surround_is_the_chosen_colour_until_it_is_taken_back() {
+        let Ok(mut vp) = Viewport::new_offscreen(40, 40, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        vp.load_preview(&vec![255u8; 40 * 20 * 4], 40, 20).expect("shown");
+        let corner = |vp: &mut Viewport| {
+            vp.render().expect("render");
+            let px = vp.read_offscreen().expect("read");
+            assert!(px[20 * 40 * 4 + 20 * 4] > 200, "the photo is drawn across the middle");
+            [px[0], px[1], px[2]]
+        };
+        let own = corner(&mut vp);
+        assert_eq!(own, SURROUND.map(|v| (v * 255.0).round() as u8));
+        vp.set_surround(Some([0.2, 0.4, 0.6]));
+        assert_eq!(corner(&mut vp), [51, 102, 153]);
+        vp.set_surround(None);
+        assert_eq!(corner(&mut vp), own);
     }
 
     /// The Params uniform is written as a flat float array; its length must

@@ -454,7 +454,7 @@ function framePanel(g) {
               const cls = Object.keys(st.classes).filter((k) => st.classes[k]).join(" ");
               return `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}${cls ? ` class="${cls}"` : ""}>
                  ${photoNumberHtml(i + 1)}${badgeRow(f)}
-                 <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
+                 <img class="thumb ph" loading="lazy" decoding="async" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.path)}${verifyBadge(f.path)}
                  <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark">${st.trophy ? `<span class="trophy-badge" title="${esc(st.trophyTitle)}">🏆</span>` : ""}<span class="shortlist-mark" title="${SHORTLIST_MARK_TITLE}" aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
                </figure>`;

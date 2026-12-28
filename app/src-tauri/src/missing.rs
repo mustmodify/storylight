@@ -83,6 +83,9 @@ pub(crate) fn search_hits(cat: &Catalog, hits: Vec<storylight_catalog::SearchHit
             if hit.kind == SearchKind::Stack {
                 let stack = shown.iter().find(|g| g.uuid.is_some() && g.name.as_deref() == Some(hit.name.as_str()))?;
                 hit.member = stack.frames.first().map(|f| f.filename.clone());
+                let mut names: Vec<&String> = stack.frames.iter().map(|f| &f.filename).collect();
+                names.sort_by_key(|n| n.to_lowercase().ends_with(".dng")); // stable: stack order, any DNG last
+                hit.members = names.into_iter().take(storylight_catalog::HIT_MEMBERS).cloned().collect();
                 if let Some(f) = hit.facts.as_mut() {
                     f.photos = stack.frames.len() as i64;
                 }
@@ -271,6 +274,27 @@ mod tests {
         let collection = search_hits(&cat, cat.search("Trip", 50).unwrap()).into_iter().find(|h| h.kind == storylight_catalog::SearchKind::Collection).expect("the collection");
         assert_eq!(collection.facts.expect("its tile's facts").photos, 2);
         assert_eq!(crate::reach::describe_from_catalog(&cat, &path, "Trip", None, crate::reach::State::Online).count, 2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #1186: a stack hit names at most four of its photos for its square, in stack order with a DNG last, and none that has gone.
+    #[test]
+    fn a_stack_hit_names_the_photos_its_square_is_drawn_from() {
+        let (base, cat, path) = shoot("members");
+        for n in ["d.jpg", "e.jpg", "0.dng"] {
+            std::fs::copy(Path::new(&path).join("a.jpg"), Path::new(&path).join(n)).unwrap();
+        }
+        crate::library_cmds::scan_now(&cat, &path, None).unwrap();
+        let all: Vec<String> = ["0.dng", "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"].map(String::from).to_vec();
+        crate::commands::stack::update_named(&cat, "m1", &path, None, Some(&all), storylight_catalog::Actor::User, Some(("k1", Some("golden hour")))).unwrap();
+        let members = |cat: &Catalog| {
+            let hit = search_hits(cat, cat.search("golden", 10).unwrap()).into_iter().find(|h| h.kind == storylight_catalog::SearchKind::Stack).expect("the stack");
+            hit.members.iter().map(|m| m.to_lowercase()).collect::<Vec<_>>()
+        };
+        assert_eq!(members(&cat), ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+        move_out(&path, &["b.jpg"]);
+        sync(&cat);
+        assert_eq!(members(&cat), ["a.jpg", "c.jpg", "d.jpg", "e.jpg"]);
         let _ = std::fs::remove_dir_all(&base);
     }
 

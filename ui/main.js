@@ -2110,7 +2110,7 @@ function setBorderSetting(key, value) {
   $(BORDER_FIELDS[key][0]).value = String(value);
   return saveSettings();
 }
-const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "images", "export", "appearance", "keyboard", "integrations", "advanced"];
+const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "images", "export", "appearance", "keyboard", "integrations", "downloads", "advanced"];
 
 /// The sections' icons: outline, stroke 2, round caps, the family of the header menus' icons (header-menus.js).
 const SETTINGS_ICONS = {
@@ -2124,6 +2124,7 @@ const SETTINGS_ICONS = {
   appearance: '<path d="M4 19l6 -14l6 14M6.5 14h7"/><path d="M16 19l2.5 -6l2.5 6M17 17h3"/>',
   keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
   integrations: '<path d="M9 7v-3M15 7v-3M7 7h10v4a5 5 0 0 1 -10 0z"/><path d="M12 16v4"/>',
+  downloads: '<path d="M12 4v11"/><path d="M8 11l4 4l4 -4"/><path d="M5 20h14"/>',
   advanced: '<path d="M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5"/>',
 };
 document.querySelectorAll("#settings-nav button").forEach((b) => {

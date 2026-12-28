@@ -85,6 +85,19 @@ fn spawn_opener(url: &str) -> Result<(), String> {
     std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| format!("could not open the browser: {e}"))
 }
 
+/// `app.background.set` (#1185): check the colour, keep it, tell the page. A refused one changes nothing.
+pub fn background_set(cat: &Catalog, payload: &Value) -> Result<Value, String> {
+    let color = match payload.get("color") {
+        Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        _ => return Err("color (text, or null for the app's own colours) is required".into()),
+    };
+    let out = crate::background::reply(color)?;
+    cat.meta_set(crate::background::KEY, out["color"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
+    crate::bus_bridge::publish(crate::background::CHANGED, out.clone());
+    Ok(out)
+}
+
 /// Under test nothing spawns: the address that would have opened is recorded.
 #[cfg(test)]
 pub static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

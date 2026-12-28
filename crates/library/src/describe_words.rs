@@ -309,20 +309,29 @@ pub fn rank(query: &[f32], neutral: &[f32], photos: impl IntoIterator<Item = (St
     hits
 }
 
-/// The current model's stored embedding of each photo that has one (its analysis record read from disk, in parallel).
-pub fn embeddings_of(paths: &[String]) -> Vec<(String, Vec<i8>)> {
-    paths
-        .par_iter()
-        .filter_map(|p| {
-            let m = crate::analysis::stored(Path::new(p))?;
-            let e = m.clip?;
-            e.is_current().then(|| (p.clone(), e.v))
-        })
-        .collect()
+/// The threads a search's record reads run on (#1196). Never rayon's global pool: the raw decoders run there, and one file per photo of a large
+/// library held them for as long as the reads took (JW's Develop sat blank 72 s).
+fn read_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(4).thread_name(|i| format!("sl-words-{i}")).build().expect("the search's read pool"))
+}
+
+/// The current model's stored embedding of each photo that has one (its analysis record read from disk). No further record is read once `stop`
+/// says yes; what was read by then comes back.
+pub fn embeddings_of(paths: &[String], stop: &(dyn Fn() -> bool + Sync)) -> Vec<(String, Vec<i8>)> {
+    embeddings_read(paths, stop, &|p| {
+        let e = crate::analysis::stored(Path::new(p))?.clip?;
+        e.is_current().then_some(e.v)
+    })
+}
+
+/// The reading loop of [`embeddings_of`], with the reader passed in so a test can hold it.
+fn embeddings_read(paths: &[String], stop: &(dyn Fn() -> bool + Sync), read: &(dyn Fn(&str) -> Option<Vec<i8>> + Sync)) -> Vec<(String, Vec<i8>)> {
+    read_pool().install(|| paths.par_iter().filter_map(|p| if stop() { None } else { Some((p.clone(), read(p)?)) }).collect())
 }
 
 /// Search the photos at `paths` by a typed phrase: the best `n`, or `None` when the text side is not installed. `Err` when the phrase cannot be embedded.
-pub fn search_words(text: &str, paths: &[String], n: usize) -> Option<Result<Vec<WordHit>, String>> {
+pub fn search_words(text: &str, paths: &[String], n: usize, stop: &(dyn Fn() -> bool + Sync)) -> Option<Result<Vec<WordHit>, String>> {
     let q = match embed_query(text)? {
         Ok(q) => q,
         Err(e) => return Some(Err(e)),
@@ -333,7 +342,7 @@ pub fn search_words(text: &str, paths: &[String], n: usize) -> Option<Result<Vec
         }
         s.text.as_mut().and_then(|t| t.embed_all(&NEUTRAL_PHRASES.iter().map(|x| x.to_string()).collect::<Vec<_>>()).ok())
     })?;
-    Some(Ok(rank(&q, &neutral, embeddings_of(paths), n)))
+    Some(Ok(rank(&q, &neutral, embeddings_of(paths, stop), n)))
 }
 
 #[cfg(test)]
@@ -469,7 +478,7 @@ pub(crate) mod tests {
     #[test]
     fn without_the_text_side_nothing_is_available_and_the_baked_tags_stand() {
         assert!(!words_available());
-        assert!(current_set().is_none() && embed_query("a waterfall").is_none() && search_words("a waterfall", &[], 5).is_none());
+        assert!(current_set().is_none() && embed_query("a waterfall").is_none() && search_words("a waterfall", &[], 5, &|| false).is_none());
         let e = photo_of("waterfall");
         assert_eq!(described_tags(&e), crate::describe::tags_of(&e));
     }
@@ -489,5 +498,51 @@ pub(crate) mod tests {
         assert_eq!(hits.first().map(|h| h.path.as_str()), Some("fall.jpg"), "the photo that is the phrase comes first");
         assert!(hits.iter().all(|h| h.score > 0.0) && !hits.iter().any(|h| h.path == "neutral.jpg" || h.path == "short.jpg"), "{hits:?}");
         assert_eq!(rank(&q, &neutral, photos, 1).len(), 1, "at most n");
+    }
+
+    /// #1196: a search held in the middle of its reads holds nothing the raw decoders need: work on rayon's global pool (theirs) still finishes.
+    #[test]
+    fn a_held_search_leaves_the_global_pool_to_the_decoders() {
+        use rayon::prelude::*;
+        let paths: Vec<String> = (0..rayon::current_num_threads() * 8).map(|i| format!("p{i}")).collect();
+        let held = (std::sync::Mutex::new((0usize, false)), std::sync::Condvar::new()); // reads waiting, let go
+        let (tx, rx) = std::sync::mpsc::channel();
+        let finished = std::thread::scope(|s| {
+            s.spawn(|| {
+                embeddings_read(&paths, &|| false, &|_| {
+                    let mut g = held.0.lock().unwrap();
+                    g.0 += 1;
+                    held.1.notify_all();
+                    while !g.1 {
+                        g = held.1.wait(g).unwrap();
+                    }
+                    None
+                })
+            });
+            drop(held.1.wait_while(held.0.lock().unwrap(), |g| g.0 == 0).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(200)); // every thread the reads may take is taken
+            rayon::spawn(move || {
+                let _ = tx.send((0..1000u64).into_par_iter().sum::<u64>());
+            });
+            let finished = rx.recv_timeout(std::time::Duration::from_secs(10));
+            held.0.lock().unwrap().1 = true;
+            held.1.notify_all();
+            finished
+        });
+        assert_eq!(finished.expect("the decoders' pool was held by the search's reads"), 499_500);
+    }
+
+    /// #1196: a stopped search reads no further record.
+    #[test]
+    fn a_stopped_search_reads_no_more_records() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let paths: Vec<String> = (0..1000).map(|i| format!("p{i}")).collect();
+        let (stopped, read) = (AtomicBool::new(false), AtomicUsize::new(0));
+        embeddings_read(&paths, &|| stopped.load(Ordering::SeqCst), &|_| {
+            read.fetch_add(1, Ordering::SeqCst);
+            stopped.store(true, Ordering::SeqCst);
+            None
+        });
+        assert!((1..=8).contains(&read.load(Ordering::SeqCst)), "{} read", read.load(Ordering::SeqCst));
     }
 }

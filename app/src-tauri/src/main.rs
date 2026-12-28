@@ -20,6 +20,7 @@ mod deep_feed;
 mod deep_worker;
 mod develop_input;
 mod background_gpu;
+mod background;
 mod draw_watch;
 mod commands;
 mod cutout;
@@ -1930,6 +1931,20 @@ fn set_spot_guides(state: tauri::State<'_, AppState>, spots: Vec<serde_json::Val
     state.render.send(render::Msg::SpotGuides(guides, selected));
 }
 
+/// The background colour in use (#1185): `{color, surfaces}`, both null for the app's own.
+#[tauri::command]
+async fn background_get(cat: tauri::State<'_, CatalogState>) -> Result<serde_json::Value, String> {
+    background::current(&cat.0)
+}
+
+/// What Develop's photo window shows around the photo (#1185): `color` `#rrggbb`, null for its own dark grey.
+#[tauri::command]
+fn set_viewport_surround(state: tauri::State<'_, AppState>, color: Option<String>) {
+    let linear = color.as_deref().and_then(background::parse).map(|c| c.map(|v| background::linear(v) as f32));
+    render::keep_surround(linear);
+    state.render.send(render::Msg::Surround(linear));
+}
+
 /// How the shown mask is drawn (#855): bit 1 the heat map instead of red, bit 2 the photo under it greyer and darker; 0 = plain red.
 /// View state like the overlay itself, sent to the render thread in order.
 #[tauri::command]
@@ -2861,7 +2876,8 @@ fn thumb_refused() -> tauri::http::Response<Vec<u8>> {
 /// `thumb://localhost/?path=&px=` and, with `&blur=1`, the blurred copy of the same thumbnail (#707: the Sensitive set shows covers and
 /// thumbnails blurred; the copy is kept beside the plain one).
 async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
-    let blur = tauri::Url::parse(uri).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "blur" && v == "1"));
+    let flag = |name: &str| tauri::Url::parse(uri).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == name && v == "1"));
+    let (blur, stored) = (flag("blur"), flag("stored"));
     let plain = thumb_plain_response(uri).await;
     if !blur || plain.status() != 200 {
         return plain;
@@ -2878,6 +2894,9 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     };
     if let Some(out) = kept {
         return thumb_ok(out);
+    }
+    if stored {
+        return thumb_not_found(); // nothing is made for a stored-only ask
     }
     // making the copy waits its turn with the other pictures being made (#1177)
     let path = tauri::Url::parse(uri).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "path").map(|(_, v)| v.into_owned()));
@@ -2900,10 +2919,12 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     };
     let mut path: Option<String> = None;
     let mut px: u32 = 320;
+    let mut stored = false;
     for (k, v) in url.query_pairs() {
         match k.as_ref() {
             "path" => path = Some(v.into_owned()),
             "px" => px = v.parse().unwrap_or(320),
+            "stored" => stored = v == "1",
             _ => {}
         }
     }
@@ -2911,6 +2932,10 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         return thumb_not_found();
     };
     let px = px.clamp(16, 1024);
+    // #1188: from what is stored or not at all; no decode, no permit
+    if stored {
+        return rendered::thumb_stored(CATALOG.get().cloned(), path, px).await.map_or_else(thumb_not_found, thumb_ok);
+    }
 
     // Storylight's own picture first (#645): the tile made from the photo's render, as Develop
     // shows it, edits included. The camera's JPEG below is only the stand-in until one is drawn.
@@ -3374,6 +3399,8 @@ fn main() {
             set_band_overlay,
             set_spot_guides,
             set_mask_overlay_style,
+            set_viewport_surround,
+            background_get,
             mask_overlay_coverage,
             mask_thumbs,
             look_previews_start,

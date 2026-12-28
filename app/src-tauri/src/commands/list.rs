@@ -296,6 +296,11 @@ const LABEL_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"label":{"type":["string","null"],"enum":["red","yellow","green","blue","purple",null],"description":"The color label; null clears it."}},"required":["collection_id","filenames","label"],"additionalProperties":false}"#,
 };
 
+const BACKGROUND_AGENT: Agent = Agent {
+    about: "Set the app's background color (the person's `/bg`): `color` as #RRGGBB or #RGB is exactly what shows behind the photos in the Library, the other surfaces follow it, and it is remembered on this PC; null goes back to the app's own colors. A color too light to read the text on is refused. Changes how their app looks - use it only when they asked.",
+    params: r##"{"type":"object","properties":{"color":{"type":["string","null"],"description":"#RRGGBB or #RGB; null: the app's own colors."}},"required":["color"],"additionalProperties":false}"##,
+};
+
 /// Every command. One row per thing the app can be told to do.
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -1103,6 +1108,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: |c| super::saves::link_open(c).map(Run::Done),
         mcp: None,
         effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "app.background.set",
+        label: "Set the background colour",
+        bindings: &[],
+        params: r##"{"type":"object","properties":{"color":{"type":["string","null"],"description":"#RRGGBB or #RGB: what shows behind the photos in the Library; the other surfaces follow. null: the app's own colours. A colour too light to read the text on is refused."}},"required":["color"]}"##,
+        enabled: always,
+        run: |c| crate::commands::saves::background_set(c.cat, &c.msg.payload).map(Run::Done),
+        mcp: Some(BACKGROUND_AGENT),
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::Window], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
         id: "describe.words.set",

@@ -138,6 +138,19 @@ pub async fn thumb_asked(cat: std::sync::Arc<Catalog>, path: String, px: u32) ->
     .flatten()
 }
 
+/// A tile from what is already stored, and nothing else (#1188: the export's carousel must not slow the export): the kept tile of the photo's
+/// render at `px` or the next size down, else the camera's cached thumbnail the same way. Never decodes, draws or takes a permit.
+pub async fn thumb_stored(cat: Option<std::sync::Arc<Catalog>>, path: String, px: u32) -> Option<Vec<u8>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sizes = || storylight_ingest::thumbnail_sizes_down(px);
+        cat.and_then(|cat| tile_from(&cat, &path, |key| sizes().find_map(|s| rendered_try(&thumb_key(key, s)))))
+            .or_else(|| sizes().find_map(|s| storylight_ingest::thumbnail_cache_try(&path, s)))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Which picture a tile of `path` is made from, tried with `from` in turn: the render of the photo as it is now, then an older one.
 fn tile_from<T>(cat: &Catalog, path: &str, from: impl Fn(&str) -> Option<T>) -> Option<T> {
     if crate::missing::is_gone_file(cat, path) {
@@ -487,6 +500,52 @@ mod tests {
             }
         });
         assert!((1..=crate::tasks::DECODE_CEILING).contains(&making::peak()), "made at once: {}", making::peak());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1188: a stored-only ask answers at once with every decode permit taken, with the nearest size kept, and makes nothing.
+    #[test]
+    fn a_stored_only_ask_makes_nothing_and_waits_for_no_permit() {
+        let (root, cat, coll) = fixture("storedonly");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        let big = root.join("big.png");
+        picture(&big, 600, 400);
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::open(&big).unwrap().write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        let file = |name: &str| {
+            let p = coll.join(format!("{SHRINK_PHOTO}{name}.png"));
+            std::fs::write(&p, format!("a photo called {name}")).unwrap(); // own bytes: the thumbnail cache is keyed by content
+            p.to_string_lossy().into_owned()
+        };
+        let (drawn, camera, none) = (file("drawn"), file("camera"), file("none"));
+        put_current_for_test(&cat, &drawn, jpeg.get_ref());
+        let small = thumb(&cat, &drawn, 320).expect("a 320 tile is kept");
+        put_current_for_test(&cat, &camera, jpeg.get_ref()); // a render with no tile kept: not shrunk for this ask
+        storylight_ingest::thumbnail_cache_put(&camera, 420, b"camera");
+        making::reset();
+
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut held = Vec::new();
+            while let Ok(permit) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), crate::tasks::acquire_as(crate::tasks::Resource::GpuDecode, "thumb", Some(&drawn))).await
+            {
+                held.push(permit);
+                assert!(held.len() <= crate::tasks::DECODE_CEILING);
+            }
+            let ask = |p: &str, px| tokio::time::timeout(std::time::Duration::from_secs(5), thumb_stored(Some(cat.clone()), p.to_string(), px));
+            assert_eq!(ask(&drawn, 640).await.expect("no permit"), Some(small.clone()), "the next size down");
+            assert_eq!(ask(&camera, 640).await.expect("no permit"), Some(b"camera".to_vec()), "the camera's, where no tile is kept");
+            assert_eq!(ask(&camera, 320).await.expect("no permit"), None, "never a larger one");
+            assert_eq!(ask(&none, 640).await.expect("no permit"), None);
+            // the address the page asks for, through the protocol
+            let uri = format!("http://thumb.localhost/?path={}&px=640&stored=1", camera.replace('\\', "/"));
+            let res = tokio::time::timeout(std::time::Duration::from_secs(5), crate::thumb_response(&uri)).await.expect("no permit");
+            assert_eq!(res.status(), 200);
+            let res = tokio::time::timeout(std::time::Duration::from_secs(5), crate::thumb_response(&format!("{uri}&blur=1"))).await.expect("no permit");
+            assert_eq!(res.status(), 404, "no blurred copy is kept, and none is made");
+        });
+        assert_eq!(making::peak(), 0, "nothing was made");
         let _ = std::fs::remove_dir_all(&root);
     }
 

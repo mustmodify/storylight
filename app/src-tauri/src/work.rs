@@ -782,6 +782,8 @@ trait Run: Send + Sync {
 
 /// Jobs of the chores sort after every scan job of the lane: grouping first.
 const CHORE_ORDER: u64 = 1 << 32;
+/// And a re-read of sizes (#1190) sorts after the chores.
+const REREAD_ORDER: u64 = 2 << 32;
 
 /// What every pass keeps: its task, the photos still to come, and the clock.
 struct Body {
@@ -985,6 +987,8 @@ const EXIF_BATCH: usize = 50;
 /// Facts are held and stored in batches of [`EXIF_BATCH`]; `after` runs once at the end (the work the pass did at its end), and `done`
 /// carries how many photos were read.
 struct ExifRun {
+    /// Every photo of the pass already had a size: it is being read again (#1190).
+    reread: bool,
     collection: String,
     task: u64,
     state: Mutex<ExifState>,
@@ -1015,6 +1019,11 @@ impl Run for ExifRun {
     }
     fn wants_exif(&self) -> bool {
         true
+    }
+    /// A pass that only re-reads photos that already have a size (#1190) goes behind every other chore of its collection: nothing waits
+    /// for it, so it never holds a scan or a measurement up. A photo on screen still has its header read early.
+    fn order_base(&self) -> u64 {
+        if self.reread { REREAD_ORDER } else { CHORE_ORDER }
     }
     fn record(&self, _photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
         (false, false)
@@ -1061,10 +1070,11 @@ pub fn start_exif(
     collection: &str,
     files: &[PathBuf],
     task: u64,
+    reread: bool,
     store: Box<dyn Fn(Vec<(String, storylight_ingest::capture::ExifFacts)>) + Send + Sync>,
     after: Box<dyn Fn() + Send + Sync>,
 ) -> tokio::sync::oneshot::Receiver<usize> {
-    begin_exif(&runtime().queue, collection, files, task, store, after)
+    begin_exif(&runtime().queue, collection, files, task, reread, store, after)
 }
 
 fn begin_exif(
@@ -1072,6 +1082,7 @@ fn begin_exif(
     collection: &str,
     files: &[PathBuf],
     task: u64,
+    reread: bool,
     store: Box<dyn Fn(Vec<(String, storylight_ingest::capture::ExifFacts)>) + Send + Sync>,
     after: Box<dyn Fn() + Send + Sync>,
 ) -> tokio::sync::oneshot::Receiver<usize> {
@@ -1079,6 +1090,7 @@ fn begin_exif(
     let run = Arc::new(ExifRun {
         collection: collection.to_string(),
         task,
+        reread,
         state: Mutex::new(ExifState { total: files.len(), todo: files.iter().map(|p| p.to_string_lossy().into_owned()).collect(), held: Vec::new(), read: 0 }),
         store,
         after,
@@ -2841,7 +2853,7 @@ mod tests {
         let (batches, ends) = (Arc::new(Mutex::new(Vec::<usize>::new())), Arc::new(AtomicUsize::new(0)));
         let (b, e) = (batches.clone(), ends.clone());
         let files: Vec<PathBuf> = names.iter().map(|n| Path::new(&dir).join(n)).collect();
-        let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_041, Box::new(move |rows| b.lock().unwrap().push(rows.len())), Box::new(move || {
+        let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_041, false, Box::new(move |rows| b.lock().unwrap().push(rows.len())), Box::new(move || {
             e.fetch_add(1, SeqCst);
         })));
         let workers = Workers::start(&q, 2, {
@@ -2855,6 +2867,18 @@ mod tests {
         assert_eq!(*batches.lock().unwrap(), vec![50, 50, 19], "batches of 50, the rest at the end");
         assert_eq!(ends.load(SeqCst), 1, "the end work ran once");
         workers.stop();
+    }
+
+    /// #1190: a pass that only re-reads sizes goes behind the collection's other chores, whenever they were queued.
+    #[test]
+    fn a_re_read_of_sizes_waits_behind_the_other_chores() {
+        let dir = folder("exifreread", &["x.jpg"]);
+        let q = WorkQueue::new();
+        let files = vec![Path::new(&dir).join("x.jpg")];
+        let _rx = begin_exif(&q, &dir, &files, 10_044, true, Box::new(|_| {}), Box::new(|| {}));
+        q.push(Job { lane: Lane::Collection, photo: "c:/reread1190/chore.cr3".into(), collection: dir.clone(), want: Want { sharp: true, ..Default::default() }, order: CHORE_ORDER + 100_000 });
+        let first = q.try_pop_up_to(Lane::Background).expect("two jobs");
+        assert!(first.photo.ends_with("chore.cr3"), "the chore goes first: {}", first.photo);
     }
 
     /// #1004: the photo on screen has its camera data read ahead of a backlog of the collection (by position, not time: #998).
@@ -2874,7 +2898,7 @@ mod tests {
         });
         let (q, env) = (WorkQueue::new(), Arc::new(env));
         let files: Vec<PathBuf> = names.iter().map(|n| Path::new(&dir).join(n)).collect();
-        let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_042, Box::new(|_| {}), Box::new(|| {})));
+        let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_042, false, Box::new(|_| {}), Box::new(|| {})));
         let workers = Workers::start(&q, WORKERS, {
             let env = env.clone();
             move |j| {
@@ -2927,7 +2951,7 @@ mod tests {
                 apply_band(&q, Band::Red, false);
             }
             let dir = files[0].parent().unwrap().to_string_lossy().into_owned();
-            let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_043, Box::new(|_| {}), Box::new(|| {})));
+            let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_043, false, Box::new(|_| {}), Box::new(|| {})));
             q.reprioritise(|j| if screen.contains(&j.photo) { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
             let workers = Workers::start(&q, lib::work::default_workers(), {
                 let env = env.clone();

@@ -23,6 +23,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("set_band_overlay", "sends to the render thread in order (the last choice must win)"),
     ("set_spot_guides", "sends to the render thread in order (the last list must win)"),
     ("set_mask_overlay_style", "sends to the render thread in order (the last choice must win)"),
+    ("set_viewport_surround", "parses seven characters and sends to the render thread in order (the last colour must win)"),
     // Trivial.
     ("set_window_title", "Tauri forwards the title to the window"),
     ("tasks_list", "copies a small in-memory list"),

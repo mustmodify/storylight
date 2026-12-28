@@ -1750,7 +1750,14 @@ pub struct WordsHit {
 /// Photos that look like `text` (up to `limit`, best first) under `scope` (a collection's folder; blank: the whole library): the stored image
 /// embeddings against the phrase. What a hit may show follows privacy exactly as `library_search` does (#707): nothing from a shut lock, Sensitive
 /// hits marked. Empty when the text side is not installed or the phrase is blank.
-pub fn words_hits(cat: &storylight_catalog::Catalog, state: &crate::privacy::PrivacyState, text: &str, scope: &str, limit: usize) -> Result<Vec<WordsHit>, String> {
+pub fn words_hits(
+    cat: &storylight_catalog::Catalog,
+    state: &crate::privacy::PrivacyState,
+    text: &str,
+    scope: &str,
+    limit: usize,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<WordsHit>, String> {
     let text = text.trim();
     if text.is_empty() || !lib::describe_words::words_available() {
         return Ok(Vec::new());
@@ -1766,7 +1773,7 @@ pub fn words_hits(cat: &storylight_catalog::Catalog, state: &crate::privacy::Pri
         .filter(|p| !shut.iter().any(|(c, _)| ing::pathkey::is_under(p, c)))
         .filter(|p| !gone.has(p))
         .collect();
-    let ranked = match lib::describe_words::search_words(text, &paths, limit) {
+    let ranked = match lib::describe_words::search_words(text, &paths, limit, stop) {
         Some(Ok(r)) => r,
         Some(Err(e)) => return Err(e),
         None => return Ok(Vec::new()),
@@ -1783,6 +1790,7 @@ pub fn words_hits(cat: &storylight_catalog::Catalog, state: &crate::privacy::Pri
             collection: roots.iter().find(|r| ing::pathkey::is_under(&h.path, r)).cloned().unwrap_or_default(),
             path: h.path,
             member: None,
+            members: Vec::new(),
             fuzzy: false,
             facts: None,
         })
@@ -1797,6 +1805,17 @@ pub fn words_hits(cat: &storylight_catalog::Catalog, state: &crate::privacy::Pri
         .collect())
 }
 
+/// The palette's one word search at a time (#1196): the newer one's flag takes the place of the older one's, which is set. Returns the newer flag.
+fn newest_search(slot: &std::sync::Mutex<Option<storylight_pipeline::CancelFlag>>) -> storylight_pipeline::CancelFlag {
+    let flag = storylight_pipeline::CancelFlag::default();
+    if let Some(older) = slot.lock().unwrap_or_else(|e| e.into_inner()).replace(flag.clone()) {
+        older.set();
+    }
+    flag
+}
+
+static PALETTE_SEARCH: std::sync::Mutex<Option<storylight_pipeline::CancelFlag>> = std::sync::Mutex::new(None);
+
 /// The palette's search by words (see [`words_hits`]), as a job: reading every photo's stored embedding is disk work, and the user is waiting.
 #[tauri::command]
 pub async fn library_words_search(
@@ -1805,18 +1824,30 @@ pub async fn library_words_search(
     text: String,
     scope: Option<String>,
     limit: usize,
-
 ) -> Result<Vec<WordsHit>, String> {
-    if !lib::describe_words::words_available() {
+    // whatever is asked now, the older search is over; a blank phrase asks for nothing more (the palette closing, or its text changing)
+    let flag = newest_search(&PALETTE_SEARCH);
+    if text.trim().is_empty() || !lib::describe_words::words_available() {
         return Ok(Vec::new());
     }
     let catalog = cat.0.clone();
     let state = state.inner().clone();
-    crate::tasks::run_job(
+    crate::tasks::run_job_task_noting(
         crate::tasks::Spec { kind: "search", label: "Search by words".to_string(), resource: crate::tasks::Resource::Io, class: crate::tasks::Class::Action, total: 0, writes_disk: false },
-        move || words_hits(&catalog, &state, &text, scope.as_deref().unwrap_or(""), limit.clamp(1, 50)).map_err(anyhow::Error::msg),
+        move |task| {
+            crate::tasks::register_cancel(task, flag.clone());
+            let hits = if flag.is_set() {
+                Vec::new()
+            } else {
+                words_hits(&catalog, &state, &text, scope.as_deref().unwrap_or(""), limit.clamp(1, 50), &|| flag.is_set()).map_err(anyhow::Error::msg)?
+            };
+            // a stopped search read only part of the library: its hits are no answer
+            Ok(if flag.is_set() { (Vec::new(), true) } else { (hits, false) })
+        },
+        |(_, stopped)| if *stopped { "stopped" } else { "done" }.to_string(),
     )
     .await
+    .map(|(hits, _)| hits)
 }
 
 // Setting a flag is a message now: the `photo.flag.set` request, received by
@@ -2626,6 +2657,26 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     crate::exif_queue::run_one(&path, || exif_ranked(cat.0.clone(), path.clone())).await
 }
 
+/// What a header read found, stored: the one way it is written (the camera-data pass, and an MCP tool that needs a size stored before #1190).
+pub(crate) fn store_exif(cat: &storylight_catalog::Catalog, read: Vec<(String, storylight_ingest::capture::ExifFacts)>) {
+    // Photos the camera blended from several exposures: their picture keys take a marker (#716).
+    storylight_ingest::multiexp::mark(read.iter().filter(|(_, f)| f.multi_exposure).map(|(p, _)| p));
+    let rows: Vec<storylight_catalog::ExifRow> = read
+        .into_iter()
+        .map(|(p, f)| storylight_catalog::ExifRow {
+            model: f.model.clone(),
+            captured_at: f.captured_at,
+            width: f.width,
+            height: f.height,
+            exif_json: serde_json::to_string(&f).ok(),
+            path: p,
+        })
+        .collect();
+    if let Err(e) = cat.set_exif_rows(&rows) {
+        crate::applog::warn("proc", &format!("persist exif failed: {e}"));
+    }
+}
+
 /// #1004: the camera-data pass as one job per photo on the work queue: the photos on screen are read first, the rest of
 /// the collection behind them, another collection after both, and no pass-start throttle: each job passes the queue's gates (its lane, the
 /// per-job trickle). What the pass does at its end: the multi-exposure markers, the capture times put back,
@@ -2645,9 +2696,15 @@ pub(crate) async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Cata
     let task = active.id();
     crate::tasks::set_subject(task, &path); // for the health pause's "on screen" (#976)
     let (cat2, dir) = (catalog.clone(), path.clone());
-    let files = tauri::async_runtime::spawn_blocking(move || {
+    let (files, reread) = tauri::async_runtime::spawn_blocking(move || {
         let skip = cat2.paths_with_dims(&dir).unwrap_or_default();
-        lib::exif_todo(&dir, &skip)
+        let mut files = lib::exif_todo(&dir, &skip);
+        // Photos with no size yet go first; a pass of nothing but re-reads waits behind the collection's other work (#1190)
+        let sized = cat2.dims_under(&dir).unwrap_or_default();
+        let has_size = |p: &std::path::PathBuf| sized.contains_key(&storylight_ingest::pathkey::key_from_path(p));
+        files.sort_by_key(has_size);
+        let reread = files.iter().all(has_size);
+        (files, reread)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -2658,24 +2715,8 @@ pub(crate) async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Cata
         &path,
         &files,
         task,
-        Box::new(move |read| {
-            // Photos the camera blended from several exposures: their picture keys take a marker (#716).
-            storylight_ingest::multiexp::mark(read.iter().filter(|(_, f)| f.multi_exposure).map(|(p, _)| p));
-            let rows: Vec<storylight_catalog::ExifRow> = read
-                .into_iter()
-                .map(|(p, f)| storylight_catalog::ExifRow {
-                    model: f.model.clone(),
-                    captured_at: f.captured_at,
-                    width: f.width,
-                    height: f.height,
-                    exif_json: serde_json::to_string(&f).ok(),
-                    path: p,
-                })
-                .collect();
-            if let Err(e) = store_cat.set_exif_rows(&rows) {
-                crate::applog::warn("proc", &format!("persist exif failed: {e}"));
-            }
-        }),
+        reread,
+        Box::new(move |read| store_exif(&store_cat, read)),
         Box::new(move || {
             // #165(a): put back capture times the grouping scan overwrote with its mtime guess; catalog only, no file reads.
             match end_cat.restore_exif_capture_times(&dir) {
@@ -3140,7 +3181,7 @@ mod leaves_tests {
         const HDR: &str = include_str!("commands/hdr.rs");
         let list: &[(&str, &str, &str, &[&str])] = &[
             ("library Collection", LIB, "pub struct Collection {", &["pub shown:", "pub leaf:"]),
-            ("PrivacyHit", PRIVACY, "pub struct PrivacyHit {", &["pub collection_shown:", "pub collection_leaf:", "pub member_path:"]),
+            ("PrivacyHit", PRIVACY, "pub struct PrivacyHit {", &["pub collection_shown:", "pub collection_leaf:", "pub member_path:", "pub member_paths:"]),
             ("PrivacyInfo", PRIVACY, "pub struct PrivacyInfo {", &["pub archived_from_leaf:", "pub sensitive_from_leaf:"]),
             ("StackCard", CMDS, "pub struct StackCard {", &["pub sample_leaves:"]),
             ("photo.added payload", LANDING, "pub fn added_payload(", &["\"leaves\":"]),
@@ -5284,5 +5325,20 @@ mod home_gone_tests {
         assert!(home_gone_of(&known, &hidden, &exists, &is_dir, &colls[..2], &photos[..1]).is_empty(), "nothing gone: nothing named");
         let spelled = home_gone_of(&known, &hidden, &exists, &is_dir, &["e:\\H\\SECRET".to_string()], &[]);
         assert_eq!(spelled.len(), 1, "a collection is the same collection spelled another way");
+    }
+}
+
+#[cfg(test)]
+mod one_word_search_tests {
+    /// #1196: a second phrase, or the palette closing, ends the first job.
+    #[test]
+    fn a_newer_search_stops_the_older_one() {
+        let slot = std::sync::Mutex::new(None);
+        let first = super::newest_search(&slot);
+        assert!(!first.is_set());
+        let second = super::newest_search(&slot);
+        assert!(first.is_set() && !second.is_set());
+        let closing = super::newest_search(&slot);
+        assert!(second.is_set() && !closing.is_set());
     }
 }

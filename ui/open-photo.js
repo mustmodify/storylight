@@ -24,6 +24,7 @@ async function openInDevelop(path, grouping, { fromFullView = false, fromPreview
     fromPreviewView = fromPreviewView || (drawer && previewViewIsOpen());
     developContext = {
       stackSort: sortKeys.stack,
+      gridView: grouping.key === GRID_KEY ? collectionViewNow() : undefined, // Grid or Bento: the one to come back to (#1180)
       fromGrid: !drawer && !fromFullView && !fromPreviewView,
       collection: openCollection,
       key: grouping.key,
@@ -229,7 +230,7 @@ function backToGrouping() {
   const cur = developContext.frames[developContext.index];
   if (developContext.key === GRID_KEY) {
     // it was the Grid view's: open that view again (it is derived, so there is no real stack to find), on the photo being left (#839)
-    openGridView();
+    openGridView(developContext.gridView);
     const here = loupeFrames.find((f) => cur && f.path === cur.path);
     const sg = gridViewOpen() ? openLoupeG : null;
     if (!here || !sg) return;
@@ -457,9 +458,9 @@ function goBack() {
 function closeOnTop() {
   if (closeTopOverlay()) return true; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
   if (typeof maskDrillBack === "function" && maskDrillBack()) return true; // one mask's settings go back to the list of masks (#853)
+  if (document.getElementById("frame-menu")) { hideFrameMenu(); return true; } // before full view, which it lies over (#1187)
   if (fullViewIsOpen()) { fullViewBack(); return true; } // zoomed out one level first (#605)
   if (onScreen("develop") && typeof zoomOutOne === "function" && zoomOutOne()) return true; // a zoomed Develop steps out one level before any Back leaves it, whatever place is behind it (#1027)
-  if (document.getElementById("frame-menu")) { hideFrameMenu(); return true; }
   return false;
 }
 

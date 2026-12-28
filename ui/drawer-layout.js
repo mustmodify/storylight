@@ -62,6 +62,12 @@ function stackSizeChosen(key) {
 }
 /// Set the open stack's photo size (S, M or L) and remember it for that stack: the View card's Size choice comes through here (#808, #1036).
 function setLoupeSize(size) {
+  if (bentoOn()) {
+    try { localStorage.setItem(STACK_SIZE_KEY + BENTO_SIZE_KEY, size); } catch (e) {}
+    paintViewCard();
+    layoutDrawer();
+    return;
+  }
   loupeSize = size;
   try { if (openGrouping) localStorage.setItem(STACK_SIZE_KEY + openGrouping, size); } catch (e) {}
   paintViewCard();
@@ -114,7 +120,8 @@ function drawerAutoSize() {
 function paintViewCard() {
   const card = document.querySelector("#card-view-stack");
   if (!card) return;
-  card.querySelectorAll("[data-view-size]").forEach((r) => (r.checked = r.dataset.viewSize === loupeSize));
+  const size = bentoOn() ? bentoSizeNow() : loupeSize;
+  card.querySelectorAll("[data-view-size]").forEach((r) => (r.checked = r.dataset.viewSize === size));
   card.querySelectorAll("[data-view-mode]").forEach((r) => (r.checked = (r.dataset.viewMode === "winnow") === !!winnowState.on));
 }
 
@@ -242,16 +249,14 @@ function bentoOn() {
 function clearBento(grid) {
   if (!grid.classList.contains("bento")) return;
   grid.classList.remove("bento");
-  grid.style.display = "";
-  grid.style.gridTemplateColumns = "";
-  grid.style.gridAutoRows = "";
-  grid.style.gap = "";
+  if (grid.bento) clearTimeout(grid.bento.timer);
+  grid.bento = grid.bentoFull = null;
+  Object.assign(grid.style, { display: "", position: "", boxSizing: "", height: "" });
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE") continue;
-    fig.style.gridColumn = "";
-    fig.style.gridRow = "";
-    delete fig.dataset.bento;
+    Object.assign(fig.style, { display: "", position: "", left: "", top: "", width: "", height: "" });
   }
+  paintViewCard(); // the Size choice is the drawer's own again
 }
 function unseatPhotos(grid) {
   for (const fig of grid.children) {
@@ -335,50 +340,163 @@ function frameColumnShareNow() {
   return live > 0 ? live : frameColumnShareGet(frameColumnStackId());
 }
 
-/// The Bento (#900): every photo the Filter lets through, no stacks, packed as a bento grid of tiles of different sizes. The rule, kept simple:
-///   - a PICKED photo takes a 2x2 tile;
-///   - a wide one (16:9 or wider) takes 2x1, a tall one (9:16 or taller) 1x2;
-///   - every other photo is 1x1.
-/// Tiles are placed in the order the drawer shows (the collection's Sort, capture time by default), each in the first free place scanning from the top
-/// left, so a small tile fills a hole an earlier big one left. `cols` is how many unit cells fit across; a tile is never wider than that.
-/// Pure (numbers in, numbers out), so ui-smoke calls it on a fake set.
-const BENTO_WIDE = 16 / 9 - 0.01, BENTO_TALL = 9 / 16 + 0.01;
-function bentoSpan({ ar = 1.5, pick = false }, cols) {
-  let w = 1, h = 1;
-  if (pick) { w = 2; h = 2; }
-  else if (ar >= BENTO_WIDE) w = 2;
-  else if (ar <= BENTO_TALL) h = 2;
-  if (w > cols) { h = Math.max(1, Math.round((h * cols) / w)); w = cols; }
-  return { w, h };
-}
-function bentoPlan(items, cols) {
-  cols = Math.max(1, Math.floor(cols) || 1);
-  const rows = []; // rows[r][c] is true when that cell is taken
-  const row = (r) => rows[r] || (rows[r] = new Array(cols).fill(false));
-  let firstOpen = 0; // every row above this one is full
-  const out = [];
-  for (const it of items) {
-    const { w, h } = bentoSpan(it, cols);
-    let placed = null;
-    for (let r = firstOpen; !placed; r++) {
-      for (let c = 0; c + w <= cols && !placed; c++) {
-        let free = true;
-        for (let dr = 0; dr < h && free; dr++) for (let dc = 0; dc < w && free; dc++) if (row(r + dr)[c + dc]) free = false;
-        if (free) placed = { col: c, row: r, w, h };
-      }
+/// The Bento (#900, re-laid by #1182; ui/bento.js plans it): every photo the Filter lets through, no stacks, each in its own shape. Its tiles are
+/// placed absolutely, since nested rows and columns are no CSS grid. The bands are kept on the grid element (`grid.bento`) while the photos and the
+/// size are the same and the room about the same, so a flag or a shape that arrives late re-sizes inside a band and never moves a photo to another.
+/// A big view is planned a chunk at a time: the chunks on the screen at once, the rest between frames. A chunk not yet planned is given a height
+/// per photo, and when it is planned the scroll position takes up the difference, so nothing on the screen moves.
+const BENTO_REPLAN_PX = 40; // a width or window height that changes by less keeps the bands and only re-sizes them
+/// Bento's size is its own (JW 510): Medium until one is picked in Bento, whatever Grid or a stack is at.
+const BENTO_SIZE_KEY = "collection-bento";
+const bentoSizeNow = () => stackSizeChosen(BENTO_SIZE_KEY) || "m";
+/// `beside`: the column beside an open photo, which keeps the full Bento's tile size and fits what it can across.
+function layoutBento(grid, figs, W, beside) {
+  const scroll = grid.closest(".loupe-scroll");
+  if (!scroll || W <= 0) return;
+  const H = Math.max(160, scroll.clientHeight - 40);
+  const size = bentoSizeNow();
+  if (!beside) views.library.bentoWidth = W; // (kept on the element: the column's unit is measured from it)
+  const full = beside ? views.library.bentoWidth || views.library.getBoundingClientRect().width - 50 : W;
+  const unit = Math.max(BENTO_UNIT_MIN, full / BENTO_ACROSS[size]);
+  const units = beside ? Math.max(2, W / unit) : W / unit;
+  const key = figs.map((f) => f.dataset.path).join("|");
+  const fits = (p) => !!p && p.key === key && p.size === size && p.beside === beside && Math.abs(W - p.planW) <= BENTO_REPLAN_PX && Math.abs(H - p.planH) <= BENTO_REPLAN_PX;
+  let st = grid.bento, anchor = null, back = null;
+  if (!fits(st)) {
+    const old = st;
+    if (old) clearTimeout(old.timer);
+    st = null;
+    if (old && beside && !old.beside) {
+      // opening a photo: the full Bento is kept, to come back to where it was; the column shows the photo clicked
+      grid.bentoFull = { st: old, top: scroll.scrollTop };
+      const fig = figs.find((f) => f.dataset.file === focusFile);
+      if (fig) anchor = { fig, off: scroll.clientHeight / 3 };
+    } else if (old && old.beside && !beside && grid.bentoFull && fits(grid.bentoFull.st)) {
+      st = grid.bentoFull.st;
+      back = grid.bentoFull.top;
+    } else if (old && scroll.scrollTop > 0) {
+      // a new size or room: the photo at the top stays in view
+      const box = scroll.getBoundingClientRect(), fig = figs.find((f) => !f.style.display && f.getBoundingClientRect().bottom > box.top + 1);
+      if (fig) anchor = { fig, off: fig.getBoundingClientRect().top - box.top };
     }
-    for (let dr = 0; dr < h; dr++) for (let dc = 0; dc < w; dc++) row(placed.row + dr)[placed.col + dc] = true;
-    while (rows[firstOpen] && rows[firstOpen].every(Boolean)) firstOpen++;
-    out.push(placed);
+    st = grid.bento = st || { key, size, beside, units, planW: W, planH: H, chunks: new Array(Math.ceil(figs.length / BENTO_CHUNK)).fill(null), per: 0, timer: 0 };
   }
-  return out;
+  const top = back === null ? scroll.scrollTop : back;
+  const cs = getComputedStyle(grid);
+  Object.assign(st, { figs, W, H, left: parseFloat(cs.paddingLeft) || 0, top: parseFloat(cs.paddingTop) || 0 });
+  st.ars = figs.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
+  st.picks = figs.map((f) => flagOf(f.dataset.path) === 1);
+  for (const chunk of st.chunks) if (chunk) chunk.tiles = null; // placed again below: a shape may have changed
+  grid.classList.add("bento");
+  Object.assign(grid.style, { display: "block", position: "relative", boxSizing: "content-box" });
+  const at = anchor ? figs.indexOf(anchor.fig) : -1;
+  if (at >= 0) bentoPlan1(st, Math.floor(at / BENTO_CHUNK));
+  // planned at once: what will be on the screen and the screen below it
+  const from = () => (at >= 0 ? parseFloat(anchor.fig.style.top) - Math.max(0, anchor.off) : top);
+  for (;;) {
+    bentoPut(grid, st);
+    const c = bentoUnplanned(st, from(), from() + 2 * scroll.clientHeight);
+    if (c < 0) break;
+    bentoPlan1(st, c);
+  }
+  if (at >= 0) {
+    // where it was, but never so far up that less than half of it shows
+    const r = anchor.fig.getBoundingClientRect();
+    scroll.scrollTop += r.top - scroll.getBoundingClientRect().top - Math.max(anchor.off, -r.height / 2);
+  } else if (back !== null) scroll.scrollTop = back;
+  bentoRest(grid, st);
+  paintViewCard();
+}
+/// Plan chunk `c`.
+function bentoPlan1(st, c) {
+  if (!st.chunks[c]) st.chunks[c] = { bands: bentoChunk(st.ars, st.picks, c, st.W, st.H, st.units), tiles: null, h: 0, y: 0 };
+}
+/// The first chunk not yet planned that reaches into the grid's height from `a` to `b`; -1 when there is none.
+function bentoUnplanned(st, a, b) {
+  return st.chunks.findIndex((chunk, c) => !chunk && st.ys[c] < b && st.ys[c + 1] > a);
+}
+/// Put every tile where it now belongs: the planned chunks' bands, the rest hidden at a height a photo; and give the grid its height.
+function bentoPut(grid, st) {
+  const n = st.figs.length;
+  st.ys = new Array(st.chunks.length + 1);
+  st.chunks.forEach((chunk) => {
+    if (!chunk || chunk.tiles) return;
+    chunk.tiles = [];
+    let y = 0;
+    for (const band of chunk.bands) y += bentoBandTiles(st.ars, band, y, st.W, st.H, st.units, chunk.tiles) + BENTO_GAP;
+    chunk.h = Math.round(y);
+  });
+  if (!st.per) {
+    // the height a photo takes, from what is planned first: it does not change after, so the scroll bar holds still
+    let h = 0, k = 0;
+    st.chunks.forEach((chunk) => { if (chunk) { h += chunk.h; k += chunk.bands.reduce((s, b) => s + b.n, 0); } });
+    if (k) st.per = h / k;
+  }
+  const per = st.per || st.W / st.units / 2; // (nothing planned yet: a guess, for the first pass only)
+  let y = 0;
+  st.chunks.forEach((chunk, c) => {
+    const from = c * BENTO_CHUNK, to = Math.min(n, from + BENTO_CHUNK);
+    st.ys[c] = y;
+    for (let k = from; k < to; k++) {
+      const s = st.figs[k].style, t = chunk && chunk.tiles[k];
+      if (!t) { s.display = "none"; continue; }
+      s.display = "";
+      s.position = "absolute";
+      s.left = st.left + t.x + "px";
+      s.top = st.top + y + t.y + "px";
+      s.width = t.w + "px";
+      s.height = t.h + "px";
+    }
+    y += chunk ? chunk.h : Math.round(per * (to - from));
+  });
+  st.ys[st.chunks.length] = y;
+  grid.style.height = Math.max(0, y - BENTO_GAP) + "px";
+}
+/// Plan chunk `c` after the layout, keeping the photo at the top of the screen where it is: what is above it may change height.
+function bentoMore(grid, st, c) {
+  const scroll = grid.closest(".loupe-scroll"), top = scroll.scrollTop;
+  const held = st.figs.find((f) => !f.style.display && parseFloat(f.style.top) + parseFloat(f.style.height) > top && parseFloat(f.style.top) < top + scroll.clientHeight);
+  const was = held ? parseFloat(held.style.top) : 0;
+  bentoPlan1(st, c);
+  bentoPut(grid, st);
+  if (held) {
+    const moved = parseFloat(held.style.top) - was;
+    if (moved) scroll.scrollTop = top + moved;
+  }
+}
+/// The rest, a chunk a turn: what is on the screen, then below it, then above.
+function bentoRest(grid, st) {
+  if (st.timer || st.chunks.every(Boolean)) return;
+  st.timer = setTimeout(() => {
+    st.timer = 0;
+    if (grid.bento !== st || !grid.isConnected) return;
+    const scroll = grid.closest(".loupe-scroll"), top = scroll.scrollTop;
+    let c = bentoUnplanned(st, top, top + scroll.clientHeight);
+    if (c < 0) c = st.chunks.findIndex((chunk, k) => !chunk && st.ys[k] >= top);
+    if (c < 0) c = st.chunks.lastIndexOf(null);
+    bentoMore(grid, st, c);
+    bentoRest(grid, st);
+  }, 0);
+}
+/// Make sure `fig` has its place, for a jump to a photo not yet planned.
+function bentoEnsure(fig) {
+  const grid = fig.parentElement, st = grid && grid.bento;
+  if (!st) return;
+  const at = st.figs.indexOf(fig);
+  if (at >= 0 && !st.chunks[Math.floor(at / BENTO_CHUNK)]) bentoMore(grid, st, Math.floor(at / BENTO_CHUNK));
 }
 
+/// Is the photo's Bento tile in view, any of it?
+function bentoShows(path) {
+  const fig = [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure")].find((f) => f.dataset.path === path);
+  const box = fig && fig.closest(".loupe-scroll").getBoundingClientRect(), r = fig && fig.getBoundingClientRect();
+  return !!r && r.height > 0 && r.bottom > box.top && r.top < box.bottom;
+}
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
   unseatPhotos(grid); // a cell layout seats each photo again below; level 3, Winnow and the rows draw them filling the tile
-  clearBento(grid); // the Bento places its tiles again below, if it is the view
+  if (!bentoOn()) clearBento(grid); // the Bento keeps its bands from one layout to the next (layoutBento)
   placePreviewView(); // the drawer's width (the frame column, at level 3) decides where the picture starts
   // Level 3: the frames are one column, each one shrunk-stack-card wide, in stack order.
   if (previewViewIsOpen() && !winnowState.on) {
@@ -408,7 +526,10 @@ function layoutDrawer() {
     const colW = Math.floor(grid.clientWidth - padX);
     if (colW <= 0) return;
     const ars = colFigs.map(arOf);
-    if (plan.n >= 2) {
+    if (bentoOn()) {
+      // #1182 (JW 503): beside an open photo the column is still the Bento
+      layoutBento(grid, colFigs, colW, true);
+    } else if (plan.n >= 2) {
       // two or more columns: the same-size cells of #742, a column wide, in the shape of the stack's median photo
       const sorted = allArs.slice().sort((a, b) => a - b);
       const medAr = allArs.length % 2 ? sorted[(allArs.length - 1) / 2] : (sorted[allArs.length / 2 - 1] + sorted[allArs.length / 2]) / 2;
@@ -468,25 +589,9 @@ function layoutDrawer() {
   let n = DRAWER_ACROSS[loupeSize] || DRAWER_ACROSS.s;
   while (n > 1 && tileAt(n) < minW) n--;
   if (bentoOn()) {
-    // #900: unit cells n across (a 4:3 cell), tiles spanning 1x1, 2x1, 1x2 or 2x2 cells by bentoPlan's rule.
-    // #923: photos only, like Welcome's tiles: no line under the photo, a tight gutter, the photo covering its whole tile (index.html, body.bento-view)
-    const BG = 4;
-    const cw = Math.floor((W - BG * (n - 1)) / n), unitH = Math.floor((cw * 3) / 4);
-    const plan = bentoPlan(figs.map((f, k) => ({ ar: ars[k], pick: flagOf(f.dataset.path) === 1 })), n);
-    grid.classList.add("bento");
-    grid.style.display = "grid";
-    grid.style.gap = BG + "px";
-    grid.style.gridTemplateColumns = `repeat(${n}, ${cw}px)`;
-    grid.style.gridAutoRows = `${unitH}px`;
+    // #923: photos only, like Welcome's tiles: no line under the photo, a tight gutter (index.html, body.bento-view)
     unseatPhotos(grid);
-    figs.forEach((fig, k) => {
-      const t = plan[k];
-      fig.style.gridColumn = `${t.col + 1} / span ${t.w}`;
-      fig.style.gridRow = `${t.row + 1} / span ${t.h}`;
-      fig.style.width = "auto";
-      fig.style.height = "auto";
-      fig.dataset.bento = `${t.w}x${t.h}`;
-    });
+    layoutBento(grid, figs, Math.floor(Wfit), false);
     fitDrawerTiles(grid);
     alignDrawerChrome();
     return;
@@ -544,14 +649,42 @@ function layoutDrawer() {
 
 /// Each drawer tile asks for the picture size its drawn size needs (#645 step 0), again whenever
 /// the layout changes it: a bigger drawer, the L size, a resized window or Winnow's page.
+/// A drawer tile asks for its picture only when it is on screen or within a screenful of it (#1177: Bento on 1,797 photos asked for
+/// 1,480 pictures at once). The tiles near the screen at a layout get theirs in that layout; an IntersectionObserver per scroll area gives
+/// the rest theirs once they have stayed near for TILE_DWELL_MS (a scroll, a taller window): one flying past in a fast scroll never asks,
+/// so the tiles where the scroll stops are not behind a line of hundreds.
+const TILES_AHEAD = 1; // screenfuls each way
+const TILE_DWELL_MS = 400; // at 11,500 px a second (the fast scroll in JW's log) a tile is near for about 300 ms
+function fitDrawerTile(fig, r) {
+  const line = fig.parentElement.classList.contains("bento") ? 0 : TILE_LINE;
+  fitTileImg(fig.querySelector("img.thumb"), fig.dataset.path, r.width, r.height - line);
+}
+function tileWatcher(scroll) {
+  if (!scroll.tileWatcher) {
+    scroll.tileWatcher = new IntersectionObserver((entries) => {
+      for (const { target: fig, isIntersecting } of entries) {
+        clearTimeout(fig.tileTimer);
+        if (isIntersecting) fig.tileTimer = setTimeout(() => { if (fig.isConnected) fitDrawerTile(fig, fig.getBoundingClientRect()); }, TILE_DWELL_MS);
+      }
+    }, { root: scroll, rootMargin: `${TILES_AHEAD * 100}% 0px` });
+  }
+  return scroll.tileWatcher;
+}
+
 function fitDrawerTiles(grid) {
   paintStandins(grid.closest(".stack-loupe") || document);
   paintStale(grid.closest(".stack-loupe") || document);
   paintChangeDots(); // after every layout: a size change, a switch and level 3 keep the "marked for change" dots (#747)
+  const scroll = grid.closest(".loupe-scroll");
+  if (!scroll) return;
+  const box = scroll.getBoundingClientRect();
+  const ahead = TILES_AHEAD * box.height;
+  const watcher = tileWatcher(scroll);
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE" || fig.classList.contains("filtered-out")) continue;
     const r = fig.getBoundingClientRect();
-    fitTileImg(fig.querySelector("img.thumb"), fig.dataset.path, r.width, r.height - (grid.classList.contains("bento") ? 0 : TILE_LINE));
+    watcher.observe(fig);
+    if (r.width > 0 && r.bottom >= box.top - ahead && r.top <= box.bottom + ahead) fitDrawerTile(fig, r);
   }
 }
 
@@ -816,7 +949,11 @@ function photoToCopy() {
     const frame = loupeFrames.find((f) => f.filename === (sel[0] || focusFile));
     return frame ? { path: frame.path } : {};
   }
-  // the collection: one selected photo, or one selected stack (the picture on its tile)
+  return cardPhotoToCopy();
+}
+
+/// What copying means for the selected cards: one selected photo, or one selected stack (the picture on its tile); Ctrl+C's and a card's menu's.
+function cardPhotoToCopy() {
   const keys = [...stackKeysSelectedNow()];
   if (keys.length > 1) return { many: true };
   const g = keys.length ? groupings.find((x) => x.key === keys[0]) : null;
@@ -1000,7 +1137,7 @@ function holdMotion(loupe, slides, flight) {
   setTimeout(start, ENTRY_HOLD_MS);
 }
 
-function expandStack(g0, stackEl, keep) {
+function expandStack(g0, stackEl, keep, gridAs) {
   // The real stack, whatever reduced one the tile was drawn from (#591).
   const g = groupings.find((x) => x.key === g0.key) || g0;
   const synth = isGridStack(g); // the Grid view (#839): the same drawer on the derived stack, which is none of the real ones
@@ -1026,6 +1163,8 @@ function expandStack(g0, stackEl, keep) {
   if (!openLoupeG) SL.dispatch({ type: "fact/stack.put", stack: g });
   sortKeys.stack = keep && keep.sort ? keep.sort : SORT_DEFAULTS.stack; // a stack opens picks first (Back from Develop: the order the user left, #850)
   publishOpenStack();
+  // How the Grid's drawer is laid out, said before it is built: it is then titled, logged and laid out once, as what was chosen (#1177).
+  if (synth && gridAs) SL.dispatch({ type: "library.view.set", view: gridAs });
   // Best-of-stack: render the stack best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
   // order; gd is the re-ordered view used for rendering + selection.
@@ -1053,8 +1192,8 @@ function expandStack(g0, stackEl, keep) {
   setWindowTitle(openCollection.name, title); // the stack is part of where you are (#586)
   $("library-crumbs").innerHTML =
     `<button class="crumb" id="crumb-catalog">Library</button><span>›</span>` +
-    `<button class="crumb" id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
-    `<span>${esc(title)}</span>`;
+    `<button class="crumb" id="crumb-coll">${esc(openCollection.name)}</button>` +
+    (synth ? "" : `<span>›</span><span>${esc(title)}</span>`); // (#1181: Bento and Grid end at the collection, which the header names)
   $("crumb-catalog").onclick = () => { closeLoupe(); renderLibraryRoot(); };
   $("crumb-coll").onclick = () => closeLoupeByUser();
 
@@ -1066,15 +1205,14 @@ function expandStack(g0, stackEl, keep) {
     <header class="loupe-head">
       <!-- STYLE.md "Screen layout": name row (the close button right-aligned on it, at the header's edge), then
            metadata, then actions | secondary actions. Only Winnow's pages follow the right-most photo (alignDrawerChrome). -->
-      <div class="loupe-row loupe-collrow"><button type="button" class="loupe-coll" title="Back to the collection (Esc)">${esc(openCollection.name)}</button><span>›</span></div>
+      ${synth ? "" : `<div class="loupe-row loupe-collrow"><button type="button" class="loupe-coll" title="Back to the collection (Esc)">${esc(openCollection.name)}</button><span>›</span></div>`}
       <div class="loupe-row loupe-namerow">
         ${synth
-          ? `<h2 class="loupe-title" title="Every photo of the collection that the Filter lets through">${esc(title)}</h2>`
+          ? `<h2 class="loupe-title loupe-collname">${esc(openCollection.name)}</h2>`
           : `<h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
         <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>`}
         <span style="flex:1"></span>
-        <button class="icon-btn hb-closestack" data-act="close-stack" title="Close stack (Esc)"><span>✕</span></button>
-        <button class="icon-btn" data-act="back" title="${previewViewIsOpen() ? "Expand: close the photo (Esc)" : "Close the stack (Esc)"}"><span class="hb-x">✕</span><span class="hb-exp">${maskIcon('<path d="M6 6l6 6-6 6M13 6l6 6-6 6"/>')}</span></button>
+        <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
       </div>
       <div class="loupe-row loupe-meta">
         <span class="loupe-line"><span class="loupe-sub">${loupeSubText(g)}</span><span class="flag-legend">${flagLegendHtml()}</span></span>
@@ -1106,8 +1244,9 @@ function expandStack(g0, stackEl, keep) {
     const scroll = loupe.querySelector(".loupe-scroll");
     if (scroll) scroll.style.opacity = "0";
     const mineIn = switchSeq;
-    const shown = [...loupe.querySelectorAll("figure img")].slice(0, 24).filter((im) => !im.complete);
-    const loaded = Promise.all(shown.map((im) => new Promise((r) => { im.addEventListener("load", r, { once: true }); im.addEventListener("error", r, { once: true }); })));
+    // (looked for once this open has laid the drawer out: the layout is what gives the tiles their pictures, #1177)
+    const loaded = Promise.resolve().then(() => Promise.all([...loupe.querySelectorAll("figure img")].slice(0, 24).filter((im) => !im.complete)
+      .map((im) => new Promise((r) => { im.addEventListener("load", r, { once: true }); im.addEventListener("error", r, { once: true }); }))));
     Promise.race([loaded, new Promise((r) => setTimeout(r, 700))]).then(() => {
       if (mineIn !== switchSeq || !loupe.isConnected || !scroll) return;
       scroll.style.opacity = "";
@@ -1118,10 +1257,9 @@ function expandStack(g0, stackEl, keep) {
   }
 
   const panel = loupe.querySelector(".frame-panel");
-  // the close button goes out one level: preview-view first (level 3 to 2), then the drawer (2 to 1)
-  loupe.querySelector(".loupe-coll").onclick = () => closeLoupeByUser();
-  loupe.querySelector('[data-act="close-stack"]').onclick = () => closeLoupeByUser(); // #899: the X left of the » closes the stack outright, from preview-view too
-  loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupeByUser());
+  if (synth) wireCollectionTitle(openCollection, loupe.querySelector(".loupe-collname")); // #1181: a click renames, as on the collection's page
+  else loupe.querySelector(".loupe-coll").onclick = () => closeLoupeByUser();
+  loupe.querySelector('[data-act="back"]').onclick = () => closeLoupeByUser(); // (with a photo open it is not there: the photo has its own ✕, #1184)
   wireHeaderMenus(loupe);
   if (synth) wireGridUtilities(loupe);
   // the Filter is the collection's single flag filter, in a stack's header as in the Grid view's (#956): a Filter that hides photos says so in the header
@@ -1145,7 +1283,7 @@ function expandStack(g0, stackEl, keep) {
   };
   paintViewCard();
   // Click the title to name/rename the stack — the same act as on the grid.
-  // (the Grid view's title is not a stack's name: nothing to rename, no Utilities card with Auto fix of the whole stack or Dissolve)
+  // (the Grid view's title is not a stack's name: it renames the collection, above, and there is no Utilities card with Auto fix of the whole stack or Dissolve)
   if (!synth) {
   loupe.querySelector(".loupe-title").onclick = () => beginLoupeRename(g, loupe);
   loupe.querySelector(".loupe-rename").onclick = () => {

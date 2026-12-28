@@ -289,6 +289,28 @@ function figClasses(map) {
   return figClassDirective(map);
 }
 
+/// A drawer tile's picture address: the tile has none until it comes near the screen (fitDrawerTiles gives it one, #1177); one that has
+/// its picture takes the new address when the photo's changes.
+// loose: a framework handle (observer, directive, animation frame): not state
+let tilePictureDirective = null;
+function tilePicture(url) {
+  const lit = cardLit();
+  if (!tilePictureDirective) {
+    class TilePicture extends lit.Directive {
+      render() {
+        return lit.nothing;
+      }
+      update(part, [next]) {
+        if (this.url !== undefined && next !== this.url && part.element.hasAttribute("src")) part.element.src = next;
+        this.url = next;
+        return lit.noChange;
+      }
+    }
+    tilePictureDirective = lit.directive(TilePicture);
+  }
+  return tilePictureDirective(url);
+}
+
 /// One frame's tile in the drawer: what the figure in framePanel draws. Its state classes come from figureState (see figClasses).
 function figureT(f, i, ctx) {
   const { html, nothing } = cardLit();
@@ -296,7 +318,7 @@ function figureT(f, i, ctx) {
   const st = figureState(f, ctx);
   return html`<figure data-path=${f.path} data-file=${f.filename} data-ar="1.5" data-bracket=${b ? b.id : nothing} class=${figClasses(st.classes)}>
                  ${photoNumberT(i + 1)}${badgeRowT(f)}
-                 <img class="thumb ph" loading="lazy" decoding="async" src=${thumbSrc(f.path)} draggable="false" data-path=${f.path} alt="">
+                 <img class="thumb ph" loading="lazy" decoding="async" ${tilePicture(thumbSrc(f.path))} draggable="false" data-path=${f.path} alt="">
                  ${decodeBadgeT(f.path)}${verifyBadgeT(f.path)}
                  <div class="tile-line"><span class="tl-name">${f.filename}</span><span class="tl-mark">${st.trophy ? html`<span class="trophy-badge" title=${st.trophyTitle}>🏆</span>` : nothing}<span class="shortlist-mark" title=${SHORTLIST_MARK_TITLE} aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
                </figure>`;

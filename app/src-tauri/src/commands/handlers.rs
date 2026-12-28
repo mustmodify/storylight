@@ -29,6 +29,8 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("set_band_overlay", Effects::WINDOW_ONLY),
     ("set_spot_guides", Effects::WINDOW_ONLY),
     ("set_mask_overlay_style", Effects::WINDOW_ONLY),
+    ("set_viewport_surround", Effects::WINDOW_ONLY),
+    ("background_get", Effects::CATALOG_QUERY),
     ("mask_overlay_coverage", Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("mask_thumbs", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("look_previews_start", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Window, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),

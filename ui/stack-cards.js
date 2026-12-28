@@ -744,8 +744,8 @@ function renderCollection(keepLoupe = false) {
 /// #901: the collection's title on its page is the rename: a click makes it a text box with the name selected; Enter saves (one
 /// `collection.name.set`, one undo step), Esc or a click elsewhere cancels, an empty name is refused (the old one stays). Only the
 /// display name changes, never the folder. Inside an open stack the header is not shown; the collection's name there is the link back.
-function wireCollectionTitle(c) {
-  const h2 = document.querySelector("#library-body .collection-head h2");
+/// Bento's and Grid's header is the same title (#1181), given as `h2`.
+function wireCollectionTitle(c, h2 = document.querySelector("#library-body .collection-head h2")) {
   if (!h2) return;
   h2.classList.add("renamable");
   h2.title = "Rename (the name shown here; the folder on disk keeps its name)";
@@ -769,14 +769,12 @@ function wireCollectionTitle(c) {
         c.name = name; // the screen takes it at once; a refusal puts the old one back
         Bus.request("collection.name.set", { path: c.path, name, actor: "user" }).catch((e) => {
           if (c.name === name) c.name = was;
-          h2.textContent = c.name;
+          paintCollectionName(c.name);
           slog(`rename failed, name put back: ${e}`, "error");
         });
-        setWindowTitle(name);
-        const compact = document.querySelector(".coll-compact .title");
-        if (compact) compact.textContent = name;
       }
       h2.textContent = c.name;
+      if (save) paintCollectionName(c.name);
     };
     input.onclick = (e) => e.stopPropagation();
     input.onkeydown = (e) => {
@@ -787,6 +785,14 @@ function wireCollectionTitle(c) {
     };
     input.onblur = () => end(false); // a click elsewhere cancels
   };
+}
+
+/// Every place that says the open collection's name, and the window's title.
+function paintCollectionName(name) {
+  for (const el of document.querySelectorAll("#library-body .collection-head h2, .stack-loupe .loupe-collname, #crumb-coll, .coll-compact .title")) {
+    if (!el.querySelector("input")) el.textContent = name;
+  }
+  setWindowTitle(name, gridViewOpen() ? collectionViewLabel() : undefined);
 }
 
 function renderCollectionNow(keepLoupe = false) {
@@ -864,6 +870,7 @@ function renderCollectionNow(keepLoupe = false) {
   lb.querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   wireChildCollections();
   wireCollectionTitle(c);
+  renameGridTitle(); // (Bento and Grid stay open over a redraw: their header takes the name it brings)
   collStatusWireHeader(); // #922: the status dropdown beside the title
   $("reset-groupings").onclick = async () => {
     // A request: the reset receiver records every kept stack first, so Ctrl+Z

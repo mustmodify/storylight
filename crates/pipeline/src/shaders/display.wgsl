@@ -390,7 +390,7 @@ fn lens_read(suv: vec2<f32>, tca: bool, scale: vec3<f32>) -> vec2<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let bg = vec4<f32>(0.055, 0.055, 0.062, 1.0);
+    let bg = vec4<f32>(params.surround.rgb, 1.0);
     if (params.label.w > 0.5 && params.label.w < 1.5) {
         return label_band(in.pos.xy, bg);
     }
@@ -410,7 +410,7 @@ var<private> G_OUTSIDE_COLOR: vec4<f32>;
 
 // The photo (or the dark between panes) at one fragment: everything the display draws except the label bands and the badge over it.
 fn photo_pixel(in: VsOut) -> vec4<f32> {
-    let bg = vec4<f32>(0.055, 0.055, 0.062, 1.0);
+    let bg = vec4<f32>(params.surround.rgb, 1.0);
     let scale = params.ev_contrast.zw;
 
     // `tv` spans what this pane shows (`params.view`), letterboxed into it.

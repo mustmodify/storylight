@@ -178,6 +178,8 @@ pub trait Target {
     fn spot_guides(&mut self, guides: Vec<storylight_pipeline::spot_guides::Guide>, selected: Option<usize>);
     /// How the overlay is drawn: the heat-map and desaturate bits (`storylight_pipeline::masks::OVERLAY_*`), 0 = plain red (#855).
     fn mask_overlay_style(&mut self, style: u32);
+    /// The colour around the photo, linear (#1185); None = its own.
+    fn surround(&mut self, _color: Option<[f32; 3]>) {}
     /// What the shown mask selects: (strongest alpha, share of the frame over half), 0..1 (#855).
     fn mask_coverage(&mut self) -> anyhow::Result<(f32, f32)>;
     /// The masks `which` (counting from 1) each drawn small for its thumbnail: (which, w, h, alpha), white = selected (#865).
@@ -291,6 +293,9 @@ impl Target for Viewport {
     fn mask_overlay_style(&mut self, style: u32) {
         self.mask_overlay_style = style;
     }
+    fn surround(&mut self, color: Option<[f32; 3]>) {
+        self.set_surround(color);
+    }
     fn mask_coverage(&mut self) -> anyhow::Result<(f32, f32)> {
         let c = Viewport::mask_coverage(self)?;
         Ok((c.max, c.share_over_half))
@@ -379,6 +384,8 @@ pub enum Msg<T: Target> {
     /// Draw again as it is: the native window has taken the size the last
     /// rectangle gave it (its move is posted, so it lands after that frame).
     Redraw,
+    /// The colour around the photo in Develop, linear (#1185); None = its own.
+    Surround(Option<[f32; 3]>),
     /// An open's GPU half. Dropped as superseded when `gen` is no longer
     /// [`OPEN_GEN`]: a newer open owns the screen.
     Load {
@@ -510,7 +517,8 @@ pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
         let made = Viewport::new(hwnd, w, h);
         drop(low);
         work.done(made.is_ok());
-        let v = made?;
+        let mut v = made?;
+        v.set_surround(*SURROUND.lock().unwrap_or_else(|e| e.into_inner()));
         MAX_TEXTURE_SIDE.store(v.max_texture_side(), Relaxed);
         applog::sys(&format!("GPU adapter: {}", v.adapter_info));
         if v.is_software {
@@ -632,6 +640,12 @@ const DEEP_FRAME: Duration = Duration::from_millis(16);
 /// A started histogram read that has not come back after this long is given up: its waiters get an error and the next ask starts a new
 /// read, so one lost callback can never leave "a read is out" set for good.
 const HIST_GIVE_UP: Duration = Duration::from_secs(2);
+/// The surround chosen for Develop (#1185): a viewport made later, or again after a lost card, starts with it.
+static SURROUND: std::sync::Mutex<Option<[f32; 3]>> = std::sync::Mutex::new(None);
+
+pub fn keep_surround(color: Option<[f32; 3]>) {
+    *SURROUND.lock().unwrap_or_else(|e| e.into_inner()) = color;
+}
 
 /// The thing drawn into, and how to get a new one. Making it, and dropping a
 /// broken one, can panic too (a driver in trouble); both are caught here, so
@@ -1181,6 +1195,7 @@ fn msg_kind<T: Target>(m: &Msg<T>) -> usize {
         Msg::Blank => "blank",
         Msg::Preview { .. } => "preview",
         Msg::Redraw => "redraw",
+        Msg::Surround(_) => "surround",
         Msg::Load { .. } => "load",
         Msg::Params { .. } => "params",
         Msg::Settled(_) => "settled",
@@ -1405,6 +1420,12 @@ fn apply_batch<T, P>(
             Msg::SpotGuides(guides, selected) => {
                 if let Some(t) = target.as_mut() {
                     t.spot_guides(guides, selected);
+                    p.dirty = true;
+                }
+            }
+            Msg::Surround(color) => {
+                if let Some(t) = target.as_mut() {
+                    t.surround(color);
                     p.dirty = true;
                 }
             }

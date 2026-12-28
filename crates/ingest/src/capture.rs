@@ -195,6 +195,10 @@ pub struct ExifFacts {
     /// written by an EXIF read, so a photo without the key has not been read since the fact existed.
     #[serde(default)]
     pub multi_exposure: bool,
+    /// The stored size is the picture's ([`picture_rect`]), not the sensor plane's (#1190). Always written true by an EXIF read, so
+    /// a photo without the key has a size from before and is read once more.
+    #[serde(default)]
+    pub picture_size: bool,
 }
 
 /// Whether a CR3's maker note says a multiple exposure is on: MultiExp (0x4021) reads `[size, on, control, shots, shot]`,
@@ -214,20 +218,53 @@ fn multi_exposure_on(decoder: &dyn rawler::decoders::Decoder) -> bool {
         .is_some_and(|e| e.value.count() > 1 && e.value.force_u16(1) != 0)
 }
 
-/// A raw's sensor width and height without decoding its pixels. A DNG's size
-/// comes from its raw IFD, because rawler's DNG `raw_image` decodes every pixel
-/// whatever `dummy` says (about 268 MB of samples for an Enhanced-NR file).
-/// Every other decoder honours `dummy` and builds the geometry from the header.
-fn sensor_dims(decoder: &dyn rawler::decoders::Decoder, rawfile: &rawler::rawsource::RawSource) -> Option<(u32, u32)> {
+/// The rectangle `[x, y, w, h]` of a sensor plane that is the picture: the
+/// camera's default crop (`crop`), else the active area (the sensor without
+/// its masked optical-black border), else the whole plane. That is the frame
+/// Lightroom shows (8192x5464 on an R5, not the 8352x5586 plane). Clamped into the
+/// plane and made an even SIZE (the half-size demosaic works on 2x2 quads); an odd
+/// ORIGIN is kept. A degenerate rectangle is the whole plane. The one rule for the
+/// stored size (#1190) and the pipeline's working image (#219).
+pub fn picture_rect(crop: Option<rawler::imgop::Rect>, active: Option<rawler::imgop::Rect>, fw: usize, fh: usize) -> [usize; 4] {
+    let whole = [0, 0, fw & !1, fh & !1];
+    let Some(r) = crop.or(active) else { return whole };
+    let x = r.p.x.min(fw.saturating_sub(2));
+    let y = r.p.y.min(fh.saturating_sub(2));
+    let w = r.d.w.min(fw - x) & !1;
+    let h = r.d.h.min(fh - y) & !1;
+    if w < 2 || h < 2 {
+        whole
+    } else {
+        [x, y, w, h]
+    }
+}
+
+/// The width and height of a raw's picture ([`picture_rect`]) without decoding its
+/// pixels. A DNG's areas come from its raw IFD, read as rawler's DNG decoder reads
+/// them, because its `raw_image` decodes every pixel whatever `dummy` says (about
+/// 268 MB of samples for an Enhanced-NR file). Every other decoder honours `dummy`
+/// and builds the geometry, areas included, from the header.
+fn picture_dims(decoder: &dyn rawler::decoders::Decoder, rawfile: &rawler::rawsource::RawSource) -> Option<(u32, u32)> {
     use rawler::decoders::{FormatHint, WellKnownIFD};
-    use rawler::tags::TiffCommonTag;
-    if decoder.format_hint() == FormatHint::DNG {
+    use rawler::imgop::{Dim2, Point, Rect};
+    use rawler::tags::{DngTag, TiffCommonTag};
+    let (crop, active, w, h) = if decoder.format_hint() == FormatHint::DNG {
         let ifd = decoder.ifd(WellKnownIFD::Raw).ok()??;
         let edge = |tag: TiffCommonTag| ifd.get_entry(tag)?.get_u32(0).ok().flatten();
-        Some((edge(TiffCommonTag::ImageWidth)?, edge(TiffCommonTag::ImageLength)?))
+        let four = |tag: DngTag, n: usize| ifd.get_entry(tag).filter(|e| e.value.count() as usize >= n).map(|e| (0..n).map(|i| e.force_usize(i)).collect::<Vec<_>>());
+        let active = four(DngTag::ActiveArea, 4).map(|a| Rect::new_with_dng(&[a[0], a[1], a[2], a[3]]));
+        // the default crop is counted from the active area's corner
+        let origin = active.map_or((0, 0), |a| (a.p.x, a.p.y));
+        let crop = four(DngTag::DefaultCropOrigin, 2)
+            .zip(four(DngTag::DefaultCropSize, 2))
+            .map(|(p, d)| Rect::new(Point::new(p[0] + origin.0, p[1] + origin.1), Dim2::new(d[0], d[1])));
+        (crop, active, edge(TiffCommonTag::ImageWidth)? as usize, edge(TiffCommonTag::ImageLength)? as usize)
     } else {
-        decoder.raw_image(rawfile, &Default::default(), true).ok().map(|r| (r.width as u32, r.height as u32))
-    }
+        let r = decoder.raw_image(rawfile, &Default::default(), true).ok()?;
+        (r.crop_area, r.active_area, r.width, r.height)
+    };
+    let [_, _, w, h] = picture_rect(crop, active, w, h);
+    Some((w as u32, h as u32))
 }
 
 /// Whether rawler 0.8 can decode a DNG's pixels, from the `Compression` and
@@ -293,10 +330,9 @@ fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32,
         let decoder = rawler::get_decoder(&rawfile).ok()?;
         let meta = decoder.raw_metadata(&rawfile, &Default::default()).ok()?;
         // rawler's EXIF struct carries no dimensions, so read them from the
-        // header (see `sensor_dims`). These are the raw sensor dimensions (always
-        // landscape); apply the EXIF orientation so a portrait frame reports
-        // height > width.
-        let dims = sensor_dims(decoder.as_ref(), &rawfile)
+        // header (see `picture_dims`). These are as the sensor lies; apply the EXIF
+        // orientation so a portrait frame reports height > width.
+        let dims = picture_dims(decoder.as_ref(), &rawfile)
             .filter(|&(w, h)| w > 0 && h > 0)
             .map(|(w, h)| if matches!(meta.exif.orientation, Some(5 | 6 | 7 | 8)) { (h, w) } else { (w, h) });
         Some((meta, dims, multi_exposure_on(decoder.as_ref())))
@@ -330,6 +366,7 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
         width: dims.map(|d| d.0),
         height: dims.map(|d| d.1),
         multi_exposure,
+        picture_size: true,
     })
 }
 
@@ -367,6 +404,7 @@ fn read_image_facts(p: &Path) -> Option<ExifFacts> {
         let (w, h) = if turned { (h, w) } else { (w, h) };
         facts.width = Some(w);
         facts.height = Some(h);
+        facts.picture_size = true; // a still's header size is its picture's: read once, not asked again (#1190)
         Some(facts)
     }))
     .ok()
@@ -619,6 +657,88 @@ mod shot_info_tests {
         }
         raw.finalize().unwrap();
         dng.close().unwrap();
+    }
+
+    /// [`write_tiny_dng`] for a sensor with a border: `active` is DNG's ActiveArea [top, left, bottom, right], `crop` its default
+    /// crop [x, y, w, h] inside the active area.
+    fn write_bordered_dng(p: &Path, w: usize, h: usize, orientation: Option<u16>, active: Option<[u32; 4]>, crop: Option<[u32; 4]>) {
+        use rawler::dng::{writer::DngWriter, DngCompression, DNG_VERSION_V1_4};
+        use rawler::tags::{DngTag, TiffCommonTag};
+        let file = std::io::BufWriter::new(std::fs::File::create(p).unwrap());
+        let mut dng = DngWriter::new(file, DNG_VERSION_V1_4).unwrap();
+        if let Some(o) = orientation {
+            dng.root_ifd_mut().add_tag(TiffCommonTag::Orientation, o);
+        }
+        let mut raw = dng.subframe_on_root(0);
+        raw.rgb_image_u16(&vec![1000u16; w * h * 3], w, h, DngCompression::Uncompressed, 1).unwrap();
+        if let Some(a) = active {
+            raw.ifd_mut().add_tag(DngTag::ActiveArea, &a.to_vec());
+        }
+        if let Some([x, y, cw, ch]) = crop {
+            raw.ifd_mut().add_tag(DngTag::DefaultCropOrigin, &vec![x, y]);
+            raw.ifd_mut().add_tag(DngTag::DefaultCropSize, &vec![cw, ch]);
+        }
+        raw.finalize().unwrap();
+        dng.close().unwrap();
+    }
+
+    /// The picture rectangle of the file as the pipeline decodes it: the same rule over the decoder's own crop and active areas,
+    /// turned by the orientation.
+    fn decoded_picture_size(p: &Path) -> (u32, u32) {
+        let rawfile = rawler::rawsource::RawSource::new(p).unwrap();
+        let decoder = rawler::get_decoder(&rawfile).unwrap();
+        let raw = decoder.raw_image(&rawfile, &Default::default(), false).unwrap();
+        let [_, _, w, h] = picture_rect(raw.crop_area, raw.active_area, raw.width, raw.height);
+        let meta = decoder.raw_metadata(&rawfile, &Default::default()).unwrap();
+        if matches!(meta.exif.orientation, Some(5..=8)) { (h as u32, w as u32) } else { (w as u32, h as u32) }
+    }
+
+    /// #1190: a raw's stored size is the picture's (its default crop, else its active area), not the sensor plane's with its border.
+    #[test]
+    fn a_bordered_dng_reports_the_pictures_size_as_it_is_decoded() {
+        let dir = std::env::temp_dir().join(format!("sl-a_bordered_dng-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let border = Some([2, 4, 42, 64]); // a 60 x 40 active area in a 68 x 44 plane
+        for (name, orientation, active, crop, want) in [
+            ("crop.dng", None, border, Some([2, 2, 56, 36]), (56, 36)),
+            ("crop-portrait.dng", Some(6), border, Some([2, 2, 56, 36]), (36, 56)),
+            ("active-only.dng", None, border, None, (60, 40)),
+            ("crop-only.dng", Some(8), None, Some([1, 1, 63, 41]), (40, 62)),
+            ("plain.dng", None, None, None, (68, 44)),
+        ] {
+            let p = dir.join(name);
+            write_bordered_dng(&p, 68, 44, orientation, active, crop);
+            let f = read_exif(&p).expect("facts");
+            assert_eq!((f.width, f.height), (Some(want.0), Some(want.1)), "{name}");
+            assert_eq!(decoded_picture_size(&p), want, "{name}: what the decode shows");
+            assert!(f.picture_size, "{name}: marked as the picture's size");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CR3 and CR2, by hand (no photo goes in git): every raw under STORYLIGHT_TEST_RAWS (one folder) reports the size its full
+    /// decode shows. `cargo test -p storylight-ingest real_raws_report -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs STORYLIGHT_TEST_RAWS: a folder of raws"]
+    fn real_raws_report_the_size_their_decode_shows() {
+        let dir = std::env::var("STORYLIGHT_TEST_RAWS").expect("set STORYLIGHT_TEST_RAWS");
+        let mut seen = std::collections::BTreeMap::new();
+        let mut unread = Vec::new();
+        for p in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| is_raw_path(p)) {
+            let Some(f) = read_exif(&p) else {
+                unread.push(format!("{} {} bytes, {}", crate::ext_of(&p).unwrap(), std::fs::metadata(&p).unwrap().len(), p.file_name().unwrap().to_string_lossy().split('_').next().unwrap_or("")));
+                continue;
+            };
+            let kind = format!("{} {:?} {:?}", crate::ext_of(&p).unwrap(), f.model, f.orientation);
+            if seen.contains_key(&kind) {
+                continue;
+            }
+            assert_eq!((f.width.unwrap(), f.height.unwrap()), decoded_picture_size(&p), "{kind}");
+            seen.insert(kind, (f.width, f.height));
+        }
+        println!("{seen:#?}\nunreadable: {unread:#?}");
+        assert!(!seen.is_empty());
     }
 
     /// A DNG's size comes from its raw IFD, not from decoding its pixels (rawler
@@ -1062,6 +1182,7 @@ mod image_facts_tests {
         jpeg(&f, 40, 20);
         let facts = read_exif(&f).expect("a JPEG's size is a fact");
         assert_eq!((facts.width, facts.height), (Some(40), Some(20)));
+        assert!(facts.picture_size, "marked done, so the pass does not ask again (#1190)");
         assert_eq!((facts.orientation, facts.captured_at), (None, None), "no EXIF, so nothing is invented");
         assert!(!facts.multi_exposure);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1105,6 +1226,7 @@ mod image_facts_tests {
         let (a, b) = (read_exif(&png).unwrap(), read_exif(&tif).unwrap());
         assert_eq!((a.width, a.height), (Some(7), Some(5)));
         assert_eq!((b.width, b.height), (Some(9), Some(4)));
+        assert!(a.picture_size && b.picture_size, "marked done, so the pass does not ask again (#1190)");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

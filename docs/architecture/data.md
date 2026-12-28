@@ -58,15 +58,15 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   `exif`/`stats` on read; nothing stores the tags themselves. Dimensions come from
   the file's header in the EXIF pass, never a pixel decode (a DNG's from its raw
   IFD, any other raw's from a `dummy` decode; rawler's EXIF struct carries none);
-  that pass selects on `width IS NULL`, so pre-v12 rows backfill on the next open.
-  They are the raw frame's size, not the camera's cropped image area: a Canon R5
-  portrait CR3 stores 5586 × 8352 where Windows Explorer reports 5463 × 8191 (a
-  ~2% difference, measured on one file). Orientation is right either way;
-  anything that needs the visible aspect to the pixel should not trust these.
-  Develop's working image is NOT this size: since #219 it is the camera's default
-  crop (8192 × 5464 on an R5, what Lightroom shows), so the sensor's masked
-  optical-black border no longer reaches the picture, the histogram or the crop
-  readout. Making these stored dimensions the visible frame too is a separate change.
+  that pass skips a row whose stored facts say `picture_size`, so older rows are
+  read once more on the next open.
+  They are the picture's size (#1190): the camera's default crop, else the
+  active area (`ingest::capture::picture_rect`, the one rule the pipeline's
+  working image uses too, #219), so an R5 stores 8192 × 5464, not the sensor
+  plane's 8352 × 5586. A size stored before that is read again, headers only, by
+  the next EXIF pass of its collection (behind its other work), or by an MCP tool
+  that needs the photo's frame first; the old size stays until the new one is
+  written.
 - `labels` — slots 1..8: a swatch `color` and a user-nameable `name`
   ("Good", "Come back to this"); renaming is per-catalog and never touches
   photos. Schema + seeding only so far — the labeling UI is a later feature.

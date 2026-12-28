@@ -194,6 +194,13 @@ function fullViewEl() {
     `<button class="btn small fv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
   document.body.appendChild(el);
   el.querySelector(".fv-edit").addEventListener("click", () => fullViewEdit());
+  // right-click: preview-view's menu (#1187)
+  el.addEventListener("contextmenu", (ev) => {
+    if (!fullView) return;
+    ev.preventDefault();
+    const path = fullView.frames[fullView.index].path;
+    showPathMenu(ev.clientX, ev.clientY, { paths: [path], offline: !fullView.home && !!(openCollection && openCollection.offline), rotate: true });
+  });
   el.addEventListener("pointermove", () => { if (fullView) { fullViewChipHold(FV_CHIP_MOUSE_MS); fullViewChipPaint(); } }); // the chip is up while the mouse moves, then 2 s (#958)
   el.querySelector(".fv-thumb").addEventListener("load", () => fullViewChipPaint());
   el.querySelector(".fv-chip").addEventListener("click", (e) => {

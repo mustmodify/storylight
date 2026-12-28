@@ -328,7 +328,9 @@ fn raw_tools() -> Value {
     }
     // develop_set's setting names are DevelopEdit's own fields, so the list
     // cannot drift from the struct.
-    let names: Vec<String> = crate::commands::develop::normalize(&Value::Null).keys().cloned().collect();
+    // the four stored crop insets are refused by name: an agent's crop is crop_box (#1093)
+    let mut names: Vec<String> = crate::commands::develop::normalize(&Value::Null).keys().filter(|k| !matches!(k.as_str(), "crop_left" | "crop_top" | "crop_right" | "crop_bottom")).cloned().collect();
+    names.push("crop_box [x1, y1, x2, y2]".to_string());
     if let Some(tool) = all.as_array_mut().and_then(|l| l.iter_mut().find(|t| t["name"] == "develop_set")) {
         tool["inputSchema"]["properties"]["settings"]["description"] =
             json!(format!("Develop settings by name, in the units Develop shows. One or more of: {}.", names.join(", ")));
@@ -1192,7 +1194,7 @@ fn photo_search_words(ctx: &McpCtx, collection_id: Option<&str>, words: &str, li
         Some(id) => collection_dir(&ctx.catalog, id)?,
         None => String::new(),
     };
-    let hits = crate::library_cmds::words_hits(&ctx.catalog, &ctx.privacy, words, &scope, limit)?;
+    let hits = crate::library_cmds::words_hits(&ctx.catalog, &ctx.privacy, words, &scope, limit, &|| false)?;
     let where_ = collection_id.map(|_| pathkey::display(&scope)).unwrap_or_else(|| "the catalog".into());
     if hits.is_empty() {
         return Ok(text_reply(format!(
@@ -1757,7 +1759,17 @@ fn crop_names_to_box(changed: serde_json::Map<String, Value>) -> serde_json::Map
 /// A photo's upright full size in pixels (#935): what every place a tool speaks is measured in. None while its size is not known.
 fn photo_frame(cat: &Catalog, path: &str) -> Option<crate::units::Frame> {
     let dir = std::path::Path::new(path).parent()?.to_string_lossy().into_owned();
-    let (w, h) = cat.dims_under(&dir).ok()?.get(&storylight_catalog::pathkey::canon(path)).copied()?;
+    let key = storylight_catalog::pathkey::canon(path);
+    let (mut w, mut h) = cat.dims_under(&dir).ok()?.get(&key).copied()?;
+    // A raw's size stored before #1190 is the sensor plane's, and its collection may not have been opened since: read its header now.
+    // A file that cannot be read keeps the size it has.
+    let file = std::path::Path::new(path);
+    if storylight_ingest::is_raw_path(file) && !cat.paths_with_dims(&dir).ok()?.contains(&key) {
+        if let Some(facts) = storylight_ingest::capture::read_exif(file) {
+            (w, h) = facts.width.zip(facts.height).unwrap_or((w, h));
+            crate::library_cmds::store_exif(cat, vec![(key, facts)]);
+        }
+    }
     Some(crate::units::Frame { w: w as f64, h: h as f64 })
 }
 
@@ -1936,11 +1948,14 @@ fn masks_from_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Ma
         if let Some(bad) = v.iter().enumerate().find(|(i, n)| !(0.0..=if i % 2 == 0 { mx } else { my } + 1e-9).contains(*n)) {
             return Err(format!("crop_box is long-edge proportions: {} is outside them; x is 0 to {mx:.6} and y 0 to {my:.6}. The {}.", bad.1, frame.note()));
         }
-        let quarters = crate::stored_edit(cat, path).ok().flatten().map(|e| e.rotate_quarters).unwrap_or(0);
-        if quarters.rem_euclid(4) != 0 {
-            return Err(format!("Not applied: {path} is turned by the user's quarter-turns, which crop_box does not map through yet; set crop_left, crop_top, crop_right and crop_bottom (insets, 0 to 1 of the turned frame), or turn it back first."));
-        }
-        let ins = crate::units::crop_box_to_insets(frame, [v[0] * frame.long(), v[1] * frame.long(), v[2] * frame.long(), v[3] * frame.long()], exact)?;
+        // the turn this request sets, else the photo's own
+        let quarters = match settings.get("rotate_quarters").and_then(Value::as_i64) {
+            Some(q) => q,
+            None => crate::stored_edit(cat, path).ok().flatten().map(|e| e.rotate_quarters.into()).unwrap_or(0),
+        };
+        let mut ins = crate::units::crop_box_to_insets(frame, [v[0] * frame.long(), v[1] * frame.long(), v[2] * frame.long(), v[3] * frame.long()], exact)?;
+        // [left, top, right, bottom] of the upright photo to those of the turned frame: each clockwise quarter moves every side one on (#1191)
+        ins.rotate_right(quarters.rem_euclid(4) as usize);
         for (k, val) in [("crop_left", ins[0]), ("crop_top", ins[1]), ("crop_right", ins[2]), ("crop_bottom", ins[3])] {
             settings.insert(k.into(), json!(val));
         }
@@ -4469,6 +4484,14 @@ Before -> after:
             bus_request(spec.id, json!({ "version": version, "actor": Actor::Assistant }))?;
             Ok(text_reply(format!("The notice for version {version} is hidden. A newer version shows it again.")))
         }
+        "app.background.set" => {
+            let color = args.and_then(|a| a.get("color")).cloned().ok_or("color is required: #RRGGBB, or null for the app's own colors.")?;
+            let reply = bus_request(spec.id, json!({ "color": color, "actor": Actor::Assistant }))?;
+            Ok(text_reply(match reply["color"].as_str() {
+                Some(c) => format!("The background is {c}."),
+                None => "The background is the app's own colors again.".to_string(),
+            }))
+        }
         // nothing is passed through: an arm is where a tool's ids are resolved and its Locked and argument checks made (#1173)
         other => Err(format!("{other} has no agent tool.")),
     }
@@ -5161,6 +5184,7 @@ mod tests {
         use std::time::Duration;
         use windows::Win32::System::Pipes::ConnectNamedPipe;
         let dir = std::env::temp_dir().join(format!("sl-mcp-idle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
@@ -5316,6 +5340,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #1190: a raw whose size was stored as the sensor plane's (before the picture rule) is read again when a tool needs its frame,
+    /// though its collection has not been opened since.
+    #[test]
+    fn a_tool_reads_an_old_raws_picture_size_before_it_places_anything() {
+        use rawler::dng::{writer::DngWriter, DngCompression, DNG_VERSION_V1_4};
+        use rawler::tags::DngTag;
+        let root = std::env::temp_dir().join(format!("sl-mcp-oldsize-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        {
+            let mut dng = DngWriter::new(std::io::BufWriter::new(std::fs::File::create(coll.join("a.dng")).unwrap()), DNG_VERSION_V1_4).unwrap();
+            let mut raw = dng.subframe_on_root(0);
+            raw.rgb_image_u16(&vec![1000u16; 68 * 44 * 3], 68, 44, DngCompression::Uncompressed, 1).unwrap();
+            raw.ifd_mut().add_tag(DngTag::DefaultCropOrigin, &vec![2u32, 2]);
+            raw.ifd_mut().add_tag(DngTag::DefaultCropSize, &vec![60u32, 40]);
+            raw.finalize().unwrap();
+            dng.close().unwrap();
+        }
+        let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let p = pathkey::canon(&coll.join("a.dng").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p, None, Some(r#"{"multi_exposure":false}"#), None, Some(68), Some(44))).unwrap();
+        let f = photo_frame(&cat, &p).expect("a size");
+        assert_eq!((f.w, f.h), (60.0, 40.0), "the picture's, not the plane's");
+        assert_eq!(cat.dims_under(&coll.to_string_lossy()).unwrap().get(&p), Some(&(60, 40)), "and stored");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #935: frame_render draws a mask over the photo like Develop's overlay (red where it selects), for ONE photo; a mask the photo lacks, or
     /// a mask with several photos, is refused before anything is drawn; the plain render is untouched.
     #[test]
@@ -5371,6 +5424,7 @@ mod tests {
     #[test]
     fn every_listed_tool_is_dispatched() {
         let dir = std::env::temp_dir().join(format!("sl-mcp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
@@ -5392,6 +5446,7 @@ mod tests {
     #[test]
     fn command_list_names_every_command_and_command_run_refuses_an_unknown_one() {
         let dir = std::env::temp_dir().join(format!("sl-mcp-cmdlist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
@@ -5460,6 +5515,7 @@ mod tests {
 
     fn connection() -> (std::sync::mpsc::Sender<Vec<u8>>, std::sync::mpsc::Receiver<Vec<u8>>, std::thread::JoinHandle<()>) {
         let dir = std::env::temp_dir().join(format!("sl-mcp-serve-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
@@ -5925,6 +5981,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #1191: crop_box works on a turned photo: what develop_get shows can be sent back, a new box selects the place named (on the upright,
+    /// uncropped photo), and the settings list names no setting that is refused.
+    #[test]
+    fn crop_box_maps_through_the_quarter_turns() {
+        let (root, cat, cid) = red_square_collection("boxturn", &[
+            ("a.png", r#"{"rotate_quarters":1,"crop_left":0.25,"crop_top":0.125,"crop_right":0.125,"crop_bottom":0.25}"#),
+            ("b.png", r#"{"rotate_quarters":2,"crop_left":0.25,"crop_top":0.125,"crop_right":0.125,"crop_bottom":0.25}"#),
+            ("c.png", r#"{"rotate_quarters":3,"crop_left":0.25,"crop_top":0.125,"crop_right":0.125,"crop_bottom":0.25}"#),
+            ("d.png", r#"{}"#),
+        ]);
+        // the global bus's receivers for this test only
+        let _turn = crate::commands::GLOBAL_BUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _lanes = crate::commands::init_on(storylight_bus::bus(), cat.clone());
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let insets = |name: &str| {
+            let p = pathkey::canon(&root.join("Shoot").join(name).to_string_lossy());
+            let v: Value = serde_json::from_str(&cat.develop_get(&p).unwrap().unwrap().0).unwrap();
+            ["crop_left", "crop_top", "crop_right", "crop_bottom"].map(|k| v.get(k).and_then(Value::as_f64).unwrap_or(0.0))
+        };
+        let near = |got: [f64; 4], want: [f64; 4], what: &str| assert!(got.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-6), "{what}: {got:?} is not {want:?}");
+        let set = |name: &str, settings: Value| call(&ctx, "develop_set", json!({"collection_id": cid, "filename": name, "settings": settings}));
+        for name in ["a.png", "b.png", "c.png"] {
+            let before = insets(name);
+            let (t, e) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": name}));
+            assert!(!e, "{t}");
+            let shown = serde_json::from_str::<Value>(&t).unwrap()["photos"][0]["settings"]["crop_box"].clone();
+            let (t, e) = set(name, json!({"crop_box": shown}));
+            assert!(!e, "{name}: what develop_get shows is accepted: {t}");
+            near(insets(name), before, &format!("{name} sent back"));
+        }
+        // long-edge (0.7, 0.15)-(0.8, 0.225): pixels (448, 96)-(512, 144) of the upright 640 x 480 photo
+        let named = json!({"crop_box": [0.7, 0.15, 0.8, 0.225]});
+        for (name, want) in [("a.png", [0.7, 0.7, 0.2, 0.2]), ("b.png", [0.2, 0.7, 0.7, 0.2]), ("c.png", [0.2, 0.2, 0.7, 0.7])] {
+            let (t, e) = set(name, named.clone());
+            assert!(!e, "{name}: {t}");
+            near(insets(name), want, name);
+        }
+        // the turn given with the box is the one it is mapped through
+        let (t, e) = set("d.png", json!({"rotate_quarters": 1, "crop_box": [0.7, 0.15, 0.8, 0.225]}));
+        assert!(!e, "{t}");
+        near(insets("d.png"), [0.7, 0.7, 0.2, 0.2], "turned and cropped in one call");
+        let tool = listed_tools().as_array().unwrap().iter().find(|t| t["name"] == "develop_set").cloned().unwrap();
+        let listed = tool["inputSchema"]["properties"]["settings"]["description"].as_str().unwrap().to_string();
+        assert!(listed.contains("crop_box") && ["crop_left", "crop_top", "crop_right", "crop_bottom"].iter().all(|k| !listed.contains(k)), "{listed}");
+        storylight_bus::bus().wait_idle(std::time::Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #1095: a box the agent names on the uncropped photo lands on the same pixels of the developed picture, through the crop and quarter turns.
     #[test]
     fn a_named_box_is_mapped_through_the_crop_and_turns() {
@@ -6037,6 +6141,7 @@ mod tests {
     fn photo_search_by_words_says_so_where_the_model_is_not_installed() {
         storylight_library::describe::hide_models_for_tests(true); // whatever this machine's models folder holds (#915: JW's install broke it)
         let dir = std::env::temp_dir().join(format!("sl-mcp-words-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
@@ -6044,7 +6149,8 @@ mod tests {
         assert!(!e && t.contains("not installed") && t.contains("tag, caption or text"), "{t}");
         let (t, e) = call(&ctx, "photo_search", json!({"words": "a waterfall", "caption": "x"}));
         assert!(!t.contains("not installed"), "with another search the words are not used: {t} {e}");
-        assert!(crate::library_cmds::words_hits(&ctx.catalog, &ctx.privacy, "a waterfall", "", 10).unwrap().is_empty(), "no model: no hits, no error");
+        assert!(crate::library_cmds::words_hits(&ctx.catalog, &ctx.privacy, "a waterfall", "", 10, &|| false).unwrap().is_empty(), "no model: no hits, no error");
+        drop(ctx);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6302,11 +6408,13 @@ mod tests {
             assert!(t["inputSchema"]["properties"].get(k).is_some(), "{k} is a parameter");
         }
         let dir = std::env::temp_dir().join(format!("sl-mcp-sky-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
         let (text, is_err) = call(&ctx, "develop_mask_sky_set", json!({"collection_id": "x", "filename": "a.cr3", "mode": "whole"}));
         assert!(is_err && text.contains("mask is required"), "{text}");
+        drop(ctx);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6315,6 +6423,8 @@ mod tests {
     #[test]
     fn an_hdr_merge_in_a_locked_collection_is_refused_to_every_hdr_tool() {
         let dir = std::env::temp_dir().join(format!("sl-mcp-hdr-lock-{}", std::process::id()));
+        // A leftover of an earlier run with this process id would be opened as it is (Windows reuses ids).
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("shut")).unwrap();
         // the recipes live under the local data folder, which other tests redirect while this one runs: hold our own
         let _data = storylight_ingest::localdata::redirect_local_data(&dir);
@@ -6347,6 +6457,7 @@ mod tests {
             }
         }
         let _ = std::fs::remove_file(&recipe);
+        drop(ctx);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

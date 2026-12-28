@@ -108,7 +108,7 @@ window.addEventListener("keydown", (e) => {
 // The collection can be shown as Stacks (the stack cards), as a Grid or as a Bento: the stack drawer opened wide on a SYNTHETIC stack that holds EVERY
 // photo's own frame object, in the collection's Sort order, flat and with no stack tiles. The Filter narrows what the drawer shows (a Shortlisted box
 // among its letters); no view filters by itself: the shortlist is a Filter, not a view (#900). A Grid lays the photos out as even cells, a Bento as tiles of
-// different sizes (drawer-layout.js, bentoPlan). It is a view of the drawer, not a second grid: flags, labels, scores, the selection, the preview (a
+// different sizes (ui/bento.js). It is a view of the drawer, not a second grid: flags, labels, scores, the selection, the preview (a
 // double click) with the photos as its rail, next and previous all work as they do in a stack. The synthetic stack is DERIVED from the store
 // (SLState.gridStack) and is never put among data.stacks or into data.stackOf, so nothing that reads those (reconcile, merges, restore) can see it; what a
 // stack does that makes no sense for it (rename, Dissolve, Auto fix of "the stack", Winnow, Ctrl+Left/Right to the next stack, dragging photos to
@@ -175,13 +175,12 @@ function openGridView(view = "grid") {
     return;
   }
   rememberCollectionView(openCollection.path, view);
-  expandStack(g, null);
-  if (view === "bento") {
-    SL.dispatch({ type: "library.view.set", view: "bento" }); // the stack is open (as a grid): the view says how it is laid out
-    applyBodyClasses();
-    renameGridTitle();
-    scheduleDrawerLayout();
+  // An open stack is closed first: a switch of contents finishes later, and left the view a Grid with the photo showing (#1177).
+  if (view === "bento" && openGrouping) {
+    if (previewViewIsOpen()) previewViewClose();
+    closeLoupe();
   }
+  expandStack(g, null, undefined, view);
 }
 
 /// The user leaves the Grid or Bento view (Esc, the close button, the collection link, or Stacks in the View card): back to the stacks, remembered.
@@ -202,7 +201,7 @@ function setCollectionView(view) {
     if (openCollection) rememberCollectionView(openCollection.path, view);
     SL.dispatch({ type: "library.view.set", view });
     applyBodyClasses();
-    renameGridTitle();
+    setWindowTitle(openCollection.name, collectionViewLabel());
     scheduleDrawerLayout();
     return paintCollectionViewCard();
   }
@@ -211,10 +210,15 @@ function setCollectionView(view) {
   paintCollectionViewCard();
 }
 
-/// The drawer's title says which view it is (Grid or Bento).
+/// "Grid" or "Bento": what the window's title and the log call the view.
+function collectionViewLabel() {
+  return COLLECTION_VIEWS.find((v) => v.id === collectionViewNow()).label;
+}
+
+/// Bento's and Grid's header is the collection's name (#1181).
 function renameGridTitle() {
-  const h = document.querySelector(".stack-loupe .loupe-title");
-  if (h && gridViewOpen()) h.textContent = COLLECTION_VIEWS.find((v) => v.id === collectionViewNow()).label;
+  const h = document.querySelector(".stack-loupe .loupe-collname");
+  if (h && openCollection && !h.querySelector("input")) h.textContent = openCollection.name;
 }
 
 /// The View cards say which view is on.

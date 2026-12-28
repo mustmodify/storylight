@@ -307,6 +307,9 @@ pub struct PrivacyHit {
     pub collection_leaf: String,
     /// A stack hit's first frame, as a path (the collection folder joined with `member` by the location module): the page draws its thumbnail and never joins one.
     pub member_path: Option<String>,
+    /// The paths a stack hit's square is drawn from (#1186), at most four. None of these three, `member_path` or a cover, leaves here for a hit
+    /// in a Sensitive or Locked collection: its row is text.
+    pub member_paths: Vec<String>,
     /// In a Sensitive collection: the page hides it behind "Other Results" and "This content is marked sensitive."
     pub sensitive: bool,
     /// In a Locked collection (open now, or only its name is here).
@@ -331,8 +334,17 @@ pub fn filter_hits(hits: Vec<storylight_catalog::SearchHit>, privs: &HashMap<Str
                 Some(pl) => (pl.shown, pl.leaf),
                 None => (hit.collection.clone(), hit.collection.clone()),
             };
-            let member_path = hit.member.as_deref().and_then(|m| ing::location::Folder::parse(&hit.collection).ok().map(|f| f.file(m).key_keep_case()));
-            Some(PrivacyHit { hit, collection_shown, collection_leaf, member_path, sensitive: p.sensitive, locked: p.locked })
+            let folder = ing::location::Folder::parse(&hit.collection).ok();
+            let joined = |m: &str| folder.as_ref().map(|f| f.file(m).key_keep_case());
+            let mut member_path = hit.member.as_deref().and_then(joined);
+            let mut member_paths: Vec<String> = hit.members.iter().filter_map(|m| joined(m)).collect();
+            if p.sensitive || p.locked {
+                (member_path, member_paths) = (None, Vec::new());
+                if let Some(facts) = hit.facts.as_mut() {
+                    facts.cover = None;
+                }
+            }
+            Some(PrivacyHit { hit, collection_shown, collection_leaf, member_path, member_paths, sensitive: p.sensitive, locked: p.locked })
         })
         .collect()
 }
@@ -858,7 +870,8 @@ mod tests {
             name: name.into(),
             path: format!("{collection}/{name}"),
             collection: collection.into(),
-            member: None,
+            member: (kind == SearchKind::Stack).then(|| "a.cr3".to_string()),
+            members: if kind == SearchKind::Stack { vec!["a.cr3".to_string(), "b.cr3".to_string()] } else { Vec::new() },
             fuzzy: false,
             facts: Some(CollectionHitFacts { cover: Some("c:/x/cover.jpg".into()), first_at: Some(1), photos: 9, stacks: 3 }),
         };
@@ -886,6 +899,14 @@ mod tests {
         let open = filter_hits(hits, &privs, &st, t0 + Duration::from_secs(5));
         assert_eq!(open.len(), 6, "open for its window: everything is found");
         assert!(open[0].hit.facts.is_some() && open[1].locked);
+        // #1186: no picture's path leaves for a Sensitive or Locked hit, open lock or not, a stack's or a collection's
+        for h in open.iter().filter(|h| h.sensitive || h.locked) {
+            assert!(h.member_path.is_none() && h.member_paths.is_empty() && h.hit.facts.as_ref().is_some_and(|f| f.cover.is_none()), "{}", h.hit.name);
+        }
+        assert_eq!(open.iter().filter(|h| h.sensitive || h.locked).count(), 4);
+        let plain = filter_hits(vec![hit(SearchKind::Stack, "plain stack", "c:/plain")], &privs, &st, t0);
+        assert_eq!(plain[0].member_paths, ["c:/plain/a.cr3", "c:/plain/b.cr3"]);
+        assert!(serde_json::to_value(&plain[0]).unwrap().get("members").is_none(), "names are not sent beside the paths");
         let json = serde_json::to_value(&shut[1]).unwrap();
         assert_eq!(json["sensitive"], true);
         assert_eq!(json["name"], "beach.cr3", "the hit's own fields stay flat");

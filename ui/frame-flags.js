@@ -604,7 +604,8 @@ function showGridMenu(x, y, g) {
   const allSingles = [...stackKeysSelectedNow()].every((k) => { const c = groupings.find((x) => x.key === k); return c && c.count === 1; });
   items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" });
   if (allSingles) items.push({ label: gridShortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
-  items.push({ label: copyPathLabel(gridSelectedPaths().length, openCollection && openCollection.offline), act: "copypath" });
+  const what = cardPhotoToCopy(); // a photo's card: the photo; a stack's: its cover (#1187)
+  items.push(copyImageItem(what), { label: copyPathLabel(gridSelectedPaths().length, openCollection && openCollection.offline), act: "copypath" });
   items.push({ label: `Export ${plural(photos.length, "photo")}…`, act: "export" }); // #1043: the selected photos (those shown now), on the Export screen
   items.push(...removeMenuItems(photos.length));
   const menu = document.createElement("div");
@@ -614,6 +615,7 @@ function showGridMenu(x, y, g) {
   document.body.appendChild(menu);
   placePopup(menu, { x, y });
 
+  wireCopyImage(menu, what);
   menu.querySelector('[data-mact="pick"]').onclick = () => { hideFrameMenu(); applyGridFlag(1); };
   menu.querySelector('[data-mact="keep"]').onclick = () => { hideFrameMenu(); applyGridFlag(2); };
   menu.querySelector('[data-mact="reject"]').onclick = () => { hideFrameMenu(); applyGridFlag(-1); };
@@ -661,6 +663,22 @@ function showGridMenu(x, y, g) {
   };
 }
 
+/// The Bento's tiles stand in no rows (#1182): of those wholly below (`dir` 1) or above (-1) `cur` and in line with it, the closest, and of
+/// equals the one whose horizontal centre is nearest; null when there is none.
+function nearestBeyond(els, cur, dir) {
+  const c = cur.getBoundingClientRect(), mid = (r) => r.left + r.width / 2;
+  let best = null, bestAt = null;
+  for (const f of els) {
+    const r = f.getBoundingClientRect();
+    const away = dir > 0 ? r.top - c.bottom : c.top - r.bottom;
+    if (away < -1) continue;
+    const aside = r.left < c.right && c.left < r.right ? 0 : 1;
+    const at = [aside, Math.round(away / 2), Math.abs(mid(r) - mid(c))];
+    if (!bestAt || at[0] - bestAt[0] < 0 || (at[0] === bestAt[0] && (at[1] < bestAt[1] || (at[1] === bestAt[1] && at[2] < bestAt[2])))) { best = f; bestAt = at; }
+  }
+  return best;
+}
+
 /// How many frames Up (dir -1) or Down (+1) moves the focus cursor: to the frame
 /// in the next or previous row whose horizontal centre is nearest the focused
 /// one's; 0 when there is no such row. The drawer is rows of flex-wrap, so there
@@ -670,7 +688,7 @@ function showGridMenu(x, y, g) {
 function rowStep(panel, dir) {
   const figs = panel ? [...panel.querySelectorAll("figure[data-file]")].filter((f) => f.offsetParent !== null) : [];
   const cur = figs.find((f) => f.dataset.file === focusFile) || figs[0];
-  const best = cur && nearestInNextRow(figs, cur, dir);
+  const best = cur && (cur.parentElement.classList.contains("bento") ? nearestBeyond : nearestInNextRow)(figs, cur, dir);
   if (!best) return 0;
   const order = loupeFrames.map((f) => f.filename);
   return order.indexOf(best.dataset.file) - order.indexOf(cur.dataset.file);

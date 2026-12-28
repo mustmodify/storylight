@@ -10,7 +10,8 @@ function hideFrameMenu() {
 function ctxItemHtml(it) {
   if (it.sep) return `<div class="ctx-sep"></div>`;
   if (it.head) return `<div class="ctx-head">${esc(it.label)}</div>`;
-  return `<button class="menu-item${it.sub ? " ctx-sub" : ""}" data-mact="${it.act}"${it.disabled ? " disabled" : ""}${it.title ? ` title="${esc(it.title)}"` : ""}>${esc(it.label)}</button>`;
+  const key = it.key ? `<span class="ctx-key">${esc(it.key)}</span>` : "";
+  return `<button class="menu-item${it.sub ? " ctx-sub" : ""}" data-mact="${it.act}"${it.disabled ? " disabled" : ""}${it.title ? ` title="${esc(it.title)}"` : ""}>${esc(it.label)}${key}</button>`;
 }
 
 /// The Remove group of both menus (#859): a heading and its two choices.
@@ -144,18 +145,45 @@ function gridSelectedPaths() {
   return selectedPhotoPaths({ coverFirst: true });
 }
 
-/// A one-item right-click menu (#916): "Copy file path" on the preview-view's photo and on the Collections view's photos, "Copy folder path" on its
-/// collection cards. It is the #frame-menu node, so it is dismissed as the others are.
+/// "Copy image" (#1187), in every menu on one photo, above "Copy file path", with Ctrl+C's key: it copies what Ctrl+C would, the same way.
+/// `what` is photoToCopy's shape: { path }, or { many: true } for several (the row is off and says why).
+function copyImageItem(what) {
+  return { label: "Copy image", act: "copyimage", key: keyLabel((KEYMAP.photoCopy || [""])[0] || ""), disabled: !what.path, title: what.many ? "Select one photo to copy" : "" };
+}
+function wireCopyImage(menu, what) {
+  const b = menu.querySelector('[data-mact="copyimage"]');
+  if (b) b.onclick = () => { hideFrameMenu(); copyPhotoToClipboard({ path: what.path }); };
+}
+
+// The web view's own menu never shows (#1187: its "Copy image" copied nothing and said nothing), except in a text field or on selected text, where its
+// Cut, Copy and Paste are wanted; there the page's own menus stay away too. In developer mode Shift + right-click is the web view's, for its Inspect.
+const TEXT_FIELD = "textarea, [contenteditable]:not([contenteditable=false]), input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]):not([type=color])";
+function nativeMenuWanted(e) {
+  const t = e.target;
+  if (t.closest && t.closest(TEXT_FIELD)) return true;
+  const sel = window.getSelection && window.getSelection();
+  if (!sel || sel.isCollapsed || !String(sel).trim() || (t.matches && t.matches("img"))) return false;
+  return [...Array(sel.rangeCount).keys()].some((i) => [...sel.getRangeAt(i).getClientRects()].some((r) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom));
+}
+window.addEventListener("contextmenu", (e) => {
+  if ((devModeOn && e.shiftKey) || nativeMenuWanted(e)) return e.stopPropagation();
+  e.preventDefault();
+}, true);
+
+/// A short right-click menu on one photo or folder (#916): the preview-view's and full-view's photo and the Collections view's photos (Copy image,
+/// Copy file path), "Copy folder path" on its collection cards. It is the #frame-menu node, so it is dismissed as the others are.
 function showPathMenu(x, y, { paths, folder = false, offline = false, rotate = false }) {
   hideFrameMenu();
   const menu = document.createElement("div");
   menu.id = "frame-menu";
   menu.className = "ctx-menu";
   const label = folder ? `Copy folder path${offline ? " (offline)" : ""}` : copyPathLabel(paths.length, offline);
-  menu.innerHTML = [{ label, act: "copypath" }, ...(rotate ? [{ sep: true }, ...rotateMenuItems(paths.length, offline)] : [])].map(ctxItemHtml).join("");
+  const what = folder ? null : { path: paths[0] };
+  menu.innerHTML = [...(what ? [copyImageItem(what)] : []), { label, act: "copypath" }, ...(rotate ? [{ sep: true }, ...rotateMenuItems(paths.length, offline)] : [])].map(ctxItemHtml).join("");
   document.body.appendChild(menu);
   placePopup(menu, { x, y });
   menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(paths, { folder }); };
+  if (what) wireCopyImage(menu, what);
   wireRotateMenu(menu, paths);
 }
 
@@ -180,10 +208,13 @@ function showFrameMenu(x, y, g) {
   menu.id = "frame-menu";
   menu.className = "ctx-menu";
   const synth = gridViewOpen(); // no "New stack from these" in the Grid view: it is not a stack (#839)
+  const picked = drawerSelectedPaths();
+  const what = picked.length === 1 ? { path: picked[0] } : { many: picked.length > 1 };
   const items = [
     ...(synth ? [] : [{ label: `New stack from ${n} photo${n === 1 ? "" : "s"}`, act: "stack" }]),
     { label: `Move ${n} photo${n === 1 ? "" : "s"} to a new collection…`, act: "collection" },
     { label: shortlistMenuLabel(drawerLabelPaths()), act: "shortlist" },
+    copyImageItem(what),
     { label: copyPathLabel(n, openCollection && openCollection.offline), act: "copypath" },
     { label: `Export ${plural(n, "photo")}…`, act: "export" }, // #1043
     { sep: true },
@@ -197,6 +228,7 @@ function showFrameMenu(x, y, g) {
   document.body.appendChild(menu);
   placePopup(menu, { x, y });
 
+  wireCopyImage(menu, what);
   const mkStack = menu.querySelector('[data-mact="stack"]');
   if (mkStack) mkStack.onclick = async () => {
     hideFrameMenu();

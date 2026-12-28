@@ -12,6 +12,7 @@
       /* Settings > Appearance > Font size (#1104): every text size of the page is multiplied by this; applyTextSize (main.js) sets 1.2 for Large. */
       --text-scale: 1;
       --panel: #242428;
+      --behind-photo: #3a3a3e; /* the grey around an open photo in preview-view */
       --raised: #2b2b30;
       --text: #d8d6d2;
       --dim: #8a8884;
@@ -981,12 +982,14 @@
     /* a screen with nothing above the name: the name row, then the actions row (the Library list, #673) */
     .screen-head { margin-bottom: 18px; }
     .screen-name { font-size: calc(20px * var(--text-scale)); font-weight: 600; }
-    .collection-head h2 {
+    .collection-head h2, .loupe-head h2.loupe-collname {
       font-size: calc(30px * var(--text-scale)); font-weight: 500; letter-spacing: -.01em; line-height: 1.15;
     }
-    .collection-head h2.renamable { cursor: text; width: fit-content; max-width: 100%; }
-    .collection-head h2.renamable:hover { text-decoration: underline dotted var(--dim); text-underline-offset: 6px; }
-    .collection-head h2 .collection-title-input { font-size: calc(30px * var(--text-scale)); font-weight: 500; width: 100%; margin-left: 0; }
+    .collection-head h2.renamable, .loupe-head h2.loupe-collname { cursor: text; width: fit-content; max-width: 100%; }
+    .collection-head h2.renamable:hover, .loupe-head h2.loupe-collname:hover { text-decoration: underline dotted var(--dim); text-underline-offset: 6px; background: none; }
+    /* #1181: Bento's and Grid's header is that same title; in a narrow column it takes two lines, then is cut */
+    .loupe-head h2.loupe-collname { min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    .collection-head h2 .collection-title-input, .loupe-head h2 .collection-title-input { font-size: calc(30px * var(--text-scale)); font-weight: 500; width: 100%; margin-left: 0; }
 
     /* a grouping drawn as a stack of prints */
     /* Spread apart, and a fifth column when there is room (#608). The columns are 235px at
@@ -1140,22 +1143,24 @@
     /* The name above its syntax, not side by side (#694): room is not scarce here. */
     .palette-list.grid .palette-row { flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 10px; }
     .palette-list.grid .palette-hint { margin-left: 0; }
-    /* Collection tiles (#754): one column of the command grid wide and two command rows tall (3:1 in JW's window), the cover at
-       3:2 and the title, the first date and the counts to its right. The row height is measured from a command row (JS), the
-       column is the grid's own. The other rows of a search take a whole line. */
-    .palette-list.tiled { grid-auto-rows: var(--pal-cell-h, 53px); }
-    .palette-list.tiled .palette-row:not(.command):not(.tile) { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 8px; padding: 3px 8px; }
-    .palette-list.tiled .palette-row:not(.command):not(.tile) .palette-hint { margin-left: auto; }
-    .palette-list.grid .palette-row.tile { grid-row: span 2; flex-direction: row; align-items: stretch; gap: 10px; padding: 0 10px 0 0; overflow: hidden; cursor: pointer; color: var(--text); background: rgba(255,255,255,.04); }
-    .palette-list.grid .palette-row.tile.sel { background: rgba(255,255,255,.09); }
-    .palette-row.tile .pt-img { flex: none; height: 100%; aspect-ratio: 3 / 2; object-fit: cover; background: var(--raised); display: block; }
-    .palette-row.tile .pt-text { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; overflow: hidden; }
-    .palette-row.tile .pt-title { font-size: calc(13px * var(--text-scale)); font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .palette-row.tile .pt-date, .palette-row.tile .pt-counts, .palette-row.tile .pt-both { font-size: calc(12px * var(--text-scale)); line-height: 1.25; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .palette-row.tile .pt-text > * { flex: none; } /* a line never shrinks into the next: too little room is the compact tile's business */
-    .palette-row.tile .pt-both { display: none; }
-    .palette-row.tile.compact .pt-date, .palette-row.tile.compact .pt-counts { display: none; }
-    .palette-row.tile.compact .pt-both { display: block; }
+    /* The squares of a search and Welcome's collections (#1186): one grid of equal cells, the outline round the cell, so it is the same size for all
+       three kinds. A collection fills its cell, a stack is inset, a photo more; the insets are here alone. */
+    .palette-cells { --pc-cell: 166px; --pc-inset-collection: 0px; --pc-inset-stack: 9px; --pc-inset-photo: 14px; --pc-step: 4px; grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, var(--pc-cell)); grid-auto-rows: var(--pc-cell); gap: 14px; padding: 7px; }
+    .palette-list.pictures { max-height: calc(70vh - 5em); }
+    .palette-list .palette-cells .palette-row.cell { position: relative; display: block; width: var(--pc-cell); height: var(--pc-cell); padding: 0; border-radius: 6px; background: none; cursor: pointer; color: var(--text); }
+    .palette-list .palette-cells .palette-row.cell.sel { outline: 2px solid var(--accent); outline-offset: 3px; z-index: 1; }
+    .cell-collection { --pc-inset: var(--pc-inset-collection); }
+    .cell-stack { --pc-inset: var(--pc-inset-stack); }
+    .cell-photo { --pc-inset: var(--pc-inset-photo); }
+    .pc-box { position: absolute; inset: var(--pc-inset); }
+    .pc-sheet { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden; border-radius: 4px; background: #131315; box-shadow: 0 2px 8px rgba(0,0,0,.45); }
+    .pc-sheet img { width: 100%; height: 100%; object-fit: cover; object-position: center 22%; display: block; }
+    .cell-collection .pc-sheet { left: calc(var(--pc-step) * (var(--n) - 1 - var(--k))); right: calc(var(--pc-step) * var(--k)); top: calc(var(--pc-step) * var(--k)); bottom: calc(var(--pc-step) * (var(--n) - 1 - var(--k))); border: 1px solid rgba(255,255,255,.32); }
+    .cell-stack .pc-sheet { border: 1px solid #3a3a40; }
+    .pc-text { position: absolute; left: 0; right: 0; bottom: 0; padding: 20px 7px 6px; background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.84)); color: #fff; text-align: left; }
+    .pc-text b, .pc-text i { display: block; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+    .pc-text b { font-size: calc(13px * var(--text-scale)); font-weight: 600; }
+    .pc-text i { font-size: calc(11px * var(--text-scale)); opacity: .85; }
     .palette-row.else { cursor: pointer; color: var(--text); }
     .palette-row.spin::before { content: ""; width: 10px; height: 10px; border: 2px solid var(--faint); border-top-color: var(--text); border-radius: 50%; animation: palette-spin .8s linear infinite; flex: none; }
     @keyframes palette-spin { to { transform: rotate(360deg); } }
@@ -1325,7 +1330,7 @@
        Just under the drawer's own layer. Grey behind every photo (#670). The photo and the info are placed by pvGeometry:
        the info beside the photo when there is room, under it when not (#731). No glow here: the halo of #614 stays in
        full-view only. */
-    .preview-view { position: fixed; z-index: calc(var(--z-drawer) - 10); background: #3a3a3e; }
+    .preview-view { position: fixed; z-index: calc(var(--z-drawer) - 10); background: var(--behind-photo); }
     .preview-view[hidden] { display: none; }
     /* #932: the frame column's right edge, a 6 px grab zone over the border with the photo pane */
     #fc-handle { position: fixed; z-index: calc(var(--z-drawer) + 5); cursor: col-resize; touch-action: none; }
@@ -1333,16 +1338,14 @@
     #fc-handle::after { content: ""; position: absolute; left: 2px; top: 0; bottom: 0; width: 2px; background: var(--accent, #5ec8c8); opacity: 0; transition: opacity .12s; }
     #fc-handle:hover::after, #fc-handle.dragging::after { opacity: .35; }
     .preview-view .pv-photo { position: absolute; overflow: hidden; }
-    /* #881: the full-view magnifier in the photo's top-right corner (#867's icon button, a 24 px outline glass, teal on hover); the head button's » replaces its ✕ while preview-view is open */
-    .preview-view .pv-magnify { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 3; }
+    /* #881: the full-view magnifier in the photo's top-right corner (#867's icon button, a 24 px outline glass, teal on hover); the ✕ to its right closes the photo (#1184) */
+    .preview-view .pv-magnify { position: absolute; top: 8px; right: 52px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 3; }
+    .preview-view .pv-close { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 5; }
+    .preview-view .pv-close:hover { background: rgba(0, 0, 0, .55); }
+    .preview-view .pv-close .mask-ico { width: 24px; height: 24px; }
     .preview-view .pv-magnify:hover { background: rgba(0, 0, 0, .55); }
     .preview-view .pv-magnify .mask-ico { width: 24px; height: 24px; }
-    .stack-loupe [data-act="back"] .hb-exp { display: none; }
-    .stack-loupe [data-act="back"] .mask-ico { width: 16px; height: 16px; vertical-align: -3px; }
-    .stack-loupe .hb-closestack { display: none; } /* in the plain drawer the single button is already the ✕ (#899) */
-    body.preview-view-open .stack-loupe .hb-closestack { display: inline-block; }
-    body.preview-view-open .stack-loupe [data-act="back"] .hb-x { display: none; }
-    body.preview-view-open .stack-loupe [data-act="back"] .hb-exp { display: inline; }
+    body.preview-view-open .stack-loupe [data-act="back"] { display: none; } /* #1184: the photo has the ✕ */
     .preview-view img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
     .preview-view .pv-pic { opacity: 0; }
     .preview-view .pv-pic.shown { opacity: 1; }
@@ -1373,7 +1376,7 @@
       transform: translateX(100%); visibility: hidden; transition: transform .18s ease-out, visibility 0s linear .18s; }
     .preview-view[data-info="open"] .pv-details { transform: translateX(0); visibility: visible; transition: transform .18s ease-out, visibility 0s; }
     @media (prefers-reduced-motion: reduce) { .preview-view .pv-details { transition: none; } }
-    .preview-view .pv-info-btn { position: absolute; top: 8px; right: 52px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 5; }
+    .preview-view .pv-info-btn { position: absolute; top: 8px; right: 96px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 5; }
     .preview-view .pv-info-btn:hover { background: rgba(0, 0, 0, .55); }
     .preview-view .pv-info-btn.on { color: var(--mask); background: rgba(57, 195, 212, .22); }
     .preview-view .pv-info-btn .mask-ico { width: 24px; height: 24px; }
@@ -1498,6 +1501,7 @@
       padding: 8px 10px; border-radius: 5px; cursor: pointer;
     }
     .ctx-menu button:hover { background: var(--raised); }
+    .ctx-key { float: right; margin-left: 24px; color: var(--dim); }
     .ctx-sep { height: 1px; background: var(--line); margin: 4px 2px; }
     .removed-list h4 { margin: 14px 0 4px; font-size: calc(13px * var(--text-scale)); display: flex; align-items: center; gap: 10px; }
     .removed-list .rm-row { display: flex; align-items: center; gap: 10px; padding: 3px 0; font-size: calc(13px * var(--text-scale)); }
@@ -1588,7 +1592,7 @@
       position: fixed; left: 0; right: 0; z-index: var(--z-sticky);
       display: flex; align-items: center; gap: 18px;
       padding: 7px 26px;
-      background: #1c1c1f; /* solid: nothing shows through it (#964; it was 93% with a blur) */
+      background: var(--bg); /* solid: nothing shows through it (#964; it was 93% with a blur) */
       border-bottom: 1px solid var(--line);
     }
     /* The lesson from the Lightroom banner: an author `display` outranks the
@@ -1980,8 +1984,20 @@
     .export-warn { margin: 8px 0 0; font-size: calc(12px * var(--text-scale)); color: #e0a040; min-height: 1lh; }
     .export-warn[hidden] { display: block; visibility: hidden; } /* #973 */
     .export-go { display: flex; gap: 8px; margin-top: 18px; }
-    .export-now { max-width: 320px; max-height: 240px; border-radius: 6px; display: block; }
+    .export-screen.running { width: 100%; }
+    .export-progress { text-align: center; }
+    #export-stage { position: relative; overflow: hidden; margin: 0 -18px; }
+    .export-slide { position: absolute; border-radius: 6px; overflow: hidden; background: var(--raised); box-shadow: 0 0 14px rgba(0,0,0,.7); display: grid; place-items: center; transition: left .25s ease, top .25s ease, width .25s ease, height .25s ease, opacity .25s ease; }
+    .export-slide img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+    .export-slide img[hidden] { display: none; }
+    .export-slide.now::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--accent); border-radius: 6px; }
+    .export-slide-name { font-size: calc(11px * var(--text-scale)); color: var(--dim); padding: 4px; overflow-wrap: anywhere; }
+    .export-mark { position: absolute; left: 6px; top: 4px; z-index: 1; font-size: calc(18px * var(--text-scale)); color: #e0a040; text-shadow: 0 0 4px #000; }
+    @media (prefers-reduced-motion: reduce) { .export-slide { transition: none; } }
+    .export-sides { display: flex; justify-content: space-between; margin-top: 8px; font-size: calc(12px * var(--text-scale)); color: var(--dim); }
     .export-nowname { font-size: calc(12px * var(--text-scale)); color: var(--dim); margin: 4px 0 10px; }
+    .export-progress .export-bar { width: min(420px, 100%); margin: 0 auto; }
+    .export-progress .export-go { justify-content: center; }
     .export-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
     .export-fill { height: 100%; background: var(--accent); transition: width .3s; }
     .export-fails { font-size: calc(12px * var(--text-scale)); color: #e0a040; padding-left: 18px; }
@@ -2028,6 +2044,14 @@
     /* the download card (#1169, STYLE.md): one raised card for every tool that needs a download */
 .dl-card { display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 2px 8px rgba(0,0,0,.35); }
 .dl-card[hidden] { display: none; }
+.dl-head { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 0 0 12px; }
+.dl-head #dl-all[hidden] { display: none; }
+.dl-row { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); }
+.dl-row .dl-about { flex: 1; min-width: 0; }
+.dl-row .dl-about small, .dl-row .dl-size, .dl-ran { color: var(--muted, #999); font-size: calc(12px * var(--text-scale)); }
+.dl-row .dl-card { width: 220px; flex: none; margin: 0; padding: 0; border: 0; box-shadow: none; background: none; align-items: flex-end; }
+.dl-row .dl-card[hidden] { display: flex; visibility: hidden; }
+.dl-row .dl-card progress, .dl-row .dl-line, .dl-row .dl-why { align-self: stretch; }
 .dl-title { font-weight: 600; }
 .dl-line, .dl-why { font-size: calc(12px * var(--text-scale)); color: var(--muted, #999); }
 .dl-why { color: var(--danger, #e66); }
@@ -2384,6 +2408,7 @@
        no badges, no label edge, no pick or reject outline. The focused tile has a thin outline (so the keyboard works) and a selected one the
        same; a hover shows the name faintly. Grid and Stacks are not touched. */
     body.bento-view .stack-loupe { --tile-line: 0px; --photo-inset: 0px; }
+    body.bento-view .stack-loupe .loupe-scroll { overflow-anchor: none; } /* layoutBento holds the place itself (#1182) */
     body.bento-view .stack-loupe .frame-grid figure { background: none; border-radius: 10px; overflow: hidden; }
     body.bento-view .stack-loupe .frame-grid figure > img:not(.winnow-zoom) { width: 100%; height: 100%; margin: 0; border-radius: 10px; object-fit: cover; }
     body.bento-view .stack-loupe .frame-grid figure .flag-badge, body.bento-view .stack-loupe .frame-grid figure .q-badge,
@@ -2787,6 +2812,7 @@
           <button type="button" class="nav-tab" data-section="appearance"><span class="settings-icon"></span><span>Appearance</span></button>
           <button type="button" class="nav-tab" data-section="keyboard"><span class="settings-icon"></span><span>Keyboard</span></button>
           <button type="button" class="nav-tab" data-section="integrations"><span class="settings-icon"></span><span>Integrations</span></button>
+          <button type="button" class="nav-tab" data-section="downloads"><span class="settings-icon"></span><span>Downloads</span></button>
           <button type="button" class="nav-tab" data-section="advanced"><span class="settings-icon"></span><span>Advanced</span></button>        </nav>
         <div class="settings-panes">
 
@@ -3126,6 +3152,13 @@
             </div>
           </section>
 
+          <section class="settings-pane" data-section="downloads" hidden>
+            <h2>Downloads</h2>
+            <p class="hint">Extras that some tools need. Each is downloaded once and then works offline.</p>
+            <div class="dl-head"><button type="button" class="btn primary" id="dl-all" hidden></button><div id="dl-ran" class="dl-ran" role="status"></div></div>
+            <div id="downloads-list"></div>
+          </section>
+
           <section class="settings-pane" data-section="advanced" hidden>
             <h2>Advanced</h2>
             <div class="field">
@@ -3216,6 +3249,7 @@
   <script src="./stack-cards.js"></script>
   <script src="./stack-quality.js"></script>
   <script src="./stack-column.js"></script>
+  <script src="./bento.js"></script>
   <script src="./drawer-layout.js"></script>
   <script src="./frame-flags.js"></script>
   <script src="./rotate.js"></script>
@@ -3226,6 +3260,7 @@
   <script src="./privacy.js"></script>
   <script src="./problem-report.js"></script>
   <script src="./load-check.js"></script>
+  <script src="./background.js"></script>
   <script src="./update-notice.js"></script>
   <script src="./import_basket.js"></script>
   <script src="./import_dups.js"></script>

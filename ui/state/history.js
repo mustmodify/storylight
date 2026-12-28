@@ -51,6 +51,14 @@
     return { entries, cursor: h.cursor };
   };
 
+  /// The location at the cursor, replaced by what it turned out to be: what is ahead stays.
+  const replace = (h, loc) => {
+    if (!current(h) || !loc || !loc.screen) return h;
+    const entries = h.entries.slice();
+    entries[h.cursor] = { ...loc, scroll: entries[h.cursor].scroll };
+    return { entries, cursor: h.cursor };
+  };
+
   const move = (h, dir, ok) => {
     for (let i = h.cursor + dir; i >= 0 && i < h.entries.length; i += dir) {
       if (!ok || ok(h.entries[i])) return { h: { entries: h.entries, cursor: i }, loc: h.entries[i] };
@@ -63,6 +71,6 @@
   const canBack = (h, ok) => !!back(h, ok);
   const canForward = (h, ok) => !!forward(h, ok);
 
-  S.history = { empty, push, setScroll, back, forward, canBack, canForward, current, same, MAX };
+  S.history = { empty, push, setScroll, replace, back, forward, canBack, canForward, current, same, MAX };
   if (typeof module !== "undefined" && module.exports) module.exports = S;
 })(typeof window !== "undefined" ? window : globalThis);

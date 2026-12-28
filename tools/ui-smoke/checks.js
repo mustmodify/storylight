@@ -6,6 +6,8 @@
 // (what the UI computes and what it asks the backend to do), not about markup.
 //
 // Results land in window.__SL_RESULTS and are rendered into the page.
+// #1185: noted before any section empties the call log
+const bgReadAtStart = window.__SL_CALLS.some((c) => c.cmd === "background_get");
 (function () {
   const results = [];
   window.__SL_RESULTS = results; // from the start: a run that hangs can say which check it got to (#1154)
@@ -40,7 +42,7 @@
   // A skip is declared (#775): `SKIPS` names every check that may skip, so a skip appears only where someone decided it would. The
   // set a run skips was moving with the machine's timing (a check that waits for a frame passed in one run and skipped in the next, and
   // the total moved by a few), and a check that silently stopped running read as green. An undeclared skip is a FAILURE.
-  const SKIPS = new Set(["#1136: ...a redraw that keeps the place shows the same card at the same height", "/numbers shows the numbers", "leaving the merge screen with a preview open: no loop error", "a flag press records ui_paint after ui_sync", "a home fact draws Home", "after Back the picture is inside the pane", "drop zones", "frame columns at level 3: the page", "splash stops on a busy machine", "the arriving class is gone a frame later", "...and the glide ends: the transform is cleared and the card sits in its place", "the card template draws the markup of the string builder", "the drawer template", "the late key press's report carries input_handling", "the next frame calls the renderer exactly once", "the section follows the store"]);
+  const SKIPS = new Set(["#1177: ...a fast scroll to the end asks for the tiles where it stops, not the ones passed", "#1177: ...scrolling to the end of bento gives those tiles theirs, and not the ones passed over", "#1177: ...scrolling to the end of grid gives those tiles theirs, and not the ones passed over", "#1136: ...a redraw that keeps the place shows the same card at the same height", "/numbers shows the numbers", "leaving the merge screen with a preview open: no loop error", "a flag press records ui_paint after ui_sync", "a home fact draws Home", "after Back the picture is inside the pane", "drop zones", "frame columns at level 3: the page", "splash stops on a busy machine", "the arriving class is gone a frame later", "...and the glide ends: the transform is cleared and the card sits in its place", "the card template draws the markup of the string builder", "the drawer template", "the late key press's report carries input_handling", "the next frame calls the renderer exactly once", "the section follows the store"]);
   /// A stack card's counts as the bar's hover lists them (#1107), joined as the old caption line was.
   const cardCounts = (root) => [...root.querySelectorAll(".card-stats span:not(.st-head):not(.st-ori):not(.st-time):not(.st-short)")].map((s) => s.textContent).join(" \u00b7 ");
   /// What the Import screen puts in the bottom card (#1110), or says of a clean card delete, handed on to `window.alert` so that the checks that
@@ -1345,7 +1347,7 @@
       ok("the Grid with Shortlisted ticked shows exactly the shortlisted photos, flat, in the collection's Sort order (shoot time)", names() === "acef", names());
       ok("...with no stack tiles: no card in the drawer, the stack column is hidden", !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack") && getComputedStyle(body).display === "none");
       ok("...and the drawer starts at the left edge: there is no stack column beside it", getComputedStyle(document.querySelector(".stack-loupe")).left === "0px");
-      ok("the header says how many are shown and hidden, and the title is Grid", sub() === "4 photos \u00b7 2 hidden" && document.querySelector(".stack-loupe .loupe-title").textContent === "Grid", sub());
+      ok("the header says how many are shown and hidden, and the view is Grid", sub() === "4 photos \u00b7 2 hidden" && SL.getState().view.library.view === "grid", sub());
       setFlags({ "e:/x/f.cr3": 1, "e:/x/a.cr3": -1 });
       document.querySelector('#card-sort-grid [data-sort="flag"]').click();
       ok("the drawer's Sort card is the collection's Sort: Flag puts the pick first, the reject last", sortKeys.collection === "flag" && gridViewOpen() && names() === "fcea", names() + " " + sortKeys.collection);
@@ -1403,7 +1405,9 @@
       ok("(e back on it, via the store)", names() === "acef", names());
 
       // ---- what a stack has that the Grid must not
-      ok("no rename: no pencil, and the title does nothing when clicked", !document.querySelector(".stack-loupe .loupe-rename") && (document.querySelector(".stack-loupe .loupe-title").click(), !document.querySelector(".stack-loupe .loupe-namerow input")));
+      ok("no stack rename: no pencil, and a click on the title edits the collection's name", !document.querySelector(".stack-loupe .loupe-rename") && (document.querySelector(".stack-loupe .loupe-title").click(), !!document.querySelector(".stack-loupe .loupe-namerow input.collection-title-input") && !document.querySelector(".stack-loupe .loupe-title-input")));
+      press("Escape", {}, document.querySelector(".stack-loupe .loupe-namerow input"));
+      ok("...and Esc ends the edit only: the view stays open", gridViewOpen() && !document.querySelector(".stack-loupe .loupe-namerow input"));
       ok("no Utilities card: no Auto fix of the whole stack, no Dissolve", !document.querySelector('.stack-loupe [data-act="dissolve"], .stack-loupe [data-act="auto-stack"], .stack-loupe #menu-stack-utilities'));
       ok("no stack Sort card (Sort is the collection's)", !document.querySelector(".stack-loupe #card-sort-stack"));
       ok("no Winnow: the View card has no Grid / Winnow rows, the key does nothing", !document.querySelector(".stack-loupe [data-view-mode]") && (press("w"), !winnowState.on && !document.body.classList.contains("winnow-view")) && (winnowToggle(true), !winnowState.on));
@@ -1450,15 +1454,15 @@
       document.querySelector('.stack-loupe [data-act="back"]').click();
       ok("the close button of the drawer does the same", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
       document.querySelector('#card-view-collection [data-view-collection="grid"]').click();
-      document.querySelector(".stack-loupe .loupe-coll").click();
-      ok("...and so does the collection link above the title", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      press("Escape");
+      ok("...and so does Esc", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
 
       // a collection entered again opens in the remembered view once its stacks are in
       rememberCollectionView("E:/x", "bento");
       armRememberedView(openCollection);
       ok("entering a collection left in the Bento arms it (and the pre-#900 \"shortlist\" is Stacks)", !!gridViewPending && gridViewPending.view === "bento" && !gridViewOpen());
       tryRememberedView();
-      ok("...and opens the Bento when the stacks are in", gridViewOpen() && SL.getState().view.library.view === "bento" && gridViewPending === null && document.querySelector(".stack-loupe .loupe-title").textContent === "Bento", String(gridViewPending));
+      ok("...and opens the Bento when the stacks are in", gridViewOpen() && SL.getState().view.library.view === "bento" && gridViewPending === null, String(gridViewPending));
       closeLoupe();
       armRememberedView({ path: "E:/y" });
       ok("a collection never left in it arms nothing", gridViewPending === null);
@@ -1470,24 +1474,16 @@
       ok("(and never, in all of it, did the real stacks change)", unchanged());
 
       // ---- the Bento (#900): the same drawer, the same photos, laid out as tiles of different sizes
-      const plan = (items, cols) => JSON.stringify(bentoPlan(items, cols).map((t) => [t.col, t.row, t.w, t.h]));
-      const one = { ar: 1.5 }, wide = { ar: 16 / 9 }, tall = { ar: 9 / 16 }, pickd = { ar: 1.5, pick: true };
-      ok("the bento rule: a pick is 2x2, a wide photo 2x1, a tall one 1x2, the rest 1x1", JSON.stringify([pickd, wide, tall, one, { ar: 1.6 }, { ar: 0.7 }].map((i) => bentoSpan(i, 4))) === JSON.stringify([{ w: 2, h: 2 }, { w: 2, h: 1 }, { w: 1, h: 2 }, { w: 1, h: 1 }, { w: 1, h: 1 }, { w: 1, h: 1 }]));
-      ok("...and never wider than the columns there are (a pick in one column is 1x1)", JSON.stringify(bentoSpan(pickd, 1)) === JSON.stringify({ w: 1, h: 1 }) && JSON.stringify(bentoSpan(wide, 1)) === JSON.stringify({ w: 1, h: 1 }));
-      ok("bentoPlan packs in order, each tile in the first free place", plan([pickd, one, one, one, one, wide, tall], 4) === "[[0,0,2,2],[2,0,1,1],[3,0,1,1],[2,1,1,1],[3,1,1,1],[0,2,2,1],[2,2,1,2]]", plan([pickd, one, one, one, one, wide, tall], 4));
-      ok("...a small tile fills the hole a big one left beside it", plan([wide, pickd, one], 3) === "[[0,0,2,1],[0,1,2,2],[2,0,1,1]]", plan([wide, pickd, one], 3));
-      ok("...no two tiles overlap, whatever the mix, and an empty set is an empty plan", (() => { const mix = Array.from({ length: 60 }, (_, i) => [one, wide, tall, pickd][(i * 7) % 4]); const cells = new Set(); for (const t of bentoPlan(mix, 5)) for (let r = 0; r < t.h; r++) for (let c = 0; c < t.w; c++) { const k = `${t.col + c},${t.row + r}`; if (cells.has(k) || t.col + c >= 5) return false; cells.add(k); } return bentoPlan([], 5).length === 0; })());
       closeLoupe();
       setFlagFilter("all");
       setFlags({ "e:/x/c.cr3": 1 });
       radio("bento").click();
       layoutDrawer();
       const bgrid = () => document.querySelector(".stack-loupe:not(.leaving) .frame-grid");
-      ok("choosing Bento opens the same drawer on the synthetic stack: titled Bento, the view says bento, no stacks, every photo (a to f)", gridViewOpen() && SL.getState().view.library.view === "bento" && document.querySelector(".stack-loupe .loupe-title").textContent === "Bento" && document.body.classList.contains("bento-view") && names() === "abcdef" && !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack"), names());
+      ok("choosing Bento opens the same drawer on the synthetic stack: the view says bento, no stacks, every photo (a to f)", gridViewOpen() && SL.getState().view.library.view === "bento" && document.body.classList.contains("bento-view") && names() === "abcdef" && !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack"), names());
       ok("...and remembered per collection as bento", rememberedCollectionView("E:/x") === "bento");
       ok("...its radio is on, in the header's card and the drawer's", document.querySelectorAll("[data-view-collection=bento]:checked").length >= 1 && !radio("grid").checked);
-      ok("the pick (c) is a 2x2 tile and the rest 1x1, placed on a CSS grid", bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display === "grid" && fig("c").dataset.bento === "2x2" && ["a", "b", "d", "e", "f"].every((n) => fig(n).dataset.bento === "1x1"), [...document.querySelectorAll(".stack-loupe .frame-grid figure")].map((f) => f.dataset.bento).join());
-      ok("...the pick's tile is as wide as two cells and a gap, and no tile overlaps another", (() => { const r = fig("c").getBoundingClientRect(), o = fig("a").getBoundingClientRect(); return r.width > o.width * 1.9 && r.height > o.height * 1.9; })());
+      ok("the Bento places its tiles itself (#1182)", bgrid().classList.contains("bento") && [...bgrid().querySelectorAll("figure[data-file]")].every((f) => f.style.position === "absolute"));
       // #923: the Bento shows the photo only; the focused tile is outlined; the keyboard still flags
       const bfigs = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure")];
       bfigs().forEach((f) => f.querySelector(".tile-line")?.getAnimations().forEach((x) => x.finish()));
@@ -1507,9 +1503,55 @@
       layoutDrawer();
       ok("the Filter applies in Bento: Picked shows only c", names() === "c", names());
       setFlagFilter("all");
+      // #1181: in Bento and Grid the header names the collection, at the size the Stacks view gives it, with and without a photo open
+      {
+        const d = () => document.querySelector(".stack-loupe:not(.leaving)");
+        const title = () => d().querySelector(".loupe-head h2");
+        const pageTitle = document.querySelector("#library-body .collection-head h2");
+        const size = (el) => `${getComputedStyle(el).fontSize} ${getComputedStyle(el).fontWeight}`;
+        const want = openCollection.name;
+        for (const view of ["bento", "grid"]) {
+          radio(view).click();
+          layoutDrawer();
+          const named = () => title().textContent === want && size(title()) === size(pageTitle) && parseFloat(getComputedStyle(title()).fontSize) >= 29;
+          ok(`#1181: in ${view} the header is the collection's name, as large as in Stacks`, named(), `${title().textContent} ${size(title())} / ${size(pageTitle)}`);
+          ok(`...with no small line above it, and the crumbs end at the collection (${view})`, !d().querySelector(".loupe-collrow, .loupe-coll") && $("library-crumbs").lastElementChild.textContent === want && $("library-crumbs").children.length === 3, $("library-crumbs").textContent);
+          ok(`...and the View card says ${view}`, d().querySelector(`#card-view-stack [data-view-collection="${view}"]`).checked);
+          const g = displayedStack();
+          previewViewOpen(g.frames[0].path, g);
+          layoutDrawer();
+          ok(`...and the same with a photo open (${view})`, previewViewIsOpen() && named() && title().getBoundingClientRect().height > 0, `${title().textContent} ${size(title())}`);
+          const cs = getComputedStyle(title());
+          ok(`...in a narrow column it takes two lines at most, then is cut (${view})`, cs.webkitLineClamp === "2" && cs.overflow === "hidden", `${cs.webkitLineClamp} ${cs.overflow}`);
+          const x = document.querySelector(".preview-view .pv-close");
+          ok(`#1184: in ${view} with a photo open the header has no ✕, and the photo has one`, d().querySelector('[data-act="back"]').getBoundingClientRect().width === 0 && !!x && x.getBoundingClientRect().width > 0);
+          x?.click();
+          layoutDrawer();
+          ok(`...which closes only the photo: ${view} stays`, !previewViewIsOpen() && gridViewOpen() && SL.getState().view.library.view === view && d().querySelector('[data-act="back"]').getBoundingClientRect().width > 0);
+          previewViewClose();
+          layoutDrawer();
+        }
+        title().click();
+        const input = title().querySelector("input");
+        ok("#1181: a click on it renames the collection, as in Stacks", !!input && input.value === want && title().querySelector("input").classList.contains("collection-title-input"));
+        if (input) {
+          input.value = "Renamed here";
+          const before = window.__SL_CALLS.length;
+          press("Enter", {}, input);
+          const sent = window.__SL_CALLS.slice(before).filter((c) => c.cmd === "bus_request" && c.args.topic === "collection.name.set");
+          ok("...one rename, and every place that says the name takes it", sent.length === 1 && title().textContent === "Renamed here" && pageTitle.textContent === "Renamed here" && $("crumb-coll").textContent === "Renamed here" && gridViewOpen(), `${sent.length} title=${title().textContent} page=${pageTitle.isConnected}:${pageTitle.textContent} crumb=${$("crumb-coll").textContent} open=${gridViewOpen()} name=${openCollection.name}`);
+          openCollection.name = want; // an undo's redraw puts the old name back
+          renameGridTitle();
+          ok("...and a redraw of the collection repaints it", title().textContent === want, title().textContent);
+          pageTitle.textContent = want;
+          $("crumb-coll").textContent = want;
+        }
+        radio("bento").click();
+        layoutDrawer();
+      }
       document.querySelector('.stack-loupe #card-view-stack [data-view-collection="grid"]').click();
       layoutDrawer();
-      ok("Grid in the drawer's View card turns the same drawer into the even grid: titled Grid, no bento tiles left", gridViewOpen() && SL.getState().view.library.view === "grid" && !bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display !== "grid" && !fig("c").dataset.bento && !document.body.classList.contains("bento-view") && document.querySelector(".stack-loupe .loupe-title").textContent === "Grid" && rememberedCollectionView("E:/x") === "grid");
+      ok("Grid in the drawer's View card turns the same drawer into the even grid: no bento tiles left", gridViewOpen() && SL.getState().view.library.view === "grid" && !bgrid().classList.contains("bento") && !fig("c").style.position && !bgrid().style.height && !document.body.classList.contains("bento-view") && rememberedCollectionView("E:/x") === "grid");
       ok("#923: Grid still shows its names (the line under each photo)", bfigs().length >= 4 && bfigs().every((f) => { const l = f.querySelector(".tile-line"); return parseFloat(getComputedStyle(l).opacity) === 1 && getComputedStyle(l.querySelector(".tl-name")).display !== "none"; }));
       press("Escape");
       ok("(Esc closes it back to the stacks)", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
@@ -4073,7 +4115,7 @@
       ok("preview-view is on a grey background", grey(getComputedStyle(el()).backgroundColor), getComputedStyle(el()).backgroundColor);
       const pic = () => el().querySelector(".pv-pic");
       const info = () => el().querySelector(".pv-line");
-      ok("the filename is the first part of the one line under the photo, and there is no bar, foot, X or flag icon (#731)", info().querySelector(".pv-l1 .pv-name").textContent === "a.cr3" && !el().querySelector(".pv-bar, .pv-foot, .pv-close, .pv-mark, .pv-flag"), info().innerHTML.slice(0, 200));
+      ok("the filename is the first part of the one line under the photo, and there is no bar, foot or flag icon (#731; the ✕ on the photo is #1184)", info().querySelector(".pv-l1 .pv-name").textContent === "a.cr3" && !el().querySelector(".pv-bar, .pv-foot, .pv-mark, .pv-flag"), info().innerHTML.slice(0, 200));
       ok("no outline is drawn around the whole panel", getComputedStyle(el(), "::before").content === "none");
       const word = () => el().querySelector(".pv-flagword").textContent;
       const flagCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set");
@@ -4182,6 +4224,17 @@
       pvCaptionPaint();
       const mag = R(pvEl.querySelector(".pv-magnify")), ibtn = R(pvEl.querySelector(".pv-info-btn"));
       ok("the (i) button sits beside the magnifier, on the photo's top right, the same size", ibtn.right <= mag.left + 0.5 && Math.abs(ibtn.top - mag.top) <= 1 && Math.abs(ibtn.width - mag.width) <= 1 && R(pvPhoto).right >= mag.right - 0.5, `${ibtn.left}-${ibtn.right} ${mag.left}-${mag.right}`);
+      {
+        const row = () => [".pv-info-btn", ".pv-magnify", ".pv-close"].map((q) => pvEl.querySelector(q)).map((el) => (el ? R(el) : { left: 0, right: 0, top: 0, width: 0 }));
+        const inOrder = (r) => r.every((b, i) => b.width > 0 && Math.abs(b.top - r[0].top) <= 1 && (i === 0 || b.left >= r[i - 1].right - 0.5));
+        ok("#1184: the ✕ is last in the row: (i), magnifying glass, ✕, at the photo's top right, one size", inOrder(row()) && R(pvPhoto).right >= row()[2].right - 0.5 && R(pvPhoto).right - row()[2].right <= 12 && row().every((b) => Math.abs(b.width - row()[1].width) <= 1), JSON.stringify(row().map((b) => [b.left, b.right])));
+        ok("...and the details drawer starts under the row", parseFloat(getComputedStyle(pvEl.querySelector(".pv-details")).top) >= 44);
+        for (const [pane, dims] of [[300, [4000, 6000]], [1000, [1000, 4000]]]) {
+          setPane(pane, 800, dims);
+          ok(`...the three don't overlap, and stay on the photo, on a narrow portrait (${Math.round(R(pvPhoto).width)} px)`, inOrder(row()) && row()[0].left >= R(pvPhoto).left - 0.5, JSON.stringify([R(pvPhoto).left, row().map((b) => [b.left, b.right])]));
+        }
+        setPane(1000, 800, [6000, 4000]);
+      }
       // #925: the outline hugs the DISPLAYED picture: the crop's shape, swapped for an odd number of quarter turns
       {
         const crops = orientState().crops, bk = pathKey("E:/x/b.cr3");
@@ -7640,13 +7693,13 @@
     const savedElse = palette.else, savedExpanded = new Set(palette.expanded);
     try {
       r.open("5098");
-      const hit = (kind, name, collection, extra) => ({ kind, name, path: kind === "photo" ? `${collection}/${name}` : collection, collection, collection_leaf: String(collection).split("/").pop(), member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
+      const hit = (kind, name, collection, extra) => ({ kind, name, path: kind === "photo" ? `${collection}/${name}` : collection, collection, collection_leaf: String(collection).split("/").pop(), member: null, fuzzy: false, facts: { cover: kind === "photo" ? `${collection}/${name}` : null, first_at: null, photos: 1, stacks: 0 }, sensitive: false, locked: false, ...extra });
       palette.expanded = new Set();
       palette.else = {
         q: "5098",
         hits: [
           hit("photo", "BH1A5098.CR3", "E:/Safari"),
-          hit("stack", "Lions", "E:/Safari", { member: "BH1A5100.CR3", member_path: "E:/Safari/BH1A5100.CR3" }),
+          hit("stack", "Lions", "E:/Safari", { member: "BH1A5100.CR3", member_path: "E:/Safari/BH1A5100.CR3", member_paths: ["E:/Safari/BH1A5100.CR3", "E:/Safari/BH1A5101.CR3", "E:/Safari/BH1A5102.CR3"] }),
           hit("photo", "secret5098.CR3", "E:/Private", { sensitive: true }),
         ],
         timer: 0,
@@ -7656,14 +7709,11 @@
       paletteDraw();
       const row = (re) => r.rows().find((x) => x.classList.contains("else") && re.test(x.textContent));
       const photoRow = row(/BH1A5098/), stackRow = row(/Lions/);
-      const src = (x) => decodeURIComponent((x.querySelector("img.palette-thumb") || { src: "" }).src);
-      ok("a photo hit from another collection has its own thumbnail, as a photo in view does", !!photoRow && !!photoRow.querySelector("img.palette-thumb") && /E:\/Safari\/BH1A5098\.CR3/i.test(src(photoRow)), photoRow && photoRow.innerHTML);
-      ok("a stack hit shows its first frame (collection + member)", !!stackRow && /E:\/Safari\/BH1A5100\.CR3/i.test(src(stackRow)), stackRow && stackRow.innerHTML);
-      ok("the thumbnail is the same box as an in-view photo's (one class, empty alt: no broken-image mark)", photoRow.querySelector("img.palette-thumb").getAttribute("alt") === "" && photoRow.querySelector("img.palette-thumb").parentElement === photoRow);
+      const srcs = (x) => [...x.querySelectorAll("img")].map((i) => decodeURIComponent(i.src));
+      ok("a photo hit from another collection is its own picture, one flat one", !!photoRow && srcs(photoRow).length === 1 && /E:\/Safari\/BH1A5098\.CR3/i.test(srcs(photoRow)[0]), photoRow && photoRow.innerHTML);
+      ok("a stack hit is its first members, scattered, the first on top and square", !!stackRow && srcs(stackRow).length === 3 && /BH1A5100/i.test(srcs(stackRow)[2]) && !stackRow.querySelector(".pc-sheet:last-child").style.transform && [...stackRow.querySelectorAll(".pc-sheet")].slice(0, 2).every((e) => /rotate/.test(e.style.transform)), stackRow && stackRow.innerHTML);
+      ok("...an empty alt: no broken-image mark", srcs(stackRow).length === 3 && [...stackRow.querySelectorAll("img")].every((i) => i.getAttribute("alt") === ""));
       ok("a hit in a Sensitive collection stays text: no picture, and no name in the list", !r.rows().some((x) => /secret5098/.test(x.textContent)) && !r.rows().some((x) => x.querySelector("img") && /Private/.test(decodeURIComponent(x.querySelector("img").src))));
-      ok("a Go-to-collection row (the Sensitive banner's) has no picture either", paletteHitThumb({ kind: "collection", name: "Private", path: "E:/Private", collection: "E:/Private", member: null, facts: null, sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", locked: true }) === "");
-      ok("a stack hit with no first frame, or a collection hit, draws nothing (the tile has its cover)", paletteHitThumb({ kind: "stack", name: "s", path: "E:/c", collection: "E:/c", member: null }) === "" && paletteHitThumb({ kind: "collection", name: "c", path: "E:/c", collection: "E:/c", member: null }) === "");
-      ok("a stack hit draws the first frame the reply names (member_path); the page joins nothing", /E:\/c\/a\.cr3/i.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3", member_path: "E:/c/a.cr3" }))) && paletteHitThumb({ kind: "stack", name: "s", path: "E:/c", collection: "E:/c", member: "a.cr3" }) === "");
     } finally {
       palette.else = savedElse;
       palette.expanded = savedExpanded;
@@ -7733,7 +7783,7 @@
     try {
       r.open("s 581");
       const rows = r.rows().filter((x) => x.classList.contains("photo"));
-      ok("it lists the matching photos with thumbnails", rows.length === 3 && rows.every((x) => x.querySelector("img.palette-thumb")), rows.length);
+      ok("it lists the matching photos with thumbnails", rows.length === 3 && rows.every((x) => x.classList.contains("cell-photo") && x.querySelector(".pc-box img")), rows.length);
       ok("...and borders their stacks' tiles as you type", document.querySelector('.grouping[data-key="k1"]').classList.contains("palette-target"));
       const sent0 = sent("photo.flag.set").length + sent("stack.name.set").length + sent("stack.cover.set").length;
       r.type("search 5812");
@@ -9387,7 +9437,7 @@
       tabs.settings.click();
       ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && onScreen("settings"));
       const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
-      ok("it has the eleven sections, in order (Image quality and Images & Analysis between Develop and Export, #711, #1064; Appearance after Export, #1104; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,images,export,appearance,keyboard,integrations,advanced", order.join());
+      ok("it has the twelve sections, in order (Image quality and Images & Analysis between Develop and Export, #711, #1064; Appearance after Export, #1104; Downloads above Advanced, #1194; no Overflow section, its folders are in Organize, #896)", order.join() === "import,organize,culling,develop,quality,images,export,appearance,keyboard,integrations,downloads,advanced", order.join());
       const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
       try { localStorage.removeItem("settingsSection"); } catch (e) {}
       showSettingsSection("import");
@@ -10378,6 +10428,9 @@
             heads = [...document.querySelectorAll("#library-grid .lg-head")];
             tiles = [...document.querySelectorAll("#library-grid .lg-tile")];
             ok("...its tiles are eager thumbnails, none shimmering for a path it has no photo at", tiles.every((x) => x.querySelector("img").getAttribute("src").includes("thumb.localhost")));
+            tiles.find((x) => x.getAttribute("aria-label") === "b.cr3").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
+            ok("#1187: a photo in the Library's Photos view has Copy image", !!document.querySelector('#frame-menu [data-mact="copyimage"]:not([disabled])'));
+            hideFrameMenu();
             tiles.find((x) => x.getAttribute("aria-label") === "b.cr3").click();
             await new Promise((r) => setTimeout(r, 30));
             ok("a click on a photo opens its collection at that photo", JSON.stringify(entered[0]) === JSON.stringify(["E:/many", "b.cr3"]), JSON.stringify(entered));
@@ -14296,7 +14349,7 @@
           const before = files();
           const shownPath = previewView.path;
           const menu = drawer().querySelector("#menu-sort-stack");
-          const sortRect = R(menu), nameRect = R(drawer().querySelector(".loupe-title")), closeRect = R(drawer().querySelector('[data-act="back"]'));
+          const sortRect = R(menu), nameRect = R(drawer().querySelector(".loupe-title")), closeRect = R(drawer().querySelector(".loupe-head"));
           ok("at level 3 the Sort button is under the stack's name row, and on the column's side of the close button", sortRect.top >= nameRect.bottom - 1 && sortRect.right <= closeRect.right + 1, JSON.stringify([sortRect, nameRect, closeRect]));
           menu.click();
           const cardRect = R(drawer().querySelector("#card-sort-stack"));
@@ -16838,24 +16891,29 @@
         await wait(80);
         ok("...and so does the magnifier in the photo's corner, titled for the double click", fullViewIsOpen() && /double-click the photo/.test(document.querySelector(".preview-view .pv-magnify").title), String(fullViewIsOpen()));
         fullViewBack();
-        const head = document.querySelector('.stack-loupe [data-act="back"]');
-        ok("in preview-view the head button is » (close the photo), titled so", getComputedStyle(head.querySelector(".hb-exp")).display !== "none" && getComputedStyle(head.querySelector(".hb-x")).display === "none" && /Expand: close the photo/.test(head.title), head.title);
-        head.click();
+        // #1184: with a photo open the header has no ✕ and no »; the ✕ is on the photo and closes only the photo
+        const shownEl = (el) => !!el && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().width > 0;
+        const head = () => document.querySelector('.stack-loupe:not(.leaving) [data-act="back"]');
+        const onPhoto = () => document.querySelector(".preview-view .pv-close");
+        ok("#1184: with a photo open the stack's header has neither ✕ nor »", !shownEl(head()) && !document.querySelector('.stack-loupe [data-act="close-stack"], .stack-loupe .hb-exp'), head() && head().outerHTML);
+        ok("...and there is a ✕ on the photo, titled 'Close the photo (Esc)'", shownEl(onPhoto()) && !!onPhoto().closest(".pv-photo") && onPhoto().title === "Close the photo (Esc)", onPhoto() && onPhoto().title);
+        onPhoto()?.click();
         await wait(80);
-        ok("...and it closes preview-view with the stack still open", !previewViewIsOpen() && stackOpen());
-        ok("in the plain stack view the head button is ✕ (close the stack)", getComputedStyle(head.querySelector(".hb-x")).display !== "none" && /Close the stack/.test(head.title), head.title);
+        ok("...which closes the photo and nothing else: the stack is still open", !previewViewIsOpen() && stackOpen() && !fullViewIsOpen());
+        ok("with no photo open the header's ✕ is there, titled to close the stack", shownEl(head()) && head().textContent.trim() === "✕" && /Close the stack/.test(head().title), head().title);
         fullViewClose();
-
-        // #899: in preview-view an ✕ sits just left of the », closes the stack outright (preview-view with it), and is not shown in the plain drawer
-        const xBtn = document.querySelector('.stack-loupe [data-act="close-stack"]');
-        ok("in the plain stack view the extra ✕ is hidden (the head button is already the ✕)", !!xBtn && getComputedStyle(xBtn).display === "none");
         previewViewOpen(frames[0].path, g);
         await wait(80);
-        const xb = document.querySelector('.stack-loupe [data-act="close-stack"]'), bk = document.querySelector('.stack-loupe [data-act="back"]');
-        ok("in preview-view the ✕ is shown, immediately left of the », titled 'Close stack (Esc)'", getComputedStyle(xb).display !== "none" && xb.nextElementSibling === bk && xb.getBoundingClientRect().right <= bk.getBoundingClientRect().left + 1 && xb.title === "Close stack (Esc)", xb.title);
-        xb.click();
+        const name = document.querySelector(".stack-loupe:not(.leaving) .loupe-coll");
+        ok("#1184: from an open photo the collection's name above the stack's title is on screen", shownEl(name), name && name.outerHTML);
+        name.click();
         await wait(120);
-        ok("...and a click closes the stack and preview-view together", !previewViewIsOpen() && !stackOpen(), String(previewViewIsOpen()) + String(stackOpen()));
+        ok("...and one click on it closes the stack, photo and all", !previewViewIsOpen() && !stackOpen(), String(previewViewIsOpen()) + String(stackOpen()));
+        expandStack(g, null);
+        await wait(120);
+        head().click();
+        await wait(120);
+        ok("...and with no photo open the header's ✕ closes the stack", !stackOpen());
         expandStack(g, null);
         await wait(120);
 
@@ -18253,6 +18311,144 @@
         }
     } catch (e) {
       results.push({ name: "#1169 downloads (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #1194: Settings > Downloads lists every optional download, with Download all -------------------
+    {
+      const savedModels = maskModels, savedReq = Bus.request, wasScreen = SL.getState().view.screen, wasSection = SL.getState().view.settings.section;
+      try {
+        const sent = [], M = {};
+        for (const [id, bytes] of [["face", 100000000], ["person", 20000000], ["regions", 39000000], ["subject", 224000000], ["describe", 300000000], ["remove", 208000000], ["denoise", 59000000], ["newer", 5000000]]) {
+          M[id] = { id, bytes, what: `${id}: what the registry says`, installed: id === "face", task: null, done: 0, error: null };
+        }
+        let refuse = {};
+        Bus.request = async (topic, payload) => {
+          sent.push({ topic, payload });
+          if (topic === "models.list") return { models: Object.values(M).map((m) => ({ ...m })) };
+          if (topic === "models.download.run") {
+            if (refuse[payload.id]) throw new Error(refuse[payload.id]);
+            Object.assign(M[payload.id], { task: 80, done: 0, error: null });
+            return { task: 80 };
+          }
+          if (topic === "task.cancel") { Object.values(M).forEach((m) => { if (m.task === payload.task) m.task = null; }); return {}; }
+          return {};
+        };
+        const asked = () => sent.filter((c) => c.topic === "models.download.run").map((c) => c.payload.id);
+        const until = async (cond) => { for (let i = 0; i < 100 && !cond(); i++) await wait(50); return cond(); };
+        const pane = () => document.querySelector('.settings-pane[data-section="downloads"]');
+        const row = (id) => pane().querySelector(`[data-dl-card="page-${id}"]`)?.closest(".dl-row");
+        const all = () => document.getElementById("dl-all");
+        maskModels = null;
+        openSettings("downloads");
+        await until(() => !!row("face"));
+        const names = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
+        ok("#1194: Settings has a Downloads page just above Advanced, and it opens", names.indexOf("downloads") === names.indexOf("advanced") - 1 && !!pane() && !pane().hidden && /Extras that some tools need\. Each is downloaded once and then works offline\./.test(pane().textContent), names.join());
+        ok("#1194: every entry of models.list has a row with its size, one added later too", Object.keys(M).every((id) => !!row(id) && row(id).textContent.includes(`${Math.round(M[id].bytes / 1e6)} MB`)) && pane().querySelectorAll(".dl-row").length === 8, pane().textContent.slice(0, 300));
+        ok("#1194: ...named in the page's own words, with the registry's words for one it does not know", /Faces/.test(row("face").textContent) && /eyes-open/.test(row("face").textContent) && /Trained denoise/.test(row("denoise").textContent) && /newer: what the registry says/.test(row("newer").textContent), row("newer").textContent);
+        ok("#1194: an installed one says Installed, a missing one has a Download button", /Installed/.test(row("face").textContent) && !row("face").querySelector("button") && row("person").querySelector(".dl-go")?.textContent === "Download" && row("person").textContent.match(/20 MB/g).length === 1, row("face").textContent);
+        ok("#1194: Download all says what is still missing", !all().hidden && all().textContent === "Download all (855 MB)", all().textContent);
+        M.person.error = "no network";
+        M.regions.task = 81; M.regions.done = 10000000;
+        await refreshDownloads();
+        ok("#1194: a failure says why, with Try again", /no network/.test(row("person").textContent) && /Try again/.test(row("person").textContent), row("person").textContent);
+        ok("#1194: a download started elsewhere (a tool's card) shows its progress here, with Cancel", /10 of 39 MB/.test(row("regions").textContent) && !!row("regions").querySelector(".dl-cancel"), row("regions").textContent);
+        row("regions").querySelector(".dl-cancel").click();
+        await until(() => !!row("regions").querySelector(".dl-go"));
+        ok("#1194: ...and Cancel stops it", sent.some((c) => c.topic === "task.cancel" && c.payload.task === 81) && !!row("regions").querySelector(".dl-go"), row("regions").textContent);
+        M.person.error = null;
+        refuse = { regions: "Not downloaded: the drive is too full." };
+        const before = asked().length;
+        all().click();
+        await until(() => M.person.task != null);
+        await wait(700);
+        ok("#1194: Download all asks for one missing download at a time", asked().slice(before).join() === "person", asked().slice(before).join());
+        Object.assign(M.person, { installed: true, task: null });
+        await until(() => M.subject.task != null);
+        ok("#1194: ...carries on past one that is refused, which says why", asked().slice(before).join() === "person,regions,subject" && /drive is too full/.test(row("regions").textContent), asked().slice(before).join());
+        Object.assign(M.subject, { task: null, error: "broken pipe" });
+        await until(() => M.describe.task != null);
+        ok("#1194: ...and past one that fails", /broken pipe/.test(row("subject").textContent) && asked().at(-1) === "describe", asked().slice(before).join());
+        row("describe").querySelector(".dl-cancel").click();
+        await wait(900);
+        ok("#1194: Cancel on the one running stops the rest of Download all", asked().at(-1) === "describe" && M.describe.task === null && !all().disabled, asked().slice(before).join());
+        ok("#1194: ...and the run says how many came in and how many failed", document.getElementById("dl-ran").textContent === "1 downloaded, 2 failed.", document.getElementById("dl-ran").textContent);
+        ok("#1194: ...and the installed one is out of the total", all().textContent === "Download all (835 MB)", all().textContent);
+        Object.values(M).forEach((m) => Object.assign(m, { installed: true, task: null, error: null }));
+        await refreshDownloads();
+        ok("#1194: with nothing missing Download all is gone", all().hidden && !pane().querySelector(".dl-go"), all().textContent);
+        ok("#1194: the palette finds the page", PALETTE_WORDS.some((e) => e.words.includes("downloads") && e.view === "downloadsPage"));
+      } catch (e) {
+        results.push({ name: "#1194 downloads page (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        Bus.request = savedReq;
+        maskModels = savedModels;
+        showSettingsSection(wasSection);
+        setScreen(wasScreen);
+      }
+    }
+
+    // --- #1188: the export's progress is a carousel: what is done, what is being written, what is coming ------------------
+    {
+      const st = exportScreen;
+      const was = { run: st.run, status: st.status, screen: SL.getState().view.screen };
+      try {
+        const paths = Array.from({ length: 30 }, (_, i) => `E:/x/c${i}.cr3`);
+        const status = (index, more) => ({ task: 9, total: paths.length, index, current: paths[index - 1] || "", written: paths.slice(0, Math.max(index - 1, 0)), problems: [], done: false, cancelled: false, ...more });
+        showView("export");
+        const show = (index, more, list) => {
+          st.run = { task: 9, paths: list || paths };
+          st.status = status(index, more);
+          if (list) st.status.total = list.length;
+          renderExport();
+        };
+        const stage = () => $("export-stage");
+        const slides = () => [...stage().querySelectorAll(".export-slide")].sort((a, b) => a.dataset.i - b.dataset.i);
+        const slide = (i) => stage().querySelector(`.export-slide[data-i="${i}"]`);
+        const box = (el) => ({ x: parseFloat(el.style.left), w: parseFloat(el.style.width), h: parseFloat(el.style.height), o: parseFloat(el.style.opacity), z: +el.style.zIndex });
+        const text = () => $("export-body").textContent;
+        show(8);
+        const W = stage().clientWidth, cur = box(slide(7));
+        ok("#1188: the screen takes the window's width", W > window.innerWidth * 0.9, `${W} of ${window.innerWidth}`);
+        ok("#1188: the photo being written is in the middle, about half the window high, at most a third wide", slide(7).classList.contains("now") && Math.abs(cur.x + cur.w / 2 - W / 2) < 2 && cur.h <= window.innerHeight * 0.55 && cur.h >= Math.min(window.innerHeight * 0.45, (W / 3) / 1.5 - 2) && cur.w <= W / 3 + 1, JSON.stringify(cur));
+        const left = slides().filter((e) => +e.dataset.i < 7).map(box), right = slides().filter((e) => +e.dataset.i > 7).map(box);
+        ok("#1188: the exported ones are at the left in order, 3/4 as high, each partly under the one after it, to the left edge", left.length >= 2 && left.every((b, k) => Math.abs(b.h / cur.h - 0.75) < 0.02 && (k === 0 || (b.x > left[k - 1].x && b.z > left[k - 1].z && left[k - 1].x + left[k - 1].w > b.x))) && left[left.length - 1].x < cur.x && left[left.length - 1].z < cur.z && (left[0].x <= 30 || slides()[0].dataset.i === "0"), JSON.stringify(left));
+        const peek = left.map((b, k) => (k + 1 < left.length ? left[k + 1].x : cur.x) - b.x);
+        ok("#1188: ...the newest showing most and older ones less", peek.every((v, k) => k === 0 || v >= peek[k - 1] - 0.5), peek.map(Math.round).join());
+        ok("#1188: the next ones are at the right in order, whole, half as high, each smaller and dimmer", right.length >= 1 && Math.abs(right[0].h / cur.h - 0.5) < 0.02 && right.every((b, k) => b.x + b.w <= W + 1 && b.x >= cur.x + cur.w && (k === 0 || (b.x >= right[k - 1].x + right[k - 1].w && b.h < right[k - 1].h && b.o < right[k - 1].o))), JSON.stringify(right));
+        const wide = exportSlides(30, 7, 3200, 500, () => 1.5).filter((b) => b.i > 7);
+        ok("#1188: ...each smaller and dimmer than the one before", wide.length >= 3 && wide.every((b, k) => k === 0 || (b.h < wide[k - 1].h && b.o < wide[k - 1].o && b.x >= wide[k - 1].x + wide[k - 1].w)), JSON.stringify(wide));
+        ok("#1188: the pictures are asked for from what is stored, never made for this", slides().every((e) => /&stored=1$/.test(e.querySelector("img").src) && +/px=(\d+)/.exec(e.querySelector("img").src)[1] >= 320), slide(7).querySelector("img").src);
+        ok("#1188: ...and a photo with no stored picture is a plain tile with its name", slides().every((e) => e.textContent.includes(`c${e.dataset.i}.cr3`)));
+        ok("#1188: the words: Exporting 8 of 30, 7 exported, 22 to go, the file's name", /Exporting 8 of 30/.test(text()) && /7 exported/.test(text()) && /22 to go/.test(text()) && /c7\.cr3/.test(text()), text());
+        ok("#1188: only the pictures on the stage are asked for", slides().length < 20 && $("export-body").querySelectorAll("img").length === slides().length && /c7\.cr3/.test(decodeURIComponent(slide(7).querySelector("img").src)), `${slides().length}`);
+        const kept = slide(7), keptImg = kept.querySelector("img"), stageWas = stage(), cancelWas = $("export-cancel");
+        show(9);
+        ok("#1188: a step moves everything one place and keeps the elements", stage() === stageWas && $("export-cancel") === cancelWas && slide(7) === kept && kept.querySelector("img") === keptImg && slide(8).classList.contains("now") && !kept.classList.contains("now") && box(kept).x < cur.x);
+        show(20);
+        ok("#1188: several steps at once land on the newest", slide(19).classList.contains("now") && Math.abs(box(slide(19)).x + box(slide(19)).w / 2 - W / 2) < 2 && !slide(7) && /19 exported/.test(text()));
+        show(1);
+        ok("#1188: the first photo has nothing at the left", slides()[0].dataset.i === "0" && slide(0).classList.contains("now") && /0 exported/.test(text()));
+        show(30);
+        ok("#1188: the last has nothing at the right", slides()[slides().length - 1].dataset.i === "29" && slide(29).classList.contains("now") && /0 to go/.test(text()));
+        st.run = null;
+        renderExport();
+        show(1, {}, ["E:/x/only.cr3"]);
+        ok("#1188: one photo shows alone", slides().length === 1 && slide(0).classList.contains("now"));
+        st.run = null;
+        renderExport();
+        show(7, { written: paths.slice(0, 5), problems: [[paths[5], "no decoder"]] });
+        ok("#1188: a failed photo keeps its place with a warning mark, and is not counted", !!slide(5).querySelector(".export-mark") && !slide(4).querySelector(".export-mark") && /5 exported/.test(text()), text());
+        const still = [...document.styleSheets].flatMap((x) => [...x.cssRules]).some((r) => r.media && /prefers-reduced-motion/.test(r.media.mediaText) && /export-slide[^}]*transition:\s*none/.test(r.cssText));
+        const tr = getComputedStyle(slide(7)).transitionDuration.split(",").map(parseFloat);
+        ok("#1188: a step is a slide under 0.3 s, and none when less motion is asked for", still && Math.max(...tr) < 0.3 && (matchMedia("(prefers-reduced-motion: reduce)").matches || Math.max(...tr) > 0), `${still} ${tr}`);
+      } catch (e) {
+        results.push({ name: "#1188 export carousel (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        st.run = was.run;
+        st.status = was.status;
+        renderExport();
+        showView(was.screen);
+      }
     }
 
     // --- closing the window flushes the Develop edit first (#411) -----------------------------------------
@@ -21270,6 +21466,200 @@
       }
     }
 
+    // --- #1180: Back from a photo in Bento or Grid closes it; every Back and Forward lands one place away ------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, groupings, html: body.innerHTML, scan: scanActive, enter: enterCollection, ctx: developContext, path: currentDevelopPath, screen: SL.getState().view.screen, store: localStorage.getItem(COLLECTION_VIEW_STORE), describe: Object.getOwnPropertyDescriptor(window.__SL_CANNED, "library_describe") };
+      try {
+        const coll = { name: "x", path: "E:/x1180", count: 4, total_bytes: 0, start: "", end: "", present: true };
+        const mk = (key, names) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x1180/${n}.cr3`, captured: `10:0${n.charCodeAt(0) - 96}` })) });
+        const stacks = [mk("k1", ["a", "b"]), mk("k2", ["c", "d"])];
+        const show = (c) => { openCollection = c; showView("library"); groupings = stacks; renderCollection(); };
+        enterCollection = async (c) => { removeLoupe(); openGrouping = null; show(c); armRememberedView(c); };
+        window.__SL_CANNED.library_describe = coll;
+        scanActive = false;
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const settle = () => { SL.flush(); navObserve(); };
+        // where the user is, read from the screen
+        const where = () => {
+          const v = SL.getState().view;
+          if (v.screen === "develop") return `develop:${frameNameOf(v.develop.photo)}`;
+          if (!openCollection) return "list";
+          if (!stackOpen()) return "stacks";
+          const at = previewViewIsOpen() ? `:${frameNameOf(v.library.photo)}` : "";
+          return `${collectionViewNow()}${at}`;
+        };
+        const step = async (fn) => { await fn(); for (let i = 0; i < 100 && navState().going; i++) await sleep(20); await sleep(300); settle(); return where(); };
+        const back = () => step(() => window.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true })));
+        const fwd = () => step(() => window.dispatchEvent(new MouseEvent("mouseup", { button: 4, bubbles: true, cancelable: true })));
+        const dbl = (name) => step(() => document.querySelector(`.stack-loupe:not(.leaving) .frame-grid figure[data-file="${name}.cr3"]`).dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })));
+        const start = async () => { if (stackOpen()) closeLoupe(); localStorage.removeItem(COLLECTION_VIEW_STORE); show(coll); await sleep(450); noHistory(); settle(); };
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+
+        for (const view of ["bento", "grid"]) {
+          await start();
+          await step(() => openGridView(view));
+          const opened = await dbl("c");
+          const b = await back(), f = await fwd(), b2 = await back();
+          ok(`#1180: Back from a photo in ${view} closes it, the view stays ${view}, Forward opens it again`, opened === `${view}:c.cr3` && b === view && f === `${view}:c.cr3` && b2 === view, JSON.stringify([opened, b, f, b2]));
+        }
+
+        // the collections list, a collection, Bento, a photo, Develop, then all the way back and forward
+        await start();
+        await step(() => renderLibraryRoot());
+        noHistory(); settle();
+        const trail = [where()];
+        trail.push(await step(() => enterCollection(coll)));
+        trail.push(await step(() => openGridView("bento")));
+        trail.push(await dbl("c"));
+        trail.push(await step(() => previewViewEdit()));
+        const backs = [where()];
+        for (let i = 1; i < trail.length; i++) backs.push(await back());
+        ok("#1180: from Develop, each Back lands one place back, down to the collections list", backs.join() === trail.slice().reverse().join() && trail.join() === "list,stacks,bento,bento:c.cr3,develop:c.cr3", JSON.stringify([trail, backs]));
+        const fwds = [where()];
+        for (let i = 1; i < trail.length; i++) fwds.push(await fwd());
+        ok("#1180: ...and each Forward one place on, Bento and its photo included", fwds.join() === trail.join(), JSON.stringify(fwds));
+
+        // Grid to Bento and back
+        await start();
+        await step(() => openGridView("grid"));
+        await step(() => setCollectionView("bento"));
+        const g = await back(), bb = await fwd();
+        ok("#1180: Back after switching Grid to Bento returns to Grid, and Forward to Bento", g === "grid" && bb === "bento", JSON.stringify([g, bb]));
+
+        // a photo that has gone: the view it was in; a place that is what is already shown is passed over
+        await start();
+        await step(() => openGridView("bento"));
+        const b1 = await dbl("c");
+        await step(() => previewViewClose());
+        const before = where();
+        groupings = [stacks[0], mk("k2", ["d"])]; // the photo leaves the collection under the open view
+        await sleep(450);
+        settle();
+        const gone = await back();
+        ok("#1180: a place that would change nothing on screen (its photo is gone) is passed over", b1 === "bento:c.cr3" && before === "bento" && gone === "stacks", JSON.stringify([b1, before, gone]));
+      } catch (e) {
+        results.push({ name: "#1180 Back in Bento and Grid (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        noHistory();
+        enterCollection = saved.enter;
+        if (saved.describe) Object.defineProperty(window.__SL_CANNED, "library_describe", saved.describe); else delete window.__SL_CANNED.library_describe;
+        if (saved.store === null) localStorage.removeItem(COLLECTION_VIEW_STORE); else localStorage.setItem(COLLECTION_VIEW_STORE, saved.store);
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        developContext = saved.ctx; currentDevelopPath = saved.path;
+        setScreen(saved.screen);
+        body.innerHTML = saved.html;
+      }
+    }
+
+    // --- #1187: right-click > Copy image on every menu of one photo; the web view's own menu only in text ------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, groupings, html: body.innerHTML, scan: scanActive, screen: SL.getState().view.screen, store: localStorage.getItem(COLLECTION_VIEW_STORE), canned: window.__SL_CANNED.photo_clipboard_set, dev: devModeOn };
+      try {
+        openCollection = { name: "x", path: "E:/x1187", count: 4, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false;
+        const mk = (key, names) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x1187/${n}.cr3`, captured: `10:0${n.charCodeAt(0) - 96}` })) });
+        setScreen("library");
+        groupings = [mk("p1", ["a", "b", "c"]), mk("p2", ["d"])];
+        renderCollection();
+        selectedGroupings.clear();
+        window.__SL_CANNED.photo_clipboard_set = { width: 2560, height: 1707 };
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const rc = (el, more) => el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30, ...more })); // false when the web view's menu is prevented
+        const row = () => document.querySelector('#frame-menu [data-mact="copyimage"]');
+        const rows = () => [...document.querySelectorAll("#frame-menu button")].map((b) => b.dataset.mact);
+        const once = () => rows().filter((a) => a === "copyimage").length === 1 && rows().indexOf("copypath") === rows().indexOf("copyimage") + 1;
+        const copied = async () => {
+          const mark = window.__SL_CALLS.length;
+          row().click();
+          await sleep(30);
+          return window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "photo_clipboard_set").map((c) => c.args.path.split("/").pop()).join();
+        };
+        const offers = async (name, el, file) => {
+          rc(el);
+          const shown = !!row() && once() && !row().disabled && row().textContent === "Copy imageCtrl+C";
+          const got = shown ? await copied() : JSON.stringify(rows());
+          ok(`#1187: ${name} has Copy image, above Copy file path, with its key, and it copies that photo`, shown && got === file && !document.getElementById("frame-menu"), got);
+          hideFrameMenu();
+        };
+        const card = (k) => document.querySelector(`#library-body .grouping[data-key="${k}"] .stack`);
+        const fig = (n) => document.querySelector(`.stack-loupe:not(.leaving) .frame-grid figure[data-file="${n}.cr3"]`);
+
+        await offers("a single photo's card", card("p2"), "d.cr3");
+        selectedGroupings.clear();
+        rc(card("p1"));
+        ok("#1187: a stack's card copies its cover, as Ctrl+C does", !!row() && !row().disabled, JSON.stringify(rows()));
+        const cover = photoToCopy().path.split("/").pop(), got = await copied();
+        ok("...the same photo Ctrl+C would", got === cover, `${got} ${cover}`);
+        selectedGroupings.clear(); selectedGroupings.add("p1"); selectedGroupings.add("p2");
+        rc(card("p1"));
+        ok("#1187: with several cards selected the row is off and says why", !!row() && row().disabled && row().title === "Select one photo to copy", row() && row().title);
+        hideFrameMenu(); selectedGroupings.clear();
+
+        expandStack(groupings[0], null);
+        await sleep(60);
+        await offers("a photo in the drawer", fig("b"), "b.cr3");
+        frameSelection = new Set(["a.cr3", "b.cr3"]);
+        rc(fig("a"));
+        ok("#1187: with several photos selected the drawer's row is off, with Ctrl+C's words", !!row() && row().disabled && row().title === "Select one photo to copy", row() && row().title);
+        hideFrameMenu(); frameSelection.clear();
+        previewViewOpen("E:/x1187/c.cr3", groupings[0]);
+        await sleep(30);
+        await offers("preview-view", document.querySelector("#preview-view .pv-photo"), "c.cr3");
+
+        fullViewOpen("E:/x1187/b.cr3", groupings[0]);
+        const fv = () => document.getElementById("fullview");
+        const prevented = !rc(fv().querySelector(".fv-thumb"));
+        ok("#1187: full view's right-click is our menu: Copy image, Copy file path and Rotate", prevented && rows().join() === "copyimage,copypath,rotate-left,rotate-right", `${prevented} ${rows()}`);
+        fv().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        ok("...Esc closes the menu, not full view", !document.getElementById("frame-menu") && fullViewIsOpen() && previewViewIsOpen());
+        rc(fv());
+        goBack();
+        ok("...and so does the mouse's Back", !document.getElementById("frame-menu") && fullViewIsOpen());
+        await offers("full view", fv(), "b.cr3");
+        fullViewClose(false);
+        previewViewClose(true);
+        closeLoupe();
+
+        for (const view of ["grid", "bento"]) {
+          openGridView(view);
+          await sleep(60);
+          await offers(`a photo in ${view}`, fig("d"), "d.cr3");
+          closeLoupe();
+        }
+
+        ok("#1187: the web view's menu is prevented on the page's background", !rc(document.body));
+        const field = document.createElement("input"), words = document.createElement("p");
+        field.type = "text"; words.textContent = "some words to copy"; words.style.cssText = "position:fixed;left:0;top:0;z-index:9999;margin:0;user-select:text";
+        document.body.append(field, words);
+        ok("...not in a text field", rc(field));
+        const range = document.createRange(); range.selectNodeContents(words);
+        getSelection().removeAllRanges(); getSelection().addRange(range);
+        const at = range.getClientRects()[0];
+        ok("...nor on selected text", rc(words, { clientX: at.left + 2, clientY: at.top + 2 }), JSON.stringify([String(getSelection()), at.left, at.top, at.width]));
+        ok("...but it is, away from the selected text", !rc(document.body, { clientX: at.right + 300, clientY: at.bottom + 300 }));
+        getSelection().removeAllRanges(); field.remove(); words.remove();
+        devModeOn = true;
+        ok("#1187: in developer mode Shift + right-click is the web view's", rc(document.body, { shiftKey: true }) && !rc(document.body));
+        devModeOn = false;
+        ok("...and only in developer mode", !rc(document.body, { shiftKey: true }));
+      } catch (e) {
+        results.push({ name: "#1187 Copy image (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        hideFrameMenu();
+        try { if (fullViewIsOpen()) fullViewClose(false); closeLoupe(); } catch (e) {}
+        devModeOn = saved.dev;
+        selectedGroupings.clear(); frameSelection.clear(); noHistory();
+        if (saved.canned === undefined) delete window.__SL_CANNED.photo_clipboard_set; else window.__SL_CANNED.photo_clipboard_set = saved.canned;
+        if (saved.store === null) localStorage.removeItem(COLLECTION_VIEW_STORE); else localStorage.setItem(COLLECTION_VIEW_STORE, saved.store);
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        setScreen(saved.screen);
+        body.innerHTML = saved.html;
+      }
+    }
+
     // --- #876: naming a stack with one open leaves the open stack open ------------------------------------------
     {
       const body = document.getElementById("library-body");
@@ -22070,8 +22460,11 @@
       const quiet = Bus.request("test/echo", { x: 3 });
       await quiet;
       await new Promise((r) => setTimeout(r, 60));
+      // its own request only (#1193): the one before, with timing on, reports after a frame and can land in this window
+      const since = window.__SL_CALLS.slice(tn2);
+      const qreq = since.find((c) => c.cmd === "bus_request" && c.args.id === quiet.id);
       ok("off dev mode a request sends no stamps and no timing report",
-        !window.__SL_CALLS.slice(tn2).some((c) => c.cmd === "timing_report" || (c.cmd === "bus_request" && c.args.initiatedAt !== undefined)));
+        !!qreq && qreq.args.initiatedAt === undefined && qreq.args.sentAt === undefined && !since.some((c) => c.cmd === "timing_report" && c.args.report.id === quiet.id), JSON.stringify(qreq && qreq.args));
 
       window.__SL_BUS_FAIL = { "test/fail": "nope" };
       let err = null;
@@ -23570,6 +23963,9 @@
       results.push({ name: "palette outcome (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // a row's words: a square's two lines (#1186) joined as a line would say them
+    const rowText = (n) => (n.querySelector(".pc-text") ? [...n.querySelectorAll(".pc-text > *")].map((e) => e.textContent).join(" \u00b7 ") : n.textContent);
+
     // --- the "elsewhere" tier: after the pause, below a divider, local rows unmoved (#528, test 14) ---
     try {
       const r = paletteRig();
@@ -23580,7 +23976,7 @@
       try {
         palette.searchWideAfterMs = 80;
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
-        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: member || null });
+        const hit = (kind, name, collection, member) => ({ kind, name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: member || null, locked: true }); // an open Locked collection's: text, no picture (#1186)
         window.__SL_CANNED.library_search = [
           hit("collection", "Sunset probly dup", "E:/other/sunset"),
           hit("stack", "golden hour", "E:/other/ridge", "_T1A0001.CR3"),
@@ -23599,9 +23995,9 @@
         await wait(250);
         ok("elsewhere: after the pause the catalog is asked once, for the text", searches().length === before + 1 && searches()[before].args.text === "5811", JSON.stringify(searches().slice(before)));
         const after = labels();
-        const div = r.rows().findIndex((n) => n.classList.contains("divider"));
-        ok("elsewhere: a divider follows the local rows, which have not moved", div === local.length && after.slice(0, div).join("|") === local.join("|"), after.join(" / "));
-        const rest = after.slice(div + 1);
+        ok("elsewhere: the local squares have not moved, and no heading is between them and the rest (#1186)", after.slice(0, local.length).join("|") === local.join("|") && !r.rows().some((n) => n.classList.contains("divider")), after.join(" / "));
+        const div = local.length - 1;
+        const rest = after.slice(local.length);
         ok("elsewhere: at most 3 rows per collection, then '+N more'; 8 rows at most", rest.length <= 8 && rest.some((t) => t.startsWith("+2 more in zoo")) && rest.filter((t) => /_T1A5811/.test(t)).length === 3, rest.join(" / "));
         ok("elsewhere: each row says where it is", rest.some((t) => t === "Sunset probly dup (collection)") && rest.some((t) => t === "golden hour (stack · ridge)") && rest.some((t) => t === "_T1A5811a.CR3 · zoo"), rest.join(" / "));
         // #757: "+N more" opens its group in place; the input keeps the keyboard.
@@ -23611,7 +24007,7 @@
         ok("elsewhere: '+N more' opens the group in place, all five zoo photos, and the row is gone", opened.filter((t) => /_T1A5811/.test(t)).length === 5 && !r.rows().some((n) => n.classList.contains("more")), opened.join(" / "));
         ok("elsewhere: ...the palette lets the list grow and the input keeps focus", $("palette-list").classList.contains("expanded") && document.activeElement === $("palette-input"), String(document.activeElement && document.activeElement.id));
         r.type("search 5811x");
-        ok("elsewhere: typing again drops the rows until the next pause", !r.rows().some((n) => n.classList.contains("divider")));
+        ok("elsewhere: typing again drops the rows until the next pause", !r.rows().some((n) => /zoo|ridge|sunset/.test(n.textContent)), r.rows().map((n) => n.textContent).join(" / "));
         await wait(250);
         // Enter on a collection row opens it with the search kept as a filter.
         r.type("search 5811");
@@ -23651,7 +24047,7 @@
         // #943: a stack and a photo hit are tiles the size of a collection's, with their picture, name, where they are and date; a hit in a
         // Sensitive collection stays a row
         const at = Date.UTC(2026, 9, 5, 12) / 1000;
-        const tile = (kind, name, collection, member, facts, more) => ({ kind, name, path: kind === "photo" ? collection + "/" + name : collection, collection, member: member || null, facts, ...(more || {}) });
+        const tile = (kind, name, collection, member, facts, more) => ({ kind, name, path: kind === "photo" ? collection + "/" + name : collection, collection, collection_leaf: collection.split("/").pop(), member: member || null, facts, ...(more || {}) });
         window.__SL_CANNED.library_search = [
           tile("collection", "Zoo trip", "E:/other/zoo", null, { cover: "E:/other/zoo/a.CR3", first_at: at, photos: 40, stacks: 9 }),
           tile("stack", "golden hour", "E:/other/ridge", "_T1A0001.CR3", { cover: "E:/other/ridge/_T1A0001.CR3", first_at: at, photos: 3, stacks: 0 }),
@@ -23660,20 +24056,22 @@
         ];
         r.open("search 7777");
         await wait(250);
-        const tiles = [...document.querySelectorAll("#palette-list .palette-row.tile")];
+        const cells = [...document.querySelectorAll("#palette-list .palette-row.cell")];
         const sizeOf = (n) => { const b = n.getBoundingClientRect(); return Math.round(b.width) + "x" + Math.round(b.height); };
-        ok("elsewhere (#943): the collection, the stack and the photo are three tiles", tiles.length === 3, tiles.map((n) => n.textContent).join(" / "));
-        ok("elsewhere (#943): ...in that order, all one size", tiles.length === 3 && /Zoo trip/.test(tiles[0].textContent) && /golden hour/.test(tiles[1].textContent) && /_T1A7777/.test(tiles[2].textContent) && new Set(tiles.map(sizeOf)).size === 1, tiles.map(sizeOf).join(" "));
-        ok("elsewhere (#943): a stack's tile says stack and its count, with its first frame's picture and date ", tiles.length === 3 && /stack · 3 photos/.test(tiles[1].textContent) && /Oct 5, 2026/.test(tiles[1].textContent) && !!tiles[1].querySelector("img.pt-img[src*='_t1a0001' i]"), tiles[1] && tiles[1].textContent);
-        ok("elsewhere (#943): a photo's tile has its picture, its file name, where it is and its date", tiles.length === 3 && !!tiles[2].querySelector("img.pt-img[src*='_t1a7777' i]") && /_T1A7777\.CR3/.test(tiles[2].textContent) && /zoo/.test(tiles[2].textContent) && /Oct 5, 2026/.test(tiles[2].textContent), tiles[2] && tiles[2].textContent);
-        ok("elsewhere (#943): a hit in a Sensitive collection is not a tile", !tiles.some((n) => /_T1A8888/.test(n.textContent)));
-        palette.sel = r.rows().findIndex((n) => n.classList.contains("tile") && /golden hour/.test(n.textContent));
+        const boxOf = (n) => Math.round(n.querySelector(".pc-box").getBoundingClientRect().width);
+        ok("elsewhere (#1186): the collection, the stack and the photo are three squares, in that order", cells.length === 3 && /Zoo trip/.test(cells[0].textContent) && /golden hour/.test(cells[1].textContent) && /_T1A7777/.test(cells[2].textContent) && ["cell-collection", "cell-stack", "cell-photo"].every((c, i) => cells[i].classList.contains(c)), cells.map((n) => n.textContent).join(" / "));
+        ok("...all one size, so the outline is the same on all three", new Set(cells.map(sizeOf)).size === 1 && sizeOf(cells[0]) === "166x166", cells.map(sizeOf).join(" "));
+        ok("...a collection fills its square, a stack is 9 px in, a photo 14 px", cells.map(boxOf).join() === "166,148,138", cells.map(boxOf).join());
+        ok("...a stack says its count and collection, with its first frame's picture, the date in the tooltip", rowText(cells[1]) === "golden hour \u00b7 3 photos \u00b7 ridge" && /_t1a0001/i.test(cells[1].querySelector("img").src) && /Oct 5, 2026/.test(cells[1].title), rowText(cells[1]) + " | " + cells[1].title);
+        ok("...a photo says its file name and where it is", rowText(cells[2]) === "_T1A7777.CR3 \u00b7 zoo" && /_t1a7777/i.test(cells[2].querySelector("img").src) && /Oct 5, 2026/.test(cells[2].title), rowText(cells[2]) + " | " + cells[2].title);
+        ok("...a hit in a Sensitive collection has no square and no picture", !cells.some((n) => /_T1A8888/.test(n.textContent)) && ![...document.querySelectorAll("#palette-list img")].some((i) => /priv/i.test(decodeURIComponent(i.src))));
+        palette.sel = r.rows().findIndex((n) => n.classList.contains("cell") && /golden hour/.test(n.textContent));
         paletteDraw();
         entered.length = 0;
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
         r.key("Enter");
         await wait(50);
-        ok("elsewhere (#943): Enter on a stack tile opens that stack", entered.length === 1 && entered[0][1] === "_T1A0001.CR3", JSON.stringify(entered));
+        ok("elsewhere (#943): Enter on a stack's square opens that stack", entered.length === 1 && entered[0][1] === "_T1A0001.CR3", JSON.stringify(entered));
       } finally {
         window.enterCollection = realEnter;
         palette.searchWideAfterMs = realWait;
@@ -23691,8 +24089,8 @@
       const realWait = palette.searchWideAfterMs;
       const entered = [];
       const hit = (name, collection) => ({ kind: "photo", name, path: collection + "/" + name, collection, collection_leaf: String(collection).split("/").pop(), member: null });
-      const labelsOf = () => r.rows().filter((n) => n.classList.contains("photo") || n.classList.contains("else")).map((n) => n.textContent);
-      const rowFor = (re) => r.rows().find((n) => re.test(n.textContent));
+      const labelsOf = () => r.rows().filter((n) => n.classList.contains("photo") || n.classList.contains("else")).map(rowText);
+      const rowFor = (re) => r.rows().find((n) => re.test(rowText(n)));
       try {
         palette.searchWideAfterMs = 60;
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
@@ -23761,7 +24159,7 @@
       const entered = [];
       const asked = () => window.__SL_CALLS.filter((c) => c.cmd === "library_words_search");
       const avail = () => window.__SL_CALLS.filter((c) => c.cmd === "library_words_available");
-      const lookRows = () => r.rows().filter((n) => /photos that look like/.test(n.textContent));
+      const lookRows = () => r.rows().filter((n, i) => palette.view.rows[i] && palette.view.rows[i].look);
       try {
         palette.searchWideAfterMs = 60;
         window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
@@ -23796,23 +24194,33 @@
         r2.open("search butterfly on a flower");
         await wait(250);
         ok("words: with the text side installed the typed words are searched once, scoped to the library, 12 at most", asked().length === n0 + 1 && JSON.stringify(asked()[n0].args) === JSON.stringify({ text: "butterfly on a flower", scope: null, limit: 12 }), JSON.stringify(asked().slice(n0)));
-        const labels = r2.rows().map((n) => n.textContent);
-        const at = r2.rows().findIndex((n) => /photos that look like/.test(n.textContent));
-        ok("...they show under their own divider, best first, each saying where it is", at >= 0 && /look like .butterfly on a flower./.test(labels[at]) && labels[at + 1] === "_T1A0170.CR3 \u00b7 Ridge" && labels[at + 2] === "_T1A0171.CR3 \u00b7 Ridge", labels.join(" / "));
+        const looks = () => r2.rows().filter((n, i) => palette.view.rows[i] && palette.view.rows[i].look);
+        const labels = r2.rows().map(rowText);
+        ok("...they are photo squares, best first, each saying its collection, with no heading", looks().length === 2 && looks().every((n) => n.classList.contains("cell-photo") && rowText(n) === "Ridge") && /_T1A0170/.test(looks()[0].title) && /_T1A0171/.test(looks()[1].title) && !labels.some((t) => /look like/.test(t)), labels.join(" / "));
         ok("...a photo of a Sensitive or shut Locked collection is left out", !labels.some((t) => /hidden\.CR3|shut\.CR3/.test(t)), labels.join(" / "));
+        const blank = () => asked().filter((c) => c.args.text === "").length;
+        const b0 = blank();
+        palette.words.running = true; // as while a search is being read
+        r2.type("search butterfly on a flower?");
+        ok("#1196: a new phrase while a word search runs stops it at once", blank() === b0 + 1, `${b0} -> ${blank()}`);
+        palette.words.running = true;
+        paletteClose();
+        ok("#1196: closing the palette stops it too, and nothing is sent when none is running", blank() === b0 + 2 && (paletteClose(), paletteWordsStop(), blank() === b0 + 2), `${b0} -> ${blank()}`);
+        r2.open("search butterfly on a flower");
+        await wait(250);
         r2.type("search butterfly on a flower!");
-        ok("...typing again drops them until the next pause", r2.rows().filter((n) => /photos that look like/.test(n.textContent)).length === 0);
+        ok("...typing again drops them until the next pause", looks().length === 0);
         await wait(250);
         r2.type("search butterfly on a flower");
         await wait(250);
-        palette.sel = r2.rows().findIndex((n) => /^_T1A0171\.CR3/.test(n.textContent));
+        palette.sel = r2.rows().findIndex((n) => /^_T1A0171\.CR3/.test(n.title));
         paletteDraw();
         r2.key("Enter");
         await wait(60);
         ok("...Enter on one opens its collection at that photo", entered.length > 0 && entered[entered.length - 1][0] === "E:/Ridge" && entered[entered.length - 1][1] === "_T1A0171.CR3", JSON.stringify(entered));
         r2.open("search waterfall");
         await wait(250);
-        ok("...the rows follow the words typed now", r2.rows().filter((n) => /photos that look like/.test(n.textContent)).every((n) => /waterfall/.test(n.textContent)), r2.rows().map((n) => n.textContent).join(" / "));
+        ok("...the squares follow the words typed now", palette.words.q === "waterfall" && looks().length === 2, `${palette.words.q} ${looks().length}`);
       } finally {
         window.enterCollection = realEnter;
         palette.searchWideAfterMs = realWait;
@@ -24151,66 +24559,74 @@
           coll("Forest Test Shoot 1", "E:/p/forest1", { cover: "E:/p/forest1/a.cr3", first_at: Date.UTC(2026, 9, 5, 12) / 1000, photos: 1797, stacks: 156 }),
           coll("Forest Walk with a title long enough that it has to be cut short by an ellipsis rather than wrap", "E:/p/forest2", { cover: "E:/p/forest2/a.cr3", first_at: Date.UTC(2026, 6, 4, 12) / 1000, photos: 1, stacks: 1 }),
           coll("Forest never opened", "E:/p/forest3", { cover: null, first_at: null, photos: 0, stacks: 0 }),
-          { kind: "stack", name: "forest hat", path: "E:/p/forest1", collection: "E:/p/forest1", member: "b.cr3", fuzzy: false },
+          { kind: "stack", name: "forest hat", path: "E:/p/forest1", collection: "E:/p/forest1", member: "b.cr3", fuzzy: false, facts: { cover: "E:/p/forest1/b.cr3", first_at: null, photos: 3, stacks: 0 } },
         ];
         window.__SL_CANNED.library_describe = { path: "E:/p/forest1", name: "Forest Test Shoot 1", present: true };
+        window.__SL_CANNED.library_prints = { "E:/p/forest1": ["E:/p/forest1/b.cr3", "E:/p/forest1/a.cr3", "E:/p/forest1/c.cr3", "E:/p/forest1/d.cr3", "E:/p/forest1/e.cr3"] };
+        window.__SL_CALLS.length = 0;
         r.open("forest");
         await wait(250);
         const list = document.getElementById("palette-list");
-        const tiles = () => [...list.querySelectorAll(".palette-row.tile")];
-        const cmds = () => [...list.querySelectorAll(".palette-row.command")];
+        const tiles = () => [...list.querySelectorAll(".palette-row.cell-collection")];
         const rect = (el) => el.getBoundingClientRect();
-        ok("forest shows three collection tiles on the grid", tiles().length === 3 && list.classList.contains("grid") && list.classList.contains("tiled"), `${tiles().length} ${list.className}`);
-        // "forest" matches no command, so none is drawn: a command's cell is measured as the palette would draw it
-        const colW = parseFloat(getComputedStyle(list).gridTemplateColumns.split(" ")[0]);
-        const cellH = paletteCellHeight(list);
-        const rowGap = parseFloat(getComputedStyle(list).rowGap) || 0;
-        ok("each tile is one grid column wide: as wide as a command's cell", tiles().every((t) => Math.abs(rect(t).width - colW) <= 1.5), `${tiles().map((t) => Math.round(rect(t).width)).join(",")} vs ${Math.round(colW)}`);
-        ok("...and two command rows tall (two rows and the gap between)", tiles().every((t) => Math.abs(rect(t).height - (2 * cellH + rowGap)) <= 1.5), `${tiles().map((t) => Math.round(rect(t).height)).join(",")} vs ${Math.round(2 * cellH + rowGap)}`);
-        ok("...the grid's own numbers (JW's window is 320 x 106 at six across)", colW > 0 && cellH > 0, `${Math.round(colW)} x ${Math.round(2 * cellH + rowGap)}`);
-        const colGap = parseFloat(getComputedStyle(list).columnGap) || 0;
-        ok("the tiles sit on the grid's columns", tiles().every((t) => { const k = (rect(t).left - rect(list).left - parseFloat(getComputedStyle(list).paddingLeft || 0)) / (colW + colGap); return Math.abs(k - Math.round(k)) < 0.05; }), tiles().map((t) => Math.round(rect(t).left)).join(","));
+        await wait(100);
+        const sheets = (t) => [...t.querySelectorAll(".pc-sheet")];
         const t1 = tiles()[0];
-        ok("a tile has an image, a title, a date and a counts line", !!t1.querySelector("img.pt-img") && /Forest Test Shoot 1/.test(t1.querySelector(".pt-title").textContent) && t1.querySelector(".pt-date").textContent === "Oct 5, 2026" && t1.querySelector(".pt-counts").textContent === "1,797 photos \u00b7 156 stacks", t1.textContent);
-        ok("...the image is 3:2 and fills the tile's height", Math.abs(rect(t1.querySelector(".pt-img")).width / rect(t1.querySelector(".pt-img")).height - 1.5) <= 0.05 && Math.abs(rect(t1.querySelector(".pt-img")).height - rect(t1).height) <= 1.5, `${Math.round(rect(t1.querySelector(".pt-img")).width)}x${Math.round(rect(t1.querySelector(".pt-img")).height)} in ${Math.round(rect(t1).height)}`);
-        ok("...and it asks for the cached thumbnail, never a render", /thumb\.localhost/.test(t1.querySelector("img.pt-img").src) && !/rendered/.test(t1.querySelector("img.pt-img").src), t1.querySelector("img.pt-img").src);
-        ok("a count of one reads singular", /1 photo \u00b7 1 stack$/.test(tiles()[1].querySelector(".pt-counts").textContent), tiles()[1].querySelector(".pt-counts").textContent);
-        ok("a collection never opened says so instead of counts", tiles()[2].querySelector(".pt-counts").textContent === "not opened yet" && !tiles()[2].querySelector(".pt-date"), tiles()[2].textContent);
-        ok("a long title is cut with an ellipsis on one line", getComputedStyle(tiles()[1].querySelector(".pt-title")).textOverflow === "ellipsis" && getComputedStyle(tiles()[1].querySelector(".pt-title")).whiteSpace === "nowrap");
-        const overlaps = (t) => {
-          const ls = [...t.querySelectorAll(".pt-title, .pt-date, .pt-counts, .pt-both")].filter((e) => getComputedStyle(e).display !== "none").map(rect);
-          const tr = rect(t.querySelector(".pt-text"));
-          return ls.some((a, i) => ls.some((b, j) => j > i && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5)) || ls.some((a) => a.top < tr.top - 1 || a.bottom > tr.bottom + 1);
-        };
-        ok("no two text lines overlap, and every line is inside the tile", tiles().every((t) => !overlaps(t)), tiles().map(overlaps).join(","));
-        ok("a stack row of the same search still takes a whole line of the grid", (() => { const row = r.rows().find((n) => /forest hat/.test(n.textContent)); return !!row && Math.abs(rect(row).width - rect(list).width) <= 20; })());
-        // too short for three lines: the date and the counts share one
-        list.style.setProperty("--pal-cell-h", "18px");
-        paletteCompactTiles(list);
-        const dbg = tiles().map((t) => `${Math.round(rect(t).height)}:${t.querySelector(".pt-text").scrollHeight}/${t.querySelector(".pt-text").clientHeight}`).join(" ");
-        ok("a tile too short for three lines puts the date and the counts on one, and still does not overlap", tiles().slice(0, 2).every((t) => t.classList.contains("compact")) && tiles().every((t) => !overlaps(t)), `${tiles().map((t) => t.classList.contains("compact")).join(",")} ${tiles().map(overlaps).join(",")} ${dbg}`);
+        ok("forest shows three collection squares, then the stack's", tiles().length === 3 && list.querySelector(".palette-cells").children.length === 4 && list.classList.contains("pictures"), `${tiles().length} ${list.className}`);
+        ok("a collection says its name and count", rowText(t1) === "Forest Test Shoot 1 \u00b7 1,797 photos", rowText(t1));
+        const asked = window.__SL_CALLS.filter((c) => c.cmd === "library_prints").map((c) => c.args.paths.join());
+        ok("...the pictures under the cover are asked for once, for the collections shown that hold more than one", asked.length === 1 && asked[0] === "E:/p/forest1", JSON.stringify(asked));
+        const s1 = sheets(t1).map(rect);
+        ok("...a tidy stack of four: each one under is 4 px left and 4 px down, the cover on top", s1.length === 4 && [1, 2, 3].every((i) => Math.abs(s1[i - 1].left - (s1[i].left - 4)) < 0.6 && Math.abs(s1[i - 1].top - (s1[i].top + 4)) < 0.6) && /forest1\/a\.cr3/i.test(decodeURIComponent(sheets(t1)[3].querySelector("img").src)), s1.map((b) => `${b.left},${b.top}`).join(" "));
+        ok("...it asks for the cached thumbnail, never a render", [...t1.querySelectorAll("img")].every((i) => /thumb\.localhost/.test(i.src) && !/rendered/.test(i.src)));
+        ok("a collection of one photo has no sheets under it, and one never opened says so", sheets(tiles()[1]).length === 1 && /1 photo$/.test(rowText(tiles()[1])) && sheets(tiles()[2]).length === 1 && /not opened yet/.test(rowText(tiles()[2])), tiles().map(rowText).join(" | "));
+        const title = tiles()[1].querySelector(".pc-text b");
+        ok("a long title is cut with an ellipsis on one line, inside the fade", getComputedStyle(title).textOverflow === "ellipsis" && getComputedStyle(title).whiteSpace === "nowrap" && title.scrollWidth > title.clientWidth && rect(title).right <= rect(tiles()[1]).right + 0.5);
         r.type("forest");
         await wait(250);
 
-        // keys: arrows across and down, Enter opens the collection, unfiltered
+        // keys (#1186, ruled 5166): Left and Right are the text's until Up, Down or a Right at the end of the text goes into the squares
         const sel = () => r.rows().findIndex((n) => n.classList.contains("sel"));
-        palette.sel = r.rows().findIndex((n) => n.classList.contains("tile"));
+        const press = (key, mods) => { const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...(mods || {}) }); r.input.dispatchEvent(e); return e.defaultPrevented; };
+        palette.sel = 0;
         paletteDraw();
-        const first = sel();
-        r.key("ArrowRight");
-        ok("ArrowRight moves from tile to tile", sel() === first + 1 && !!r.rows()[sel()] && r.rows()[sel()].classList.contains("tile"), `${first} -> ${sel()} of ${r.rows().length}`);
-        r.key("ArrowLeft");
-        ok("ArrowLeft goes back", sel() === first);
-        r.key("ArrowDown");
-        ok("ArrowDown goes to what is below it on the screen: the next line, not the next place in the list", rect(r.rows()[sel()]).top >= rect(r.rows()[first]).bottom - 1 && sel() !== first, `${first} -> ${sel()}`);
-        r.key("ArrowUp");
-        ok("ArrowUp comes back to the tile", sel() === first, `${first} -> ${sel()}`);
-        ok("the selected tile has the same highlight as a selected command", getComputedStyle(r.rows()[sel()]).backgroundColor === (() => { const c = document.createElement("div"); c.className = "palette-row command sel"; list.appendChild(c); const b = getComputedStyle(c).backgroundColor; c.remove(); return b; })());
+        r.input.setSelectionRange(2, 2);
+        const midRight = press("ArrowRight");
+        const midLeft = press("ArrowLeft");
+        ok("with the caret mid-word Left and Right move the caret and leave the highlight", !midRight && !midLeft && sel() === 0, `${midRight} ${midLeft} ${sel()}`);
+        const end = r.input.value.length;
+        r.input.setSelectionRange(end, end);
+        ok("Right with the caret at the end goes into the squares, on to the next one", press("ArrowRight") && sel() === 1, String(sel()));
+        press("ArrowRight");
+        press("ArrowRight");
+        ok("...and there Right walks them in order across kinds: the stack's after the collections", sel() === 3 && r.rows()[sel()].classList.contains("cell-stack"), String(sel()));
+        press("ArrowLeft");
+        press("ArrowLeft");
+        press("ArrowLeft");
+        ok("...Left walks back to the first", sel() === 0);
+        const out = press("ArrowLeft");
+        const after = press("ArrowLeft");
+        ok("Left on the first square goes back to the text, the caret where it was; the next Left is the caret's", out && !after && sel() === 0 && r.input.selectionStart === end, `${out} ${after} ${r.input.selectionStart}`);
+        press("ArrowRight");
+        const shifted = press("ArrowLeft", { shiftKey: true });
+        const then = press("ArrowLeft");
+        ok("Shift with an arrow is the text's, from the squares too, and puts you back", !shifted && !then, `${shifted} ${then}`);
+        press("ArrowDown");
+        ok("Down puts you in the squares even with no row below", press("ArrowLeft") || sel() === 0);
+        press("ArrowDown");
+        press("Home");
+        ok("Home is the text's and puts you back", !press("ArrowLeft"));
+        press("ArrowDown");
+        r.input.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        ok("...so does a click in the box", !press("ArrowLeft"));
+        palette.sel = 0;
+        paletteDraw();
+        ok("the selected square has the accent outline round the cell", getComputedStyle(r.rows()[0]).outlineStyle === "solid" && getComputedStyle(r.rows()[0]).outlineWidth === "2px");
         entered.length = 0;
         r.key("Enter");
         await wait(50);
-        ok("Enter on a tile opens the collection, unfiltered", entered.length === 1 && entered[0][0] === "E:/p/forest1" && entered[0][1] === undefined, JSON.stringify(entered));
-        ok("a click on a tile does the same", (() => { r.open("forest"); return true; })());
+        ok("Enter on a square opens the collection, unfiltered", entered.length === 1 && entered[0][0] === "E:/p/forest1" && entered[0][1] === undefined, JSON.stringify(entered));
+        ok("a click on a square does the same", (() => { r.open("forest"); return true; })());
         await wait(250);
         entered.length = 0;
         tiles()[1].click();
@@ -24226,6 +24642,25 @@
         r.key("Enter");
         await wait(50);
         ok("a stack row of the search still opens its stack", entered.length === 1 && entered[0][1] === "b.cr3", JSON.stringify(entered));
+        // #1186: what doesn't fit waits behind "+N more", opened in place; a photo found by name and by what it shows is one square
+        const many = Array.from({ length: PALETTE_TILES + 3 }, (_, i) => ({ kind: "photo", name: `forest${i}.cr3`, path: `E:/p/forest1/forest${i}.cr3`, collection: "E:/p/forest1", collection_leaf: "forest1", member: null, fuzzy: false, facts: { cover: null, first_at: null, photos: 1, stacks: 0 } }));
+        const words = palette.words;
+        r.open("forest");
+        palette.else = { q: "forest", hits: many, timer: 0, seq: palette.else.seq + 1, pending: "forest" };
+        palette.words = { avail: true, q: "forest", hits: [{ ...many[0], path: "e:/p/forest1/FOREST0.cr3" }, { ...many[0], name: "other.cr3", path: "E:/p/forest1/other.cr3" }] };
+        paletteDraw();
+        const squares = () => [...list.querySelectorAll(".palette-row.cell")];
+        const more = () => r.rows().find((n) => n.classList.contains("more") && /more results/.test(n.textContent));
+        ok("the squares past the first ones wait behind '+N more', the look-alike found by name too counted once", squares().length === PALETTE_TILES && !!more() && more().textContent === "+4 more results", `${squares().length} ${more() && more().textContent}`);
+        more().click();
+        ok("...which opens them in place", squares().length === PALETTE_TILES + 4 && !more() && squares().filter((n) => /forest0\.cr3/.test(n.title)).length === 1, String(squares().length));
+        palette.words = words;
+        // ...and closing drops every picture still being asked for, so none waits in front of the grid's
+        const drawn = [...list.querySelectorAll("img")];
+        paletteClose();
+        ok("after the palette closes no picture of its is pending: none is left, and none keeps its address", drawn.length > 0 && !list.querySelector("img") && drawn.every((i) => !i.getAttribute("src")), `${drawn.length} ${list.querySelectorAll("img").length}`);
+        r.open("forest");
+        await wait(250);
       } finally {
         window.enterCollection = realEnter;
         palette.searchWideAfterMs = realWait;
@@ -24543,8 +24978,8 @@
         Object.assign(KEYMAP, keep);
         slash(); // the palette is open again for the checks that follow
         await wait(80);
-        const tiles = rowList().filter((r) => r.classList.contains("tile"));
-        ok("an empty line on Welcome leads with the library's collections as tiles", tiles.length === 2 && /Garden Walk/.test(tiles[0].textContent) && /Forest Photo Shoot/.test(tiles[1].textContent), tiles.map((t) => t.textContent).join(" | "));
+        const tiles = rowList().filter((r) => r.classList.contains("cell-collection"));
+        ok("an empty line on Welcome leads with the library's collections as squares (#1186)", tiles.length === 2 && /Garden Walk/.test(tiles[0].textContent) && /Forest Photo Shoot/.test(tiles[1].textContent), tiles.map((t) => t.textContent).join(" | "));
         ok("...then the commands that make sense there (Write a trace now is one)", rowList().some((r) => r.classList.contains("command") && /Write a trace now/.test(r.textContent)));
         const words = paletteEntries().map((e) => e.words[0]);
         ok("(#831) nothing that needs a collection is on offer on Welcome: no pick, name, winnow, search, show, crop, paste",
@@ -24563,7 +24998,7 @@
         await wait(80);
         type("gard");
         await wait(450);
-        const found = rowList().filter((r) => r.classList.contains("tile"));
+        const found = rowList().filter((r) => r.classList.contains("cell-collection"));
         ok("(#831) part of a collection's name on Welcome lists it", found.length === 1 && /Garden Walk/.test(found[0].textContent), rowList().map((r) => r.textContent).join(" | "));
         key("Enter");
         await wait(30);
@@ -26040,14 +26475,14 @@
         // through the palette's own rows
         palette.else = { q: "x", hits, timer: 0, seq: palette.else.seq + 1, pending: "x" };
         palette.expanded = new Set();
-        const rows = paletteElseRows("x", { hereCount: 1 });
+        const rows = paletteSearchRows("x").rows;
         ok("the palette lists the plain hit and the banner, and none of the Sensitive names", rows.some((r) => r.kind === "else" && /plain\.cr3/.test(r.label)) && rows.some((r) => r.kind === "more" && r.label === "Other Results (3)") && !rows.some((r) => /beach|cove/i.test(r.label)));
         palette.expanded = new Set(["sensitive-results"]);
-        const shown = paletteElseRows("x", { hereCount: 1 });
+        const shown = paletteSearchRows("x").rows;
         ok("opening the banner lists the collections to go to", shown.filter((r) => /^Go to collection/.test(r.label || "")).length === 2);
         palette.else = { q: "x", hits: hits.filter((h) => h.sensitive), timer: 0, seq: palette.else.seq + 1, pending: "x" };
         palette.expanded = new Set();
-        ok("when every hit is Sensitive the palette still shows only the banner", paletteElseRows("x", { hereCount: 1 }).filter((r) => r.kind !== "divider").map((r) => r.label).join("|") === "Other Results (3)");
+        ok("when every hit is Sensitive the palette still shows only the banner", paletteSearchRows("x").rows.filter((r) => r.kind !== "divider").map((r) => r.label).join("|") === "Other Results (3)");
 
         // the gate
         const dlg = $("privacy-dialog");
@@ -26379,6 +26814,45 @@
       }
     } catch (e) {
       results.push({ name: "empty filter and Winnow (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #1185: /background and /bg set the colour behind the photos; the backend works out the surfaces and the page puts them on ---
+    try {
+      const wait = () => new Promise((r) => setTimeout(r, 60));
+      const root = () => getComputedStyle(document.documentElement);
+      const css = (n) => root().getPropertyValue(`--${n}`).trim();
+      const own = BG_SURFACES.map(css).join();
+      ok("#1185: with no colour chosen the page has today's colours, the grey behind an open photo among them", css("panel") === "#242428" && css("behind-photo") === "#3a3a3e" && css("bg") === "#1c1c1f", own);
+      const sent = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "app.background.set").map((c) => c.args.payload.color);
+      const surrounds = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_surround").map((c) => c.args.color);
+      const word = (text) => paletteCompute(text).plan;
+      ok("#1185: /bg and /background are one word, offered on Welcome too", ["background", "bg"].every((w) => PALETTE_WORDS.some((e) => e.words.includes(w) && e.view === "background" && paletteAvailableOn(e, "home"))));
+      for (const [typed, color] of [["#192425", "#192425"], ["192425", "#192425"], ["#ABC", "#abc"], ["reset", null]]) {
+        const n = sent().length;
+        const plan = word(`/bg ${typed}`);
+        if (plan.run) plan.run();
+        await wait();
+        ok(`#1185: /bg ${typed} sends ${color}`, sent().length === n + 1 && sent()[n] === color, `${plan.error || ""} ${JSON.stringify(sent().slice(n))}`);
+      }
+      const n = sent().length;
+      ok("#1185: anything else says what it takes and sends nothing", /#RRGGBB/.test(word("/bg greenish").error || "") && /#RRGGBB/.test(word("/bg #12").error || "") && sent().length === n, JSON.stringify([word("/bg greenish"), word("/bg #12")]));
+      ok("...and /bg alone says the colour in use", /own background colours/.test(word("/bg").error || "") && paletteCompute("/bg").rows.some((r) => /own background colours/.test(r.label)) && sent().length === n, JSON.stringify(paletteCompute("/bg").rows.map((r) => r.label)));
+      const surfaces = { bg: "#111b1c", panel: "#192425", raised: "#203031", line: "#283839", "choice-quiet-bg": "#152021", "choice-quiet-line": "#213132", "behind-photo": "#2e3f40", develop: "#364748" };
+      window.__SL_EMIT("bus://message", { topic: "app.background.changed", payload: { color: "#192425", surfaces }, origin: "backend" });
+      await wait();
+      const pv = document.createElement("div");
+      pv.className = "preview-view";
+      document.body.appendChild(pv);
+      ok("#1185: the colour given is what --panel has, the other surfaces follow, an open photo's grey too", BG_SURFACES.every((k) => css(k) === surfaces[k]) && css("panel") === "#192425" && getComputedStyle(pv).backgroundColor === "rgb(46, 63, 64)", BG_SURFACES.map(css).join());
+      ok("...and Develop's photo window is sent its own", surrounds().at(-1) === "#364748", JSON.stringify(surrounds().slice(-2)));
+      ok("...and /bg alone says it", /#192425/.test(word("/bg").error || ""));
+      window.__SL_EMIT("bus://message", { topic: "app.background.changed", payload: { color: null, surfaces: null }, origin: "backend" });
+      await wait();
+      ok("#1185: reset is the app's own colours again, Develop's too", BG_SURFACES.map(css).join() === own && getComputedStyle(pv).backgroundColor === "rgb(58, 58, 62)" && surrounds().at(-1) === null, BG_SURFACES.map(css).join());
+      pv.remove();
+      ok("#1185: the colour is read when the page starts", bgReadAtStart);
+    } catch (e) {
+      ok("#1185 background (threw)", false, String((e && e.stack) || e));
     }
 
     // --- #782: photo border rules: colour from the flag only (green picked, red rejected), gold only for the ACTIVE unflagged photo, no colour of its own for the trophy or a selection ---
@@ -26879,7 +27353,7 @@
         const st = { task: 7, total: 4, index: 2, current: "E:/x/P1.cr2", written: ["E:/out/c/P0.jpg"], problems: [], done: false, cancelled: false };
         const prog = document.createElement("div");
         prog.innerHTML = exportProgressHtml(st);
-        ok("progress: photo n of N, the current thumbnail and a Cancel button", /Exporting photo 2 of 4/.test(prog.textContent) && !!prog.querySelector("img.export-now") && !!prog.querySelector("#export-cancel"));
+        ok("progress: a stage for the pictures, a bar and a Cancel button", !!prog.querySelector("#export-stage") && !!prog.querySelector(".export-bar") && !!prog.querySelector("#export-cancel"));
         prog.innerHTML = exportProgressHtml({ ...st, done: true, written: ["a", "b", "c"], problems: [["E:/x/P3.cr2", "no decoder"]] });
         ok("done: N exported, the failure listed, Open folder and Back to collection", /3 exported, 1 failed/.test(prog.textContent) && /P3\.cr2/.test(prog.textContent) && !!prog.querySelector("#export-open") && !!prog.querySelector("#export-back"));
         ok("the Utilities card has Export photos...", /Export photos/.test(utilitiesCardHtml()));
@@ -28185,6 +28659,253 @@
         workSign.shownAt = 0;
         workSignDone();
         if (!wasDevelop) setScreen("library");
+      }
+    }
+
+    // #1182: the Bento keeps each photo's own shape, with 4 px gutters and no holes, and stays Bento beside an open photo (JW 500, 503)
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const kept = { groupings, coll: openCollection, screen: SL.getState().view.screen, store: localStorage.getItem(COLLECTION_VIEW_STORE), filter: flagFilter };
+      try {
+        const SHAPES = [[900, 1600], [2000, 3000], [3000, 4000], [3000, 3000], [4000, 3000], [3000, 2000], [1600, 900], [2400, 1000]];
+        let seed = 7;
+        const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+        const mixed = () => { const [w, h] = SHAPES[Math.floor(rnd() * SHAPES.length)]; return w / h; };
+        // the pure plan: every set of 4 or more fills its width whole
+        const bad = [];
+        let sets = 0, short = 0;
+        for (const [kind, gen, picked] of [["mixed", mixed, () => rnd() < 0.2], ["portrait", () => 2 / 3, () => false], ["picks", mixed, () => true]]) {
+          for (const [W, H, units] of [[1360, 750, 8], [2100, 1100, 6], [2100, 1100, 4], [536, 1000, 2.4]]) {
+            for (let N = 1; N <= 40; N++) {
+              const ars = Array.from({ length: N }, gen), picks = ars.map(picked);
+              const r = bentoLayout(ars, picks, W, H, units), at = `${kind} ${N} at ${W}/${units}`;
+              if (r.tiles.length !== N) { bad.push(`${at}: ${r.tiles.length} tiles`); continue; }
+              if (r.bands.some((b, k) => b.i !== (k ? r.bands[k - 1].i + r.bands[k - 1].n : 0))) bad.push(`${at}: order`);
+              const stops = r.bands.map((b) => Math.abs(Math.max(...r.tiles.slice(b.i, b.i + b.n).map((t) => t.x + t.w)) - W) > 0.5);
+              if (N >= 4) { sets++; if (stops[stops.length - 1]) short++; if (stops.slice(0, -1).some(Boolean)) bad.push(`${at}: a band before the last stops short`); }
+              if (r.tiles.some((t, k) => Math.abs(t.w / t.h - ars[k]) > 0.001 || t.h > H + 0.5 || t.x < -0.5 || t.x + t.w > W + 0.5)) bad.push(`${at}: shape or size`);
+              if (r.tiles.some((a, k) => r.tiles.slice(k + 1).some((b) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5))) bad.push(`${at}: overlap`);
+            }
+          }
+        }
+        ok("#1182: the plan keeps every shape, overlaps nothing, holds the order, and every band but a last one ends at the right edge (mixed, all portrait, all picks)", bad.length === 0, bad.slice(0, 8).join("; "));
+        ok("#1182: ...and hardly a last one stops short (a set in twenty at most)", sets > 400 && short <= sets / 20, `${short} of ${sets}`);
+        for (const [units, W, H] of [[8, 2100, 1100], [6, 2100, 1100], [4, 2100, 1100], [8, 1360, 750]]) {
+          const across = [false, true].map((picked) => {
+            const ars = Array(400).fill(1.5), r = bentoLayout(ars, ars.map(() => picked), W, H, units);
+            return W / Math.sqrt(r.tiles.reduce((a, t) => a + t.w * t.h, 0) / 400 / (2 / 3));
+          });
+          ok(`#1182: ${units} across at ${W} px gives about ${units} landscape photos across, all picks included`, across.every((a) => a > units * 0.8 && a < units * 1.2), across.map((a) => a.toFixed(1)).join(" "));
+        }
+
+        // a pick gets the bigger tile where picks and others share a band (shapes are fixed, so not always)
+        {
+          const ars = Array.from({ length: 900 }, mixed), picks = ars.map(() => rnd() < 0.11);
+          const r = bentoLayout(ars, picks, 1360, 750, 6), area = (i) => r.tiles[i].w * r.tiles[i].h;
+          const mean = (want) => { const ids = ars.map((_, i) => i).filter((i) => picks[i] === want); return ids.reduce((a, i) => a + area(i), 0) / ids.length; };
+          ok("#1182: where picks and others are mixed, a pick's tile is the bigger one (half as big again, on the whole)", mean(true) > 1.5 * mean(false), (mean(true) / mean(false)).toFixed(2));
+        }
+
+        const N = 1800;
+        const frames = Array.from({ length: N }, (_, i) => ({ filename: `n${i}.cr3`, path: `E:/tiles/n${i}.cr3`, captured: "10:00" }));
+        const dims = frames.map(() => SHAPES[Math.floor(rnd() * SHAPES.length)]);
+        frames.forEach((f, i) => (dimsMap[pathKey(f.path)] = dims[i]));
+        const arOf = (i) => Math.max(0.3, Math.min(3, dims[i][0] / dims[i][1]));
+        openCollection = { name: "tiles", path: "E:/tiles", count: N };
+        groupings = [];
+        for (let i = 0; i < N; i += 3) groupings.push({ key: `n${i}`, uuid: `un${i}`, is_stack: true, count: 3, start: 0, end: 0, frames: frames.slice(i, i + 3) });
+        flagFilter = "all";
+        setFlags(Object.fromEntries(frames.filter((_, i) => i % 9 === 0).map((f) => [pathKey(f.path), 1])));
+        setScreen("library");
+        renderCollection();
+        const grid = () => document.querySelector(".stack-loupe:not(.leaving) .frame-grid");
+        const figs = () => [...grid().querySelectorAll("figure[data-file]")];
+        const rects = (list) => list.map((f) => f.getBoundingClientRect());
+        const placed = () => figs().filter((f) => f.getBoundingClientRect().width > 0);
+        const scroller = () => grid().closest(".loupe-scroll");
+        const shapes = (list) => list.every((f) => { const r = f.getBoundingClientRect(); return Math.abs(r.width - r.height * arOf(+f.dataset.file.slice(1, -4))) <= 1.5; });
+        const clear = (list) => { const rs = rects(list).sort((a, b) => a.top - b.top); return rs.every((a, k) => { for (let j = k + 1; j < rs.length && rs[j].top < a.bottom - 0.6; j++) if (rs[j].left < a.right - 0.6 && a.left < rs[j].right - 0.6) return false; return true; }); };
+        const allPlaced = async () => { for (let i = 0; i < 500 && placed().length < N; i++) await wait(10); };
+        const same = (a, b) => a.every((r, k) => Math.abs(r.left - b[k].left) < 0.6 && Math.abs(r.top - b[k].top) < 0.6 && Math.abs(r.width - b[k].width) < 0.6 && Math.abs(r.height - b[k].height) < 0.6);
+
+        openGridView("bento");
+        const box = scroller().getBoundingClientRect();
+        const first = figs().filter((f) => { const r = f.getBoundingClientRect(); return r.width > 0 && r.top < box.bottom; });
+        const firstRects = rects(first), atOpen = placed().length, tall0 = scroller().scrollHeight;
+        ok("#1182: opening 1,800 photos places the first screens at once and the rest after", first.length > 0 && atOpen < N && placed().some((f) => f.getBoundingClientRect().top > box.bottom), JSON.stringify([first.length, atOpen]));
+        await allPlaced();
+        ok("#1182: ...every photo is placed, once and in order", placed().length === N && figs().map((f) => f.dataset.file).join() === frames.map((f) => f.filename).join(), String(placed().length));
+        ok("#1182: ...the later chunks leave the first screen's tiles where they were", same(firstRects, rects(first)));
+        ok("#1182: ...and the scroll bar is about right from the start", Math.abs(tall0 / scroller().scrollHeight - 1) < 0.15, JSON.stringify([tall0, scroller().scrollHeight]));
+        ok("#1182: ...every tile has its photo's shape and no two overlap", shapes(figs()) && clear(figs()));
+        const right = () => Math.max(...rects(placed()).map((r) => r.right));
+        const edge = () => { const cs = getComputedStyle(grid()); return grid().getBoundingClientRect().right - parseFloat(cs.paddingRight); };
+        ok("#1182: ...reaching the right edge", Math.abs(right() - edge()) < 1.5 && first.length > 3, JSON.stringify([right(), edge()]));
+
+        // Up and Down go to a tile wholly above or below (#905), over tiles that have no rows
+        {
+          const all = figs(), probe = [];
+          for (let k = 0; k < 40; k++) {
+            focusFile = all[k].dataset.file;
+            for (const dir of [1, -1]) {
+              const step = rowStep(grid().closest(".frame-panel"), dir);
+              const a = all[k].getBoundingClientRect(), below = all.slice(0, 80).some((f) => { const r = f.getBoundingClientRect(); return dir > 0 ? r.top >= a.bottom - 1 : r.bottom <= a.top + 1; });
+              if (!step) { if (below) probe.push(`${k} ${dir}: stuck`); continue; }
+              const b = all[k + step].getBoundingClientRect();
+              if (!(dir > 0 ? b.top >= a.bottom - 1 && b.top - a.bottom < 6 : b.bottom <= a.top + 1 && a.top - b.bottom < 6)) probe.push(`${k} ${dir}: ${k + step} is not next ${dir > 0 ? "below" : "above"}`);
+              else if (!(b.left < a.right && a.left < b.right)) probe.push(`${k} ${dir}: ${k + step} is off to the side`);
+            }
+          }
+          ok("#1182: Down and Up go to the tile just below or above, in line with the one left", probe.length === 0, probe.slice(0, 6).join("; "));
+        }
+
+        // the sizes (JW 510): Medium at first, whatever Grid was left at, and a size picked in Bento is Bento's own
+        const size = (v) => document.querySelector(`.stack-loupe:not(.leaving) #card-view-stack [data-view-size="${v}"]`);
+        const typical = () => { const w = placed().slice(0, 80).map((f) => { const r = f.getBoundingClientRect(); return Math.sqrt(r.width * r.height); }).sort((a, b) => a - b); return w[w.length >> 1]; };
+        const gridW = () => grid().getBoundingClientRect().width;
+        ok("#1182: Bento opens at Medium", size("m").checked && typical() > gridW() / 6 * 0.6 && typical() < gridW() / 6 * 1.6, JSON.stringify([typical(), gridW()]));
+        const medium = typical();
+        {
+          scroller().scrollTop = 1500;
+          const top = scroller().getBoundingClientRect().top, held = figs().find((f) => f.getBoundingClientRect().bottom > top + 1);
+          size("s").click();
+          await allPlaced();
+          const r = held.getBoundingClientRect(), box = scroller().getBoundingClientRect();
+          ok("#1182: Small makes the tiles smaller and keeps the photo at the top in view", typical() < medium * (gridW() > 900 ? 0.9 : 1) && r.bottom > box.top && r.top < box.bottom, JSON.stringify([typical(), medium, r.top, box.top]));
+          size("l").click();
+          await allPlaced();
+          ok("#1182: ...and Large bigger", typical() > medium * 1.15 && size("l").checked, JSON.stringify([typical(), medium]));
+          setCollectionView("grid");
+          layoutDrawer();
+          size("s").click();
+          setCollectionView("bento");
+          layoutDrawer();
+          await allPlaced();
+          ok("#1182: ...a size picked in Grid does not carry over to Bento, which keeps its own", size("l").checked && typical() > medium * 1.15, JSON.stringify([size("s").checked, typical(), medium]));
+          localStorage.removeItem(STACK_SIZE_KEY + BENTO_SIZE_KEY);
+          layoutDrawer();
+          await allPlaced();
+          ok("#1182: ...and with none picked in Bento it is Medium", size("m").checked && Math.abs(typical() / medium - 1) < 0.15, JSON.stringify([typical(), medium]));
+          scroller().scrollTop = 0;
+        }
+
+        {
+          scroller().scrollTop = Math.round(scroller().scrollHeight * 0.7);
+          await wait(30);
+          const top = () => scroller().getBoundingClientRect().top;
+          const held = figs().find((f) => f.getBoundingClientRect().bottom > top() + 1);
+          size("s").click();
+          const atOnce = placed().length, seen = placed().filter((f) => { const r = f.getBoundingClientRect(), box = scroller().getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
+          const then = rects(seen), where = held.getBoundingClientRect().top - top();
+          await allPlaced();
+          ok("#1182: a size change deep in the list draws the screen first and the rest after", atOnce < N / 2 && seen.length > 3 && seen.includes(held), JSON.stringify([atOnce, seen.length]));
+          const now = rects(seen);
+          ok("#1182: ...and nothing on the screen moves as the chunks above it come in", Math.abs(held.getBoundingClientRect().top - top() - where) < 1.5 && then.every((r, k) => Math.abs(r.left - now[k].left) < 1.5 && Math.abs(r.top - now[k].top) < 1.5 && Math.abs(r.height - now[k].height) < 1), JSON.stringify([where, held.getBoundingClientRect().top - top(), then[0].top, now[0].top]));
+          ok("#1182: ...and every photo is placed, tiles apart", placed().length === N && clear(figs()) && shapes(figs()));
+          localStorage.removeItem(STACK_SIZE_KEY + BENTO_SIZE_KEY);
+          layoutDrawer();
+          await allPlaced();
+          scroller().scrollTop = 0;
+        }
+
+        const before = rects(figs().slice(0, 60));
+        setFlags({ [pathKey(frames[4].path)]: 1 });
+        layoutDrawer();
+        ok("#1182: a flag moves no tile", same(before, rects(figs().slice(0, 60))) && placed().length === N);
+
+        scroller().scrollTop = 1200;
+        const wasAt = scroller().scrollTop, whole = typical();
+        const clicked = placed().find((f) => f.getBoundingClientRect().top > scroller().getBoundingClientRect().top + 10);
+        focusFile = clicked.dataset.file;
+        previewViewOpen(clicked.dataset.path, openLoupeG);
+        await wait(500);
+        layoutDrawer();
+        await allPlaced();
+        ok("#1182: beside an open photo the column is still the Bento: every shape whole, nothing overlapping, to the column's edge", previewViewIsOpen() && grid().classList.contains("bento") && placed().length === N && shapes(figs()) && clear(figs()) && Math.abs(right() - edge()) < 1.5, JSON.stringify([grid().classList.contains("bento"), placed().length, right(), edge()]));
+        ok("#1182: ...its tiles about the size they were, and the photo clicked in view", typical() > whole * 0.6 && typical() < whole * 1.5 && (() => { const r = clicked.getBoundingClientRect(), box = scroller().getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; })(), JSON.stringify([typical(), whole, gridW()]));
+        previewViewClose();
+        layoutDrawer();
+        await wait(100);
+        ok("#1182: ...and closing it comes back to the same place in the full Bento", Math.abs(scroller().scrollTop - wasAt) < 2 && Math.abs(typical() / whole - 1) < 0.1, JSON.stringify([scroller().scrollTop, wasAt]));
+      } catch (e) {
+        results.push({ name: "#1182 bento (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        closeLoupe();
+        groupings = kept.groupings;
+        openCollection = kept.coll;
+        flagFilter = kept.filter;
+        localStorage.removeItem(STACK_SIZE_KEY + BENTO_SIZE_KEY);
+        if (kept.store === null) localStorage.removeItem(COLLECTION_VIEW_STORE); else localStorage.setItem(COLLECTION_VIEW_STORE, kept.store);
+        setScreen(kept.screen);
+        renderCollection();
+      }
+    }
+
+    // #1177: a big view gives a tile its picture only when the tile is near the screen (opening Bento on 1,797 photos asked for 1,480 at once)
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const kept = { groupings, coll: openCollection, screen: SL.getState().view.screen, store: localStorage.getItem(COLLECTION_VIEW_STORE), filter: flagFilter };
+      try {
+        const N = 1800;
+        const frames = Array.from({ length: N }, (_, i) => ({ filename: `m${i}.cr3`, path: `E:/big/m${i}.cr3`, captured: "10:00" }));
+        openCollection = { name: "big", path: "E:/big", count: N };
+        groupings = [];
+        for (let i = 0; i < N; i += 3) groupings.push({ key: `m${i}`, uuid: `um${i}`, is_stack: true, count: 3, start: 0, end: 0, frames: frames.slice(i, i + 3) });
+        flagFilter = "all";
+        setFlags(Object.fromEntries(frames.filter((_, i) => i % 9 === 0).map((f) => [pathKey(f.path), 1])));
+        setScreen("library");
+        renderCollection();
+        const figs = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")];
+        const has = (f) => !!f.querySelector("img.thumb").getAttribute("src");
+        const onScreenNow = () => { const box = document.querySelector(".stack-loupe:not(.leaving) .loupe-scroll").getBoundingClientRect(); return figs().filter((f) => { const r = f.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; }); };
+        for (const view of ["bento", "grid"]) {
+          openGridView(view);
+          const all = figs(), seen = onScreenNow(), asked = all.filter(has).length;
+          ok(`#1177: ${view} on 1,800 photos gives pictures to the tiles on screen and a screenful each side, no more`, all.length === N && seen.length > 0 && seen.every(has) && asked <= 5 * seen.length && asked < 300, JSON.stringify([all.length, seen.length, asked]));
+          ok(`#1177: ...and ${view} is what opens`, SL.getState().view.library.view === view && document.body.classList.contains("bento-view") === (view === "bento"), SL.getState().view.library.view);
+          if (await drawnFrames()) {
+            const scroll = document.querySelector(".stack-loupe:not(.leaving) .loupe-scroll");
+            for (let i = 0; i < 300 && all.some((f) => f.style.display === "none"); i++) await wait(10); // #1182: the later bands are planned between frames
+            scroll.scrollTop = scroll.scrollHeight;
+            for (let i = 0; i < 100 && !has(all[N - 1]); i++) await wait(20);
+            ok(`#1177: ...scrolling to the end of ${view} gives those tiles theirs, and not the ones passed over`, has(all[N - 1]) && !has(all[N / 2]), JSON.stringify([has(all[N - 1]), has(all[N / 2])]));
+          } else skip(`#1177: ...scrolling to the end of ${view} gives those tiles theirs, and not the ones passed over`, "no frames are drawn in virtual time");
+          closeLoupe();
+        }
+        {
+          // tiles scrolled past: a fast scroll (11,500 px a second, the speed in JW's log) must not ask for every tile it passes
+          const name = "#1177: ...a fast scroll to the end asks for the tiles where it stops, not the ones passed";
+          openGridView("bento");
+          if (await drawnFrames()) {
+            const scroll = document.querySelector(".stack-loupe:not(.leaving) .loupe-scroll");
+            for (let i = 0; i < 300 && figs().some((f) => f.style.display === "none"); i++) await wait(10); // #1182
+            const all = figs(), before = all.filter(has).length;
+            const end = scroll.scrollHeight - scroll.clientHeight, t0 = performance.now();
+            await new Promise((done) => { const step = () => { scroll.scrollTop = Math.min(end, (performance.now() - t0) * 11.5); if (scroll.scrollTop < end - 1) requestAnimationFrame(step); else done(); }; requestAnimationFrame(step); });
+            const seen = onScreenNow();
+            for (let i = 0; i < 100 && !seen.every(has); i++) await wait(20);
+            const filled = Math.round(performance.now() - t0 - end / 11.5);
+            const asked = all.filter(has).length - before;
+            ok(name, seen.every(has) && asked <= 5 * seen.length, JSON.stringify({ asked, onScreen: seen.length, scrolled_px: Math.round(end), askedAfterStop_ms: filled }));
+          } else skip(name, "no frames are drawn in virtual time");
+          closeLoupe();
+        }
+        expandStack(groupings[2], null);
+        previewViewOpen(groupings[2].frames[0].path, groupings[2]);
+        await wait(50);
+        setCollectionView("bento");
+        await wait(500);
+        ok("#1177: choosing Bento from an open stack with its photo showing lands in Bento, not Grid", SL.getState().view.library.view === "bento" && SL.getState().view.library.level === 2 && document.body.classList.contains("bento-view"), JSON.stringify([SL.getState().view.library.view, SL.getState().view.library.level]));
+      } catch (e) {
+        results.push({ name: "#1177 big views (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        closeLoupe();
+        groupings = kept.groupings;
+        openCollection = kept.coll;
+        flagFilter = kept.filter;
+        setFlags({});
+        if (kept.store === null) localStorage.removeItem(COLLECTION_VIEW_STORE); else localStorage.setItem(COLLECTION_VIEW_STORE, kept.store);
+        setScreen(kept.screen);
       }
     }
 

@@ -11,6 +11,20 @@ window.__SL_RESULTS = [];
   const results = window.__SL_RESULTS;
   const ok = (name, pass, detail) => results.push({ name, pass: !!pass, detail: detail == null ? "" : String(detail) });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // When `cond` first holds, seen as the page changes: a sleep and one look misses it on a busy machine (#1192).
+  const splashUp = () => !!document.getElementById("sl-loading");
+  const firstTime = (cond) => {
+    const seen = { at: null };
+    const look = () => { if (seen.at === null && cond()) seen.at = performance.now(); };
+    const watch = new MutationObserver(look);
+    watch.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
+    seen.wait = async (ms) => {
+      for (const end = performance.now() + ms; seen.at === null && splashUp() && performance.now() < end; ) { await wait(50); look(); }
+      watch.disconnect();
+      return seen.at;
+    };
+    return seen;
+  };
   try {
     await wait(600);
     const L = window.SLLoading;
@@ -48,6 +62,12 @@ window.__SL_RESULTS = [];
     ok("...and the splash is still on screen", !!document.getElementById("sl-loading"));
     // The checklist (#967): not before the splash has been up 5 s; then it fades in, one line per load step, from the backend's progress poll.
     const stepsEl = document.getElementById("wait-card");
+    const stepRows = () => StatusModel.list("card").filter((e) => e.kind === "step").map((e) => `${e.id.split(":").pop()}:${e.state}`);
+    // watched from before the 5 s it waits for: it is up only until the splash leaves (#1192)
+    const listUp = firstTime(() => {
+      const card = document.getElementById("wait-card"), rows = stepRows();
+      return !!card && card.classList.contains("on") && rows.some((r) => r.startsWith("catalog:")) && rows.includes("develop:running") && rows.some((r) => r.startsWith("home:")) && rows.some((r) => r.startsWith("pictures:"));
+    });
     ok("the checklist is not up before the splash has been up 5 s", !!stepsEl && !stepsEl.classList.contains("on") && stepsEl.querySelectorAll(".wc-row").length === 0, stepsEl && stepsEl.className);
     // The notices follow the backend's progress poll (#966), all three at once (the splash is only up about 6 s): busy while others are busy,
     // the catalog's while it is rebuilding, an offline drive until he says OK. JW 2026-11-21 (236): the first two fade 2 s after they finish.
@@ -59,19 +79,30 @@ window.__SL_RESULTS = [];
     ok("other programs being busy puts the busy notice in the card", nc2.classList.contains("on") && /Your computer is busy/.test(shown2()), shown2());
     ok("the catalog-rebuilt notice shows while the rebuild is running", /set it aside and is rebuilding it/.test(shown2()), shown2());
     ok("an offline drive shows with its drive letter and an OK", /Drive M: isn't connected/.test(shown2()) && !!nc2.querySelector(".wc-ok"), shown2());
+    const nb2 = () => (document.getElementById("notice-bar") || {}).textContent || "";
+    const busyUp = () => /Your computer is busy/.test(shown2() + nb2()), rebuildUp = () => /rebuilding it/.test(shown2() + nb2());
     prog({ others_busy: false, steps: [{ id: "catalog", state: "done", ms: 3300 }, { id: "develop", state: "running", ms: 3800 }] });
-    await wait(1000);
-    ok("1 s after the machine stops being busy and the rebuild is done, both notices are still there (they fade 2 s after)", /Your computer is busy/.test(shown2()) && /rebuilding it/.test(shown2()), shown2());
+    // What they look like just after the page has read that: still there (they fade 2 s later; #966's own card pins the 2 s). No clock: the splash
+    // takes them with it when it leaves (at 5 s or so), which on a busy machine comes before the fade (#1192).
+    let atRead = null;
+    const done = window.__SL_CANNED.splash_progress;
+    Object.defineProperty(window.__SL_CANNED, "splash_progress", { configurable: true, enumerable: true, get: () => {
+      setTimeout(() => { atRead = atRead || { busy: busyUp(), rebuild: rebuildUp(), splash: !!document.getElementById("sl-loading") }; }, 20);
+      return done;
+    } });
     // It goes once Home has drawn and 5 s have passed: it does NOT wait for the load work (JW 2026-11-21, 24c: 14.4 s behind a 6.9 s viewport start).
     // The load work is shown as not done for the whole run; the checklist still lists it, running.
     while (performance.now() < 5100) await wait(100); // past the 5 s the checklist waits for (the splash is up until about 6.1 s)
     const asked = window.__SL_CALLS.filter((c) => c.cmd === "splash_progress").length;
     ok("the page polls splash_progress for the checklist and notices, and never asks splash_loaded", asked >= 2 && !window.__SL_CALLS.some((c) => c.cmd === "splash_loaded"), `${asked} asks`);
-    const rows = StatusModel.list("card").filter((e) => e.kind === "step").map((e) => `${e.id.split(":").pop()}:${e.state}`);
-    ok("past 5 s the checklist is up with a line for each step: the backend's catalog (done) and develop (running), Home's own", !!stepsEl && stepsEl.classList.contains("on") && ["catalog:done", "develop:running"].every((x) => rows.includes(x)) && rows.some((r) => r.startsWith("home:")) && rows.some((r) => r.startsWith("pictures:")), rows.join(","));
-    await wait(1700);
-    ok("2.7 s after, both are gone and the poll does not bring them back", !/Your computer is busy/.test(shown2()) && !/rebuilding it/.test(shown2()), shown2());
-    const nb2 = () => (document.getElementById("notice-bar") || {}).textContent || "";
+    const listAt = await listUp.wait(8000);
+    ok("past 5 s the checklist is up with a line for each step: the backend's catalog and develop (running), Home's own", listAt !== null, stepRows().join(","));
+    for (let i = 0; i < 200 && !atRead && document.getElementById("sl-loading"); i++) await wait(100);
+    ok("the poll that sees the machine free and the rebuild done does not drop their notices at once", atRead ? (atRead.busy && atRead.rebuild) || !atRead.splash : !document.getElementById("sl-loading"), atRead ? JSON.stringify(atRead) : "the splash left before the poll read it");
+    Object.defineProperty(window.__SL_CANNED, "splash_progress", { configurable: true, enumerable: true, writable: true, value: done });
+    for (let i = 0; i < 100 && (busyUp() || rebuildUp()); i++) await wait(100);
+    await wait(700);
+    ok("...then both are gone and the poll does not bring them back", !busyUp() && !rebuildUp(), shown2() + "|" + nb2());
     ok("the offline drive is still there: it needs his OK (in the card on the splash, in the notice bar once the splash is gone, #1072)", /Drive M: isn't connected/.test(shown2() + nb2()), shown2() + "|" + nb2());
     const gone0 = performance.now();
     for (let i = 0; i < 100 && document.getElementById("sl-loading"); i++) await wait(200);

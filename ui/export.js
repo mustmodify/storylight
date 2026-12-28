@@ -167,14 +167,114 @@ function exportHtml(st, recent) {
   </div>`;
 }
 
-/// The progress and the end: photo n of N with the current one's thumbnail and Cancel; then "N exported" with the failures, Open folder and Back.
+// ------------------------------------------------------------------ the progress: a carousel (#1188, JW 511a)
+// The photo being written is large in the middle, the exported ones go off to the left, each partly under the one after it, and the next few wait
+// at the right. The pictures are placed by the step and kept between steps; a step is one CSS slide, and a newer one retargets it.
+
+const EXPORT_SLIDE = {
+  nowHigh: 0.5, nowWide: 1 / 3, // the current photo: of the window's height, and at most of the stage's width
+  done: 0.75, next: 0.5, // the heights at the sides, of the current one's
+  nextSmaller: 0.88, nextDimmer: 0.75, gap: 10,
+  peek: 0.55, peekLess: 0.8, peekLeast: 28, tuck: 0.15, // how much of an exported one shows
+  shape: 1.5, // until a picture says its own
+};
+
+/// Where each photo on the stage goes: `[{ i, x, w, h, o, z }]`, for `n` photos with `cur` being written, a stage `W` wide and a current height
+/// `high`. `shape(i)` is a photo's width over its height.
+function exportSlides(n, cur, W, high, shape) {
+  const c = EXPORT_SLIDE;
+  if (!n || !(W > 0)) return [];
+  const curH = Math.min(high, (W * c.nowWide) / shape(cur)), curW = curH * shape(cur);
+  const out = [{ i: cur, x: (W - curW) / 2, w: curW, h: curH, o: 1, z: 1000 }];
+  let x = out[0].x, peek = 0;
+  for (let i = cur - 1; i >= 0 && x > 0; i--) {
+    const h = curH * c.done, w = h * shape(i);
+    // the newest is tucked a little under the current one; each older one shows less, from under the one after it
+    const step = i === cur - 1 ? w * (1 - c.tuck) : (peek = Math.max(c.peekLeast, peek ? peek * c.peekLess : w * c.peek));
+    x -= step;
+    out.push({ i, x, w, h, o: 1, z: 1000 - (cur - i) });
+  }
+  let right = out[0].x + curW + c.gap, h = curH * c.next, o = c.nextDimmer;
+  for (let i = cur + 1; i < n; i++) {
+    const w = h * shape(i);
+    if (right + w > W) break;
+    out.push({ i, x: right, w, h, o, z: 999 });
+    right += w + c.gap;
+    h *= c.nextSmaller;
+    o *= c.nextDimmer + 0.1;
+  }
+  return out;
+}
+
+/// Bring the stage to the run's step. Elements stay: a photo's picture moves, those that leave the stage go, new ones are made.
+function exportPaintProgress(host, s) {
+  const stage = host.querySelector("#export-stage");
+  const paths = (exportScreen.run && exportScreen.run.paths) || [];
+  if (!stage) return;
+  const total = paths.length || s.total;
+  const cur = Math.max(Math.min(s.index, total) - 1, 0);
+  const put = (id, words) => { const e = host.querySelector(id); if (e && e.textContent !== words) e.textContent = words; };
+  put("#export-step", `Exporting ${cur + 1} of ${total}`);
+  put("#export-done-n", `${s.written.length} exported`);
+  put("#export-togo", `${Math.max(total - cur - 1, 0)} to go`);
+  put("#export-nowname", paths[cur] ? Places.leaf(paths[cur]) : "");
+  const fill = host.querySelector(".export-fill");
+  if (fill) fill.style.width = `${total ? Math.round((cur / total) * 100) : 0}%`;
+  const high = Math.round(window.innerHeight * EXPORT_SLIDE.nowHigh);
+  stage.style.height = `${high}px`;
+  const failed = new Set(s.problems.filter(([, why]) => why !== "cancelled").map(([p]) => p));
+  const have = new Map([...stage.children].map((e) => [Number(e.dataset.i), e]));
+  const shapes = (stage.shapes = stage.shapes || {});
+  const places = exportSlides(paths.length, cur, stage.clientWidth, high, (i) => shapes[i] || EXPORT_SLIDE.shape);
+  for (const at of places) {
+    let el = have.get(at.i);
+    have.delete(at.i);
+    if (!el) el = stage.appendChild(exportSlideElement(at.i, paths[at.i], host));
+    el.classList.toggle("now", at.i === cur);
+    Object.assign(el.style, { left: `${at.x}px`, top: `${(high - at.h) / 2}px`, width: `${at.w}px`, height: `${at.h}px`, opacity: String(at.o), zIndex: String(at.z) });
+    const mark = el.querySelector(".export-mark");
+    if (failed.has(paths[at.i])) { if (!mark) el.insertAdjacentHTML("beforeend", '<span class="export-mark" title="This photo could not be exported">⚠</span>'); }
+    else if (mark) mark.remove();
+    // ask at the size shown; a picture already asked for larger is kept
+    const px = Math.max(THUMB_FLOOR, thumbPxFor(at.w, at.h) || THUMB_SIZES[THUMB_SIZES.length - 1]);
+    if (px > Number(el.dataset.px || 0)) {
+      el.dataset.px = String(px);
+      el.querySelector("img").src = `${thumbSrc(paths[at.i], px)}&stored=1`;
+    }
+  }
+  for (const el of have.values()) el.remove();
+}
+
+/// One photo's place on the stage: its picture over a plain tile with its name, which is what shows when no picture of it is stored.
+function exportSlideElement(i, path, host) {
+  const el = document.createElement("div");
+  el.className = "export-slide";
+  el.dataset.i = String(i);
+  el.innerHTML = `<span class="export-slide-name">${esc(Places.leaf(path))}</span><img alt="" draggable="false">`;
+  const img = el.querySelector("img");
+  img.onerror = () => (img.hidden = true);
+  img.onload = () => {
+    img.hidden = false;
+    const stage = el.parentElement;
+    if (!stage || !img.naturalHeight) return;
+    const shape = img.naturalWidth / img.naturalHeight;
+    if (Math.abs(shape - (stage.shapes[i] || EXPORT_SLIDE.shape)) > 0.01) {
+      stage.shapes[i] = shape;
+      if (exportScreen.status && !exportScreen.status.done) exportPaintProgress(host, exportScreen.status);
+    }
+  };
+  return el;
+}
+
+/// The progress and the end: the carousel with its counts, the file's name, the bar and Cancel; then "N exported" with the failures, Open folder and Back.
 function exportProgressHtml(s) {
   const name = (p) => esc(Places.leaf(p));
   if (!s.done) {
-    const pct = s.total ? Math.round(((Math.max(s.index, 1) - 1) / s.total) * 100) : 0;
-    return `<div class="export-wrap export-progress"><h3 class="export-h">Exporting photo ${Math.max(s.index, 1)} of ${s.total}</h3>
-      ${s.current ? `<img class="export-now" alt="" src="${esc(thumbSrc(s.current, 320))}"><div class="export-nowname">${name(s.current)}</div>` : ""}
-      <div class="export-bar"><div class="export-fill" style="width:${pct}%"></div></div>
+    return `<div class="export-wrap export-progress" data-task="${s.task}"><h3 class="export-h" id="export-step"></h3>
+      <div id="export-stage"></div>
+      <div class="export-sides"><span id="export-done-n"></span><span id="export-togo"></span></div>
+      <div class="export-nowname" id="export-nowname"></div>
+      <div class="export-bar"><div class="export-fill" style="width:0%"></div></div>
       <div class="export-go"><button type="button" class="btn" id="export-cancel">Cancel</button></div></div>`;
   }
   const n = s.written.length;
@@ -189,8 +289,15 @@ function renderExport() {
   const host = $("export-body");
   if (!host) return;
   const st = exportScreen;
-  host.innerHTML = st.run ? exportProgressHtml(st.status || { total: 0, index: 0, current: "", written: [], problems: [], done: false, cancelled: false }) : exportHtml(st, exportRecent());
+  const status = st.run ? st.status || { total: 0, index: 0, current: "", written: [], problems: [], done: false, cancelled: false } : null;
+  const running = !!status && !status.done;
+  host.closest(".export-screen").classList.toggle("running", running); // the carousel takes the window's width
+  // a step of the run already on screen moves its pictures and keeps everything else
+  const shown = running && host.querySelector(`.export-progress[data-task="${status.task}"]`);
+  if (shown) return exportPaintProgress(host, status);
+  host.innerHTML = status ? exportProgressHtml(status) : exportHtml(st, exportRecent());
   exportWire(host);
+  if (running) exportPaintProgress(host, status);
   const token = ++st.fillToken;
   if (!st.run && exportCurrentPaths().length > EXPORT_THUMB_CHUNK) requestAnimationFrame(() => exportFillStrip(token));
 }
@@ -371,7 +478,7 @@ async function exportStart() {
     const run = { paths, out_dir: st.dir.trim(), long_edge: edge };
     if (st.quality && st.quality.high_quality_applies) run.high_quality = !!st.hq;
     const task = (await Bus.request("photo.export.run", run)).task;
-    st.run = { task };
+    st.run = { task, paths };
     st.status = { task, total: paths.length, index: 0, current: "", written: [], problems: [], done: false, cancelled: false };
     slog(`export started: ${paths.length} photo(s) to ${st.dir}${edge ? ` at ${edge} px` : ""}`);
     renderExport();

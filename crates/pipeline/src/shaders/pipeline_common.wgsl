@@ -108,6 +108,8 @@ struct Params {
     // EXIF orientation and w: its aspect so oriented (the gradients' space, without the
     // user's quarter-turns).
     masks: vec4<f32>,
+    // Display only: the linear colour around the photo and between panes (#1185); w unused.
+    surround: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;

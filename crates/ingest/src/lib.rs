@@ -411,6 +411,11 @@ fn volume_fs_name(_root: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- group scan
 
+fn card_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(4).thread_name(|i| format!("sl-card-{i}")).build().expect("the card scan's pool"))
+}
+
 /// Scan a device root and group its media into events by capture-time gaps.
 pub fn scan(root: &str, volume_id: &str, gap_secs: i64) -> Result<Vec<Group>> {
     let start_dir = {
@@ -432,7 +437,8 @@ pub fn scan(root: &str, volume_id: &str, gap_secs: i64) -> Result<Vec<Group>> {
 
     // A FAT or exFAT card keeps the camera's naive local time; every read of it goes through `card_time` (#796).
     let fat = on_fat_volume(Path::new(root));
-    let mut shots: Vec<Shot> = entries
+    // on the scan's own threads (#1196): reading a card on rayon's global pool would hold the raw decoders, which run there, behind a slow device
+    let mut shots: Vec<Shot> = card_pool().install(|| entries
         .par_iter()
         .filter_map(|p| {
             let md = fs::metadata(p).ok()?;
@@ -447,7 +453,7 @@ pub fn scan(root: &str, volume_id: &str, gap_secs: i64) -> Result<Vec<Group>> {
                 is_raw: RAW_EXTS.contains(&ext.as_str()),
             })
         })
-        .collect();
+        .collect());
 
     shots.sort_by(|a, b| a.epoch.cmp(&b.epoch).then(a.filename.cmp(&b.filename)));
 
@@ -1201,6 +1207,11 @@ pub(crate) fn adopt_thumbs(path: &Path) {
 /// queueing behind cold decodes.
 pub fn thumbnail_cache_try(path: &str, max_px: u32) -> Option<Vec<u8>> {
     read_thumb_cache_adopting(path, max_px, &thumb_cache_key(path, max_px)?)
+}
+
+/// The sizes a stored-only ask for `px` looks at, the nearest first: `px`, then each smaller size the app keeps (#1188).
+pub fn thumbnail_sizes_down(px: u32) -> impl Iterator<Item = u32> {
+    std::iter::once(px).chain(THUMB_SIZES.into_iter().rev().filter(move |s| *s < px))
 }
 
 /// Thumbnail bytes, from cache when possible.

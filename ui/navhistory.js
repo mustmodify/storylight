@@ -31,7 +31,7 @@ function navLocation(view) {
   }
   if (screen === "develop") {
     const c = typeof developContext === "object" && developContext ? developContext : null;
-    return { screen, coll: c && c.collection ? c.collection.path : null, stack: c ? c.key || null : null, photo: view.develop.photo || null };
+    return { screen, coll: c && c.collection ? c.collection.path : null, stack: c ? c.key || null : null, photo: view.develop.photo || null, view: c ? c.gridView : undefined };
   }
   return { screen };
 }
@@ -131,14 +131,16 @@ async function navGoto(loc) {
     await enterCollection(c);
     if (!openCollection || !samePath(openCollection.path, c.path)) return false;
   }
+  gridViewPending = null; // the place says which view: the one this collection is remembered in does not open over it (#1180)
   if (!loc.stack) {
-    if (stackOpen()) closeLoupe();
+    if (stackOpen()) closeLoupeByUser();
     await navTick();
     if (loc.scroll != null) views.library.scrollTop = loc.scroll;
     return true;
   }
   if (loc.stack === SLState.GRID_KEY) {
-    if (!gridViewOpen()) openGridView();
+    await navGridPlace(loc);
+    if (loc.screen === "develop") await navDevelop(loc, gridViewOpen() ? openLoupeG : null);
     return true;
   }
   let plan = SLState.restore.plan({ path: loc.coll, stack: loc.stack, level: loc.level, photo: loc.photo }, SL.getState().data);
@@ -159,11 +161,49 @@ async function navGoto(loc) {
   }
   // opening another stack in the open drawer is a fade out and a fade in: wait for it, so what is observed afterwards is where the user is
   await navUntil(() => stackOpen() && openGrouping === plan.stack && !switchTarget);
-  if (loc.screen === "develop" && onScreen("library")) {
-    const g = groupings.find((x) => x.key === plan.stack);
-    if (g && loc.photo) openInDevelop(loc.photo, g);
-  }
+  if (loc.screen === "develop") await navDevelop(loc, groupings.find((x) => x.key === plan.stack));
   return true;
+}
+
+/// Put back a place in the Grid or the Bento view: which of the two, and the photo if one was open. A photo that has gone leaves the view.
+async function navGridPlace(loc) {
+  await navUntil(() => groupings.length > 0); // a collection just entered may still be reading its stacks
+  const want = loc.view === "bento" ? "bento" : "grid";
+  if (collectionViewNow() !== want) setCollectionView(want);
+  await navUntil(() => gridViewOpen() && !switchTarget);
+  if (loc.screen !== "library" || !gridViewOpen() || !openLoupeG) return; // on the way to Develop the preview stays as it is
+  const f = loc.level === 3 ? openLoupeG.frames.find((x) => pathKey(x.path) === pathKey(loc.photo)) : null;
+  if (f) {
+    focusFile = f.filename;
+    previewViewOpen(f.path, openLoupeG);
+  } else if (previewViewIsOpen()) previewViewClose();
+}
+
+/// The last part of putting a Develop place back: into Develop from the drawer just restored.
+async function navDevelop(loc, g) {
+  if (g && loc.photo && onScreen("library")) await openInDevelop(loc.photo, g);
+}
+
+/// Put back the place `r` found; where that changes nothing on screen, the one beyond it, so a press is never spent on nothing (#1180).
+/// false when a place could not be put back.
+async function navWalk(dir, r, ok) {
+  const H = SLState.history;
+  const before = navLocation(SL.getState().view);
+  for (;;) {
+    const nav = navState();
+    nav.h = r.h;
+    if (!(await navGoto(r.loc))) return false;
+    const now = navLocation(SL.getState().view);
+    const moved = !H.same(before, now);
+    // a photo that has gone: the entry becomes the view it was in, so what is ahead stays
+    if (moved && r.loc.level === 3 && now && now.level !== 3 && now.coll === r.loc.coll && now.stack === r.loc.stack) nav.h = H.replace(nav.h, now);
+    if (moved) return true;
+    r = dir < 0 ? H.back(r.h, ok) : H.forward(r.h, ok);
+    if (!r) {
+      if (dir < 0) goOut(); // nothing further back would change anything: one level out, so Back never does nothing
+      return true;
+    }
+  }
 }
 
 /// One step through the history (-1 Back, 1 Forward). false when there is nowhere to go (or a step is already being made), so the caller can fall back.
@@ -178,11 +218,10 @@ function navStep(dir) {
   const here = H.setScroll(nav.h, navScroll());
   const r = dir < 0 ? H.back(here, navCanRestore) : H.forward(here, navCanRestore);
   if (!r) return false;
-  nav.h = r.h;
   nav.going++;
   // a place that takes more than a few seconds to come back (a collection that never answers) does not hold Back and Forward for ever
   const giveUp = new Promise((res) => setTimeout(() => res(false), NAV_STEP_MS));
-  Promise.race([navGoto(r.loc), giveUp])
+  Promise.race([navWalk(dir, r, navCanRestore), giveUp])
     .then((ok) => {
       if (ok) return;
       nav.h = here; // that place could not be put back: the history stays where it was

@@ -238,6 +238,9 @@ pub enum SearchKind {
     Photo,
 }
 
+/// How many of a stack's photos a search hit names for its picture.
+pub const HIT_MEMBERS: usize = 4;
+
 /// One hit of [`Catalog::search`]: `name` is what matched (a collection or stack
 /// name, or a filename); `path` is the photo's path, or the collection's for the
 /// other two; `collection` is always the collection to open.
@@ -249,6 +252,10 @@ pub struct SearchHit {
     pub collection: String,
     /// For a stack: the filename of its first frame, which opens it. None otherwise.
     pub member: Option<String>,
+    /// For a stack: the filenames its palette square is drawn from (#1186), at most [`HIT_MEMBERS`], in stack order with any DNG last. Empty
+    /// otherwise. Not serialized: the app sends paths, and none from a Sensitive or Locked collection.
+    #[serde(skip)]
+    pub members: Vec<String>,
     /// Found by a loose (typo) match, not an exact one (#697).
     pub fuzzy: bool,
     /// What its palette tile shows (#754, #943), read in the same query, so there is no call per tile: a collection's cover, first
@@ -3659,9 +3666,10 @@ impl Catalog {
     /// is present but `width` is null, so they get re-read once.
     ///
     /// A photo also has to carry the in-camera multiple-exposure fact (#716), which an EXIF read stores whether it is on or
-    /// not: one indexed before then is read once more, headers only, and is skipped from then on.
+    /// not: one indexed before then is read once more, headers only, and is skipped from then on. The same goes for a size stored
+    /// as the sensor plane's (#1190): a read since says `picture_size`, and the old size stays until the new one is written.
     pub fn paths_with_dims(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
-        self.paths_with_nonnull(dir, "width IS NOT NULL AND exif LIKE '%\"multi_exposure\"%'")
+        self.paths_with_nonnull(dir, "width IS NOT NULL AND exif LIKE '%\"picture_size\"%'")
     }
 
 
@@ -6140,14 +6148,30 @@ mod tests {
     /// #716: the EXIF pass skips a photo only once its stored camera facts say whether it is a multiple exposure; one
     /// read before that fact existed is read once more, and the catalog lists the blended ones.
     #[test]
+    fn a_size_from_before_the_picture_rule_is_read_again_and_stays_until_then() {
+        let (cat, dir) = bulk_catalog("oldsize", 2);
+        let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
+        let row = |i: usize, json: &str, w: Option<u32>, h: Option<u32>| super::ExifRow { path: path(i), model: Some("m".into()), exif_json: Some(json.into()), captured_at: Some(1_700_000_000), width: w, height: h };
+        cat.set_exif_rows(&[row(0, r#"{"multi_exposure":false}"#, Some(8352), Some(5586)), row(1, r#"{"multi_exposure":false,"picture_size":true}"#, Some(8192), Some(5464))]).unwrap();
+        let skip = cat.paths_with_dims("c:/bench/shoot").unwrap();
+        assert!(!skip.contains(&path(0)) && skip.contains(&path(1)), "the sensor-plane size is read again, the picture's is not");
+        assert_eq!(cat.dims_under("c:/bench/shoot").unwrap().get(&path(0)), Some(&(8352, 5586)), "never without a size meanwhile");
+        cat.set_exif_rows(&[row(0, r#"{"multi_exposure":false,"picture_size":true}"#, None, None)]).unwrap();
+        assert_eq!(cat.dims_under("c:/bench/shoot").unwrap().get(&path(0)), Some(&(8352, 5586)), "a read with no size keeps the old one");
+        cat.set_exif_rows(&[row(0, r#"{"multi_exposure":false,"picture_size":true}"#, Some(8192), Some(5464))]).unwrap();
+        assert_eq!(cat.dims_under("c:/bench/shoot").unwrap().get(&path(0)), Some(&(8192, 5464)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_exif_skip_list_waits_for_the_multiple_exposure_fact() {
         let (cat, dir) = bulk_catalog("multiexp", 3);
         let path = |i: usize| format!("c:/bench/shoot/img_{i:05}.cr3");
         let row = |i: usize, json: &str| super::ExifRow { path: path(i), model: Some("m".into()), exif_json: Some(json.into()), captured_at: Some(1_700_000_000), width: Some(4), height: Some(3) };
         cat.set_exif_rows(&[
             row(0, r#"{"iso":100}"#),
-            row(1, r#"{"iso":100,"multi_exposure":false}"#),
-            row(2, r#"{"iso":100,"multi_exposure":true}"#),
+            row(1, r#"{"iso":100,"multi_exposure":false,"picture_size":true}"#),
+            row(2, r#"{"iso":100,"multi_exposure":true,"picture_size":true}"#),
         ])
         .unwrap();
         let skip = cat.paths_with_dims("c:/bench/shoot").unwrap();

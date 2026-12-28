@@ -53,11 +53,13 @@ function previewViewEl() {
     `</div>`;
   // the magnifier on the photo's top-right corner opens full-view, as a double click on the photo does (#881); the (i) beside it opens the details drawer (#914)
   el.querySelector(".pv-photo").insertAdjacentHTML("beforeend", `<button class="pv-magnify mask-ibtn" type="button" title="Full view (double-click the photo)">${maskIcon('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>')}</button>`);
+  // the ✕ last in that row closes the photo and nothing else (#1184)
+  el.querySelector(".pv-photo").insertAdjacentHTML("beforeend", `<button class="pv-close mask-ibtn" type="button" title="Close the photo (Esc)">${maskIcon('<path d="M6 6l12 12M18 6L6 18"/>')}</button>`);
   el.querySelector(".pv-photo").insertAdjacentHTML("beforeend", `<button class="pv-info-btn mask-ibtn" type="button" title="Info" aria-pressed="false">${maskIcon('<circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v4h1"/>')}</button>`);
   document.getElementById("view-library").appendChild(el);
   el.querySelector(".pv-edit").addEventListener("click", () => previewViewEdit());
   wireHeaderMenus(el);
-  // right-click the photo: Copy file path (#916)
+  // right-click the photo: Copy image (#1187), Copy file path (#916), Rotate
   el.querySelector(".pv-photo").addEventListener("contextmenu", (ev) => {
     if (!previewView) return;
     ev.preventDefault();
@@ -73,6 +75,11 @@ function previewViewEl() {
     if (previewView) fullViewOpen(previewView.path, previewView.g, { fromPreview: true });
   });
   el.querySelector(".pv-magnify").addEventListener("dblclick", (ev) => ev.stopPropagation());
+  el.querySelector(".pv-close").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    previewViewClose();
+  });
+  el.querySelector(".pv-close").addEventListener("dblclick", (ev) => ev.stopPropagation());
   // A double click on the picture opens it in full-view; full-view's Back returns here (#743).
   el.querySelector(".pv-photo").addEventListener("dblclick", (ev) => {
     ev.preventDefault();
@@ -612,6 +619,7 @@ function scrollFrameColumnTo(path, frac) {
 /// Keep `fig` in view in its scroll box. At level 3 with a margin of one frame, so the focused frame never sits at the
 /// very edge; otherwise the browser's "nearest".
 function scrollFrameNear(fig) {
+  bentoEnsure(fig); // a big Bento places its later tiles between frames (#1182)
   if (!previewViewIsOpen()) return fig.scrollIntoView({ block: "nearest" });
   const scroll = fig.closest(".loupe-scroll");
   if (!scroll) return fig.scrollIntoView({ block: "nearest" });
@@ -746,7 +754,8 @@ function previewViewClose(quiet) {
   applyBodyClasses();
   if (loupe) {
     layoutDrawer();
-    scrollFrameColumnTo(shown, PV_FRAME_FRAC); // the shown frame a third of the way down the drawer, then the slide
+    // the shown frame a third of the way down the drawer, then the slide; the Bento comes back to where it was (#1182) while that shows the frame
+    if (!(bentoOn() && bentoShows(shown))) scrollFrameColumnTo(shown, PV_FRAME_FRAC);
     flipFrames(loupe, first);
   }
 }

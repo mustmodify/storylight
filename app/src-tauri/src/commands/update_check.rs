@@ -243,6 +243,8 @@ mod tests {
         assert!(!is_newer("v1.1.1", env!("CARGO_PKG_VERSION")), "and 1.1.1 is not told of itself");
         assert!(is_newer("v1.1.2", "1.1.1") && is_newer(env!("CARGO_PKG_VERSION"), "v1.1.1"), "1.1.1 is told of this one: {}", env!("CARGO_PKG_VERSION"));
         assert!(!is_newer("v1.1.2", env!("CARGO_PKG_VERSION")), "and 1.1.2 is not told of itself");
+        assert!(is_newer("v1.1.3", "1.1.2") && is_newer(env!("CARGO_PKG_VERSION"), "v1.1.2"), "1.1.2 is told of this one: {}", env!("CARGO_PKG_VERSION"));
+        assert!(!is_newer("v1.1.3", env!("CARGO_PKG_VERSION")), "and 1.1.3 is not told of itself");
     }
 
     #[test]
